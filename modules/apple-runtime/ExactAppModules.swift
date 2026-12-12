@@ -307,6 +307,8 @@ open class ExactModule {
 
   open class var views: [String: ExactNativeFactory] { [:] }
 
+  nonisolated open class var bundledService: ((String, Data) throws -> Data)? { nil }
+
   open func call(_ request: [String: Any]) throws -> [String: Any] {
     [:]
   }
