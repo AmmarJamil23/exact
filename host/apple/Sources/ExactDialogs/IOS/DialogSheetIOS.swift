@@ -552,7 +552,7 @@ final class DialogSheetController: UIViewController, UIGestureRecognizerDelegate
     /// (`overflow: auto` under its `max-height`) scrolls itself. Its
     /// children's boxes, flat ones included (LLP 1068 §6.1), and what their
     /// descendants show past them, to each clipping box or scroller
-    /// (`documentOverflow`). None for a dialog that scrolls itself.
+    /// (`documentReach`). None for a dialog that scrolls itself.
     static func overflow(of dialog: NodeView) -> CGFloat {
         guard dialog.scrollView == nil else { return 0 }
         let views = dialog.container.subviews.lazy.compactMap { $0 as? NodeView }.map(\.laidOutFrame.maxY).max() ?? 0
@@ -560,7 +560,7 @@ final class DialogSheetController: UIViewController, UIGestureRecognizerDelegate
         let leaves = (flats?.children(of: dialog.id) ?? []).compactMap { flats?.leaves[$0]?.layout.maxY }.max() ?? 0
         // From its children: the walk does not enter a dialog, its own root included.
         let shown = dialog.overflowClips ? 0 : dialog.container.subviews.lazy.compactMap { $0 as? NodeView }
-            .map { $0.documentOverflow(in: dialog).maxY }.filter(\.isFinite).max() ?? 0
+            .map { $0.documentReach(in: dialog).maxY }.filter(\.isFinite).max() ?? 0
         return max(views, leaves, shown)
     }
 

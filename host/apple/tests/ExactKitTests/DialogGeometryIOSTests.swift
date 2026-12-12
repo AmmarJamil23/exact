@@ -23,6 +23,34 @@ final class DialogGeometryIOSTests: XCTestCase {
         return ((try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any])?["slots"] as? [String: Any] ?? [:]
     }
 
+    func testSheetCountsTheListFrameButLeavesItsRowsToTheList() throws {
+        let presenter = Presenter()
+        presenter.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "view"],
+            ["op": "create", "id": 2, "kind": "list"],
+            ["op": "children", "id": 1, "ids": [2]],
+            ["op": "roots", "ids": [1]],
+            ["op": "frame", "id": 1, "x": 0, "y": 0, "w": 320, "h": 400],
+            ["op": "frame", "id": 2, "x": 0, "y": 40, "w": 320, "h": 360],
+            ["op": "content", "id": 2, "w": 320, "h": 1200]
+        ]))
+        let dialog = try XCTUnwrap(presenter.views[1])
+        let list = try XCTUnwrap(presenter.views[2])
+        let scroll = UIScrollView(frame: list.bounds)
+        list.addSubview(scroll)
+        list.mountNativeScrollView(scroll)
+        let sheet = DialogSheetController(host: DialogSheets(presenter: presenter), topLayer: false)
+        sheet.loadViewIfNeeded()
+        sheet.scroller.frame = dialog.bounds
+        sheet.scroller.addSubview(dialog)
+        sheet.fit(dialog.bounds.size)
+        XCTAssertEqual(sheet.scroller.contentSize.height, 400, accuracy: 0.01)
+        list.mountNativeScrollView(nil)
+        scroll.removeFromSuperview()
+        sheet.place()
+        XCTAssertEqual(sheet.scroller.contentSize.height, 1240, accuracy: 0.01, "visible overflow still belongs to the sheet")
+    }
+
     func testPointReadsIncludeThePresentedRoutesNativeBackdrop() throws {
         guard let scene = hostedWindowScene() else { throw missing("scene", "a route backdrop needs a scene's window") }
         let s = ExactApp.shared.makeSession(label: "route-backdrop")
