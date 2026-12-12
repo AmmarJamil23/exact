@@ -236,12 +236,32 @@ final class SceneNativeViewContainer: ExactNativeView {
 
 extension SessionView {
   func syncNativeViewFace(_ id: UInt32, accepted: Bool = false) throws {
-    guard let snapshot, let container = views[id] as? SceneNativeViewContainer else { return }
+    guard let snapshot, let view = views[id] else { return }
     let payload = stringBytes {
       exact_snapshot_side_text(snapshot.raw, SceneTable.nativeviewdata.rawValue, UInt64(id), $0)
     }
     guard !payload.isEmpty else {
-      container.teardown()
+      #if canImport(UIKit)
+        AppModuleHost.attached(to: self)?.endHatch(view)
+      #endif
+      (view as? SceneNativeViewContainer)?.teardown()
+      return
+    }
+    guard let container = view as? SceneNativeViewContainer else {
+      #if canImport(UIKit)
+        let (tagName, propsJson): (String, String)
+        if let sep = payload.firstIndex(of: "\0") {
+          tagName = String(payload[..<sep])
+          propsJson = String(payload[payload.index(after: sep)...])
+        } else {
+          tagName = payload
+          propsJson = "{}"
+        }
+        if let (moduleType, _) = exactAppModule(tagName) {
+          AppModuleHost.owned(by: self).updateHatch(
+            tagName, view: view, json: propsJson, moduleType: moduleType)
+        }
+      #endif
       return
     }
     let label = snapshot.name(id)
@@ -277,16 +297,24 @@ extension SessionView {
     }
 
     func retireNativeViewChild(_ view: UIView) {
+      AppModuleHost.attached(to: self)?.endHatch(view)
       (view as? SceneNativeViewContainer)?.teardown()
     }
 
     func resetRecycledNativeViewChild(_ view: UIView) {
+      AppModuleHost.attached(to: self)?.endHatch(view)
       (view as? SceneNativeViewContainer)?.resetRecycledNativeView()
     }
   #endif
 
   func disposeAllNativeViews() {
-    for view in views.values { (view as? SceneNativeViewContainer)?.teardown() }
+    for view in views.values {
+      #if canImport(UIKit)
+        retireNativeViewChild(view)
+      #else
+        (view as? SceneNativeViewContainer)?.teardown()
+      #endif
+    }
     AppModuleHost.detach(from: self)
   }
 }

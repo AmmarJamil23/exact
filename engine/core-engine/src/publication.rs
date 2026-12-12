@@ -1224,7 +1224,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             crate::carried::publish_media(sides, node, &row.properties, fit).map_err(fault)?;
         }
         #[cfg(exact_native)]
-        if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
+        if let Some(payload) = crate::carried::native_view_payload(
+            kind,
+            &row.properties,
+            kind == Kind::NativeView || self.plan.hatches.is_empty(),
+        ) {
             insert(sides, exact_scene::NativeViewData::new(node), payload);
         }
         #[cfg(exact_vectors)]

@@ -240,10 +240,11 @@ pub(super) fn controller_child(scene: &exact_scene::Snapshot, node: u32) -> bool
 pub(super) fn native_view_payload(
     kind: exact_scene::Kind,
     properties: &exact_core::scene_delta::Properties,
+    custom: bool,
 ) -> Option<String> {
     use exact_core::scene_delta::columns::Value;
     use exact_core_plan::vocab::PropId;
-    if kind != exact_scene::Kind::NativeView {
+    if kind != exact_scene::Kind::NativeView && custom {
         if !ARRANGEMENTS || kind != exact_scene::Kind::Box {
             return None;
         }
@@ -263,14 +264,19 @@ pub(super) fn native_view_payload(
         });
     }
     let set = properties.carried()?;
-    let tag = match set.get(PropId::NativeViewModuleName as u16) {
+    let (name, data) = if custom {
+        (PropId::NativeViewModuleName, PropId::NativeViewProps)
+    } else {
+        (PropId::Hatch, PropId::Dataset)
+    };
+    let tag = match set.get(name as u16) {
         Some(Value::Str(s)) => s.try_string().ok()?,
         _ => return None,
     };
     if tag.is_empty() {
         return None;
     }
-    let props = match set.get(PropId::NativeViewProps as u16) {
+    let props = match set.get(data as u16) {
         Some(Value::Str(s)) => s.try_string().ok().unwrap_or_else(|| "{}".into()),
         _ => "{}".into(),
     };

@@ -307,6 +307,14 @@ open class ExactModule {
 
   open class var views: [String: ExactNativeFactory] { [:] }
 
+  #if canImport(UIKit)
+    /// A declared hatch receives its existing UIKit view and the current data attributes.
+    /// Undo any customization in endHatch before the host recycles the view.
+    open func updateHatch(_ name: String, view: UIView, data: [String: String]) {}
+    open func frameHatch(_ name: String, view: UIView, previous: CGRect) {}
+    open func endHatch(_ name: String, view: UIView) {}
+  #endif
+
   nonisolated open class var bundledService: ((String, Data) throws -> Data)? { nil }
 
   open func call(_ request: [String: Any]) throws -> [String: Any] {

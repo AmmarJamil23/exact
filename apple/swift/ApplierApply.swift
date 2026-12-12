@@ -1070,10 +1070,10 @@ extension SessionView {
     worldFace(id)
     glyphTextFace(id)
     videoFace(self, id)
-    nativeViewFace(self, id)
     materialFace(self, id)
     scrollEdgeFaceHook(self, id)
     refreshFaceHook(self, id)
+    nativeViewFace(self, id)
     #if APPEARANCE
       if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
     #endif
@@ -1237,6 +1237,9 @@ extension SessionView {
       }
       if framing { worked("framed", id) }
       if framing && !placed {
+        #if NATIVE_VIEWS
+          let previous = object.frame
+        #endif
         var backing = labelFrame(self, id, object, frame)
         let scale = traitCollection.displayScale
         if object is UILabel, scale > 0 {
@@ -1262,6 +1265,9 @@ extension SessionView {
         } else {
           foldFrameView(self, id, object) { frameView(object, resolved) }
         }
+        #if NATIVE_VIEWS
+          AppModuleHost.attached(to: self)?.frameHatch(object, previous: previous)
+        #endif
       }
       if object is UIScrollView { locateScrollInset(id, under: target) }
     }

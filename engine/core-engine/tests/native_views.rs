@@ -100,8 +100,7 @@ fn native_surface_overflow_uses_the_padding_edge_even_without_contract_children(
 
 #[test]
 fn native_view_projects_payload_updates_props_and_dispatches_events() {
-    let manifest =
-        r#"{"name":"MapApp","app":{"id":"dev.exact.map","name":"MapApp"},"modules":["map-view"]}"#;
+    let manifest = r#"{"name":"MapApp","app":{"id":"dev.exact.map","name":"MapApp"},"modules":["map-view"],"data":["level"],"hatches":{"marker":["ios"]}}"#;
     let source = r#"component App
   state level = 10
   state loaded = 0
@@ -117,7 +116,7 @@ fn native_view_projects_payload_updates_props_and_dispatches_events() {
       map-view city="sf" level=level load=onLoad message=onMsg width=240 height=160 testId="map"
       button press=bump testId="bump"
         text "Bump"
-      text `${loaded}|${last}|${level}` testId="status"
+      text `${loaded}|${last}|${level}` testId="status" hatch="marker" data-level=level
 "#;
     let plan = compile_app(manifest, source).expect("plan with declared module tag compiles");
     assert!(exact_core_link::plan_uses_native_views(&plan));
@@ -210,6 +209,10 @@ fn native_view_projects_payload_updates_props_and_dispatches_events() {
     }) else {
         panic!("missing status node");
     };
+    let (_, data) = snapshot
+        .row::<NativeViewData>(status_node)
+        .expect("updated hatch data");
+    assert_eq!(data, "marker\0{\"level\":\"11\"}");
     let (_, status_text) = snapshot
         .row::<exact_scene::Text>(status_node)
         .expect("status text");

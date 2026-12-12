@@ -3,6 +3,8 @@ import ObjectiveC
 
 #if os(macOS)
   import AppKit
+#elseif canImport(UIKit)
+  import UIKit
 #endif
 
 private final class AppModuleHostAssocKey {
@@ -31,6 +33,31 @@ final class AppModuleHost {
   var awaitingViews: [(Bool) -> Void] = []
   #if os(macOS)
     var queuedViewTurns = 0
+  #endif
+  #if canImport(UIKit)
+    private var hatches: [ObjectIdentifier: (name: String, module: ExactModule)] = [:]
+
+    func updateHatch(_ name: String, view: UIView, json: String, moduleType: ExactModule.Type) {
+      let key = ObjectIdentifier(view)
+      if hatches[key]?.name != name { endHatch(view) }
+      guard let data = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)),
+        let mod = module(moduleType)
+      else { return }
+      hatches[key] = (name, mod)
+      mod.updateHatch(name, view: view, data: data)
+    }
+
+    func frameHatch(_ view: UIView, previous: CGRect) {
+      if let entry = hatches[ObjectIdentifier(view)] {
+        entry.module.frameHatch(entry.name, view: view, previous: previous)
+      }
+    }
+
+    func endHatch(_ view: UIView) {
+      if let entry = hatches.removeValue(forKey: ObjectIdentifier(view)) {
+        entry.module.endHatch(entry.name, view: view)
+      }
+    }
   #endif
 
   func applied(_ accepted: Bool) {
