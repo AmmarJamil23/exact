@@ -14,7 +14,7 @@ private final class DeceleratingScrollView: ScrollView {
 /// provisionally pending a real-finger feel test): an inner scroller at its
 /// edge hands an outward drag to the scroller around it under
 /// `overscroll-behavior: auto`; `contain` keeps UIKit's rubber band, and
-/// `none` keeps the gesture with no band. `handsOff` is a decision over the
+/// `none` keeps the gesture with no band. `passesOn` is a decision over the
 /// velocity and the geometry, checked without a finger:
 ///   bun host/apple/build.mjs --test --ios
 final class ScrollChainIOSTests: XCTestCase {
@@ -100,6 +100,8 @@ final class ScrollChainIOSTests: XCTestCase {
         inner.scrollsY = !horizontal
         inner.contentSize = horizontal ? CGSize(width: 1000, height: 300) : CGSize(width: 300, height: 1000)
         owner.addSubview(inner)
+        owner.scroll = inner
+        inner.applyOverscroll(owner)
         return (page, inner)
     }
 
@@ -107,36 +109,51 @@ final class ScrollChainIOSTests: XCTestCase {
         let (page, inner) = nested(horizontal: false)
         defer { withExtendedLifetime(page) {} }
         // At its top, a finger moving down pulls toward the start: the page takes it.
-        XCTAssertTrue(inner.handsOff(CGPoint(x: 0, y: 400)))
+        XCTAssertTrue(inner.passesOn(CGPoint(x: 0, y: 400)))
         // Moving up, the inner list has room: it keeps the drag.
-        XCTAssertFalse(inner.handsOff(CGPoint(x: 0, y: -400)))
+        XCTAssertFalse(inner.passesOn(CGPoint(x: 0, y: -400)))
         // Scrolled in, it has room both ways.
         inner.contentOffset = CGPoint(x: 0, y: 200)
-        XCTAssertFalse(inner.handsOff(CGPoint(x: 0, y: 400)))
+        XCTAssertFalse(inner.passesOn(CGPoint(x: 0, y: 400)))
         // At its end, a finger moving up goes to the page.
         inner.contentOffset = CGPoint(x: 0, y: 700)
-        XCTAssertTrue(inner.handsOff(CGPoint(x: 0, y: -400)))
+        XCTAssertTrue(inner.passesOn(CGPoint(x: 0, y: -400)))
+    }
+
+    func testAParentThatCannotPanDoesNotTakeTheDrag() {
+        let (outer, inner) = nested(horizontal: false)
+        let down = CGPoint(x: 0, y: 400)
+        outer.isScrollEnabled = false
+        XCTAssertTrue(inner.admitsPan(velocity: down, translation: .zero, start: CGPoint(x: 80, y: 80)))
+        outer.isScrollEnabled = true
+        outer.panGestureRecognizer.isEnabled = false
+        XCTAssertFalse(inner.passesOn(down))
+        outer.panGestureRecognizer.isEnabled = true
+        XCTAssertTrue(inner.passesOn(down))
     }
 
     func testAnUnknownDirectionOrAContainedAxisKeepsTheGesture() {
         let (page_inner, inner) = nested(horizontal: false)
         defer { withExtendedLifetime(page_inner) {} }
-        XCTAssertFalse(inner.handsOff(.zero), "a pan whose direction is unknown is never failed")
+        XCTAssertFalse(inner.passesOn(.zero), "a pan whose direction is unknown is never failed")
         let (page_contained, contained) = nested(horizontal: false, behavior: "contain")
         defer { withExtendedLifetime(page_contained) {} }
-        XCTAssertFalse(contained.handsOff(CGPoint(x: 0, y: 400)))
+        XCTAssertFalse(contained.passesOn(CGPoint(x: 0, y: 400)))
         XCTAssertTrue(contained.bounces, "`contain` keeps the rubber band")
         let (page_none, none) = nested(horizontal: false, behavior: "none")
         defer { withExtendedLifetime(page_none) {} }
-        XCTAssertFalse(none.handsOff(CGPoint(x: 0, y: 400)))
+        XCTAssertFalse(none.passesOn(CGPoint(x: 0, y: 400)))
         XCTAssertFalse(none.bounces, "`none` has no band")
-        // A style that leaves `none` gets its band back at the next drag.
+        if #available(iOS 17.4, *) {
+            XCTAssertTrue(none.bouncesHorizontally, "only the vertical axis opts out")
+            XCTAssertFalse(none.bouncesVertically)
+        }
+        // A style change takes effect even before another pan.
         none.superview.flatMap { $0 as? NodeView }?.style["overscroll_behavior_y"] = .string("auto")
-        _ = none.handsOff(CGPoint(x: 0, y: 400))
         XCTAssertTrue(none.bounces, "leaving `none` restores the band")
         // A sideways flick does not give the band back to a vertical `none`.
         none.superview.flatMap { $0 as? NodeView }?.style["overscroll_behavior_y"] = .string("none")
-        _ = none.handsOff(CGPoint(x: 400, y: 0))
+        _ = none.passesOn(CGPoint(x: 400, y: 0))
         XCTAssertFalse(none.bounces, "a vertical `none` keeps no band under a horizontal drag")
     }
 
@@ -179,15 +196,15 @@ final class ScrollChainIOSTests: XCTestCase {
         // A strip at its start, dragged right: the page cannot scroll on x.
         let (page_strip, strip) = nested(horizontal: true)
         defer { withExtendedLifetime(page_strip) {} }
-        XCTAssertFalse(strip.handsOff(CGPoint(x: 400, y: 0)))
+        XCTAssertFalse(strip.passesOn(CGPoint(x: 400, y: 0)))
         // A vertical drag on a strip is the page's already (UIKit: the strip
         // has no vertical travel); the rule does not claim it.
-        XCTAssertFalse(strip.handsOff(CGPoint(x: 0, y: 400)))
+        XCTAssertFalse(strip.passesOn(CGPoint(x: 0, y: 400)))
         // The page at its own top cannot take a downward drag either.
         let (page, inner) = nested(horizontal: false)
         defer { withExtendedLifetime(page) {} }
         page.contentOffset = .zero
-        XCTAssertFalse(inner.handsOff(CGPoint(x: 0, y: 400)))
+        XCTAssertFalse(inner.passesOn(CGPoint(x: 0, y: 400)))
     }
 
     func testANativeRouteBoundaryStopsChainingToThePage() throws {

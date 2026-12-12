@@ -64,7 +64,9 @@ enum FocusSearch {
 /// Answer UIKit's focus search for a document viewport.
 package final class Viewport: ScrollView {
     /// The route whose document this viewport scrolls; the session's viewport has no route.
-    package weak var documentNode: NodeView?
+    package weak var documentNode: NodeView? {
+        didSet { applyOverscroll(documentNode) }
+    }
     /// Its bands past the page's area (`Presenter.pageMargins`, LLP 1130 D1).
     var pageMargins = UIEdgeInsets.zero
     /// The bars an authored `edge-effect` registers, by bar id: the edge and the scroller, `nil` for

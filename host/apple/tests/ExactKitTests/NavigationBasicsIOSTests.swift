@@ -340,7 +340,7 @@ final class NavigationBasicsIOSTests: XCTestCase {
             document.style["overscroll_behavior_y"] = .string(behavior)
             content.contentOffset.y = -content.adjustedContentInset.top
             p.viewport.contentOffset.y = 100
-            XCTAssertFalse(content.handsOff(CGPoint(x: 0, y: 400)), "\(behavior): the route keeps its drag")
+            XCTAssertFalse(content.passesOn(CGPoint(x: 0, y: 400)), "\(behavior): the route keeps its drag")
             XCTAssertEqual(content.bounces, behavior != "none", "\(behavior) controls the native affordance")
             Agent.scroll(from: opener, dx: 0, dy: -20)
             XCTAssertEqual(p.viewport.contentOffset.y, 100, accuracy: 0.5, "the agent's drag does not reach the page under \(behavior)")

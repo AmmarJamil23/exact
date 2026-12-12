@@ -717,7 +717,7 @@ package class ScrollView: UIScrollView, SafeIndicators {
         if CanvasInputs.owns(hit) { return false }
         // Touch-action governs a pan's initial direction, not its reversal.
         if !(hit ?? self).touchActionAllowsPan(direction, through: { $0 === self }) { return false }
-        return !chain || !handsOff(direction)
+        return !chain || !passesOn(direction)
     }
     #if os(iOS)
     /// A zoomable scroller's pinch (LLP 1057.001.000 §3): rule 2, where
@@ -734,28 +734,21 @@ package class ScrollView: UIScrollView, SafeIndicators {
         return scrollingNode?.allowsTouchPinch ?? true
     }
     #endif
-    /// CSS's scroll chaining at a gesture's start (LLP 1070 G1, Q4 as ruled
-    /// provisionally): under `overscroll-behavior: auto`, a drag that begins
-    /// at this view's edge and pushes outward belongs to the enclosing
-    /// scroller that can take it, as Chrome and Safari chain it, instead of
-    /// UIKit's rubber band here. Only for a known direction, on an axis this
-    /// view actually scrolls; `contain` keeps the band, `none` keeps the
-    /// gesture with no band. Never mid-gesture: UIKit asks once, at begin.
-    func handsOff(_ velocity: CGPoint) -> Bool {
-        guard velocity != .zero, let owner = scrollingNode else { return false }
-        let horizontal = abs(velocity.x) > abs(velocity.y)
-        let behavior = owner.style[horizontal ? "overscroll_behavior_x" : "overscroll_behavior_y"]?.string ?? "auto"
-        // One flag for both axes, written each gesture so a style that leaves
-        // `none` gets its band back: off for this drag's `none`, or for an
-        // axis this view scrolls under `none`.
-        let still = { (axis: String) in owner.style["overscroll_behavior_\(axis)"]?.string == "none" }
-        bounces = !(behavior == "none" || (scrollsX && still("x")) || (scrollsY && still("y")))
-        return passesOn(velocity)
+    /// Apply the CSS edge policy when the style or its owner changes. Gesture admission must
+    /// leave UIKit's scroll physics alone, including when a nested recognizer asks who wins.
+    func applyOverscroll(_ owner: NodeView?) {
+        let x = owner?.style["overscroll_behavior_x"]?.string != "none"
+        let y = owner?.style["overscroll_behavior_y"]?.string != "none"
+        if #available(iOS 17.4, tvOS 17.4, *) {
+            if bouncesHorizontally != x { bouncesHorizontally = x }
+            if bouncesVertically != y { bouncesVertically = y }
+        } else {
+            let both = (!scrollsX || x) && (!scrollsY || y)
+            if bounces != both { bounces = both }
+        }
     }
-    /// `handsOff`'s answer without its side effect, for a descendant's
-    /// recognizer that yields to this view's pan: whether a drag in
-    /// `velocity` begun now chains to an enclosing scroller, unless the
-    /// sheet this view's list resizes takes it at the edge.
+    /// CSS scroll chaining at the start of a drag (LLP 1070 G1). Both the scroll view and
+    /// a recognizer that yields to it ask the same question before UIKit commits to the pan.
     package func passesOn(_ velocity: CGPoint) -> Bool {
         #if os(iOS)
         if (scrollingNode?.heightRecognizer as? SheetScrollGesture)?.takesEdge(in: self, direction: velocity) == true { return false }
@@ -782,7 +775,8 @@ package class ScrollView: UIScrollView, SafeIndicators {
         // the band here is all a finger can have.
         var up = superview
         while let current = up {
-            if let outer = current as? UIScrollView, outer is ScrollView || outer is GroupedScroller {
+            if let outer = current as? UIScrollView, outer.isScrollEnabled, outer.panGestureRecognizer.isEnabled,
+               outer is ScrollView || outer is GroupedScroller {
                 let o = outer.adjustedContentInset
                 let (at, low, high, scrolls) = horizontal
                     ? (outer.contentOffset.x, -o.left, outer.contentSize.width + o.right - outer.bounds.width, (outer as? ScrollView)?.scrollsX ?? false)
@@ -1242,11 +1236,12 @@ extension NodeView {
             if let outer = v as? ScrollView, !(outer is Viewport) { nested = outer.scrollsY }
             up = v.superview
         }
-        sv.alwaysBounceVertical = sv.scrollsY && !nested && (!fits || !carousel)
+        let vertical = sv.scrollsY && !nested && (!fits || !carousel)
+        if sv.alwaysBounceVertical != vertical { sv.alwaysBounceVertical = vertical }
         // A row that scrolls only sideways bounces sideways whatever its content's width, as SwiftUI's horizontal scroll
         // view does: a short shelf of cards still gives under a swipe
-        if !sv.scrollsX { sv.alwaysBounceHorizontal = false }
-        else if !sv.scrollsY { sv.alwaysBounceHorizontal = true }
+        let horizontal = sv.scrollsX && !sv.scrollsY
+        if sv.alwaysBounceHorizontal != horizontal { sv.alwaysBounceHorizontal = horizontal }
     }
 
     /// Applies `size` and reversed-axis `contentShift`, keeping the CSS scroll position across shift changes

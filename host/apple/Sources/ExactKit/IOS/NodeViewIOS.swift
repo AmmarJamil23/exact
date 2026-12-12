@@ -157,6 +157,10 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
             if hadHighlight != hasHighlight { presenter?.highlightAccentCount += hasHighlight ? 1 : -1 }
             if oldValue["display"] != style["display"] { Self.scrollLayoutEpoch &+= 1; syncScrollEndLayoutBoxes() }
             if isRegionBar || style["safe_area_bar"] != nil { syncRegionBar() }
+            if oldValue["overscroll_behavior_x"] != style["overscroll_behavior_x"] || oldValue["overscroll_behavior_y"] != style["overscroll_behavior_y"] {
+                scroll?.applyOverscroll(self)
+                (pageScroller as? Viewport)?.applyOverscroll(self)
+            }
             if style.isEmpty { overflowFlags = 0; return }
             let ox = style["overflow_x"]?.string ?? "visible", oy = style["overflow_y"]?.string ?? "visible"
             var f: UInt8 = 0
@@ -1293,7 +1297,11 @@ package final class NodeView: UIView, UITextViewDelegate, UITextFieldDelegate, U
             forgetReach()
             if extras?.nativeScrollView == nil { presenter?.scrollBackendChanged(self, registeredEdge: ownedEdge) }
         }
-        if let sv = scroll { sv.scrollsX = sx; sv.scrollsY = sy }
+        if let sv = scroll {
+            sv.scrollsX = sx
+            sv.scrollsY = sy
+            sv.applyOverscroll(self)
+        }
         // Indicators and deceleration are the app's once a hatch sets them (LLP 1075.003 §3.5).
         if let sv = scrollView {
             let snap = snapDeceleration == .fast
