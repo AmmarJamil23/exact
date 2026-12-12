@@ -70,13 +70,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     if let fragment = parts.percentEncodedFragment, !fragment.isEmpty { path += "#\(fragment)" }
     return path
   }
+  private func location(for url: URL) -> String {
+    #if NATIVE_VIEWS
+      return exactAppModule("")?.0.location(for: url) ?? url.absoluteString
+    #else
+      return url.absoluteString
+    #endif
+  }
+
   // A launch by URL carries it here, never to scene(_:openURLContexts:).
   func scene(
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
   ) {
     let activity = options.userActivities.first
     let url =
-      options.urlContexts.first?.url.absoluteString ?? activity.flatMap(activityLocation)
+      options.urlContexts.first.map { location(for: $0.url) } ?? activity.flatMap(activityLocation)
     guard let scene = scene as? UIWindowScene else { return }
     let controller = makeWindowScreen(scene)
     let restorable = supportsWindowRestoration(controller)
@@ -145,7 +153,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
     guard let url = contexts.first?.url,
       let controller = window?.rootViewController as? ScreenController,
-      let location = sceneLocation(controller, url.absoluteString, contexts.count)
+      let mapped = sceneLocation(controller, location(for: url), contexts.count)
     else { return }
     #if OBSERVATION
       logEvent([
@@ -153,7 +161,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "connected": window != nil,
       ])
     #endif
-    controller.open(location)
+    controller.open(mapped)
   }
   #if DEVELOPMENT
     // The system routes an app's open of its own URL to scene(_:openURLContexts:) without the

@@ -307,6 +307,9 @@ open class ExactModule {
 
   open class var views: [String: ExactNativeFactory] { [:] }
 
+  /// Map an incoming app URL to a route. Treat all URL components as untrusted input.
+  open class func location(for url: URL) -> String { url.absoluteString }
+
   #if canImport(UIKit)
     /// A declared hatch receives its existing UIKit view and the current data attributes.
     /// Undo any customization in endHatch before the host recycles the view.
