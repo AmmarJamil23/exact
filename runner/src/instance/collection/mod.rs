@@ -1361,7 +1361,9 @@ impl Collection {
             match self.restoring(feedback.offset, fill.gesture || fill.velocity != 0.0) {
                 Some(anchor) => anchor,
                 None => {
-                    let resized = anchor_height != feedback.port_main && fill.velocity == 0.0;
+                    // A change in width can shorten wrapped rows. The host may
+                    // have clamped to their new end before reporting their heights.
+                    let resized = port_changed && fill.velocity == 0.0;
                     self.report_anchor(
                         feedback.offset,
                         anchor_height,

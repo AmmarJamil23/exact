@@ -894,3 +894,26 @@ fn scroll_restoration_evaluates_in_plan_binding_order_with_other_options() {
         "scroll-behavior before scroll-restoration must trap first: {text}"
     );
 }
+
+#[test]
+fn wider_rows_keep_a_followed_end_after_the_host_clamps_the_offset() {
+    // A wider transcript wraps onto fewer lines. UIKit has already clamped
+    // the offset when it reports the new width, before the new heights arrive.
+    let mut h = Harness::new(100, false, true);
+    h.send(h.feedback(2880.0));
+    let wider = |h: &Harness, offset| CollectionFeedback {
+        cross: 960.0,
+        port_cross: 960.0,
+        ..h.feedback(offset)
+    };
+    h.send(wider(&h, 2720.0));
+    let correction = h.snapshot().correction.expect("keep the end across reflow");
+    assert!(correction.to_end);
+    assert_eq!(correction.from, None);
+
+    // The same offset chosen by a reader stays put.
+    let mut reading = Harness::new(100, false, true);
+    reading.send(reading.feedback(2720.0));
+    reading.send(wider(&reading, 2720.0));
+    assert!(reading.snapshot().correction.is_none());
+}
