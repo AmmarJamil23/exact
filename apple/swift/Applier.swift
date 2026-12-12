@@ -760,6 +760,7 @@ final class SessionView: UIView {
     #endif
     // The open sign-in sheet ends while the session it answers still exists.
     closeAuthHost(self)
+    closeIbexCarrierHost(self)
     if let session { exact_session_free(session) }
     session = nil
     closeDeliveryHost(self)
@@ -780,7 +781,6 @@ final class SessionView: UIView {
     closeArrangements(self)
     closeTabBarHost(self)
     closeCustomFontsHook(self)
-    closeIbexCarrierHost(self)
     closeImageLoadHost(self)
     #if FIELD
       for case (let id, let input as TextInputView) in views {
