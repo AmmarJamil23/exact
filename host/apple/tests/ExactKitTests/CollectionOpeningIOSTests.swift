@@ -6,6 +6,37 @@ import XCTest
 @testable import ExactCollections
 
 final class CollectionOpeningIOSTests: XCTestCase {
+    func testFollowedEndStaysAtTheBottomInTheBatchThatRewrapsTheRows() throws {
+        let presenter = Presenter()
+        presenter.viewport.frame = CGRect(x: 0, y: 0, width: 550, height: 600)
+        defer { presenter.reset() }
+        func layout(width: Int, height: Int) -> [[String: Any]] {
+            [
+                ["op": "frame", "id": 1, "x": 0, "y": 0, "w": width, "h": 600],
+                ["op": "frame", "id": 2, "x": 0, "y": height - 50, "w": width, "h": 50],
+                ["op": "content", "id": 1, "w": width, "h": height],
+            ]
+        }
+        presenter.apply(wireBatch([
+            ["op": "collections", "items": [["view": 1, "revision": 1, "scrollSequence": 0, "count": 40, "totalExtent": 2000,
+                "rows": [["view": 2, "root": 2, "epoch": 1, "index": 39]], "correction": NSNull()]]],
+            ["op": "create", "id": 1, "kind": "list", "style": ["overflow_y": "scroll"]],
+            ["op": "props", "id": 1, "set": ["scrollFollowEnd": "true"]],
+            ["op": "create", "id": 2, "kind": "view"],
+            ["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]],
+        ] + layout(width: 550, height: 2000)))
+        let list = try XCTUnwrap(presenter.views[1]?.scroll), last = try XCTUnwrap(presenter.views[2])
+        list.contentOffset.y = 1400
+        func bottom() -> CGFloat { last.convert(last.bounds, to: list).maxY - list.bounds.minY }
+        XCTAssertEqual(bottom(), 600, accuracy: 0.5)
+        // The narrower layout arrives before the runner can measure the taller rows and send a correction
+        presenter.apply(wireBatch(layout(width: 380, height: 2200)))
+        XCTAssertEqual(bottom(), 600, accuracy: 0.5)
+        list.contentOffset.y = 1000
+        presenter.apply(wireBatch(layout(width: 550, height: 2000)))
+        XCTAssertEqual(list.contentOffset.y, 1000, accuracy: 0.5)
+    }
+
     func testScrollendCanRemoveItsRestingListWithoutRetainingIt() throws {
         let p = Presenter()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 200))

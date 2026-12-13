@@ -609,8 +609,12 @@ final class CollectionHost: ListHosting {
             held?.settlePort()
             correcting = false
             let keptEnd = held?.restsAtEnd == true
+            // Rewrap at the end in this batch. A report at the new width can arrive before the runner
+            // measures the taller rows. The old offset would then anchor an earlier row.
+            let rewrappedAtEnd = keptEnd && held?.scrollsItself == false && !entry.authored && !entry.snapshot.underWay
+                && entry.port.map { $0[2] != port.cross } == true
             #else
-            let keptEnd = false
+            let keptEnd = false, rewrappedAtEnd = false
             #endif
             // The rows move once, after the outermost batch has placed them all
             #if os(iOS) || os(tvOS)
@@ -642,7 +646,7 @@ final class CollectionHost: ListHosting {
             // opening frame keep the newest row at the bottom (#2286).
             let openingAtEnd = entry.snapshot.atEnd && !entry.snapshot.underWay
                 && (entry.snapshot.count > 0 || !entry.snapshot.fixed.isEmpty)
-            if openingAtEnd {
+            if openingAtEnd || rewrappedAtEnd {
                 if let correction = entry.snapshot.correction, correction.from == nil {
                     _ = entry.cursor.takeCorrection(revision: entry.snapshot.revision,
                         sequence: correction.sequence == planned ? entry.cursor.sequence : correction.sequence, authored: entry.authored)
