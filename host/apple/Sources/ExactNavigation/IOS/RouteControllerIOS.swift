@@ -327,7 +327,13 @@ final class RouteController: UIViewController, UIScrollViewDelegate {
             if scene === backgroundedScene { backgroundedScene = nil; search?.backgroundedAtTop = false }
             // A fold or a turn made in the background moves a projected filter, though no layout may follow
             // (`searchLayout`)
-            if scene === viewIfLoaded?.window?.windowScene { filterPlacementMoved() }
+            if let view = viewIfLoaded, scene === view.window?.windowScene {
+                filterPlacementMoved()
+                // On a Duo the scene can enter the foreground at the cover width and activate on the inner
+                // display. Ask UIKit for one layout there even if the split kept its bounds. This also releases
+                // a safe area change whose layout ran while Exact was measuring a bar.
+                if scene.activationState == .foregroundActive, splitViewController != nil { view.setNeedsLayout() }
+            }
             return
         }
         guard let search, scene === viewIfLoaded?.window?.windowScene, restsWithWholeField else { return }

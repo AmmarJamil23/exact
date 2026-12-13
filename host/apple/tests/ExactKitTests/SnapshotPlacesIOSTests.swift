@@ -2,11 +2,49 @@
 import UIKit
 import XCTest
 @testable import ExactKit
+@testable import ExactNavigation
 
 /// The places scrollers hold through the background (`holdScrollPlaces`, `putScrollPlacesBack`), around the layout at the
 /// cover display's compact size UIKit makes for the system's snapshots on an iPhone Duo. No test can send its app to the
 /// background, so these call the scene's two moments themselves; the Duo smoke's `search-background` leg sends it there.
 extension SearchLevelsIOSTests {
+    func testActivationRestoresBothEdgesOfASplitDetailAfterAMissedLayout() throws {
+        guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the split lays its columns out in a window scene") }
+        let fixture = try boot(regular: true, fullScreen: true)
+        try fixture.navigate("/long-detail")
+        try fixture.navigate("/book/a")
+        let detail = try XCTUnwrap(fixture.split.detail.topViewController as? RouteController)
+        let scene = try XCTUnwrap(detail.view.window?.windowScene)
+        let scroll = try XCTUnwrap(try fixture.node("detail-scroll").scrollView)
+        let footer = try fixture.node("detail-footer")
+        func trailingEdge() -> CGFloat { footer.convert(footer.bounds, to: detail.view).maxX }
+        func band() throws -> UIEdgeInsets { try XCTUnwrap(fixture.session.presenter.owners.toldUpdates[detail.node.id]?.band) }
+        detail.navigationItem.largeTitleDisplayMode = .always
+        detail.navigationController?.view.layoutIfNeeded()
+        fixture.settle("the navigation bar")
+        let original = trailingEdge(), extra = detail.additionalSafeAreaInsets
+        let before = detail.view.safeAreaInsets
+        detail.additionalSafeAreaInsets = UIEdgeInsets(top: extra.top, left: extra.left + 48, bottom: extra.bottom, right: extra.right + 60)
+        detail.view.layoutIfNeeded()
+        fixture.settle("the narrower detail")
+        XCTAssertEqual(try band().left, before.left + 48, accuracy: 0.5)
+        XCTAssertEqual(try band().right, before.right + 60, accuracy: 0.5)
+        XCTAssertEqual(trailingEdge(), original - 60, accuracy: 0.5)
+
+        // Measure the bar as UIKit restores the insets. The measurement consumes the layout with route
+        // updates muted, so activation has to recover both edges even when the split stays the same size.
+        detail.additionalSafeAreaInsets = extra
+        _ = fixture.host.openTop(scroll, in: detail)
+        NotificationCenter.default.post(name: UIScene.didActivateNotification, object: scene)
+        detail.view.layoutIfNeeded()
+        fixture.settle("the detail after activation")
+        XCTAssertEqual(detail.view.safeAreaInsets.left, before.left, accuracy: 0.5)
+        XCTAssertEqual(detail.view.safeAreaInsets.right, before.right, accuracy: 0.5)
+        XCTAssertEqual(try band().left, before.left, accuracy: 0.5)
+        XCTAssertEqual(try band().right, before.right, accuracy: 0.5)
+        XCTAssertEqual(trailingEdge(), original, accuracy: 0.5)
+    }
+
     func testAPageAtItsEndComesBackToItsEndThroughTheSnapshotsLayout() throws {
         guard UIApplication.shared.connectedScenes.first is UIWindowScene else { throw missing("scene", "the split lays its columns out in a window scene") }
         let (fixture, scroll) = try longDetail()
