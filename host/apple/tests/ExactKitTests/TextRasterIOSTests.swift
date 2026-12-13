@@ -935,6 +935,28 @@ final class TextRasterIOSTests: XCTestCase {
         XCTAssertTrue(node.textRasterReady)
     }
 
+    func testRevealingAParentPaintsItsTextInTheSameBatch() throws {
+        let session = fixture("text-parent-opacity")
+        defer {
+            session.destroy()
+            RegionTextExecutor.queue.isSuspended = false
+            window?.isHidden = true
+        }
+        let p = session.presenter
+        RegionTextExecutor.queue.isSuspended = true
+        let paragraph = try XCTUnwrap(p.views[2])
+        // Lay out a hidden row under its animated copy. Only the parent's opacity
+        // changes when the row takes over, so no scroll or frame write asks for paint.
+        p.apply(wireBatch([
+            ["op": "present", "id": 1, "property": "opacity", "x": 0.0, "y": 0.0],
+            ["op": "frame", "id": 2, "x": 0.0, "y": 50.0, "w": 300.0, "h": 40.0],
+        ]))
+        XCTAssertFalse(paragraph.textRasterReady)
+        p.apply(wireBatch([["op": "present", "id": 1, "property": "opacity", "x": 1.0, "y": 0.0]]))
+        XCTAssertTrue(p.textIsVisible(paragraph))
+        XCTAssertTrue(paragraph.textRasterReady)
+    }
+
     /// A paragraph a native fade reveals, with no batch or scroll, paints on the main thread as its layer displays, as
     /// any visible paragraph does, rather than waiting for a worker as if it were off screen
     func testAParagraphANativeFadeRevealsPaintsWhenItDisplays() throws {

@@ -60,7 +60,12 @@ final class NodeLayer: CALayer {
             let was = keptOpacity
             keptOpacity = newValue
             if !drawnElsewhere { super.opacity = newValue }
-            if !passingWrites, (was < 0.01) != (newValue < 0.01) { (delegate as? NodeView)?.transparencyChanged() }
+            let revealed = was == 0 && newValue > 0 && !drawnElsewhere
+            let crossedThreshold = (was < 0.01) != (newValue < 0.01)
+            if !passingWrites, revealed || crossedThreshold, let node = delegate as? NodeView {
+                if revealed, let presenter = node.presenter, presenter.applying { presenter.scrollPump.noteOpacityReveal() }
+                if crossedThreshold { node.transparencyChanged() }
+            }
         }
     }
     private var passingWrites = false

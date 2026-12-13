@@ -24,7 +24,7 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
     private var textBecameVisible = false
     /// Defers intermediate `paintVisibleText` passes inside `scrollViewDidScroll` until `scrolled(_:)` runs once.
     var deferVisibleTextPaint = false
-    private var scrolledWhileApplying = false
+    private var visibilityChangedWhileApplying = false
     private var refreshingText = false
     package internal(set) var refreshInterval = 1.0 / 60
     private var lastScroll = -Double.infinity
@@ -228,7 +228,7 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
     /// A scroller moved: sample a collection's travel and schedule its text.
     package func scrolled(_ node: NodeView?) {
         guard let p = presenter else { return }
-        if p.applying { scrolledWhileApplying = true; p.scheduleHoverReconcile(); return }
+        if p.applying { visibilityChangedWhileApplying = true; p.scheduleHoverReconcile(); return }
         // Re-entry while this scroll pass already paints visible text and schedules the owed work loses nothing.
         guard !inScroll else { return }
         p.scheduleHoverReconcileAfterScroll()
@@ -304,23 +304,26 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
     }
     package func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { presenter?.elementScrolls.revealEnded(scrollView) }
 
+    /// A transparent ancestor can hide unpainted text. Revealing it needs the
+    /// same check at the end of the batch as a scroll that exposes a paragraph.
+    func noteOpacityReveal() { visibilityChangedWhileApplying = true }
+
     func noteTextMovedIntoWindow() { textBecameVisible = true }
 
     func batchApplied(moved: Bool = false, empty: Bool = false, textChanged: Bool = false) {
-        let movedOffset = scrolledWhileApplying
-        scrolledWhileApplying = false
+        let visibilityChanged = visibilityChangedWhileApplying
+        visibilityChangedWhileApplying = false
         let wokeText = textBecameVisible
         textBecameVisible = false
-        let active = !empty || moved || movedOffset || textChanged || wokeText
+        let active = !empty || moved || visibilityChanged || textChanged || wokeText
         // A list that never scrolls, or whose rows change in place (live
         // prices), leaves launch's pixels and replaced labels in the caches
         // just the same: rest after a change as after a scroll. An empty batch
         // that moved nothing and owes no text or rest work stays idle (#3189).
         if active { armRest(after: Self.restDelay) }
-        // A batch that moved a scroll offset (whose scroll callback was skipped
-        // while applying) or moved frames can expose offscreen owed paragraphs;
-        // paint what now shows before this frame commits (expo/exact#2471).
-        if (movedOffset || moved), !deferVisibleTextPaint, let p = presenter {
+        // Paint paragraphs a scroll, frame move or opacity change revealed
+        // before this frame commits (expo/exact#2471)
+        if (visibilityChanged || moved), !deferVisibleTextPaint, let p = presenter {
             p.paintVisibleText()
         }
         if active, let p = presenter, !p.textViews.isEmpty { textPending = true }
@@ -594,7 +597,7 @@ package final class ScrollPump: NSObject, UIScrollViewDelegate {
         restTimer?.invalidate(); restTimer = nil
         travel.removeAll(); costs.removeAll(); glimpseCosts.removeAll()
         updateRasterTravel()
-        textPending = false; textBecameVisible = false; scrolledWhileApplying = false
+        textPending = false; textBecameVisible = false; visibilityChangedWhileApplying = false
         lastScroll = -.infinity
         moving.removeAllObjects(); scrollEndQueued = false
     }
