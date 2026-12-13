@@ -2,10 +2,11 @@
 #if os(iOS) || os(tvOS)
 import UIKit
 
-/// A scroller's offset as its scene entered the background, the size of its content then, whether it rested at its
-/// vertical end, and the app's count of scroll asks then (`scrollAskCount`)
+/// Save `scrollLeft` relative to the content. A sidebar can appear or change width while the scene is away,
+/// so the same UIKit x offset would put the page under the sidebar even when only a script can scroll it sideways.
+/// Keep the vertical offset with the bar as it was, or follow the end if the reader was there.
 struct SnapshotPlace {
-    let offset: CGPoint, content: CGSize, atEnd: Bool, asks: UInt64
+    let scrollLeft: CGFloat, offsetY: CGFloat, content: CGSize, atEnd: Bool, asks: UInt64
 }
 
 extension Presenter {
@@ -16,10 +17,11 @@ extension Presenter {
     func holdScrollPlaces() {
         snapshotPlaces.removeAll()
         for id in scrollers {
-            guard let sv = views[id]?.scrollView, sv.window != nil else { continue }
+            guard let node = views[id], let sv = node.scrollView, sv.window != nil else { continue }
             let end = sv.contentSize.height + sv.adjustedContentInset.bottom - sv.bounds.height
             let atEnd = end > -sv.adjustedContentInset.top && sv.contentOffset.y >= end - 0.5
-            snapshotPlaces[id] = SnapshotPlace(offset: sv.contentOffset, content: sv.contentSize, atEnd: atEnd, asks: scrollAskCount)
+            snapshotPlaces[id] = SnapshotPlace(scrollLeft: sv.contentOffset.x + node.scrollLeftInset(sv), offsetY: sv.contentOffset.y,
+                                                content: sv.contentSize, atEnd: atEnd, asks: scrollAskCount)
         }
     }
 
@@ -42,8 +44,9 @@ extension Presenter {
                 let same = abs(sv.contentSize.width - place.content.width) < 0.5 && abs(sv.contentSize.height - place.content.height) < 0.5
                 guard same || place.atEnd else { continue }
                 let i = sv.adjustedContentInset, end = max(-i.top, sv.contentSize.height + i.bottom - sv.bounds.height)
-                let x = min(max(place.offset.x, -i.left), max(-i.left, sv.contentSize.width + i.right - sv.bounds.width))
-                let y = place.atEnd ? end : min(max(place.offset.y, -i.top), end)
+                let offsetX = place.scrollLeft - node.scrollLeftInset(sv)
+                let x = min(max(offsetX, -i.left), max(-i.left, sv.contentSize.width + i.right - sv.bounds.width))
+                let y = place.atEnd ? end : min(max(place.offsetY, -i.top), end)
                 let target = PixelGrid.offset(CGPoint(x: x, y: y), in: sv)
                 if !PixelGrid.same(target, sv.contentOffset, in: sv) { sv.setContentOffset(target, animated: false) }
             }

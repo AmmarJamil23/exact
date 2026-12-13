@@ -38,6 +38,30 @@ final class SideBandRangeIOSTests: XCTestCase {
         return (session, host, window)
     }
 
+    func testRestoringASnapshotKeepsThePageBesideTheSidebar() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "the safe area is a scene window's") }
+        let (session, host, window) = try booted(in: scene)
+        let presenter = session.presenter, agent = Agent(session: session)
+        func node(_ name: String) throws -> NodeView { try XCTUnwrap(presenter.views.values.first { $0.props["testId"] == name }, name) }
+        let page = try XCTUnwrap(try node("page").scroll), content = try node("content")
+        // Hidden overflow can have a horizontal range even on a vertical page. Check both its
+        // initial position and a position the app set before the sidebar changed.
+        presenter.press(try node("wide").id)
+        waitFor("the wide page") { !agent.nativeInFlight() && abs(page.contentSize.width - 2000) < 0.5 }
+        let base = host.view.safeAreaInsets.left
+        let positions: [(sidebar: CGFloat, left: CGFloat)] = [(100, 0), (0, 36)]
+        for (sidebar, left) in positions {
+            let end = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
+            page.contentOffset = CGPoint(x: left - page.adjustedContentInset.left, y: end)
+            presenter.holdScrollPlaces()
+            host.additionalSafeAreaInsets.left = sidebar
+            waitFor("the new sidebar width") { !agent.nativeInFlight() && abs(page.adjustedContentInset.left - (base + sidebar)) < 0.5 }
+            presenter.putScrollPlacesBack()
+            XCTAssertEqual(content.convert(content.bounds, to: window).minX, base + sidebar - left, accuracy: 0.5)
+            XCTAssertEqual(page.contentOffset.y, page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height, accuracy: 0.5)
+        }
+    }
+
     func testAFlingKeepsUIKitsRestUnderEverySideBand() throws {
         guard let scene = hostedWindowScene() else { throw missing("scene", "the safe area is a scene window's") }
         let (session, host, window) = try booted(in: scene)
