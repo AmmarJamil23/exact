@@ -160,6 +160,7 @@ paths = [
     "game/native/pictures/tests",
     "game/native/sound/tests",
     "game/native/tests",
+    "game/net/tests",
     "game/os-text/tests",
     "game/physics/2d/src/assembly.rs",
     "game/physics/2d/src/lib.rs",
