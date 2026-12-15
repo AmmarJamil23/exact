@@ -1,0 +1,10 @@
+check = "cargo test --offline --manifest-path game/Cargo.toml -p exact-game-net"
+measured_ms = 124
+budget_ms = 300
+readings_ms = [115, 121, 106, 124, 101]
+
+gate = true
+
+paths = ["game/net", "game/data"]
+
+reason = "The ordered streams, wire format and prediction window must agree after network or data codec changes."

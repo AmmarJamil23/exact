@@ -5,6 +5,6 @@ readings_ms = [1323, 1165, 1157, 1150, 1182]
 
 gate = true
 
-paths = ["game/fixtures/arena-shooter", "game/physics"]
+paths = ["game/fixtures/arena-shooter", "game/net", "game/physics"]
 
 reason = "Capsule motion, combat queries, round rules, bot decisions and pinned scenarios qualify changes to the arena and its rigid world."
