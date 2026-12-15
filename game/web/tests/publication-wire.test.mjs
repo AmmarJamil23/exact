@@ -82,3 +82,33 @@ test('the byte path preserves bounds and integer checks during sizing and encodi
   }
   assert.throws(() => codec.decode(Uint8Array.from([3, 0, 0, 0, 0, 0, 0]), shape), /capacity/);
 });
+
+test('a worker writes a message envelope without a view for every payload byte', async () => {
+  const { wireMode } = await import('../build.mjs');
+  const raw = await readFile('game/web/wire.mjs', 'utf8');
+  let views = 0;
+  class Measured extends DataView { constructor(...args) { super(...args); views++; } }
+  const write = new Function('DataView', wireMode(raw, false).replaceAll('export ', '') + '\nreturn encode;')(Measured);
+  const input = { record: [['at','U64'], ['player','U8'], ['kind',{ variants: [
+    [5, 'Message', [['0',{record:[['topic','Str'],['payload',{seq:'U8'}]]}]]],
+  ] }]] };
+  for (const size of [23, 8192]) {
+    const payload = Array.from({length:size}, (_, i) => i & 255);
+    const event = {at: 83n, player: 1, kind:{name:'Message',0:{topic:'duo',payload}}};
+    views = 0;
+    assert.deepEqual(write(event, input), codec.encode(event, input));
+    assert.equal(views, 5, 'tick, player, variant and the two lengths');
+  }
+});
+
+test('a byte run that exceeds the payload budget refuses before reading its first element', () => {
+  const bytes = Array(262144).fill(0);
+  let reads = 0;
+  Object.defineProperty(bytes, 0, {get() { reads++; return 0; }});
+  assert.throws(() => codec.encodedSize(bytes, {seq:'U8',max:bytes.length}, 65536), /budget/);
+  assert.equal(reads, 0);
+});
+
+test('the capacity refusal tells the receiver to rebuild a mismatched page', () => {
+  assert.throws(() => codec.decode(Uint8Array.of(3,0,0,0), {seq:'U8',max:2}), /fix: rebuild the page/);
+});

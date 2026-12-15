@@ -1,6 +1,6 @@
 // The build emits the descriptor from the core's Data shapes.
 export function encode(value, shape, bytes) {
-  const strict = typeof BRIDGE !== 'undefined' && BRIDGE, sizing = strict && typeof bytes === 'number', reading = strict && bytes !== undefined && !sizing; let offset = 0;
+  const strict = typeof BRIDGE !== 'undefined' && BRIDGE, sizing = strict && typeof bytes === 'number', reading = strict && bytes !== undefined && !sizing, byteRuns = strict; let offset = 0;
   const take = n => { if (offset + n > bytes.length) throw Error("truncated record; fix: rebuild the page"); const part = bytes.subarray(offset, offset += n); return part; };
   const chunks = [];
   const grow = n => { offset += n; if (offset > bytes) throw Error('payload budget; fix: send less data'); };
@@ -26,11 +26,12 @@ export function encode(value, shape, bytes) {
     if (strict && !reading && ((s.record && (!v || typeof v !== 'object' || Object.keys(v).length !== s.record.length || s.record.some(([name]) => !Object.hasOwn(v, name)))) || ((s.array || s.seq) && !Array.isArray(v)))) throw Error('invalid record or array; fix: supply exactly its declared fields');
     if (strict && s.str !== undefined) { const text = reading ? new TextDecoder('utf-8', { fatal: true }).decode(take(number(0, 'U32'))) : v; if (typeof text !== 'string' || text.length > s.str || length(text) > s.str) throw Error('text capacity; fix: shorten the text'); if (reading) return text; s = 'Str'; }
     if (strict && s.seq && !reading && v.length > s.max) throw Error('sequence capacity; fix: shorten the sequence');
-    if (strict && s.seq === 'U8') {
+    if (byteRuns && s.seq === 'U8') {
       const n = reading ? number(0, 'U32') : v.length;
-      if (n > s.max) throw Error('sequence capacity; fix: shorten the sequence');
+      if (reading && n > s.max) throw Error('sequence capacity; fix: rebuild the page');
       if (reading) return [...take(n)];
       number(n, 'U32');
+      if (sizing) grow(n);
       const part = sizing ? null : new Uint8Array(n);
       for (let i = 0; i < n; i++) {
         const x = v[i];
@@ -38,7 +39,6 @@ export function encode(value, shape, bytes) {
         if (part) part[i] = x;
       }
       if (part) chunks.push(part);
-      else grow(n);
       return;
     }
     if (reading) {

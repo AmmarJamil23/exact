@@ -91,9 +91,9 @@ The combined limit starts at 488 lines. It includes another 2 for suspension
 and gesture retries, 5 for device bindings, 17 for startup and frame pacing,
 2 for input timestamps, 2 for GPU features, 1 for gamepad polling, 2 for
 pointer capture, 3 for text, 19 for render scale, 8 for optional pipeline
-hints, 12 for retiring a worker with pending requests, 21 for the input
-capacity signal and 13 for deferring resize observations during scale changes. The build and
-embed tests read the same limits from `runtimeCeilings`.
+hints, 12 for retiring a worker with pending requests, 7 for typed refusals, 14 for the
+input capacity signal and 13 for deferring resize observations during scale
+changes. The build and embed tests read the same limits from `runtimeCeilings`.
 
 | What the lines cover | Rust | Shipped JS | Build script |
 |---|---:|---:|---:|
