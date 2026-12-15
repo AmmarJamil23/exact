@@ -17,34 +17,45 @@ pub fn start(seed: u64) -> Sim {
 /// Jump, slide, reload and equipment changes use presses.
 pub fn step(sim: &mut Sim, pair: [Controls; 2]) {
     let at = sim.tick();
+    let previous = sim.holding();
     for (i, controls) in pair.into_iter().enumerate() {
+        let player = Player(i as u8);
+        let held = previous
+            .iter()
+            .filter(|e| e.player == player)
+            .map(|e| &e.kind);
         let mut apply = |kind| {
-            sim.input(InputEvent {
-                at,
-                player: Player(i as u8),
-                kind,
-            })
-            .expect("current arena tick");
+            sim.input(InputEvent { at, player, kind })
+                .expect("current arena tick");
         };
-        apply(InputKind::Axis(
-            "move".into(),
-            controls.movement.map(|v| f32::from(v) / 127.),
-        ));
-        apply(InputKind::Axis(
-            "look".into(),
-            controls.look.map(|v| f32::from(v) / 32768.),
-        ));
-        for (bit, name) in BUTTONS.iter().enumerate() {
-            let mask = 1 << bit;
-            let held = controls.held & mask != 0;
-            let continuous = matches!(*name, "sprint" | "aim");
-            let level = continuous || *name == "fire";
-            let tap = !continuous && controls.pressed & mask != 0;
-            if tap || level && held {
-                apply(InputKind::Pressed((*name).into()));
+        for (name, value) in [
+            ("move", controls.movement.map(|v| f32::from(v) / 127.)),
+            ("look", controls.look.map(|v| f32::from(v) / 32768.)),
+        ] {
+            let before = held
+                .clone()
+                .find_map(|kind| match kind {
+                    InputKind::Axis(axis, v) if axis == name => Some(*v),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if value != before {
+                apply(InputKind::Axis(name.into(), value));
             }
-            if level && !held || !level && tap {
-                apply(InputKind::Released((*name).into()));
+        }
+        for (bit, &name) in BUTTONS.iter().enumerate() {
+            let mask = 1 << bit;
+            let continuous = matches!(name, "sprint" | "aim");
+            let down = (continuous || name == "fire") && controls.held & mask != 0;
+            let tap = !continuous && controls.pressed & mask != 0;
+            let was_down = held
+                .clone()
+                .any(|kind| matches!(kind, InputKind::Pressed(a) if a == name));
+            if tap || down && !was_down {
+                apply(InputKind::Pressed(name.into()));
+            }
+            if !down && (was_down || tap) {
+                apply(InputKind::Released(name.into()));
             }
         }
     }

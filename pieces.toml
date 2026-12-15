@@ -2382,7 +2382,7 @@ grow = [
     [4, "Build the Grey Box virtual controls example with the production device exports (LLP 1183.008 F5)."],
     [41, "Measure worker picture intervals and match GPU pass timings by submission in game/dev/frames.mjs for development pages."],
   [115, "Reuse one held host per input and verify grouped screenshots in request order (LLP 1232.007 D2)."],
-    [50, "Drive both seats in the 120 Hz arena from ordered player inputs (LLP 1183.022 N6)."],
+    [61, "Drive both seats in the 120 Hz arena from ordered player inputs (LLP 1183.022 N6)."],
 ]
 
 [[piece]]

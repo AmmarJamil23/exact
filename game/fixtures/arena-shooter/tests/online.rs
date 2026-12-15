@@ -161,13 +161,79 @@ fn sprint_and_aim_taps_between_ticks_leave_no_button_edges() {
     let start = sim.input_cursor();
     online::step(&mut sim, [Controls::default(), tap]);
     let events = sim.inputs_queued(start).unwrap();
-    assert!(!events.is_empty());
-    assert!(!events
-        .iter()
-        .any(|(_, e)| matches!(e.kind, exact_game_core::InputKind::Pressed(_))));
+    assert!(events.is_empty(), "an idle pair has no input changes");
     #[cfg(debug_assertions)]
     assert!(!sim
         .warnings()
         .iter()
         .any(|w| w.kind == exact_game_core::WarningKind::HeldOnly));
+}
+
+#[test]
+fn held_actions_and_axes_are_changes_across_a_checkpoint() {
+    use exact_game_core::InputKind;
+    let idle = Controls::default();
+    let moving = Controls {
+        held: (1 << 2) | (1 << 3),
+        movement: [58, -24],
+        look: [100, -40],
+        ..idle
+    };
+    let mut sim = online::start(4);
+    let _record = sim.record_inputs();
+    let cursor = sim.input_cursor();
+    online::step(&mut sim, [idle, moving]);
+    let initial = sim.inputs_queued(cursor).unwrap();
+    assert_eq!(initial.len(), 4);
+    assert_eq!(
+        initial
+            .iter()
+            .filter(|(_, e)| matches!(e.kind, InputKind::Pressed(_)))
+            .count(),
+        2
+    );
+    assert!(initial.iter().all(|(_, e)| e.player == Player(1)));
+    let mut fork = sim.checkpoint().open();
+    let _fork_record = fork.record_inputs();
+    let cursor = fork.input_cursor();
+    let straight = Controls {
+        look: [0, 0],
+        ..moving
+    };
+    let yaw = fighter(&fork, 2).yaw;
+    for _ in 0..4 {
+        online::step(&mut fork, [idle, straight]);
+    }
+    let continued = fork.inputs_queued(cursor).unwrap();
+    assert_eq!(continued.len(), 1);
+    assert!(matches!(&continued[0].1.kind, InputKind::Axis(a, [0., 0.]) if a == "look"));
+    assert_eq!(fighter(&fork, 2).yaw, yaw);
+    let cursor = fork.input_cursor();
+    for _ in 0..4 {
+        online::step(&mut fork, [idle, idle]);
+    }
+    let lifted = fork.inputs_queued(cursor).unwrap();
+    assert_eq!(lifted.len(), 3);
+    assert_eq!(
+        lifted
+            .iter()
+            .filter(|(_, e)| matches!(e.kind, InputKind::Released(_)))
+            .count(),
+        2
+    );
+    let cursor = fork.input_cursor();
+    online::step(
+        &mut fork,
+        [
+            Controls {
+                pressed: 1 << 4,
+                ..idle
+            },
+            idle,
+        ],
+    );
+    let tapped = fork.inputs_queued(cursor).unwrap();
+    assert_eq!(tapped.len(), 2);
+    assert!(matches!(&tapped[0].1.kind,InputKind::Pressed(a) if a == "fire"));
+    assert!(matches!(&tapped[1].1.kind,InputKind::Released(a) if a == "fire"));
 }
