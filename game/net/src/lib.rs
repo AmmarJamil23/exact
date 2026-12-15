@@ -6,8 +6,9 @@
 //! [Prediction::reconcile] confirms a batch and replays any remaining inputs
 //! once if a prediction differed. Deliver irreversible effects on confirmation.
 //!
-//! On recovery, send both players one fresh host checkpoint and start a new
-//! room clock and predictions at that tick. Both input counters restart at one.
+//! To reconnect one player, retire the old stream and use [Room::reset].
+//! Send a host checkpoint at [Room::tick] and start that player's prediction
+//! at the same tick. To restart both streams together, use [Room::new].
 //! The transport owns authentication, build agreement and room lifetime.
 #![forbid(unsafe_code)]
 
@@ -284,6 +285,21 @@ impl Room {
             tick,
             ..Self::default()
         }
+    }
+
+    /// The tick to pair with a checkpoint taken between steps.
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    /// Drop one player's queued and held controls. The replacement starts at
+    /// sequence one. The transport must first stop accepting the old stream.
+    pub fn reset(&mut self, slot: Player) -> Result<(), Error> {
+        *self
+            .streams
+            .get_mut(usize::from(slot.0))
+            .ok_or(Error::Invalid)? = Commands::default();
+        Ok(())
     }
 
     pub fn receive(&mut self, slot: Player, bytes: &[u8], allowed: u32) -> Result<(), Error> {

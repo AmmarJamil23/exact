@@ -390,3 +390,50 @@ fn a_later_turn_never_changes_the_direction_of_a_tap() {
     assert_eq!((turn.sequence, turn.controls.look), (3, [1600, 2]));
     assert_eq!(turn.controls.pressed, 0);
 }
+
+#[test]
+fn seeded_whole_room_reset_breaks_the_continuing_players_stream() {
+    use exact_game_net::Room;
+    for joining in [0, 1] {
+        let slot = Player(joining);
+        let other = Player(1 - joining);
+        let resume = |reset_both| -> Result<(), Error> {
+            let mut room = Room::new(40);
+            let mut staying = Prediction::new(other, 40, 0)?;
+            let mut leaving = Prediction::new(slot, 40, 0)?;
+            for i in 1..=3 {
+                room.receive(other, &data::encode(&staying.push(movement(i))?), 0)?;
+                room.receive(slot, &data::encode(&leaving.push(movement(-i))?), 0)?;
+            }
+            for _ in 0..2 {
+                staying.confirm(room.step()?)?;
+            }
+            assert_eq!(room.tick(), 42);
+            assert_eq!(room.reset(Player(2)), Err(Error::Invalid));
+            if reset_both {
+                room = Room::new(room.tick());
+            } else {
+                room.reset(slot)?;
+            }
+            let mut back = Prediction::new(slot, room.tick(), 0)?;
+            let waiting = room.step()?;
+            staying.confirm(waiting)?;
+            back.confirm(waiting)?;
+            assert_eq!(waiting.players[usize::from(other.0)].sequence, 3);
+            assert_eq!(waiting.players[usize::from(slot.0)], Sample::default());
+            let first = back.push(movement(9))?;
+            let next = staying.push(movement(12))?;
+            room.receive(slot, &data::encode(&first), 0)?;
+            room.receive(other, &data::encode(&next), 0)?;
+            let both = room.step()?;
+            staying.confirm(both)?;
+            back.confirm(both)?;
+            assert_eq!(both.players[usize::from(slot.0)], first);
+            assert_eq!(both.players[usize::from(other.0)], next);
+            assert_eq!((first.sequence, next.sequence, room.tick()), (1, 4, 44));
+            Ok(())
+        };
+        assert_eq!(resume(true), Err(Error::Sequence));
+        assert_eq!(resume(false), Ok(()));
+    }
+}
