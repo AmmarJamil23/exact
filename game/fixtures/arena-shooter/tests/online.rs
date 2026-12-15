@@ -2,31 +2,30 @@ use exact_game_arena_shooter::{online, Fighter};
 use exact_game_core::{data, Player, Sim};
 use exact_game_net::{Controls, Prediction, Room};
 
-fn yaw(sim: &Sim, slot: u8) -> f32 {
-    sim.world()
+fn fighter(sim: &Sim, slot: u8) -> Fighter {
+    *sim.world()
         .query::<&Fighter>()
         .iter()
         .find(|(_, f)| f.slot == slot)
         .unwrap()
         .1
-        .yaw
 }
 
 #[test]
-fn seeded_swapped_slots_turn_the_wrong_fighter() {
+fn each_seat_turns_only_its_own_fighter() {
     let mut a = online::start(21);
     let mut b = online::start(21);
     let turn = Controls {
         look: [16384, 0],
         ..Default::default()
     };
-    let before = [yaw(&a, 1), yaw(&a, 2)];
+    let before = [fighter(&a, 1).yaw, fighter(&a, 2).yaw];
     online::step(&mut a, [turn, Controls::default()]);
     online::step(&mut b, [Controls::default(), turn]);
-    assert_eq!(yaw(&a, 2), before[1]);
-    assert_eq!(yaw(&b, 1), before[0]);
-    assert!(yaw(&a, 1) < before[0]);
-    assert!(yaw(&b, 2) < before[1]);
+    assert_eq!(fighter(&a, 2).yaw, before[1]);
+    assert_eq!(fighter(&b, 1).yaw, before[0]);
+    assert!(fighter(&a, 1).yaw < before[0]);
+    assert!(fighter(&b, 2).yaw < before[1]);
 }
 
 #[test]
@@ -90,4 +89,64 @@ fn two_machines_confirm_one_duel_across_delayed_input_and_bursts() {
         assert_eq!(net.pending().len(), 0);
         assert_eq!(live.hash(), host.hash());
     }
+}
+
+#[test]
+fn a_claim_replays_both_human_seats_from_seed_and_arguments() {
+    use exact_game_arena_shooter::{ArenaShooter, IDENTITY};
+    use exact_game_core::{InputEvent, InputKind};
+    use exact_game_replay::{Policy, Recorder, Replay, POLICY_HASH_EVERY};
+    let mut sim = online::start(840);
+    let mut recorder =
+        Recorder::under(&sim, Policy::claim::<ArenaShooter>(Some("paused"))).unwrap();
+    for tick in 0..POLICY_HASH_EVERY {
+        if tick == 8 {
+            let at = sim.tick();
+            recorder
+                .input(
+                    &mut sim,
+                    InputEvent {
+                        at,
+                        player: Player(1),
+                        kind: InputKind::Axis("move".into(), [0., 1.]),
+                    },
+                )
+                .unwrap();
+        }
+        recorder.before(&mut sim).unwrap();
+        sim.step(1);
+        recorder.observe(&sim).unwrap();
+    }
+    let tape = recorder.finish().unwrap();
+    let mut replay = Replay::open::<ArenaShooter>(&tape, IDENTITY).unwrap();
+    replay.step_to(sim.tick()).unwrap();
+    assert_eq!(replay.sim().hash(), sim.hash());
+}
+
+#[test]
+fn seeded_missing_movement_or_jump_fails_the_second_seat_drive() {
+    let jumps = |movement, pressed| {
+        let mut sim = online::start(41);
+        sim.step(12);
+        online::step(
+            &mut sim,
+            [
+                Controls::default(),
+                Controls {
+                    movement,
+                    pressed,
+                    ..Default::default()
+                },
+            ],
+        );
+        let first = fighter(&sim, 1);
+        let second = fighter(&sim, 2);
+        first.grounded
+            && first.planar.length() == 0.
+            && second.planar.length() > 0.
+            && second.vertical > 7.
+    };
+    assert!(jumps([0, 127], 1));
+    assert!(!jumps([0, 0], 1));
+    assert!(!jumps([0, 127], 0));
 }

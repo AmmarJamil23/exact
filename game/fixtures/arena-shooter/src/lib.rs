@@ -26,12 +26,13 @@ pub enum Mode {
     #[default]
     Duel,
     FreeForAll,
+    TwoPlayers,
 }
 impl Mode {
     pub fn fighters(self) -> u8 {
         match self {
             Self::Range => 4,
-            Self::Duel => 2,
+            Self::Duel | Self::TwoPlayers => 2,
             Self::FreeForAll => 8,
         }
     }
@@ -144,7 +145,7 @@ impl Game for ArenaShooter {
     }
     fn setup(w: &mut World, args: &Args) {
         let mode = args.mode;
-        let count = if args.opponents == 0 {
+        let count = if mode == Mode::TwoPlayers || args.opponents == 0 {
             mode.fighters()
         } else {
             args.opponents.min(24) + 1
@@ -158,7 +159,7 @@ impl Game for ArenaShooter {
             let e = fighter::spawn(w, slot);
             w.insert(e, Score::default());
             place(w, e, mode.spawn(slot));
-            if slot > 1 {
+            if slot > 1 && mode != Mode::TwoPlayers {
                 w.insert(
                     e,
                     Brain {

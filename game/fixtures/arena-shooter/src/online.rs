@@ -10,16 +10,11 @@ const BUTTONS: [&str; 11] = [
 pub const ACTIONS: u32 = (1 << BUTTONS.len()) - 1;
 
 pub fn start(seed: u64) -> Sim {
-    let mut sim = Sim::new::<ArenaShooter>(Mode::Duel.into(), seed, IDENTITY).expect("arena setup");
-    sim.edit(|w| {
-        let opponent = w.query::<&Brain>().iter().next().expect("duel opponent").0;
-        w.remove::<Brain>(opponent);
-    });
-    sim
+    Sim::new::<ArenaShooter>(Mode::TwoPlayers.into(), seed, IDENTITY).expect("arena setup")
 }
 
-/// Both controls apply before movement, at the same tick. Held-only actions
-/// use their level, while jump, slide and equipment changes use their edge.
+/// Sprint, aim and fire use their held state. Jump, slide, reload and
+/// equipment changes use presses. Both players act before movement.
 pub fn step(sim: &mut Sim, pair: [Controls; 2]) {
     let at = sim.tick();
     for (i, controls) in pair.into_iter().enumerate() {
