@@ -923,7 +923,13 @@ export function snapbackMutationTypes(declarations) {
 
 /** With `web`, for the web's bundles: a setting a launch may give is inlined as any other, as no launch gives one
  * there (LLP 1153.002 D2). */
+/** Rolldown's parser for the app's sources. A producer runs this module as a copy in its stage, under the temp
+ * directory, where `createRequire(import.meta.url)` finds no node_modules (and a build machine has no network to
+ * install one): `configure`'s `parse`, which the producer resolves from the repository root, is used from then on. */
+let stageParse;
+const parseSync=(...args)=>(stageParse ?? createRequire(import.meta.url)('rolldown/utils').parseSync)(...args);
 export async function configure(stage, incremental=false, parse, web=false, build, discoveryEntry='app.ts', production=!developmentTrust(process.env)) {
+  if (parse) stageParse=parse;
   stage=canonicalPath(stage);
   const origins=capturedOrigins(stage), app=origins.at(-1)[1];
   const inside = (path) => { if (!within(path, stage)) throw new Error('tsconfig: path outside captured app: '+path); return normalizePath(path); };
@@ -1223,7 +1229,7 @@ export function usedPackages(app) {
     texts.push(text);
     const specs=contract
       ? [...text.replace(/\/\*[\s\S]*?\*\//g,'').replace(/(^|[^:'"\\])\/\/.*$/gm,'$1').matchAll(/^\s*use\b[^\n]*?\bfrom\s+"([^"]+)"/gm)].map(m=>m[1])
-      : moduleSpecifiers(file, text, createRequire(import.meta.url)('rolldown/utils').parseSync);
+      : moduleSpecifiers(file, text, parseSync);
     for (const entry of specs) {
       const [s, kind] = Array.isArray(entry) ? entry : [entry, 'import'];
       const next = contract ? (s.startsWith('.') ? resolve(dirname(file), s) : null) : paths.resolve(file, s, kind);
@@ -1429,7 +1435,7 @@ export async function check(stage, tsc, libraries) {
   const entry=resolve(stage,'__exact_entry.ts'), declaration=resolve(stage,'app.contract.d.ts');
   if (existsSync(declaration) && readFileSync(declaration,'utf8').includes('export type LanguageModelToolSchemas =')) {
     const before=readFileSync(entry,'utf8').split(TOOL_CHECK)[0];
-    const tools=languageModelTools(readFileSync(declaration,'utf8'),await languageModelToolSources(stage,bundleOptions),(...a)=>createRequire(import.meta.url)('rolldown/utils').parseSync(...a));
+    const tools=languageModelTools(readFileSync(declaration,'utf8'),await languageModelToolSources(stage,bundleOptions),parseSync);
     const unowned=tools.length ? await valueExports(stage,libraries,(checker,type,api)=>unownedTools(checker,type,[...new Set(tools.map(t=>t.name))],api)) : [];
     const after=before+languageModelToolCheck(tools,unowned);
     if (readFileSync(entry,'utf8')!==after) writeFileSync(entry,after);
@@ -1456,7 +1462,7 @@ export async function check(stage, tsc, libraries) {
       }
       try {
         checkFiles(stage, libraries, files);
-        const spreadNames=sourceSpreadCandidates(stage,(...a)=>createRequire(import.meta.url)('rolldown/utils').parseSync(...a));
+        const spreadNames=sourceSpreadCandidates(stage,parseSync);
         if (spreadNames) {
           const overlaps=await valueExports(stage,libraries,(checker,_type,api,program)=>overlappingSourceSpreads(stage,checker,api,program,spreadNames));
           if (overlaps.length) return fail(new Error(overlaps.join('\n')));
