@@ -2609,10 +2609,7 @@ path = "game/net"
 check = "cargo test --manifest-path game/Cargo.toml -p exact-game-net"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-net seeded_"
 interface = "game/net/src/lib.rs"
-ceiling = 286
-grow = [
-  [45, "Bind two to four seats to the host and client and encode only active samples (LLP 1183.022 N6)."],
-]
+ceiling = 331
 
 [[piece]]
 path = "game/music"
