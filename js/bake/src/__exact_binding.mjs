@@ -24,10 +24,11 @@ function namesLanguageModel(dir) {
 
 /** Collect the app's own code in the bundler's runtime graph, whatever declarations the checker read for it;
  * erased imports introduce no tools. */
-export async function languageModelToolSources(stage, options) {
+export async function languageModelToolSources(stage, options, rolldown) {
   stage=canonicalPath(stage);
   if (!namesLanguageModel(stage)) return [];
-  const { rolldown } = await import('rolldown');
+  // `rolldown`: the producer's, resolved from the repository root (a staged copy of this module finds none of its own).
+  rolldown ??= (await import('rolldown')).rolldown;
   const own=id=>{
     const at=relativeWithin(stage,canonicalPath(id));
     if (!at) return false;
