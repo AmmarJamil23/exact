@@ -433,8 +433,10 @@ final class FrameHealthOverlay: UIView {
         let status = card.state.status
         let sources: [(health: FrameHealth, beside: FrameHealth?)] = (observing ? screen?.health : nil).map { [($0, health), (health, $0)] }
             ?? [(health.reportSource, nil)]
+        let drags = (session?.view?.window as? ExactWindow)?.scrollReport
         FrameHealthReport.prepare(sources, session: session) {
-            completion(FrameHealthCardText.shared(summary: summary, status: status, reports: $0))
+            let text = FrameHealthCardText.shared(summary: summary, status: status, reports: $0)
+            completion(text + (drags.map { "\n\n" + $0 } ?? ""))
         }
     }
 

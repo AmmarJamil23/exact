@@ -693,31 +693,36 @@ package class ScrollView: UIScrollView, SafeIndicators {
     }
     package override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         if gesture === panGestureRecognizer {
-            let velocity = panGestureRecognizer.velocity(in: self)
-            let location = panGestureRecognizer.location(in: self)
-            let translation = panGestureRecognizer.translation(in: self)
-            if !admitsPan(velocity: velocity, translation: translation, start: CGPoint(x: location.x - translation.x, y: location.y - translation.y)) { return false }
+            let pan = panGestureRecognizer, velocity = pan.velocity(in: self), location = pan.location(in: self), translation = pan.translation(in: self)
+            let refusal = panRefusal(velocity: velocity, translation: translation, start: CGPoint(x: location.x - translation.x, y: location.y - translation.y), chain: true)
+            let allowed = refusal == nil && super.gestureRecognizerShouldBegin(gesture)
+            #if os(iOS)
+            (window as? ExactWindow)?.scrollTrace.admission(self, refusal ?? (allowed ? "allowed" : "uikit-refused"))
+            #endif
+            return allowed
         }
         #if os(iOS)
         if gesture === pinchGestureRecognizer, !admitsPinch(at: gesture.location(in: self)) { return false }
         #endif
         return super.gestureRecognizerShouldBegin(gesture)
     }
-    /// The pan's own check, apart from UIKit's: along an axis the style
-    /// scrolls (UIKit begins none along an axis with no range, and a hidden
+    /// Check the scroll axis (UIKit begins no pan along an axis with no range, and a hidden
     /// one keeps its range for scripts), `touch-action` intersected
     /// from the node hit at `start` through this container, then chaining.
     /// The direction is the velocity, or the movement that crossed the slop
     /// while UIKit has none yet, as a photo's yield reads it (LLP 1057.001
     /// rule 2), so the drag it steps aside from is taken here.
     package func admitsPan(velocity: CGPoint, translation: CGPoint, start: CGPoint, chain: Bool = true) -> Bool {
+        panRefusal(velocity: velocity, translation: translation, start: start, chain: chain) == nil
+    }
+    private func panRefusal(velocity: CGPoint, translation: CGPoint, start: CGPoint, chain: Bool) -> String? {
         let direction = velocity == .zero ? translation : velocity
-        if direction != .zero, !(abs(direction.x) > abs(direction.y) ? scrollsX : scrollsY) { return false }
+        if direction != .zero, !(abs(direction.x) > abs(direction.y) ? scrollsX : scrollsY) { return "exact-refused/axis" }
         let hit = hitTest(start, with: nil)
-        if CanvasInputs.owns(hit) { return false }
+        if CanvasInputs.owns(hit) { return "exact-refused/canvas" }
         // Touch-action governs a pan's initial direction, not its reversal.
-        if !(hit ?? self).touchActionAllowsPan(direction, through: { $0 === self }) { return false }
-        return !chain || !passesOn(direction)
+        if !(hit ?? self).touchActionAllowsPan(direction, through: { $0 === self }) { return "exact-refused/touch-action" }
+        return chain && passesOn(direction) ? "exact-refused/chain" : nil
     }
     #if os(iOS)
     /// A zoomable scroller's pinch (LLP 1057.001.000 §3): rule 2, where

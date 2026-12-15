@@ -12,6 +12,10 @@ import UIKit
 /// The app's window: an ordinary `UIWindow` that, under the agent or
 /// `--live` only, logs the touches it dispatched.
 public final class ExactWindow: UIWindow {
+    #if os(iOS)
+    let scrollTrace = ScrollTrace()
+    package var scrollReport: String { scrollTrace.report }
+    #endif
     public override func sendEvent(_ event: UIEvent) {
         ExactApp.shared.replacements.receive(event)
         // Read before UIKit delivers the event: which lifts lost the view their touch began on (`TouchLog.viewGone`),
@@ -36,6 +40,9 @@ public final class ExactWindow: UIWindow {
         // press's focus handoff of the session it lands in before anything
         // hears it (PressHandoffIOS); one landing in none, every session's.
         for touch in event.allTouches ?? [] where event.type == .touches && touch.phase == .began {
+            #if os(iOS)
+            scrollTrace.start(touch, window: self)
+            #endif
             Presenter.noteTouchDown(touch)
             let sessions = ExactApp.shared.sessions
             let owners = touch.view.map { view in sessions.filter { $0.presenter.mounts(view) } } ?? []
@@ -50,6 +57,7 @@ public final class ExactWindow: UIWindow {
         // The person's acts the event's dispatch makes (LLP 1123 D6), which tvOS has none of yet
         #if os(iOS)
         WindowActs.dispatching(event) { super.sendEvent(event) }
+        if event.type == .touches { scrollTrace.sample(event, window: self) }
         #else
         super.sendEvent(event)
         #endif
@@ -688,4 +696,170 @@ struct MenuReadings {
 }
 
 #endif
+#endif
+#if os(iOS)
+/// The diagnostic build observes touches the window already delivers. No recognizer competes with the scroll view.
+@MainActor final class ScrollTrace {
+    private var active: Drag?
+    private var number = 0
+    private var recent: [(number: Int, line: String)] = []
+    private var still: [(number: Int, line: String)] = []
+
+    func start(_ touch: UITouch, window: UIWindow) {
+        guard touch.type == .direct else { return }
+        if let previous = active { finish(previous, "interrupted") }
+        let point = touch.location(in: window)
+        var target = touch.view
+        var inside: UIScrollView?
+        var nested = false
+        while let current = target {
+            if let scroll = current as? UIScrollView {
+                if inside != nil { nested = true }
+                if scroll.bounds.height > 120, scroll.allowsVerticalScroll {
+                    inside = scroll
+                    if (scroll as? ScrollView)?.scrollingNode?.kind == "list" { break }
+                }
+            }
+            target = current.superview
+        }
+        var covered = false
+        if inside == nil {
+            for session in ExactApp.shared.sessions where session.view?.window === window {
+                let presenter = session.presenter
+                for id in presenter.scrollers {
+                    guard let node = presenter.views[id], node.kind == "list", let list = node.scrollView,
+                          list.window === window, list.bounds.height > 120,
+                          list.bounds.contains(list.convert(point, from: window)) else { continue }
+                    inside = list
+                    covered = true
+                    break
+                }
+                if inside != nil { break }
+            }
+        }
+        active = Drag(touch, from: point, scroll: inside, path: covered ? "outside" : nested ? "nested" : "inside")
+    }
+
+    func admission(_ view: UIScrollView, _ reason: String) {
+        if active?.scroll === view { active?.decision = reason }
+    }
+
+    func sample(_ event: UIEvent, window: UIWindow) {
+        guard let drag = active else { return }
+        guard let touch = drag.touch, event.allTouches?.contains(touch) == true else {
+            finish(drag, "interrupted")
+            return
+        }
+        drag.moved(touch, window)
+        if touch.phase == .ended || touch.phase == .cancelled {
+            finish(drag, touch.phase == .ended ? "lift" : "cancel")
+        }
+    }
+
+    private func finish(_ drag: Drag, _ reason: String) {
+        active = nil
+        guard abs(drag.travel) > 32, abs(drag.travel) > 1.5 * drag.side else { return }
+        number += 1
+        let item = (number, "#\(number) " + drag.summary(reason))
+        recent.append(item)
+        if recent.count > 8 { recent.removeFirst() }
+        if drag.motion < 2 {
+            still.append(item)
+            if still.count > 6 { still.removeFirst() }
+        }
+    }
+
+    var report: String {
+        let lines = (still.filter { old in !recent.contains { $0.number == old.number } } + recent).map(\.line)
+        return """
+        ## Vertical drags in Chat
+
+        The move count excludes touch down and lift. Distances are in points. Room is the distance available at touch down. Max and net measure the change in the scroll offset through lift. Layer samples the presentation layer during the drag. This cannot tell what appeared on screen. The last eight vertical drags and up to six recent drags with less than two points of movement are included. A control or an edge can legitimately hold a drag still.
+
+        \(lines.isEmpty ? "No vertical drags recorded." : lines.joined(separator: "\n"))
+        """
+    }
+
+    @MainActor private final class Drag {
+        weak var touch: UITouch?
+        weak var scroll: UIScrollView?
+        let start: CGPoint
+        let began: TimeInterval
+        var elapsed: TimeInterval = 0
+        var moves = 0
+        let y, low, high: CGFloat
+        var travel: CGFloat = 0, side: CGFloat = 0, motion: CGFloat = 0
+        var decision = "unasked"
+        var pressed = false
+        var suppressed = false
+        var sampled: CGFloat?
+        var tracking = false, pan = false, dragging = false, changed = false, otherPan = false
+        let state: String
+        init(_ touch: UITouch, from point: CGPoint, scroll: UIScrollView?, path: String) {
+            self.touch = touch
+            self.scroll = scroll
+            start = point
+            began = touch.timestamp
+            y = scroll?.contentOffset.y ?? 0
+            low = -(scroll?.adjustedContentInset.top ?? 0)
+            high = max(low, (scroll?.contentSize.height ?? 0) + (scroll?.adjustedContentInset.bottom ?? 0) - (scroll?.bounds.height ?? 0))
+            if let scroll {
+                var flags = [String]()
+                if !scroll.isScrollEnabled { flags.append("disabled") }
+                if !scroll.panGestureRecognizer.isEnabled { flags.append("pan-off") }
+                if !scroll.isUserInteractionEnabled { flags.append("inert") }
+                if scroll.isHidden { flags.append("hidden") }
+                if scroll.isDecelerating { flags.append("coasting") }
+                if #available(iOS 17.4, *), scroll.isScrollAnimating { flags.append("animating") }
+                if (scroll as? ScrollView)?.scrollsY == false { flags.append("y-off") }
+                let kind = (scroll as? ScrollView)?.scrollingNode?.kind == "list" ? "list" : "scroll"
+                state = ([kind, path] + flags).joined(separator: "/")
+            } else { state = "no-scroll-view" }
+        }
+
+        func moved(_ touch: UITouch, _ window: UIWindow) {
+            let p = touch.location(in: window)
+            elapsed = max(0, touch.timestamp - began)
+            if touch.phase == .moved { moves += 1 }
+            let delta = p.y - start.y
+            if abs(delta) > abs(travel) { travel = delta }
+            side = max(side, abs(p.x - start.x))
+            guard let scroll else { return }
+            motion = max(motion, abs(scroll.contentOffset.y - y))
+            tracking = tracking || scroll.isTracking
+            dragging = dragging || scroll.isDragging
+            let primary = scroll.panGestureRecognizer
+            pan = pan || primary.state == .began || primary.state == .changed
+            suppressed = suppressed || ScrollView.suppressesFocusScroll
+            if abs(delta) > 30, sampled == nil || touch.phase == .ended, let position = scroll.layer.presentation()?.bounds.origin.y {
+                sampled = max(sampled ?? 0, abs(position - y))
+            }
+            if !pan, !pressed, abs(delta) > 20 {
+                pressed = touch.gestureRecognizers?.contains { $0 is UILongPressGestureRecognizer && ($0.state == .began || $0.state == .changed) } == true
+            }
+            if !otherPan, abs(delta) > 20, !pan {
+                otherPan = touch.gestureRecognizers?.contains { $0 !== primary && $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed) } == true
+            }
+            changed = changed || scroll.window !== window
+        }
+
+        func summary(_ reason: String) -> String {
+            let room = max(0, travel > 0 ? y - low : high - y)
+            let distance = (scroll?.contentOffset.y ?? y) - y
+            var flags = [state, decision]
+            if tracking { flags.append("tracking") }
+            if pan { flags.append("pan") }
+            if dragging { flags.append("drag") }
+            if otherPan { flags.append("other-pan") }
+            if pressed { flags.append("press") }
+            if suppressed { flags.append("focus-hold") }
+            if changed || (scroll == nil && state != "no-scroll-view") { flags.append("detached") }
+            func points(_ n: CGFloat) -> String {
+                n.isFinite && abs(n) < CGFloat(Int32.max) ? String(Int(n.rounded())) : "?"
+            }
+            let layer = sampled.map(points) ?? "?"
+            return "finger \(travel > 0 ? "down" : "up") \(points(abs(travel))) in \(points(CGFloat(elapsed * 1000))) ms, moves \(moves), room \(points(room)), max \(points(motion)), net \(points(distance)), layer \(layer) | \(flags.joined(separator: " ")) \(reason)"
+        }
+    }
+}
 #endif
