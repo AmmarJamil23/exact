@@ -26,6 +26,21 @@ export function encode(value, shape, bytes) {
     if (strict && !reading && ((s.record && (!v || typeof v !== 'object' || Object.keys(v).length !== s.record.length || s.record.some(([name]) => !Object.hasOwn(v, name)))) || ((s.array || s.seq) && !Array.isArray(v)))) throw Error('invalid record or array; fix: supply exactly its declared fields');
     if (strict && s.str !== undefined) { const text = reading ? new TextDecoder('utf-8', { fatal: true }).decode(take(number(0, 'U32'))) : v; if (typeof text !== 'string' || text.length > s.str || length(text) > s.str) throw Error('text capacity; fix: shorten the text'); if (reading) return text; s = 'Str'; }
     if (strict && s.seq && !reading && v.length > s.max) throw Error('sequence capacity; fix: shorten the sequence');
+    if (strict && s.seq === 'U8') {
+      const n = reading ? number(0, 'U32') : v.length;
+      if (n > s.max) throw Error('sequence capacity; fix: shorten the sequence');
+      if (reading) return [...take(n)];
+      number(n, 'U32');
+      const part = sizing ? null : new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = v[i];
+        if (!Number.isInteger(x) || x < 0 || x > 255) throw Error('invalid U8; fix: supply a finite value within the declared range');
+        if (part) part[i] = x;
+      }
+      if (part) chunks.push(part);
+      else grow(n);
+      return;
+    }
     if (reading) {
       if (s === 'Bool' || s.option) { const tag = number(0, 'U8'); if (tag > 1) throw Error('invalid tag; fix: rebuild the page'); return s === 'Bool' ? !!tag : tag ? write(undefined, s.option) : null; }
       if (s === 'Str') return new TextDecoder('utf-8', { fatal: true }).decode(take(number(0, 'U32')));

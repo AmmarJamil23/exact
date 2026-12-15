@@ -2562,6 +2562,7 @@ grow = [
     [7, "Distinguish a full game input tick from invalid or oversized messages before encoding (LLP 1183.011 B9)."],
   [14, "Share a capacity promise across blocked inputs and release it on actual progress (LLP 1183.011 B9)."],
   [13, "Defer layout measurements while the worker decides a scale request and remeasure on either outcome (LLP 1183.011)."],
+    [15, "Write incoming control samples and read bridge byte sequences as one block (LLP 1183.022 N6)."],
 ]
 
 [[piece]]

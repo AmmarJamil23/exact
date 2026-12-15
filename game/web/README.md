@@ -134,6 +134,7 @@ embed tests read the same limits from `runtimeCeilings`.
 | Named messages, cancellation and live scale on the embed handle | | 12 | |
 | Typed input refusals and one capacity signal when reservations are released (LLP 1183.011 B9) | | 7 + 14 | |
 | Deferring observed size changes until a scale request settles | | 13 | |
+| Read and write a bridge byte sequence in a single block | | 15 | |
 | Requeuing unprocessed session events on a recoverable refusal | 10 | | 1 |
 | Generating and validating the shared native page and bridge schema (LLP 1183.011 B8) | 30 + 37 | | 6 |
 | Unlocked wheel input and the shared source filter | 13 | 4 | 5 |

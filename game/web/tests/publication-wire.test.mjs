@@ -54,3 +54,31 @@ test('worker codec specialization preserves canonical encoding and strict readin
   assert.throws(() => reader.decode(Uint8Array.from([0, 0, 192, 127]), 'F32'), /finite/);
   assert.throws(() => reader.decode(Uint8Array.from(fixtures[11]), { str: 3 }), /capacity/);
 });
+
+function byteRun(source) {
+  let views = 0;
+  class Measured extends DataView { constructor(...args) { super(...args); views++; } }
+  const { encode, decode, encodedSize } = new Function('DataView', source.replaceAll('export ', '') + '\nreturn { encode, decode, encodedSize };')(Measured);
+  for (const n of [0, 23, 45, 8192]) {
+    const shape = { seq: 'U8', max: n }, value = Array.from({ length: n }, (_, i) => i & 255);
+    views = 0;
+    const bytes = encode(value, shape);
+    assert.equal(encodedSize(value, shape, n + 4), bytes.length);
+    assert.deepEqual([...bytes], [n & 255, n >> 8, 0, 0, ...value]);
+    assert.deepEqual(decode(bytes, shape), value);
+    assert(views <= 2, 'a view for each length, none per byte');
+    assert.throws(() => decode(bytes.subarray(0, bytes.length - 1), shape), /truncated/);
+  }
+}
+test('a byte sequence allocates views for its lengths alone', () => byteRun(source));
+test('the byte check catches a return to per-element conversion', () => {
+  assert.throws(() => byteRun(source.replaceAll("s.seq === 'U8'", "s.seq === 'never'")), /none per byte/);
+});
+test('the byte path preserves bounds and integer checks during sizing and encoding', () => {
+  const shape = { seq: 'U8', max: 2 };
+  for (const value of [NaN, -1, 256, 2.2, '1', 1n, undefined]) {
+    assert.throws(() => codec.encode([0, value], shape), /invalid U8/);
+    assert.throws(() => codec.encodedSize([0, value], shape, 100), /invalid U8/);
+  }
+  assert.throws(() => codec.decode(Uint8Array.from([3, 0, 0, 0, 0, 0, 0]), shape), /capacity/);
+});
