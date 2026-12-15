@@ -1,6 +1,6 @@
 [package]
 name = "exact-game-net"
-description = "Ordered controls and bounded prediction for a pair of players"
+description = "Ordered controls and bounded prediction for two to four players"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

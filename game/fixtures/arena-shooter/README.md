@@ -13,7 +13,7 @@ A 120 Hz hostless simulation. The scenario supplies the seed, mode, actions and 
 
 ## Two-player duel
 
-`online::start(seed)` gives both fighters a human controller. The host creates `exact_game_net::Room::new(0, online::ACTIONS)` and assigns one slot to each player. Call `Room::receive` with the connection’s slot and the encoded sample. Run `Room::step` once per 120 Hz tick and pass the resulting pair to `online::step`. Each client starts a `Prediction` with its slot, the checkpoint tick and the same `online::ACTIONS` mask. Predict the local controls immediately, then call `Prediction::reconcile` with the confirmed simulation, the live simulation and the next batch of frames. See [the delayed duel](tests/support/pair.rs) for a complete example.
+`online::start(seed)` gives both fighters a human controller. The host creates `exact_game_net::Room::new(Seats::Two, 0, online::ACTIONS)` and assigns one slot to each player. Call `Room::receive` with the connection’s slot and the encoded sample. Run `Room::step` once per 120 Hz tick and pass the first two entries of `frame.controls()` to `online::step`. Each client starts a `Prediction` with `Seats::Two`, its slot, the checkpoint tick and the same `online::ACTIONS` mask. Predict the local controls immediately, then call `Prediction::reconcile` with the confirmed simulation, the live simulation and the next batch of frames. See [the delayed duel](tests/support/pair.rs) for a complete example.
 
 ## What the predecessor checks
 

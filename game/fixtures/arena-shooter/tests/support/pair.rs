@@ -1,13 +1,17 @@
 use exact_game_arena_shooter::online;
 use exact_game_core::{data, Player};
-use exact_game_net::{Controls, Prediction, Room};
+use exact_game_net::{Controls, Inputs, Prediction, Room, Seats};
+
+fn step(sim: &mut exact_game_core::Sim, [a, b, ..]: Inputs) {
+    online::step(sim, [a, b]);
+}
 
 pub fn drive() -> u64 {
-    let mut room = Room::new(0, online::ACTIONS);
+    let mut room = Room::new(Seats::Two, 0, online::ACTIONS);
     let mut host = online::start(840);
     let mut clients = [0, 1].map(|i| {
         (
-            Prediction::new(Player(i), 0, online::ACTIONS).unwrap(),
+            Prediction::new(Seats::Two, Player(i), 0, online::ACTIONS).unwrap(),
             online::start(840),
             online::start(840),
         )
@@ -39,7 +43,7 @@ pub fn drive() -> u64 {
                     ..Default::default()
                 };
                 pair.push(data::encode(&net.push(controls).unwrap()));
-                online::step(live, net.latest().unwrap());
+                step(live, net.latest().unwrap());
             }
             packets.push(pair);
         }
@@ -55,21 +59,19 @@ pub fn drive() -> u64 {
         let frame = room.step().unwrap();
         combined += usize::from(frame.players[0].sequence > ack + 1);
         ack = frame.players[0].sequence;
-        online::step(&mut host, frame.players.map(|p| p.controls));
+        step(&mut host, frame.controls());
         waiting.push(frame);
         if t % 5 == 4 || t == 247 {
             for (net, confirmed, live) in &mut clients {
                 let work = net
-                    .reconcile(confirmed, live, &waiting, online::step, |s| {
-                        s.checkpoint().open()
-                    })
+                    .reconcile(confirmed, live, &waiting, step, |s| s.checkpoint().open())
                     .unwrap();
                 corrections += usize::from(work.is_some());
                 matches += usize::from(work.is_none());
                 assert_eq!(confirmed.hash(), host.hash());
                 let mut expected = host.checkpoint().open();
                 for pair in net.pending() {
-                    online::step(&mut expected, pair);
+                    step(&mut expected, pair);
                 }
                 assert_eq!(live.hash(), expected.hash());
             }

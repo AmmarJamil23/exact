@@ -1,14 +1,14 @@
-//! Ordered control streams for two players (LLP 1183.022).
+//! Ordered control streams for two to four players (LLP 1183.022).
 //!
 //! The host assigns the slots of a [Room], receives one stream per player
-//! and advances the clock. Send both players the same [Frame]s. A client
+//! and advances the clock. Send all players the same [Frame]s. A client
 //! advances immediately using [Prediction::push] and [Prediction::latest].
 //! [Prediction::reconcile] confirms a batch and replays any remaining inputs
 //! once if a prediction differed. Deliver irreversible effects on confirmation.
 //!
 //! To reconnect one player, retire the old stream and use [Room::reset].
 //! Send a host checkpoint at [Room::tick] and start that player's prediction
-//! at the same tick. To restart both streams together, use [Room::new].
+//! at the same tick. To restart all streams together, use [Room::new].
 //! The transport owns authentication, build agreement and room lifetime.
 #![forbid(unsafe_code)]
 
@@ -16,6 +16,43 @@ use exact_game_core::{data, data::Seq, Data, Player};
 
 /// Maximum lead in ticks. Stop predicting while full, then resume on confirmation.
 pub const WINDOW: usize = 32;
+
+/// A room freezes its roster at the initial checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
+pub enum Seats {
+    Two,
+    Three,
+    Four,
+}
+
+impl Seats {
+    pub fn new(count: usize) -> Result<Self, Error> {
+        match count {
+            2 => Ok(Self::Two),
+            3 => Ok(Self::Three),
+            4 => Ok(Self::Four),
+            _ => Err(Error::Invalid),
+        }
+    }
+
+    pub fn count(self) -> usize {
+        self as usize + 2
+    }
+
+    /// The tick, the sequence length and one canonical sample per player.
+    pub fn frame_bytes(self) -> usize {
+        8 + self.count() * 18
+    }
+
+    fn index(self, slot: Player) -> Result<usize, Error> {
+        let i = usize::from(slot.0);
+        (i < self.count()).then_some(i).ok_or(Error::Invalid)
+    }
+}
+
+pub const MAX_PLAYERS: usize = 4;
+/// Indexed by server slot. Entries past [Seats::count] are always neutral.
+pub type Inputs = [Controls; MAX_PLAYERS];
 
 /// A game's action bits, movement stick and relative look in game-defined units.
 /// Each stick component spans -127 to 127. Look and presses last one tick.
@@ -52,10 +89,20 @@ pub struct Sample {
 /// For a simulation started at zero, frame 1 completes Exact tick 0. Pass
 /// `frame.tick - 1` to the simulation's confirmation API. Each sequence
 /// acknowledges all samples from that player through that number.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Data)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Data)]
 pub struct Frame {
     pub tick: u32,
-    pub players: [Sample; 2],
+    pub players: Seq<Sample, MAX_PLAYERS>,
+}
+
+impl Frame {
+    pub fn controls(&self) -> Inputs {
+        let mut controls = Inputs::default();
+        for (dst, sample) in controls.iter_mut().zip(self.players.iter()) {
+            *dst = sample.controls;
+        }
+        controls
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +116,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Invalid => {
-                "invalid sample or player; fix: use an 18-byte sample from the same build with the agreed slot, axes and actions"
+                "invalid roster or controls; fix: agree on 2 to 4 seats and send 18-byte samples with the assigned slot, axes and actions"
             }
             Self::Sequence => "input stream out of order; fix: resume from a fresh host checkpoint",
             Self::Full => "input window full; fix: wait for the next host frame",
@@ -182,29 +229,29 @@ fn ready(len: usize) -> usize {
 /// Client input history. Its size depends only on the unconfirmed lead.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Prediction {
-    second: bool,
+    seats: Seats,
+    slot: Player,
     allowed: u32,
     tick: u32,
     sent: u32,
     applied: Applied,
     queued: Queue,
-    other: Controls,
+    levels: Inputs,
 }
 
 impl Prediction {
     /// Start at a host checkpoint with the same action mask as [Room::new].
-    pub fn new(slot: Player, tick: u32, allowed: u32) -> Result<Self, Error> {
-        if slot.0 > 1 {
-            return Err(Error::Invalid);
-        }
+    pub fn new(seats: Seats, slot: Player, tick: u32, allowed: u32) -> Result<Self, Error> {
+        seats.index(slot)?;
         Ok(Self {
-            second: slot.0 == 1,
+            seats,
+            slot,
             allowed,
             tick,
             sent: 0,
             applied: Applied::default(),
             queued: Queue::new(),
-            other: Controls::default(),
+            levels: Inputs::default(),
         })
     }
 
@@ -213,6 +260,7 @@ impl Prediction {
     }
 
     pub fn push(&mut self, controls: Controls) -> Result<Sample, Error> {
+        self.seats.index(self.slot)?;
         if !controls.valid(self.allowed) {
             return Err(Error::Invalid);
         }
@@ -223,30 +271,35 @@ impl Prediction {
         Ok(sample)
     }
 
-    fn pair(&self, local: Controls) -> [Controls; 2] {
-        if self.second {
-            [self.other, local]
-        } else {
-            [local, self.other]
-        }
+    fn predict(&self, local: Controls) -> Inputs {
+        std::array::from_fn(|i| {
+            if i == usize::from(self.slot.0) {
+                local
+            } else {
+                self.levels[i]
+            }
+        })
     }
 
     /// Controls for the latest predicted step, in player order.
-    pub fn latest(&self) -> Option<[Controls; 2]> {
-        self.queued.last().map(|sample| self.pair(sample.controls))
+    pub fn latest(&self) -> Option<Inputs> {
+        self.queued
+            .last()
+            .map(|sample| self.predict(sample.controls))
     }
 
     /// Low-level single-frame check used by [Self::reconcile]. Returns true
     /// when the predicted timeline needs rebuilding.
     pub fn confirm(&mut self, frame: Frame) -> Result<bool, Error> {
-        if frame
-            .players
-            .iter()
-            .any(|p| !p.controls.valid(self.allowed))
+        if frame.players.len() != self.seats.count()
+            || frame
+                .players
+                .iter()
+                .any(|p| !p.controls.valid(self.allowed))
         {
             return Err(Error::Invalid);
         }
-        let local = usize::from(self.second);
+        let local = self.seats.index(self.slot)?;
         let ack = frame.players[local].sequence;
         let pending = self.sent.checked_sub(ack).ok_or(Error::Sequence)? as usize;
         if self.tick.checked_add(1) != Some(frame.tick) || pending > self.queued.len() {
@@ -265,17 +318,19 @@ impl Prediction {
             return Err(Error::Sequence);
         }
         self.applied = applied;
-        let changed =
-            count != 1 || self.pair(self.queued[0].controls) != frame.players.map(|p| p.controls);
+        let controls = frame.controls();
+        let changed = count != 1 || self.predict(self.queued[0].controls) != controls;
         discard(&mut self.queued, count);
         self.tick = frame.tick;
-        self.other = frame.players[1 - local].controls.held_only();
+        self.levels = controls.map(Controls::held_only);
         Ok(changed)
     }
 
     /// The local suffix after the last host acknowledgment, oldest first.
-    pub fn pending(&self) -> impl ExactSizeIterator<Item = [Controls; 2]> + '_ {
-        self.queued.iter().map(|sample| self.pair(sample.controls))
+    pub fn pending(&self) -> impl ExactSizeIterator<Item = Inputs> + '_ {
+        self.queued
+            .iter()
+            .map(|sample| self.predict(sample.controls))
     }
 
     /// Validate the whole batch before advancing either state. On a correction,
@@ -286,7 +341,7 @@ impl Prediction {
         confirmed: &mut S,
         live: &mut S,
         frames: &[Frame],
-        mut step: impl FnMut(&mut S, [Controls; 2]),
+        mut step: impl FnMut(&mut S, Inputs),
         fork: impl FnOnce(&mut S) -> S,
     ) -> Result<Option<usize>, Error> {
         let mut next = *self;
@@ -296,7 +351,7 @@ impl Prediction {
         }
         *self = next;
         for frame in frames {
-            step(confirmed, frame.players.map(|p| p.controls));
+            step(confirmed, frame.controls());
         }
         if !corrected {
             return Ok(None);
@@ -309,19 +364,21 @@ impl Prediction {
     }
 }
 
-/// Two independent input queues and one host clock. The transport supplies
+/// Independent input queues and one host clock. The transport supplies
 /// the authenticated player separately from the packet.
 #[derive(Debug)]
 pub struct Room {
     tick: u32,
     allowed: u32,
-    streams: [Commands; 2],
+    seats: Seats,
+    streams: [Commands; MAX_PLAYERS],
 }
 
 impl Room {
-    /// Both players share one action mask for the lifetime of the room.
-    pub fn new(tick: u32, allowed: u32) -> Self {
+    /// All players share one action mask for the lifetime of the room.
+    pub fn new(seats: Seats, tick: u32, allowed: u32) -> Self {
         Self {
+            seats,
             tick,
             allowed,
             streams: Default::default(),
@@ -336,25 +393,23 @@ impl Room {
     /// Drop one player's queued and held controls. The replacement starts at
     /// sequence one. The transport must first stop accepting the old stream.
     pub fn reset(&mut self, slot: Player) -> Result<(), Error> {
-        *self
-            .streams
-            .get_mut(usize::from(slot.0))
-            .ok_or(Error::Invalid)? = Commands::default();
+        self.streams[self.seats.index(slot)?] = Commands::default();
         Ok(())
     }
 
     pub fn receive(&mut self, slot: Player, bytes: &[u8]) -> Result<(), Error> {
-        self.streams
-            .get_mut(usize::from(slot.0))
-            .ok_or(Error::Invalid)?
-            .receive(bytes, self.allowed)
+        self.streams[self.seats.index(slot)?].receive(bytes, self.allowed)
     }
 
     pub fn step(&mut self) -> Result<Frame, Error> {
         self.tick = self.tick.checked_add(1).ok_or(Error::Sequence)?;
+        let mut players = Seq::new();
+        for stream in &mut self.streams[..self.seats.count()] {
+            players.push(stream.step()).expect("one sample per seat");
+        }
         Ok(Frame {
             tick: self.tick,
-            players: self.streams.each_mut().map(Commands::step),
+            players,
         })
     }
 }
