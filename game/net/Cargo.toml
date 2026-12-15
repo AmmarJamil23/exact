@@ -1,0 +1,9 @@
+[package]
+name = "exact-game-net"
+description = "Ordered controls and bounded prediction for a pair of players"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true

@@ -1,0 +1,290 @@
+//! Ordered control streams for two players (LLP 1183.022).
+//!
+//! Give each connection its own [Commands]. Only the host chooses the slot,
+//! advances the clock and issues [Frame]s. Send each player the same frames.
+//! A client advances immediately using [Prediction::push] and [Prediction::latest].
+//! Apply each confirmed frame to a separate checkpoint. If [Prediction::confirm]
+//! reports a correction, replay [Prediction::pending] over that checkpoint once
+//! after the whole batch. Deliver irreversible effects on confirmation.
+//!
+//! A fresh connection starts at a host checkpoint with fresh sequence numbers.
+//! The transport owns authentication, build agreement and room lifetime.
+#![forbid(unsafe_code)]
+
+use exact_game_core::{data, data::Seq, Data, Player};
+
+/// Maximum lead in ticks. Stop predicting while full, then resume on confirmation.
+pub const WINDOW: usize = 32;
+
+/// A game's action bits, movement stick and relative look in game-defined units.
+/// Each stick component spans -127 to 127. Look and presses last one tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Data)]
+pub struct Controls {
+    pub held: u32,
+    pub pressed: u32,
+    pub movement: [i8; 2],
+    pub look: [i16; 2],
+}
+
+impl Controls {
+    fn held_only(self) -> Self {
+        Self {
+            held: self.held,
+            movement: self.movement,
+            ..Self::default()
+        }
+    }
+
+    fn valid(self, allowed: u32) -> bool {
+        (self.held | self.pressed) & !allowed == 0 && !self.movement.contains(&i8::MIN)
+    }
+}
+
+/// The only client packet. The first sequence is one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Data)]
+pub struct Sample {
+    pub sequence: u32,
+    pub controls: Controls,
+}
+
+/// The authoritative inputs for one completed tick. Each sequence acknowledges
+/// all samples that player has sent through that number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Data)]
+pub struct Frame {
+    pub tick: u32,
+    pub players: [Sample; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Invalid,
+    Sequence,
+    Full,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => {
+                "invalid controls or player; fix: use the agreed slot, axes and actions"
+            }
+            Self::Sequence => "input stream out of order; fix: resume from a fresh host checkpoint",
+            Self::Full => "input window full; fix: wait for the next host frame",
+        })
+    }
+}
+
+impl std::error::Error for Error {}
+
+type Queue = Seq<Sample, WINDOW>;
+
+fn discard(queue: &mut Queue, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let mut tail = Queue::new();
+    for &sample in &queue[count..] {
+        tail.push(sample)
+            .expect("suffix fits the original capacity");
+    }
+    *queue = tail;
+}
+
+/// A bounded queue for a single ordered, reliable connection.
+#[derive(Debug, Default)]
+pub struct Commands {
+    queued: Queue,
+    last: Sample,
+    missing: u8,
+}
+
+impl Commands {
+    /// Accept one canonical 18-byte sample, checking before queuing.
+    pub fn receive(&mut self, bytes: &[u8], allowed: u32) -> Result<(), Error> {
+        let input: Sample = data::decode(bytes).map_err(|_| Error::Invalid)?;
+        if !input.controls.valid(allowed) {
+            return Err(Error::Invalid);
+        }
+        let previous = self.queued.last().unwrap_or(&self.last);
+        if previous.sequence.checked_add(1) != Some(input.sequence) {
+            return Err(Error::Sequence);
+        }
+        self.queued.push(input).map_err(|_| Error::Full)
+    }
+
+    /// Advance once on the host clock. After three missing ticks, release all
+    /// controls. Combine a backlog of identical holds to avoid accumulating lag.
+    pub fn step(&mut self) -> Sample {
+        if let Some(first) = self.queued.first() {
+            let mut consumed = 1;
+            let mut controls = first.controls;
+            while self.queued.len() - consumed > 2 {
+                let next = self.queued[consumed].controls;
+                if next.pressed != 0 || next.held_only() != controls.held_only() {
+                    break;
+                }
+                let [x, y] = controls.look;
+                let [dx, dy] = next.look;
+                let (Some(x), Some(y)) = (x.checked_add(dx), y.checked_add(dy)) else {
+                    break;
+                };
+                controls.look = [x, y];
+                consumed += 1;
+            }
+            self.last = Sample {
+                sequence: self.queued[consumed - 1].sequence,
+                controls,
+            };
+            discard(&mut self.queued, consumed);
+            self.missing = 0;
+        } else {
+            self.missing = self.missing.saturating_add(1);
+            self.last.controls = if self.missing <= 3 {
+                self.last.controls.held_only()
+            } else {
+                Controls::default()
+            };
+        }
+        self.last
+    }
+}
+
+/// Client input history. Its size depends only on the unconfirmed lead.
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+pub struct Prediction {
+    second: bool,
+    tick: u32,
+    sent: u32,
+    queued: Queue,
+    other: Controls,
+}
+
+impl Prediction {
+    pub fn new(slot: Player, tick: u32) -> Result<Self, Error> {
+        if slot.0 > 1 {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            second: slot.0 == 1,
+            tick,
+            sent: 0,
+            queued: Queue::new(),
+            other: Controls::default(),
+        })
+    }
+
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    pub fn push(&mut self, controls: Controls) -> Result<Sample, Error> {
+        if !controls.valid(u32::MAX) {
+            return Err(Error::Invalid);
+        }
+        let sequence = self.sent.checked_add(1).ok_or(Error::Sequence)?;
+        let sample = Sample { sequence, controls };
+        self.queued.push(sample).map_err(|_| Error::Full)?;
+        self.sent = sequence;
+        Ok(sample)
+    }
+
+    fn pair(&self, local: Controls) -> [Controls; 2] {
+        if self.second {
+            [self.other, local]
+        } else {
+            [local, self.other]
+        }
+    }
+
+    /// Controls for the latest predicted step, in player order.
+    pub fn latest(&self) -> Option<[Controls; 2]> {
+        self.queued.last().map(|sample| self.pair(sample.controls))
+    }
+
+    /// True if the predicted timeline needs rebuilding. A frame that matches
+    /// the oldest prediction needs no re-simulation.
+    pub fn confirm(&mut self, frame: Frame) -> Result<bool, Error> {
+        let local = usize::from(self.second);
+        let ack = frame.players[local].sequence;
+        let pending = self.sent.checked_sub(ack).ok_or(Error::Sequence)? as usize;
+        if self.tick.checked_add(1) != Some(frame.tick) || pending > self.queued.len() {
+            return Err(Error::Sequence);
+        }
+        let count = self.queued.len() - pending;
+        let changed =
+            count != 1 || self.pair(self.queued[0].controls) != frame.players.map(|p| p.controls);
+        discard(&mut self.queued, count);
+        self.tick = frame.tick;
+        self.other = frame.players[1 - local].controls.held_only();
+        Ok(changed)
+    }
+
+    /// The local suffix after the last host acknowledgment, oldest first.
+    pub fn pending(&self) -> impl ExactSizeIterator<Item = [Controls; 2]> + '_ {
+        self.queued.iter().map(|sample| self.pair(sample.controls))
+    }
+}
+
+/// Two independent input queues and one host clock. The transport supplies
+/// the authenticated player separately from the packet.
+#[derive(Default, Debug)]
+pub struct Room {
+    tick: u32,
+    streams: [Commands; 2],
+}
+
+impl Room {
+    pub fn new(tick: u32) -> Self {
+        Self {
+            tick,
+            ..Self::default()
+        }
+    }
+
+    pub fn receive(&mut self, slot: Player, bytes: &[u8], allowed: u32) -> Result<(), Error> {
+        self.streams
+            .get_mut(usize::from(slot.0))
+            .ok_or(Error::Invalid)?
+            .receive(bytes, allowed)
+    }
+
+    pub fn step(&mut self) -> Result<Frame, Error> {
+        self.tick = self.tick.checked_add(1).ok_or(Error::Sequence)?;
+        Ok(Frame {
+            tick: self.tick,
+            players: self.streams.each_mut().map(Commands::step),
+        })
+    }
+}
+
+impl Prediction {
+    /// Validate the whole batch before advancing either state. On a correction,
+    /// return the number of outstanding steps replayed, otherwise return None.
+    /// For a Sim use `|sim| sim.checkpoint().open()` as the fork function.
+    pub fn reconcile<S>(
+        &mut self,
+        confirmed: &mut S,
+        live: &mut S,
+        frames: &[Frame],
+        mut step: impl FnMut(&mut S, [Controls; 2]),
+        fork: impl FnOnce(&mut S) -> S,
+    ) -> Result<Option<usize>, Error> {
+        let mut next = *self;
+        let mut corrected = false;
+        for &frame in frames {
+            corrected |= next.confirm(frame)?;
+        }
+        *self = next;
+        for frame in frames {
+            step(confirmed, frame.players.map(|p| p.controls));
+        }
+        if !corrected {
+            return Ok(None);
+        }
+        *live = fork(confirmed);
+        for input in self.pending() {
+            step(live, input);
+        }
+        Ok(Some(self.queued.len()))
+    }
+}

@@ -2603,6 +2603,13 @@ grow = [
 ]
 
 [[piece]]
+path = "game/net"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-net"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-net seeded_"
+interface = "game/net/src/lib.rs"
+ceiling = 550
+
+[[piece]]
 path = "game/music"
 check = "cargo test --manifest-path game/Cargo.toml -p exact-game-music"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-music seeded_"

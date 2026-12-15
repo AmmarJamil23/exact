@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 exact-game-core.workspace = true
 exact-game-input.workspace = true
+exact-game-net.workspace = true
 exact-game-physics-3d.workspace = true
 
 [dev-dependencies]

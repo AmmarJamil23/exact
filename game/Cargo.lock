@@ -651,6 +651,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-core",
  "exact-game-input",
+ "exact-game-net",
  "exact-game-physics-3d",
  "exact-game-replay",
  "exact-game-scenario",
@@ -1230,6 +1231,13 @@ dependencies = [
  "exact-game-web",
  "exact-game-web-sound",
  "exact-game-web-sounding",
+]
+
+[[package]]
+name = "exact-game-net"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
 ]
 
 [[package]]

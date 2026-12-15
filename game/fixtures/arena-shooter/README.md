@@ -11,6 +11,10 @@ A 120 Hz hostless simulation. The scenario supplies the seed, mode, actions and 
 | Bots save their target, reaction deadline, tracking error, range, strafe, cover and stall state. Staggered sight rays choose among living fighters. A bot tracking a target holds fire while its gun is empty. | A saved brain reads a snapshot, then produces the same intent as input. Random choices use the world's keyed rolls. | A stalled hunter keeps the flipped strafe for 72 ticks to clear the ramp overhang. |
 | Game registers physics, fighters, brains, rockets, effects and round. It decides intents, moves everyone, fires, flies rockets, scores, respawns and publishes the HUD. Setup places three stationary dummies, a duel opponent or seven opponents for the free for all. | A game registration, scenario starts, action bindings and one rigid world. | Presentation, device delivery, alternate display rates and camera timing belong to the host. |
 
+## Two-player duel
+
+`online::start(seed)` gives both fighters a human controller. The host assigns one `exact_game_net::Room` stream to each player. Call `Room::receive` with the connection’s slot, the encoded sample and `online::ACTIONS`. Run `Room::step` once per 120 Hz tick and pass the resulting pair to `online::step`. Each client can predict its own controls and reconcile a batch with a fork of the confirmed simulation. See [the delayed duel](tests/online.rs) for a complete example.
+
 ## What the predecessor checks
 
 - Movement checks the 2.6 m deck after a ramp ascent, a jump landing on the 1 m crate, the same crate stopping a walk, at least 4.5 m/s of wall slide, a slide above sprint speed with a lowered eye and recovery, and a rocket-jump apex between 3.5 and 6 m with health between 50 and 100.

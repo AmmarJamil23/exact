@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod arena;
 pub mod bots;
+pub mod online;
 use bots::Brain;
 mod fighter;
 pub mod round;
@@ -187,8 +188,12 @@ impl Game for ArenaShooter {
                 choices.spots = arena::cover_points();
             }
             for &actor in &choices.all {
-                let intent = if actor.f.slot == 1 {
-                    Intent::player(input, w.dt(), actor.c.weapon)
+                let intent = if w.get::<Brain>(actor.e).is_none() {
+                    Intent::player(
+                        input.player(Player(actor.f.slot - 1)),
+                        w.dt(),
+                        actor.c.weapon,
+                    )
                 } else {
                     bots::think(w, actor, &choices.all, &choices.spots)
                 };
