@@ -5,6 +5,6 @@ readings_ms = [115, 121, 106, 124, 101]
 
 gate = true
 
-paths = ["game/net", "game/data"]
+paths = ["game/net", "game/data", "game/derive"]
 
 reason = "The ordered streams, wire format and prediction window must agree after network or data codec changes."
