@@ -921,17 +921,13 @@ export function snapbackMutationTypes(declarations) {
     "export type Result<S extends Source> = S extends MutationSource ? SnapbackMutationSuccess<SourceMap[S]['result']> : SourceMap[S]['result'];");
 }
 
+/** Rolldown and its parser as the producer resolved them from the repository root and handed `configure`: a staged copy (`__exact_config.mjs`, under the temp directory) has no node_modules of its own and refuses to read the app without them. */
+const stageTools={}, stageParse=(...args)=>stageTool('parse','rolldown/utils','parseSync')(...args);
+function stageTool(name,from,pick) { if (!stageTools[name] && import.meta.url.endsWith('/__exact_config.mjs')) throw new Error(`a staged typescript.mjs needs the producer's ${from}: configure was not handed it`); return stageTools[name] ?? createRequire(import.meta.url)(from)[pick]; }
 /** With `web`, for the web's bundles: a setting a launch may give is inlined as any other, as no launch gives one
  * there (LLP 1153.002 D2). */
-/** Rolldown and its parser as the producer resolved them from the repository root, which it hands `configure`. A
- * producer runs this module as a copy in a stage under the temp directory, where `rolldown` resolved from the module
- * itself finds no node_modules (and a build machine has no network to install one): the app's sources are read with
- * these, from `configure` on, and with this module's own only when nothing was handed (the module inside the tree). */
-const stageTools={};
-const stageParse=(...args)=>(stageTools.parse ?? createRequire(import.meta.url)('rolldown/utils').parseSync)(...args);
 export async function configure(stage, incremental=false, parse, web=false, build, discoveryEntry='app.ts', production=!developmentTrust(process.env)) {
-  if (parse) stageTools.parse=parse;
-  if (build) stageTools.build=build;
+  Object.assign(stageTools, parse && {parse}, build && {build});
   stage=canonicalPath(stage);
   const origins=capturedOrigins(stage), app=origins.at(-1)[1];
   const inside = (path) => { if (!within(path, stage)) throw new Error('tsconfig: path outside captured app: '+path); return normalizePath(path); };
@@ -1009,7 +1005,7 @@ export async function configure(stage, incremental=false, parse, web=false, buil
       if (existsSync(path)) modules.set(file, productionManifest(modules.get(file) ?? readFileSync(path, 'utf8')));
     }
     for (const [file,code] of modules) if (readFileSync(resolve(stage,file),'utf8')!==code) writeFileSync(resolve(stage,file),code);
-    build ??= createRequire(import.meta.url)('rolldown').rolldown;
+    build=stageTool('build','rolldown','rolldown');
     try {
       const bundle=await build({...bundleOptions,cwd:stage,input:resolve(stage,discoveryEntry),tsconfig:path,logLevel:'silent',plugins:[capturedSources(stage,null,true)]});
       try {
@@ -1437,7 +1433,7 @@ export async function check(stage, tsc, libraries) {
   const entry=resolve(stage,'__exact_entry.ts'), declaration=resolve(stage,'app.contract.d.ts');
   if (existsSync(declaration) && readFileSync(declaration,'utf8').includes('export type LanguageModelToolSchemas =')) {
     const before=readFileSync(entry,'utf8').split(TOOL_CHECK)[0];
-    const tools=languageModelTools(readFileSync(declaration,'utf8'),await languageModelToolSources(stage,bundleOptions,stageTools.build),stageParse);
+    const tools=languageModelTools(readFileSync(declaration,'utf8'),await languageModelToolSources(stage,bundleOptions,stageTool('build','rolldown','rolldown')),stageParse);
     const unowned=tools.length ? await valueExports(stage,libraries,(checker,type,api)=>unownedTools(checker,type,[...new Set(tools.map(t=>t.name))],api)) : [];
     const after=before+languageModelToolCheck(tools,unowned);
     if (readFileSync(entry,'utf8')!==after) writeFileSync(entry,after);
