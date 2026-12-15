@@ -437,3 +437,141 @@ fn seeded_whole_room_reset_breaks_the_continuing_players_stream() {
         assert_eq!(resume(false), Ok(()));
     }
 }
+
+#[test]
+fn seeded_impossible_acknowledgments_cannot_commit_a_prefix() {
+    let mut net = Prediction::new(Player(0), 0, 1).unwrap();
+    let tap = Controls {
+        pressed: 1,
+        look: [21, 10],
+        ..movement(10)
+    };
+    let a = net.push(tap).unwrap();
+    let b = net.push(tap).unwrap();
+    let c = net.push(tap).unwrap();
+    net.push(movement(10)).unwrap();
+    net.push(movement(10)).unwrap();
+    let saved = net;
+    let first = Frame {
+        tick: 1,
+        players: [a, Sample::default()],
+    };
+    for players in [
+        [a, Sample::default()],
+        [
+            b,
+            Sample {
+                sequence: 0,
+                controls: tap,
+            },
+        ],
+        [
+            Sample {
+                controls: movement(0),
+                ..b
+            },
+            Sample::default(),
+        ],
+        [c, Sample::default()],
+    ] {
+        let (mut confirmed, mut live) = (0, 5);
+        let wrong = Frame { tick: 2, players };
+        let result = net.reconcile(
+            &mut confirmed,
+            &mut live,
+            &[first, wrong],
+            |state, _| *state += 1,
+            |s| *s,
+        );
+        assert_eq!(result, Err(Error::Sequence));
+        assert_eq!((net, confirmed, live), (saved, 0, 5));
+    }
+    let invalid_start = Frame {
+        players: [
+            Sample {
+                sequence: 0,
+                controls: tap,
+            },
+            Sample::default(),
+        ],
+        ..first
+    };
+    assert_eq!(net.confirm(invalid_start), Err(Error::Sequence));
+    assert_eq!(net, saved);
+    assert!(!net.confirm(first).unwrap());
+    let hold = Frame {
+        tick: 2,
+        players: [
+            Sample {
+                controls: movement(10),
+                ..a
+            },
+            Sample::default(),
+        ],
+    };
+    assert!(net.confirm(hold).unwrap());
+}
+
+#[test]
+fn a_combined_ack_requires_both_trailing_samples_and_the_summed_look() {
+    let mut net = Prediction::new(Player(1), 12, 0).unwrap();
+    let mut stream = Commands::default();
+    for shift in [12, -8] {
+        let s = net
+            .push(Controls {
+                look: [shift, 0],
+                ..movement(12)
+            })
+            .unwrap();
+        stream.receive(&data::encode(&s), 0).unwrap();
+    }
+    let mut frame = Frame {
+        tick: 13,
+        players: [
+            Sample::default(),
+            Sample {
+                sequence: 2,
+                controls: Controls {
+                    look: [4, 0],
+                    ..movement(12)
+                },
+            },
+        ],
+    };
+    assert_eq!(net.confirm(frame), Err(Error::Sequence));
+    for _ in 0..2 {
+        stream
+            .receive(&data::encode(&net.push(movement(12)).unwrap()), 0)
+            .unwrap();
+    }
+    assert_eq!(stream.step(), frame.players[1]);
+    frame.players[1].controls.look = [3, 0];
+    assert_eq!(net.confirm(frame), Err(Error::Sequence));
+    frame.players[1].controls.look = [4, 0];
+    assert!(net.confirm(frame).unwrap());
+    assert_eq!(net.pending().len(), 2);
+}
+
+#[test]
+fn a_repeated_ack_cannot_change_a_stick_or_extend_a_hold() {
+    let mut net = Prediction::new(Player(0), 0, 0).unwrap();
+    let ack = net.push(movement(8)).unwrap();
+    let mut frame = Frame {
+        tick: 1,
+        players: [ack, Sample::default()],
+    };
+    net.confirm(frame).unwrap();
+    frame.tick = 2;
+    frame.players[0].controls = movement(7);
+    assert_eq!(net.confirm(frame), Err(Error::Sequence));
+    let mut restored: Prediction = data::decode(&data::encode(&net)).unwrap();
+    frame.players[0] = ack;
+    for tick in 2..=4 {
+        frame.tick = tick;
+        assert!(restored.confirm(frame).unwrap());
+    }
+    frame.tick = 5;
+    assert_eq!(restored.confirm(frame), Err(Error::Sequence));
+    frame.players[0].controls = Controls::default();
+    assert!(restored.confirm(frame).unwrap());
+}

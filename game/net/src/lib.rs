@@ -69,7 +69,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Invalid => {
-                "invalid controls or player; fix: use the agreed slot, axes and actions"
+                "invalid sample or player; fix: use an 18-byte sample from the same build with the agreed slot, axes and actions"
             }
             Self::Sequence => "input stream out of order; fix: resume from a fresh host checkpoint",
             Self::Full => "input window full; fix: wait for the next host frame",
@@ -93,12 +93,54 @@ fn discard(queue: &mut Queue, count: usize) {
     *queue = tail;
 }
 
+/// The host and the confirming client must apply exactly the same prefix.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Data)]
+struct Applied {
+    last: Sample,
+    missing: u8,
+}
+
+impl Applied {
+    fn advance(&mut self, ready: &[Sample]) -> usize {
+        let Some((&first, tail)) = ready.split_first() else {
+            self.missing = self.missing.saturating_add(1);
+            self.last.controls = if self.missing <= 3 {
+                self.last.controls.held_only()
+            } else {
+                Controls::default()
+            };
+            return 0;
+        };
+        self.last = first;
+        self.missing = 0;
+        let mut consumed = 1;
+        for next in tail {
+            let controls = &mut self.last.controls;
+            let input = next.controls;
+            if input.pressed != 0
+                || input.held_only() != controls.held_only()
+                || (controls.pressed != 0 && input.look != [0, 0])
+            {
+                break;
+            }
+            let [x, y] = controls.look;
+            let [dx, dy] = input.look;
+            let (Some(x), Some(y)) = (x.checked_add(dx), y.checked_add(dy)) else {
+                break;
+            };
+            controls.look = [x, y];
+            self.last.sequence = next.sequence;
+            consumed += 1;
+        }
+        consumed
+    }
+}
+
 /// A single ordered, reliable input stream. [Room] owns one per player.
 #[derive(Debug, Default)]
 pub struct Commands {
     queued: Queue,
-    last: Sample,
-    missing: u8,
+    applied: Applied,
 }
 
 impl Commands {
@@ -108,7 +150,7 @@ impl Commands {
         if !input.controls.valid(allowed) {
             return Err(Error::Invalid);
         }
-        let previous = self.queued.last().unwrap_or(&self.last);
+        let previous = self.queued.last().unwrap_or(&self.applied.last);
         if previous.sequence.checked_add(1) != Some(input.sequence) {
             return Err(Error::Sequence);
         }
@@ -118,40 +160,19 @@ impl Commands {
     /// Advance once on the host clock. After three missing ticks, release all
     /// controls. Combine a backlog of identical holds to avoid accumulating lag.
     pub fn step(&mut self) -> Sample {
-        if let Some(first) = self.queued.first() {
-            let mut consumed = 1;
-            let mut controls = first.controls;
-            while self.queued.len() - consumed > 2 {
-                let next = self.queued[consumed].controls;
-                if next.pressed != 0
-                    || next.held_only() != controls.held_only()
-                    || (controls.pressed != 0 && next.look != [0, 0])
-                {
-                    break;
-                }
-                let [x, y] = controls.look;
-                let [dx, dy] = next.look;
-                let (Some(x), Some(y)) = (x.checked_add(dx), y.checked_add(dy)) else {
-                    break;
-                };
-                controls.look = [x, y];
-                consumed += 1;
-            }
-            self.last = Sample {
-                sequence: self.queued[consumed - 1].sequence,
-                controls,
-            };
-            discard(&mut self.queued, consumed);
-            self.missing = 0;
-        } else {
-            self.missing = self.missing.saturating_add(1);
-            self.last.controls = if self.missing <= 3 {
-                self.last.controls.held_only()
-            } else {
-                Controls::default()
-            };
-        }
-        self.last
+        let available = ready(self.queued.len());
+        let consumed = self.applied.advance(&self.queued[..available]);
+        discard(&mut self.queued, consumed);
+        self.applied.last
+    }
+}
+
+// Only combine a backlog when two samples will still be available.
+fn ready(len: usize) -> usize {
+    if len > 3 {
+        len - 2
+    } else {
+        len.min(1)
     }
 }
 
@@ -162,6 +183,7 @@ pub struct Prediction {
     allowed: u32,
     tick: u32,
     sent: u32,
+    applied: Applied,
     queued: Queue,
     other: Controls,
 }
@@ -177,6 +199,7 @@ impl Prediction {
             allowed,
             tick,
             sent: 0,
+            applied: Applied::default(),
             queued: Queue::new(),
             other: Controls::default(),
         })
@@ -227,6 +250,18 @@ impl Prediction {
             return Err(Error::Sequence);
         }
         let count = self.queued.len() - pending;
+        let mut applied = self.applied;
+        if count > ready(self.queued.len())
+            || applied.advance(&self.queued[..count]) != count
+            || applied.last != frame.players[local]
+            || frame
+                .players
+                .iter()
+                .any(|p| p.sequence == 0 && p.controls != Controls::default())
+        {
+            return Err(Error::Sequence);
+        }
+        self.applied = applied;
         let changed =
             count != 1 || self.pair(self.queued[0].controls) != frame.players.map(|p| p.controls);
         discard(&mut self.queued, count);
