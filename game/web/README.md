@@ -91,7 +91,8 @@ The combined limit starts at 488 lines. It includes another 2 for suspension
 and gesture retries, 5 for device bindings, 17 for startup and frame pacing,
 2 for input timestamps, 2 for GPU features, 1 for gamepad polling, 2 for
 pointer capture, 3 for text, 19 for render scale, 8 for optional pipeline
-hints and 12 for retiring a worker with pending requests. The build and
+hints, 12 for retiring a worker with pending requests, 21 for the input
+capacity signal and 13 for deferring resize observations during scale changes. The build and
 embed tests read the same limits from `runtimeCeilings`.
 
 | What the lines cover | Rust | Shipped JS | Build script |
@@ -132,6 +133,7 @@ embed tests read the same limits from `runtimeCeilings`.
 | Page pixel ratio and render scale controls | | 19 | 2 |
 | Named messages, cancellation and live scale on the embed handle | | 12 | |
 | Typed input refusals and one capacity signal when reservations are released (LLP 1183.011 B9) | | 7 + 14 | |
+| Deferring observed size changes until a scale request settles | | 13 | |
 | Requeuing unprocessed session events on a recoverable refusal | 10 | | 1 |
 | Generating and validating the shared native page and bridge schema (LLP 1183.011 B8) | 30 + 37 | | 6 |
 | Unlocked wheel input and the shared source filter | 13 | 4 | 5 |

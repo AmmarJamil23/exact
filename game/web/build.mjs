@@ -530,8 +530,8 @@ export function assertOutputDirectory(dist, tree, home, hasGit) {
 
 // LLP 1183.011 B10 adds 12 retirement lines. B9 adds 7 for typed refusals and 14 for capacity signals.
 export const runtimeCeilings = {
-  host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19 + 8 + 12 + 7 + 14,
-  shipped: 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12 + 4 + 73 + 8 + 1 + 12 + 7 + 14,
+  host: 488 + 2 + 5 + 17 + 2 + 2 + 1 + 2 + 3 + 19 + 8 + 12 + 7 + 14 + 13,
+  shipped: 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30 + 17 + 3 + 6 + 72 + 2 + 256 + 19 + 12 + 4 + 73 + 8 + 1 + 12 + 7 + 14 + 13,
 };
 export const countsTowardRuntimeBudget = file =>
   !file.startsWith('examples/') && !/(^|\/)(dist(?:-kept)?|target|tests)\/|^check.mjs$|(^|\/)page\.mjs$/.test(file);
