@@ -13,8 +13,8 @@ pub fn start(seed: u64) -> Sim {
     Sim::new::<ArenaShooter>(Mode::TwoPlayers.into(), seed, IDENTITY).expect("arena setup")
 }
 
-/// Sprint, aim and fire use their held state. Jump, slide, reload and
-/// equipment changes use presses. Both players act before movement.
+/// Sprint and aim use their held state. Fire accepts a hold or a tap.
+/// Jump, slide, reload and equipment changes use presses.
 pub fn step(sim: &mut Sim, pair: [Controls; 2]) {
     let at = sim.tick();
     for (i, controls) in pair.into_iter().enumerate() {
@@ -37,8 +37,9 @@ pub fn step(sim: &mut Sim, pair: [Controls; 2]) {
         for (bit, name) in BUTTONS.iter().enumerate() {
             let mask = 1 << bit;
             let held = controls.held & mask != 0;
-            let level = matches!(*name, "sprint" | "aim" | "fire");
-            let tap = controls.pressed & mask != 0;
+            let continuous = matches!(*name, "sprint" | "aim");
+            let level = continuous || *name == "fire";
+            let tap = !continuous && controls.pressed & mask != 0;
             if tap || level && held {
                 apply(InputKind::Pressed((*name).into()));
             }

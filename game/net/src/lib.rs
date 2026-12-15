@@ -122,7 +122,10 @@ impl Commands {
             let mut controls = first.controls;
             while self.queued.len() - consumed > 2 {
                 let next = self.queued[consumed].controls;
-                if next.pressed != 0 || next.held_only() != controls.held_only() {
+                if next.pressed != 0
+                    || next.held_only() != controls.held_only()
+                    || (controls.pressed != 0 && next.look != [0, 0])
+                {
                     break;
                 }
                 let [x, y] = controls.look;

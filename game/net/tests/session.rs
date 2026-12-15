@@ -368,3 +368,25 @@ fn seeded_extra_replay_work_exceeds_the_one_fork_limit() {
         assert_ne!(cost(true), (1, size));
     }
 }
+
+#[test]
+fn a_later_turn_never_changes_the_direction_of_a_tap() {
+    let mut stream = Commands::default();
+    for sequence in 1..=5 {
+        let sample = Sample {
+            sequence,
+            controls: Controls {
+                pressed: u32::from(sequence == 1),
+                look: if sequence == 1 { [12, -7] } else { [800, 1] },
+                ..movement(30)
+            },
+        };
+        stream.receive(&data::encode(&sample), 1).unwrap();
+    }
+    let tap = stream.step();
+    assert_eq!((tap.sequence, tap.controls.look), (1, [12, -7]));
+    assert_eq!(tap.controls.pressed, 1);
+    let turn = stream.step();
+    assert_eq!((turn.sequence, turn.controls.look), (3, [1600, 2]));
+    assert_eq!(turn.controls.pressed, 0);
+}

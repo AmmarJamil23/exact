@@ -150,3 +150,25 @@ fn seeded_missing_movement_or_jump_fails_the_second_seat_drive() {
     assert!(!jumps([0, 0], 1));
     assert!(!jumps([0, 127], 0));
 }
+
+#[test]
+fn sprint_and_aim_taps_between_ticks_leave_no_button_edges() {
+    let mut sim = online::start(14);
+    let tap = Controls {
+        pressed: (1 << 2) | (1 << 3),
+        ..Default::default()
+    };
+    let _record = sim.record_inputs();
+    let start = sim.input_cursor();
+    online::step(&mut sim, [Controls::default(), tap]);
+    let events = sim.inputs_queued(start).unwrap();
+    assert!(!events.is_empty());
+    assert!(!events
+        .iter()
+        .any(|(_, e)| matches!(e.kind, exact_game_core::InputKind::Pressed(_))));
+    #[cfg(debug_assertions)]
+    assert!(!sim
+        .warnings()
+        .iter()
+        .any(|w| w.kind == exact_game_core::WarningKind::HeldOnly));
+}
