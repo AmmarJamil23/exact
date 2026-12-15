@@ -85,6 +85,9 @@ fn discard(queue: &mut Queue, count: usize) {
     if count == 0 {
         return;
     }
+    if count == queue.len() {
+        return queue.clear();
+    }
     let mut tail = Queue::new();
     for &sample in &queue[count..] {
         tail.push(sample)
@@ -189,7 +192,7 @@ pub struct Prediction {
 }
 
 impl Prediction {
-    /// Start at a host checkpoint with the same action mask as [Room::receive].
+    /// Start at a host checkpoint with the same action mask as [Room::new].
     pub fn new(slot: Player, tick: u32, allowed: u32) -> Result<Self, Error> {
         if slot.0 > 1 {
             return Err(Error::Invalid);
@@ -308,17 +311,20 @@ impl Prediction {
 
 /// Two independent input queues and one host clock. The transport supplies
 /// the authenticated player separately from the packet.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Room {
     tick: u32,
+    allowed: u32,
     streams: [Commands; 2],
 }
 
 impl Room {
-    pub fn new(tick: u32) -> Self {
+    /// Both players share one action mask for the lifetime of the room.
+    pub fn new(tick: u32, allowed: u32) -> Self {
         Self {
             tick,
-            ..Self::default()
+            allowed,
+            streams: Default::default(),
         }
     }
 
@@ -337,11 +343,11 @@ impl Room {
         Ok(())
     }
 
-    pub fn receive(&mut self, slot: Player, bytes: &[u8], allowed: u32) -> Result<(), Error> {
+    pub fn receive(&mut self, slot: Player, bytes: &[u8]) -> Result<(), Error> {
         self.streams
             .get_mut(usize::from(slot.0))
             .ok_or(Error::Invalid)?
-            .receive(bytes, allowed)
+            .receive(bytes, self.allowed)
     }
 
     pub fn step(&mut self) -> Result<Frame, Error> {

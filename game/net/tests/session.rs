@@ -150,14 +150,14 @@ fn prediction_stops_at_the_bound_then_replays_only_the_unconfirmed_suffix() {
 #[test]
 fn seeded_gap_at_end_of_batch_cannot_partially_commit_or_play() {
     use exact_game_net::Room;
-    let mut server = Room::new(0);
+    let mut server = Room::new(0, 0);
     let mut p = Prediction::new(Player(1), 0, 1).unwrap();
     let mut live = 0;
     let mut committed = 0;
     let input = p.push(movement(10)).unwrap();
     let wire = data::encode(&input);
-    assert_eq!(server.receive(Player(2), &wire, 0), Err(Error::Invalid));
-    server.receive(Player(1), &wire, 0).unwrap();
+    assert_eq!(server.receive(Player(2), &wire), Err(Error::Invalid));
+    server.receive(Player(1), &wire).unwrap();
     let step = |n: &mut i32, pair: [Controls; 2]| {
         *n += i32::from(pair[1].movement[0]) + 1;
     };
@@ -231,7 +231,7 @@ fn a_mouse_burst_preserves_total_rotation_and_stops_before_overflow() {
 #[test]
 fn end_of_clock_and_regressing_ack_refuse_before_changing_the_window() {
     use exact_game_net::Room;
-    assert_eq!(Room::new(u32::MAX).step(), Err(Error::Sequence));
+    assert_eq!(Room::new(u32::MAX, 0).step(), Err(Error::Sequence));
     let mut client = Prediction::new(Player(0), 81, 1).unwrap();
     let first = client.push(movement(26)).unwrap();
     let frame = Frame {
@@ -398,12 +398,12 @@ fn seeded_whole_room_reset_breaks_the_continuing_players_stream() {
         let slot = Player(joining);
         let other = Player(1 - joining);
         let resume = |reset_both| -> Result<(), Error> {
-            let mut room = Room::new(40);
+            let mut room = Room::new(40, 0);
             let mut staying = Prediction::new(other, 40, 0)?;
             let mut leaving = Prediction::new(slot, 40, 0)?;
             for i in 1..=3 {
-                room.receive(other, &data::encode(&staying.push(movement(i))?), 0)?;
-                room.receive(slot, &data::encode(&leaving.push(movement(-i))?), 0)?;
+                room.receive(other, &data::encode(&staying.push(movement(i))?))?;
+                room.receive(slot, &data::encode(&leaving.push(movement(-i))?))?;
             }
             for _ in 0..2 {
                 staying.confirm(room.step()?)?;
@@ -411,7 +411,7 @@ fn seeded_whole_room_reset_breaks_the_continuing_players_stream() {
             assert_eq!(room.tick(), 42);
             assert_eq!(room.reset(Player(2)), Err(Error::Invalid));
             if reset_both {
-                room = Room::new(room.tick());
+                room = Room::new(room.tick(), 0);
             } else {
                 room.reset(slot)?;
             }
@@ -423,8 +423,8 @@ fn seeded_whole_room_reset_breaks_the_continuing_players_stream() {
             assert_eq!(waiting.players[usize::from(slot.0)], Sample::default());
             let first = back.push(movement(9))?;
             let next = staying.push(movement(12))?;
-            room.receive(slot, &data::encode(&first), 0)?;
-            room.receive(other, &data::encode(&next), 0)?;
+            room.receive(slot, &data::encode(&first))?;
+            room.receive(other, &data::encode(&next))?;
             let both = room.step()?;
             staying.confirm(both)?;
             back.confirm(both)?;
@@ -574,4 +574,29 @@ fn a_repeated_ack_cannot_change_a_stick_or_extend_a_hold() {
     assert_eq!(restored.confirm(frame), Err(Error::Sequence));
     frame.players[0].controls = Controls::default();
     assert!(restored.confirm(frame).unwrap());
+}
+
+#[test]
+fn both_streams_keep_the_rooms_action_mask_after_replacement() {
+    use exact_game_net::Room;
+    let mut room = Room::new(8, 1);
+    for slot in [Player(0), Player(1)] {
+        for _ in 0..2 {
+            let send = |room: &mut Room, held| {
+                room.receive(
+                    slot,
+                    &data::encode(&Sample {
+                        sequence: 1,
+                        controls: Controls {
+                            held,
+                            ..Default::default()
+                        },
+                    }),
+                )
+            };
+            assert_eq!(send(&mut room, 2), Err(Error::Invalid));
+            send(&mut room, 1).unwrap();
+            room.reset(slot).unwrap();
+        }
+    }
 }

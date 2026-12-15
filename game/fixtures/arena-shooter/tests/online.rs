@@ -30,7 +30,7 @@ fn each_seat_turns_only_its_own_fighter() {
 
 #[test]
 fn two_machines_confirm_one_duel_across_delayed_input_and_bursts() {
-    let mut room = Room::default();
+    let mut room = Room::new(0, online::ACTIONS);
     let mut host = online::start(840);
     let mut clients = [0, 1].map(|i| {
         (
@@ -59,8 +59,7 @@ fn two_machines_confirm_one_duel_across_delayed_input_and_bursts() {
         }
         if t >= 6 {
             for (slot, bytes) in packets[t - 6].iter().enumerate() {
-                room.receive(Player(slot as u8), bytes, online::ACTIONS)
-                    .unwrap();
+                room.receive(Player(slot as u8), bytes).unwrap();
             }
         }
         let frame = room.step().unwrap();
