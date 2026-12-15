@@ -1,13 +1,13 @@
 //! Ordered control streams for two players (LLP 1183.022).
 //!
-//! Give each connection its own [Commands]. Only the host chooses the slot,
-//! advances the clock and issues [Frame]s. Send each player the same frames.
-//! A client advances immediately using [Prediction::push] and [Prediction::latest].
-//! Apply each confirmed frame to a separate checkpoint. If [Prediction::confirm]
-//! reports a correction, replay [Prediction::pending] over that checkpoint once
-//! after the whole batch. Deliver irreversible effects on confirmation.
+//! The host assigns the slots of a [Room], receives one stream per player
+//! and advances the clock. Send both players the same [Frame]s. A client
+//! advances immediately using [Prediction::push] and [Prediction::latest].
+//! [Prediction::reconcile] confirms a batch and replays any remaining inputs
+//! once if a prediction differed. Deliver irreversible effects on confirmation.
 //!
-//! A fresh connection starts at a host checkpoint with fresh sequence numbers.
+//! On recovery, send both players one fresh host checkpoint and start a new
+//! room clock and predictions at that tick. Both input counters restart at one.
 //! The transport owns authentication, build agreement and room lifetime.
 #![forbid(unsafe_code)]
 
@@ -47,8 +47,10 @@ pub struct Sample {
     pub controls: Controls,
 }
 
-/// The authoritative inputs for one completed tick. Each sequence acknowledges
-/// all samples that player has sent through that number.
+/// The inputs applied by the host. The tick is the count *after* stepping.
+/// For a simulation started at zero, frame 1 completes Exact tick 0. Pass
+/// `frame.tick - 1` to the simulation's confirmation API. Each sequence
+/// acknowledges all samples from that player through that number.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Data)]
 pub struct Frame {
     pub tick: u32,
@@ -90,7 +92,7 @@ fn discard(queue: &mut Queue, count: usize) {
     *queue = tail;
 }
 
-/// A bounded queue for a single ordered, reliable connection.
+/// A single ordered, reliable input stream. [Room] owns one per player.
 #[derive(Debug, Default)]
 pub struct Commands {
     queued: Queue,
@@ -153,6 +155,7 @@ impl Commands {
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Prediction {
     second: bool,
+    allowed: u32,
     tick: u32,
     sent: u32,
     queued: Queue,
@@ -160,12 +163,14 @@ pub struct Prediction {
 }
 
 impl Prediction {
-    pub fn new(slot: Player, tick: u32) -> Result<Self, Error> {
+    /// Start at a host checkpoint with the same action mask as [Room::receive].
+    pub fn new(slot: Player, tick: u32, allowed: u32) -> Result<Self, Error> {
         if slot.0 > 1 {
             return Err(Error::Invalid);
         }
         Ok(Self {
             second: slot.0 == 1,
+            allowed,
             tick,
             sent: 0,
             queued: Queue::new(),
@@ -178,7 +183,7 @@ impl Prediction {
     }
 
     pub fn push(&mut self, controls: Controls) -> Result<Sample, Error> {
-        if !controls.valid(u32::MAX) {
+        if !controls.valid(self.allowed) {
             return Err(Error::Invalid);
         }
         let sequence = self.sent.checked_add(1).ok_or(Error::Sequence)?;
@@ -201,9 +206,16 @@ impl Prediction {
         self.queued.last().map(|sample| self.pair(sample.controls))
     }
 
-    /// True if the predicted timeline needs rebuilding. A frame that matches
-    /// the oldest prediction needs no re-simulation.
+    /// Low-level single-frame check used by [Self::reconcile]. Returns true
+    /// when the predicted timeline needs rebuilding.
     pub fn confirm(&mut self, frame: Frame) -> Result<bool, Error> {
+        if frame
+            .players
+            .iter()
+            .any(|p| !p.controls.valid(self.allowed))
+        {
+            return Err(Error::Invalid);
+        }
         let local = usize::from(self.second);
         let ack = frame.players[local].sequence;
         let pending = self.sent.checked_sub(ack).ok_or(Error::Sequence)? as usize;
@@ -222,6 +234,36 @@ impl Prediction {
     /// The local suffix after the last host acknowledgment, oldest first.
     pub fn pending(&self) -> impl ExactSizeIterator<Item = [Controls; 2]> + '_ {
         self.queued.iter().map(|sample| self.pair(sample.controls))
+    }
+
+    /// Validate the whole batch before advancing either state. On a correction,
+    /// return the number of outstanding steps replayed, otherwise return None.
+    /// For a Sim use `|sim| sim.checkpoint().open()` as the fork function.
+    pub fn reconcile<S>(
+        &mut self,
+        confirmed: &mut S,
+        live: &mut S,
+        frames: &[Frame],
+        mut step: impl FnMut(&mut S, [Controls; 2]),
+        fork: impl FnOnce(&mut S) -> S,
+    ) -> Result<Option<usize>, Error> {
+        let mut next = *self;
+        let mut corrected = false;
+        for &frame in frames {
+            corrected |= next.confirm(frame)?;
+        }
+        *self = next;
+        for frame in frames {
+            step(confirmed, frame.players.map(|p| p.controls));
+        }
+        if !corrected {
+            return Ok(None);
+        }
+        *live = fork(confirmed);
+        for input in self.pending() {
+            step(live, input);
+        }
+        Ok(Some(self.queued.len()))
     }
 }
 
@@ -254,37 +296,5 @@ impl Room {
             tick: self.tick,
             players: self.streams.each_mut().map(Commands::step),
         })
-    }
-}
-
-impl Prediction {
-    /// Validate the whole batch before advancing either state. On a correction,
-    /// return the number of outstanding steps replayed, otherwise return None.
-    /// For a Sim use `|sim| sim.checkpoint().open()` as the fork function.
-    pub fn reconcile<S>(
-        &mut self,
-        confirmed: &mut S,
-        live: &mut S,
-        frames: &[Frame],
-        mut step: impl FnMut(&mut S, [Controls; 2]),
-        fork: impl FnOnce(&mut S) -> S,
-    ) -> Result<Option<usize>, Error> {
-        let mut next = *self;
-        let mut corrected = false;
-        for &frame in frames {
-            corrected |= next.confirm(frame)?;
-        }
-        *self = next;
-        for frame in frames {
-            step(confirmed, frame.players.map(|p| p.controls));
-        }
-        if !corrected {
-            return Ok(None);
-        }
-        *live = fork(confirmed);
-        for input in self.pending() {
-            step(live, input);
-        }
-        Ok(Some(self.queued.len()))
     }
 }

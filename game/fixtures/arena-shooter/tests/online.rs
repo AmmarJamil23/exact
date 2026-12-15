@@ -34,7 +34,7 @@ fn two_machines_confirm_one_duel_across_delayed_input_and_bursts() {
     let mut host = online::start(840);
     let mut clients = [0, 1].map(|i| {
         (
-            Prediction::new(Player(i), 0).unwrap(),
+            Prediction::new(Player(i), 0, online::ACTIONS).unwrap(),
             online::start(840),
             online::start(840),
         )

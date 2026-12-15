@@ -81,7 +81,7 @@ fn held_motion_expires_and_a_tap_and_mouse_delta_only_run_once() {
 
 #[test]
 fn seeded_unearned_ack_or_skipped_tick_leaves_prediction_unchanged() {
-    let mut client = Prediction::new(Player(1), 100).unwrap();
+    let mut client = Prediction::new(Player(1), 100, 1).unwrap();
     let input = client.push(movement(1)).unwrap();
     let original = client;
     let good = Frame {
@@ -107,12 +107,12 @@ fn seeded_unearned_ack_or_skipped_tick_leaves_prediction_unchanged() {
     assert!(!client.confirm(good).unwrap());
     assert_eq!(client.pending().len(), 0);
     assert!(client.confirm(good).is_err());
-    assert!(Prediction::new(Player(2), 0).is_err());
+    assert!(Prediction::new(Player(2), 0, 1).is_err());
 }
 
 #[test]
 fn prediction_stops_at_the_bound_then_replays_only_the_unconfirmed_suffix() {
-    let mut local = Prediction::new(Player(0), 0).unwrap();
+    let mut local = Prediction::new(Player(0), 0, 1).unwrap();
     let mut remote = Commands::default();
     for n in 0..WINDOW {
         let input = local.push(movement(n as i8)).unwrap();
@@ -151,7 +151,7 @@ fn prediction_stops_at_the_bound_then_replays_only_the_unconfirmed_suffix() {
 fn seeded_gap_at_end_of_batch_cannot_partially_commit_or_play() {
     use exact_game_net::Room;
     let mut server = Room::new(0);
-    let mut p = Prediction::new(Player(1), 0).unwrap();
+    let mut p = Prediction::new(Player(1), 0, 1).unwrap();
     let mut live = 0;
     let mut committed = 0;
     let input = p.push(movement(10)).unwrap();
@@ -232,7 +232,7 @@ fn a_mouse_burst_preserves_total_rotation_and_stops_before_overflow() {
 fn end_of_clock_and_regressing_ack_refuse_before_changing_the_window() {
     use exact_game_net::Room;
     assert_eq!(Room::new(u32::MAX).step(), Err(Error::Sequence));
-    let mut client = Prediction::new(Player(0), 81).unwrap();
+    let mut client = Prediction::new(Player(0), 81, 1).unwrap();
     let first = client.push(movement(26)).unwrap();
     let frame = Frame {
         tick: 82,
@@ -249,4 +249,122 @@ fn end_of_clock_and_regressing_ack_refuse_before_changing_the_window() {
         Err(Error::Sequence)
     );
     assert_eq!(client, saved);
+}
+
+#[test]
+fn seeded_invalid_axes_and_flags_leave_both_states_and_sequences_untouched() {
+    let mut client = Prediction::new(Player(0), 0, 1).unwrap();
+    let invalid = [
+        movement(-128),
+        Controls {
+            pressed: 2,
+            ..movement(0)
+        },
+        Controls {
+            held: 4,
+            ..movement(0)
+        },
+    ];
+    let first = client.push(movement(22)).unwrap();
+    let original = client;
+    let begin = Frame {
+        tick: 1,
+        players: [first, Sample::default()],
+    };
+    for controls in invalid {
+        for slot in 0..2 {
+            let mut bad = Frame { tick: 2, ..begin };
+            bad.players[slot].controls = controls;
+            let mut checkpoint = 0;
+            let mut live = 1;
+            assert_eq!(
+                client.reconcile(
+                    &mut checkpoint,
+                    &mut live,
+                    &[begin, bad],
+                    |n, _| *n += 1,
+                    |n| *n,
+                ),
+                Err(Error::Invalid)
+            );
+            assert_eq!(client, original);
+            assert_eq!((checkpoint, live), (0, 1));
+        }
+    }
+}
+
+#[test]
+fn unsupported_local_actions_do_not_spend_a_sequence_number() {
+    let mut net = Prediction::new(Player(0), 0, 1).unwrap();
+    for invalid in [
+        Controls {
+            held: 2,
+            ..movement(0)
+        },
+        Controls {
+            pressed: 4,
+            ..movement(0)
+        },
+    ] {
+        assert_eq!(net.push(invalid), Err(Error::Invalid));
+    }
+    assert_eq!(
+        net.push(Controls {
+            held: 1,
+            ..movement(30)
+        })
+        .unwrap()
+        .sequence,
+        1
+    );
+}
+
+#[test]
+fn seeded_extra_replay_work_exceeds_the_one_fork_limit() {
+    use std::cell::Cell;
+    assert_eq!(WINDOW, 32);
+    for size in [5, 32] {
+        let cost = |extra: bool| {
+            let mut net = Prediction::new(Player(0), 0, 1).unwrap();
+            let mut pair = Vec::new();
+            for tick in 1..=size {
+                let sample = net.push(movement(32)).unwrap();
+                if tick <= 3 {
+                    pair.push(Frame {
+                        tick,
+                        players: [
+                            sample,
+                            Sample {
+                                sequence: tick,
+                                controls: movement(12),
+                            },
+                        ],
+                    });
+                }
+            }
+            let steps = Cell::new(0);
+            let forks = Cell::new(0);
+            let mut state = 0;
+            let mut live = size;
+            let step = |n: &mut u32, _: [Controls; 2]| {
+                steps.set(steps.get() + 1);
+                *n += 1;
+            };
+            let replayed = net
+                .reconcile(&mut state, &mut live, &pair, step, |n| {
+                    forks.set(forks.get() + 1);
+                    if extra {
+                        let mut copy = *n;
+                        step(&mut copy, [Controls::default(); 2]);
+                    }
+                    *n
+                })
+                .unwrap();
+            assert_eq!(replayed, Some(size as usize - 3));
+            assert_eq!((state, live), (3, size));
+            (forks.get(), steps.get())
+        };
+        assert_eq!(cost(false), (1, size));
+        assert_ne!(cost(true), (1, size));
+    }
 }
