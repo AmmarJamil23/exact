@@ -21,6 +21,7 @@ Start with [`GUIDE.md`](GUIDE.md) when writing a game. It takes an author from t
 | `exact-game-2d` | `2d` | Sprites: the `Sprite` look, an `Atlas` a game provides as bytes, and the `Sprites` producer that draws them as one batch of one quad. |
 | `exact-game-mesh` | `mesh` | Unlit meshes of several parts: a `Model` a game registers as data, the `Mesh` and `PartTint` looks, and the `Meshes` producer, whose parts' materials every owner of a model shares. |
 | `exact-game-tiles` | `tiles` | Paged 8 by 8 tile chunks, text legends, collision queries, kinematic obstacles and the atlas producer. |
+| `exact-game-net` | `net` | Ordered controls for two players, prediction and batch reconciliation. |
 | `exact-game-replay` | `replay` | Recorded capsules, replay and rollback input delivery. |
 | `exact-game-spatial` | `spatial` | Deterministic spatial indexing, refreshes and queries. |
 | `exact-game-clips` | `clips` | Clips: channels of keys over ticks and markers, in a `Library` resource; a `Playing` the tick runs (`advance`: markers, root motion), `sample` and a `Cursor` for presentation, `Fading` crossfades, `Blending` blend spaces, `Spring`, and the retarget of a `Track`. |
