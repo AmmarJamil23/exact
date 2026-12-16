@@ -35,6 +35,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
     let mut host: Host = Host::boot(plan, "/", (), (), (200, 64)).unwrap();
     host.frame().unwrap();
     let (base, controls, _) = project(
+        &mut Vec::new(),
         &host.surface(),
         None,
         Visits::default(),
@@ -101,6 +102,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             ..Default::default()
         };
         let (_, controls, _) = project(
+            &mut Vec::new(),
             &host.surface(),
             None,
             Visits::default(),
@@ -125,6 +127,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
 #[ignore = "requires a GTK display"]
 fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
     gtk4::init().unwrap();
+    moving_shapes();
     let ground: Ground = glib::Object::new();
     let data = ground.imp();
     let mut frame = crate::Frame::new(3, 2, 0x123456ff);
@@ -350,7 +353,9 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         marker.opacity = 1.;
         marker.id = Some("probe".into());
         surface.view.companion = &companion;
+        let mut fills = Vec::new();
         let (staged, controls, _) = project(
+            &mut fills,
             &surface,
             None,
             Visits::default(),
@@ -362,11 +367,20 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         )
         .unwrap();
         assert_eq!(controls.len(), usize::from(i >= 2));
+        assert_eq!(!fills.is_empty(), i == 1);
+        assert_eq!(staged.frame.pixels.is_empty(), i == 1);
+        let mut actual = staged.frame.clone();
+        if !fills.is_empty() {
+            actual = crate::Frame::new(41, 34, paint::GROUND);
+            for fill in fills {
+                fill.rasterize(&mut actual);
+            }
+        }
         let expected = reference.frame().unwrap();
         for y in 0..34 {
             for x in 0..41 {
                 assert_eq!(
-                    staged.frame.pixel(x, y),
+                    actual.pixel(x, y),
                     expected.pixel(x, y),
                     "step {i} at {x},{y}"
                 );
@@ -374,4 +388,98 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         }
         host.present(staged).unwrap();
     }
+}
+
+fn rounded(x: i32, colour: u32) -> paint::Quad {
+    let rect = Rect {
+        x,
+        y: 1,
+        w: 6,
+        h: 6,
+    };
+    paint::Quad {
+        rect,
+        clip: rect.intersect(Rect {
+            x: 0,
+            y: 0,
+            w: 12,
+            h: 8,
+        }),
+        radius: 3,
+        rgba: colour,
+        glyph: None,
+    }
+}
+
+#[test]
+fn seeded_fill_limits_replay_the_whole_batch() {
+    let q = rounded(0, 0x123456ff);
+    for (n, size, batched) in [(1024, 256, true), (1025, 256, false), (4, 8, false)] {
+        let mut fills = vec![q; n];
+        fills.last_mut().unwrap().rgba = 0xfe3456ff;
+        let mut frame = crate::Frame {
+            width: size,
+            height: size,
+            pixels: Vec::new(),
+        };
+        limit_fills(&mut frame, &mut fills);
+        assert_eq!(!fills.is_empty(), batched);
+        assert_eq!(frame.pixels.is_empty(), batched);
+        if !batched {
+            assert_eq!(frame.pixel(2, 2), Some(0xfffe3456));
+            assert_eq!(frame.pixel(0, 0), Some(0xffffffff));
+        }
+    }
+}
+
+#[test]
+fn seeded_texture_budget_counts_the_unclipped_image() {
+    let mut fill = rounded(0, 0xfe1234ff);
+    fill.rect.h = 1024;
+    let mut frame = crate::Frame {
+        width: 1024,
+        height: 1024,
+        pixels: Vec::new(),
+    };
+    for w in [1024, 1025] {
+        fill.rect.w = w;
+        let mut fills = vec![fill];
+        limit_fills(&mut frame, &mut fills);
+        assert_eq!(fills.is_empty(), w > 1024);
+    }
+    assert_eq!(frame.pixel(2, 3), Some(0xfffe1234));
+    assert_eq!(frame.pixel(7, 3), Some(0xffffffff));
+}
+
+fn moving_shapes() {
+    let ground: Ground = glib::Object::new();
+    let mut retained = None;
+    for x in [-2, 1, 4, 9] {
+        let mut base = rounded(0, 0x112233ff);
+        base.radius = 0;
+        let fills = [base, rounded(x, 0xfe4c39ff), rounded(4, 0x039d45ff)];
+        let mut expected = crate::Frame::new(12, 8, paint::GROUND);
+        for q in fills {
+            q.rasterize(&mut expected);
+        }
+        let node = ground.fills(&fills, (12, 8));
+        let shapes = ground.imp().shapes.borrow();
+        assert_eq!(shapes.len(), 2);
+        let texture = &shapes[&(6, 6, 3, 0xfe4c39ff)];
+        if let Some(old) = retained.replace(texture.clone()) {
+            assert_eq!(&old, texture);
+        }
+        let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 13, 9).unwrap();
+        node.draw(&cairo::Context::new(&image).unwrap());
+        let pixels = image.data().unwrap();
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            assert_eq!(
+                u32::from_ne_bytes(pixel.try_into().unwrap()),
+                expected.pixel(i as i32 % 13, i as i32 / 13).unwrap_or(0),
+                "translation {x}, pixel {i}",
+            );
+        }
+    }
+    let _ = ground.fills(&[rounded(1, 0xff0011ff)], (12, 8));
+    assert_eq!(ground.imp().shapes.borrow().len(), 1);
 }

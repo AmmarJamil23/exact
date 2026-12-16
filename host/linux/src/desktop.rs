@@ -75,7 +75,7 @@ use std::{
     sync::mpsc::{self, Sender},
     thread,
 };
-use worker::{Action, Control, Frame, Receipt, Target};
+use worker::{Action, Background, Control, Frame, Receipt, Target};
 
 fn drawing_area(widget: &Widget) -> DrawingArea {
     #[cfg(feature = "canvas-trial")]
@@ -103,8 +103,11 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+type Shape = (i32, i32, u16, u32);
+
 #[derive(Default)]
 struct GroundData {
+    shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
     pending: Cell<Option<u64>>,
@@ -173,8 +176,63 @@ struct WindowState {
 }
 
 impl Ground {
+    fn fills(&self, fills: &[crate::paint::Quad], size: (u32, u32)) -> gsk::RenderNode {
+        let bounds =
+            |r: crate::Rect| graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+        let mut previous = self.imp().shapes.borrow_mut();
+        let mut shapes = HashMap::new();
+        let mut nodes = Vec::with_capacity(fills.len() + 1);
+        nodes.push(Self::background(vec![255; 4], size));
+        for &q in fills {
+            let rect = q.rect;
+            if q.radius == 0 {
+                let [r, g, b, _] = q.rgba.to_be_bytes();
+                let color = gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
+                nodes.push(gsk::ColorNode::new(&color, &bounds(q.clip)).upcast());
+                continue;
+            }
+            // Position and clip change independently of the rounded image.
+            let key = (rect.w, rect.h, q.radius, q.rgba);
+            let image = shapes
+                .entry(key)
+                .or_insert_with(|| previous.remove(&key).unwrap_or_else(|| Self::shape(q)));
+            let node = gsk::TextureNode::new(&*image, &bounds(rect));
+            nodes.push(if rect == q.clip {
+                node.upcast()
+            } else {
+                gsk::ClipNode::new(&node, &bounds(q.clip)).upcast()
+            });
+        }
+        *previous = shapes;
+        gsk::ContainerNode::new(&nodes).upcast()
+    }
+
+    fn shape(fill: crate::paint::Quad) -> gdk::MemoryTexture {
+        let (width, height) = (fill.rect.w as u32, fill.rect.h as u32);
+        let mut image = crate::Frame {
+            width,
+            height,
+            pixels: vec![0; (width * height) as usize],
+        };
+        let rect = image.bounds();
+        crate::paint::Quad {
+            rect,
+            clip: rect,
+            ..fill
+        }
+        .rasterize(&mut image);
+        Self::texture(
+            image
+                .pixels
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect(),
+            (width, height),
+        )
+    }
+
     fn texture(pixels: Vec<u8>, size: (u32, u32)) -> gdk::MemoryTexture {
-        // The worker supplies opaque 0xffRRGGBB words in native byte order.
+        // The native-endian ARGB words are opaque or transparent black.
         let format = if cfg!(target_endian = "little") {
             gdk::MemoryFormat::B8g8r8a8Premultiplied
         } else {
@@ -248,8 +306,16 @@ impl WindowState {
             self.body.hadjustment().set_value(0.);
             self.url = frame.url;
         }
-        if let Some(pixels) = frame.pixels {
-            self.set_background(pixels, frame.size)?;
+        match frame.background {
+            Some(Background::Fills(fills)) => {
+                let node = self.ground.fills(&fills, frame.size);
+                ground.node.replace(Some(node));
+            }
+            Some(Background::Pixels(pixels)) => {
+                ground.shapes.borrow_mut().clear();
+                self.set_background(pixels, frame.size)?;
+            }
+            None => (),
         }
         self.visit.set(frame.back);
         self.back.set_visible(frame.back.is_some());
