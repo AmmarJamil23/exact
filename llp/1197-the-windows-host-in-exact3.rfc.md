@@ -799,8 +799,11 @@ with a painted reference.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include
-UTF-16 units, Backspace, Delete and line breaks. Record the repeat count
-and whether deletion is by word when the key arrives. Keep the original
+UTF-16 units, Backspace, Delete, line breaks and keyboard history
+commands. Record the repeat count and whether deletion is by word
+when the key arrives. Record one Undo for Ctrl+Z and one Redo for
+Ctrl+Y or Ctrl+Shift+Z per key message. Apply each in order, after
+the preceding edits have reached the live store. Keep the original
 focus binding and use the latest viewport. Check the revision,
 selection, active end and wrap side before accepting more input or
 resuming on paint. Retry the first pending key as each paragraph
@@ -830,9 +833,16 @@ after undo with the same keys painted one at a time. Wrapping can place the care
 In a full field, verify that a rejected insertion leaves Home visible.
 Page keys still need a painted viewport.
 
-If a text service changes the target, discard the
-old commands and signal the refusal. Never attach a new character to
-the stale commands. Use no such buffer for the private field.
+A text service can change the target while handling a notification
+from a queued key. Check the target before replay and between keys.
+Keep edits already applied, discard the remaining commands and signal
+the refusal. Take fresh input at the new target. Use no such buffer
+for the private field.
+
+Count a TSF write grant when it changes the text revision, selection,
+active end, wrap side, composition or conversion target. Compare this
+count across replay so the host's own edits can advance the caret.
+Reading the selection or writing it back unchanged must preserve the queue.
 
 [Test the draft](../host/windows/form/tests/desktop/reflow.rs) on a separate
 desktop. Paste a long paragraph, press Up and Home, then send two
@@ -843,11 +853,36 @@ the same keys on painted rows. Switch fields with Tab while Delete and
 Enter are pending. Require both edits in the original field. At the
 length limit, a refused Enter must leave the caret where Home put it.
 
-Finish pending input before switching focus, transferring text, changing
-history, submitting or processing a pointer gesture. Resolve the selection
-before interpreting Shift+Delete as Cut. At 64 commands or units,
-finish before buffering more. These boundaries can require synchronous
-layout. In the [mounted form](../host/windows/form/tests/desktop/services.rs)
+In a 16,384-unit paragraph, queue Home, X and Z. Move the caret from
+a TSF callback during Home and require neither letter. Move it after
+X and require only X. Repeat with Delete or Ctrl+Z in place of Z.
+Type Y and check its insertion at the new caret. Changing only the
+active end during Home must also stop replay. Reading the selection
+or repeating it unchanged must allow both X and Z.
+
+After Up, Home and two Ctrl+Backspace presses in one message, press
+Ctrl+Z, Ctrl+Y, Ctrl+Z and Ctrl+Shift+Z before the first repaint.
+Require all five changes in order after the rows arrive. Compare each
+range, replacement and final caret with the same keys on painted rows.
+Send WM_UNDO during a queued Redo and require the complete sequence
+before the call returns.
+
+On Windows 11 x64, compare four pairs of optimized builds, running
+the new build first in pairs one and four. Prefix 4,096 copies of
+`Latin עברית كتب ` with a digit and a space. Append 30 copies of
+`alpha beta `. After the queued word deletion, time from the first
+Ctrl+Z to the return of the last shortcut and to local GDI flush.
+With Undo alone, median dispatch fell from 93.98 to 0.005 ms and
+time through flush rose from 93.99 to 95.47 ms. With all four
+shortcuts, dispatch fell from 88.91 to 0.020 ms and time through
+flush fell from 187.60 to 177.36 ms. The window can process input
+while the worker lays out the original rows.
+
+Finish pending input before switching focus, transferring text, handling
+WM_UNDO or a menu command, submitting or processing a pointer gesture.
+Resolve the selection before interpreting Shift+Delete as Cut.
+At 64 commands or units, finish before buffering more. These
+boundaries can require synchronous layout. In the [mounted form](../host/windows/form/tests/desktop/services.rs)
 test Home followed immediately by typing, undo after a focus switch,
 arrows and a surrogate pair during a focus switch and an independent TSF
 selection. In an unbounded single-line input, paste a mixed-direction

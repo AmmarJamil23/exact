@@ -104,6 +104,7 @@ mod object {
         pub(super) append_start: Cell<Option<usize>>,
         pub(super) deferred: Cell<u32>,
         pub(super) service_paints: Cell<bool>,
+        pub(super) service_epoch: Cell<u64>,
         pub(super) input_scope: InputScope,
         pub(super) pending_scope: Cell<Option<bool>>,
         pub(super) before: Cell<(TS_SELECTIONSTYLE, bool)>,
@@ -214,6 +215,7 @@ impl Store {
             append_start: Cell::default(),
             deferred: Cell::default(),
             service_paints: Cell::new(false),
+            service_epoch: Cell::default(),
             input_scope: scope.unwrap_or(if multiline { IS_TEXT } else { IS_DEFAULT }),
             pending_scope: Cell::default(),
             before: Cell::new((caret(), false)),
@@ -413,6 +415,12 @@ impl Store {
         self.service_paints.set(true);
     }
 
+    /// A service can redirect input while receiving a host notification.
+    /// Host edits alone leave this counter unchanged.
+    pub fn service_epoch(&self) -> u64 {
+        self.service_epoch.get()
+    }
+
     fn service_paint(&self) {
         if self.service_paints.get() && self.lock.get() == 0 && !self.hwnd.is_invalid() {
             unsafe {
@@ -433,8 +441,7 @@ impl Store {
                 self.trailing.get(),
             )
         };
-        let before = (self.service_paints.get() && flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0)
-            .then(state);
+        let before = (flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0).then(state);
         self.lock.set(flags & !TS_LF_SYNC);
         let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
         self.lock.set(0);
@@ -442,7 +449,10 @@ impl Store {
             if let Err(e) = self.finish_composition() {
                 return e.code();
             }
-        } else if before.is_some_and(|previous| previous != state()) {
+        }
+        if before.is_some_and(|previous| previous != state()) {
+            self.service_epoch
+                .set(self.service_epoch.get().wrapping_add(1));
             self.service_paint();
         }
         result.err().map_or(S_OK, |e| e.code())

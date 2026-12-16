@@ -1078,6 +1078,9 @@ fn build_at(
         if image_accessibility_acceptance {
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
         }
+        if gestures || layout_pan || back_guards {
+            sources.push(root().join("apple/swift/GestureScroll.swift"));
+        }
         let row_raster = swift_hooks::attach_optional_bridges(
             app_dir,
             ibex_carrier,

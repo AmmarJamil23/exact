@@ -37,6 +37,7 @@ unsafe fn press_key(
     note: &Control,
     key: VIRTUAL_KEY,
     ctrl: bool,
+    shift: bool,
     count: isize,
 ) -> Result<()> {
     let hwnd = note.hwnd;
@@ -45,6 +46,9 @@ unsafe fn press_key(
     let mut keys = [0; 256];
     if ctrl {
         keys[VK_CONTROL.0 as usize] = 0x80;
+    }
+    if shift {
+        keys[VK_SHIFT.0 as usize] = 0x80;
     }
     SetKeyboardState(&keys)?;
     let result = note.key(
@@ -68,7 +72,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
     window.activate(0);
     window.tab(Some(fields[0].hwnd), false)?;
     assert_eq!(GetFocus(), note.hwnd);
-    let press = |key| press_key(window, note, key, false, 1);
+    let press = |key| press_key(window, note, key, false, false, 1);
     let selected = |expected| -> Result<()> {
         let mut copied = None;
         note.transfer_with(window, WM_COPY, |store| {
@@ -78,7 +82,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
         assert_eq!(copied.as_deref(), Some(expected));
         Ok(())
     };
-    press_key(window, note, VK_A, true, 1)?;
+    press_key(window, note, VK_A, true, false, 1)?;
     selected("A walk by the river?")?;
     note.menu_with(window, LPARAM(-1), |menu, _| {
         let enabled = |id| GetMenuState(menu, id, MF_BYCOMMAND) & (MF_GRAYED | MF_DISABLED).0 == 0;
@@ -125,7 +129,7 @@ pub(super) unsafe fn check(
     let note = &window.children().fields[1];
     let hwnd = note.hwnd;
     assert_eq!(GetFocus(), hwnd);
-    let press = |key, ctrl, count| press_key(window, note, key, ctrl, count);
+    let press = |key, ctrl, count| press_key(window, note, key, ctrl, false, count);
     let edits = || {
         events.try_iter().filter_map(|event| match event {
             Event::Edit(edit) => Some(edit),
@@ -267,6 +271,72 @@ pub(super) unsafe fn check(
     }
     assert!(early.is_empty(), "shaped during key dispatch {early:?}");
 
+    let text = format!("{long}{}", "alpha beta ".repeat(30));
+    paste(form, &text)?;
+    let mut reference = None;
+    for queued in [true, false] {
+        if !queued {
+            press(VK_END, true, 1)?;
+            settle(hwnd)?;
+        }
+        press(VK_UP, false, 1)?;
+        press(VK_HOME, false, 1)?;
+        press(VK_BACK, true, 2)?;
+        let start = Instant::now();
+        press(VK_Z, true, 1)?;
+        press(VK_Y, true, 1)?;
+        press(VK_Z, true, 1)?;
+        press_key(window, note, VK_Z, true, true, 1)?;
+        let dispatch = start.elapsed();
+        if queued {
+            assert!(edits().next().is_none(), "history forced pending rows");
+        }
+        let placed = settle(hwnd)?;
+        GdiFlush().ok()?;
+        println!(
+            "history queued={queued} dispatch {dispatch:?}, through flush {:?}",
+            start.elapsed()
+        );
+        let changes = drain(form, None);
+        let [delete, undo, redo, again, shifted] = changes.as_slice() else {
+            panic!("history lost a change");
+        };
+        assert!(delete.0.len() > 2 && delete.1.is_empty());
+        assert_eq!(undo.0, delete.0.start..delete.0.start);
+        let units = text.encode_utf16().collect::<Vec<_>>();
+        assert_eq!(
+            undo.1,
+            String::from_utf16(&units[delete.0.clone()]).unwrap()
+        );
+        assert_eq!(delete, redo);
+        assert_eq!(undo, again);
+        assert_eq!(redo, shifted);
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        let restored = settle(hwnd)?;
+        assert_eq!(drain(form, None), std::slice::from_ref(undo));
+        let result = (changes, placed, restored);
+        if queued {
+            reference = Some(result);
+        } else {
+            assert_eq!(reference, Some(result));
+        }
+    }
+
+    // A synchronous Undo must see the result of the queued Redo.
+    paste(form, &"A".repeat(16384))?;
+    press(VK_HOME, false, 1)?;
+    press(VK_BACK, false, 1)?;
+    press(VK_Z, true, 2)?;
+    press(VK_Y, true, 2)?;
+    assert!(edits().next().is_none());
+    assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+    let changes = drain(form, None);
+    assert_eq!(changes.len(), 4);
+    assert_eq!(changes[0], changes[2]);
+    assert_eq!(changes[1], changes[3]);
+    assert_eq!(changes[3].1, "A");
+    settle(hwnd)?;
+
     // Tab must finish the old field's queue before handing off focus.
     paste(form, &"W".repeat(16384))?;
     press(VK_UP, false, 1)?;
@@ -276,8 +346,8 @@ pub(super) unsafe fn check(
     assert!(drain(form, None).is_empty());
     press(VK_TAB, false, 1)?;
     assert_eq!(GetFocus(), window.children().fields[0].hwnd);
-    let edits = drain(form, None);
-    let [(deleted, empty), (inserted, newline)] = &edits[..] else {
+    let changes = drain(form, None);
+    let [(deleted, empty), (inserted, newline)] = &changes[..] else {
         panic!("lost edits during focus transfer");
     };
     assert!(deleted.len() == 3 && empty.is_empty());
@@ -294,5 +364,125 @@ pub(super) unsafe fn check(
     press(VK_RETURN, false, 2)?;
     assert_eq!(settle(hwnd)?.left, left);
     assert!(drain(form, None).is_empty());
-    Ok(())
+
+    // Replace the TSF sink only while the queued keys run. Move the
+    // caret during Home or after X, before the following input.
+    note.set_limit(None);
+    let manager: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
+    manager.Activate()?;
+    let document = manager.GetFocus()?;
+    let context = document.GetTop()?;
+    let store = note.store();
+    let text = store.to_interface::<ITextStoreACP>();
+    for (sample, reply, mask, key, expected) in [
+        ("B", Reply::Move, TS_AS_SEL_CHANGE, None, ""),
+        ("C", Reply::Move, TS_AS_TEXT_CHANGE, None, "X"),
+        ("D", Reply::Read, TS_AS_SEL_CHANGE, None, "XZ"),
+        ("E", Reply::Repeat, TS_AS_SEL_CHANGE, None, "XZ"),
+        ("F", Reply::Move, TS_AS_TEXT_CHANGE, Some(VK_DELETE), "X"),
+        ("G", Reply::Move, TS_AS_TEXT_CHANGE, Some(VK_Z), "X"),
+        ("H", Reply::Start, TS_AS_SEL_CHANGE, None, ""),
+    ] {
+        paste(form, &sample.repeat(16384))?;
+        press(VK_HOME, false, 1)?;
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        if let Some(key) = key {
+            press(key, key == VK_Z, 1)?;
+        } else {
+            note.handle(window, WM_CHAR, WPARAM(b'Z' as usize), LPARAM(1))?;
+        }
+        assert!(edits().next().is_none());
+        document.Pop(TF_POPF_ALL)?;
+        let service = windows_core::ComObject::new(Listener {
+            text: text.clone(),
+            reply,
+            fired: Cell::new(false),
+        });
+        let sink = service.to_interface::<ITextStoreACPSink>();
+        text.AdviseSink(&ITextStoreACPSink::IID, &sink, mask)?;
+        let placed = settle(hwnd);
+        text.UnadviseSink(&sink)?;
+        document.Push(&context)?;
+        placed?;
+        assert!(service.fired.get());
+        let delivered = drain(form, None);
+        assert_eq!(delivered.len(), expected.len(), "splices for {sample}");
+        let typed: String = delivered.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(typed, expected, "queued text for {sample}");
+        if matches!(reply, Reply::Move) {
+            assert_eq!(store.selection(), 1..1);
+            note.handle(window, WM_CHAR, WPARAM(b'Y' as usize), LPARAM(1))?;
+            assert_eq!(drain(form, None), [(1..1, "Y".to_owned())]);
+        }
+    }
+    manager.Deactivate()
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Read,
+    Repeat,
+    Move,
+    Start,
+}
+
+#[implement(ITextStoreACPSink, Agile = false)]
+struct Listener {
+    text: ITextStoreACP,
+    reply: Reply,
+    fired: Cell<bool>,
+}
+
+impl ITextStoreACPSink_Impl for Listener_Impl {
+    fn OnLockGranted(&self, _: TEXT_STORE_LOCK_FLAGS) -> Result<()> {
+        unsafe {
+            let mut selection = [TS_SELECTION_ACP::default()];
+            let mut count = 0;
+            self.text
+                .GetSelection(TS_DEFAULT_SELECTION, &mut selection, &mut count)?;
+            if count != 1 {
+                return Err(E_UNEXPECTED.into());
+            }
+            match self.reply {
+                Reply::Read => return Ok(()),
+                Reply::Repeat => (),
+                Reply::Start => selection[0].style.ase = TS_AE_START,
+                Reply::Move => {
+                    selection[0].acpStart = 1;
+                    selection[0].acpEnd = 1;
+                }
+            }
+            self.text.SetSelection(&selection)
+        }
+    }
+
+    fn OnSelectionChange(&self) -> Result<()> {
+        if self.fired.replace(true) {
+            return Ok(());
+        }
+        let access = match self.reply {
+            Reply::Read => TS_LF_READ,
+            _ => TS_LF_READWRITE,
+        };
+        unsafe { self.text.RequestLock(TS_LF_SYNC | access.0)?.ok() }
+    }
+
+    fn OnTextChange(&self, _: TEXT_STORE_TEXT_CHANGE_FLAGS, _: *const TS_TEXTCHANGE) -> Result<()> {
+        self.OnSelectionChange()
+    }
+    fn OnLayoutChange(&self, _: TsLayoutCode, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn OnStatusChange(&self, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn OnAttrsChange(&self, _: i32, _: i32, _: u32, _: *const windows_core::GUID) -> Result<()> {
+        Ok(())
+    }
+    fn OnStartEditTransaction(&self) -> Result<()> {
+        Ok(())
+    }
+    fn OnEndEditTransaction(&self) -> Result<()> {
+        Ok(())
+    }
 }

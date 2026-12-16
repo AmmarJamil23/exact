@@ -1454,11 +1454,7 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
       var hit = view.hitTest(CGPoint(x: point.x - travel.x, y: point.y - travel.y), with: nil)
       while let child = hit, child !== view {
         if child is UISlider || child is UITextField || child is UITextView { return false }
-        if let scroll = child as? UIScrollView, scroll.isScrollEnabled,
-          scroll.contentSize.width > scroll.bounds.width || scroll.alwaysBounceHorizontal
-        {
-          return false
-        }
+        if let scroll = child as? UIScrollView, gestureScrollAxes(scroll) & 1 != 0 { return false }
         hit = child.superview
       }
       return true
