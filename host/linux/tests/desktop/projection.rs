@@ -280,3 +280,61 @@ fn seeded_busy_frame_allows_a_waiting_resize() {
         .iter()
         .any(|c| c.target == target && c.title == "Café 1"));
 }
+
+#[test]
+fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
+    use std::{cell::Cell, rc::Rc};
+    let plan = contract::compile(
+        r##"component App:
+  state t = 0
+  task animate mount:
+    every(8, step)
+  action step:
+    t = t + 1
+  derive data = [3, 7, 11]
+  view:
+    column(width=41, height=34, position="relative", overflow="hidden"):
+      for i in data key=i:
+        box(position="absolute", left=(t == 2 && i == 7 ? 1.5 : i + t * 13), top=i - t * 3, width=i, height=14, background-color="#aa2424")
+"##,
+    )
+    .unwrap();
+    let clock = Rc::new(Cell::new(0.0));
+    let boot = || {
+        let mut host: Host = Host::boot(plan.clone(), "/", (), (), (41, 34)).unwrap();
+        let read = clock.clone();
+        host.lend_clock(Box::new(move || read.get())).unwrap();
+        host
+    };
+    let mut reference = boot();
+    let mut host = boot();
+    host.project_positions().unwrap();
+    for i in 0..=3 {
+        clock.set(i as f64 * 8.);
+        reference.wake(clock.get()).unwrap();
+        host.wake(clock.get()).unwrap();
+        assert_eq!(host.presentation_offsets().is_some(), i < 2);
+        let (staged, _, _) = project(
+            &host.surface(),
+            None,
+            Visits::default(),
+            false,
+            &HashMap::new(),
+            Pictures::default(),
+            #[cfg(feature = "world-trial")]
+            &mut Receipt::default(),
+        )
+        .unwrap();
+        let expected = reference.frame().unwrap();
+        for y in 0..34 {
+            for x in 0..41 {
+                assert_eq!(
+                    staged.frame.pixel(x, y),
+                    expected.pixel(x, y),
+                    "step {i} at {x},{y}"
+                );
+            }
+        }
+        host.present(staged).unwrap();
+    }
+}

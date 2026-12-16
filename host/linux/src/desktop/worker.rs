@@ -735,6 +735,12 @@ fn project(
         });
         true
     };
+    let mut scratch = HashMap::new();
+    let rows = host
+        .engine
+        .presentation_offsets()
+        .map_or(&[][..], |(_, rows)| rows);
+    let effects = paint::Effects::rows(rows, &mut scratch);
     let staged = paint::paint_with::<false>(
         &host.view,
         host.nav,
@@ -746,7 +752,7 @@ fn project(
         Vec::new(),
         &mut native,
         None,
-        &|_| paint::Effect::default(),
+        &|id| effects.get(id),
         None,
     );
     if canvas.is_some() {
@@ -875,6 +881,7 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     }));
     // A request can finish between boot and installing the mailbox wake.
     host.settle()?;
+    let _ = host.project_positions();
     drive::<MOTION>(
         host,
         Interactions { routed, reorder },
@@ -911,6 +918,7 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
+        let mut last_positions = None;
         let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
         let mut receipt = Receipt::default();
@@ -997,7 +1005,12 @@ pub(super) fn drive<const MOTION: bool>(
                 }
             }
             let active = visits.active;
-            if can_stage && (ground.is_some() || host.stale() || changed) {
+            // A turn can move passive leaves without publishing a new scene.
+            let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            if can_stage
+                && (ground.is_some() || host.stale() || changed || positions != last_positions)
+            {
+                last_positions = positions;
                 changed = false;
                 let scene = surface.view.snapshot;
                 let (rows, vectors) = surface

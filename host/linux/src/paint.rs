@@ -14,6 +14,9 @@ use exact_scene::{flag, state, Authored, ClipRect, Font, Heading, Kind, Paint, P
 use exact_scene::{Snapshot, Text, TextColour, TextStyle};
 use std::collections::HashMap;
 
+mod offsets;
+pub use offsets::Effects;
+
 /// The display's ground and ink, and the pair a disabled control is drawn in.
 pub const GROUND: u32 = 0xffff_ffff;
 pub const INK: u32 = 0x0000_00ff;
