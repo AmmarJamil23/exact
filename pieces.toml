@@ -3502,6 +3502,7 @@ grow = [
   [123, "Collect clipped glyphs and opaque button faces for the Windows hardware presenter and replay on overflow (LLP 1231 D3, LLP 1197 D4)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
+  [20, "Check the reported Pango width against line breaks for text with positive letter spacing (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
