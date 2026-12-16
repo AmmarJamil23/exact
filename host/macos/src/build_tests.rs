@@ -141,3 +141,18 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
         assert_eq!(run.stdout, format!("{}\n", bound + label).as_bytes());
     }
 }
+
+#[test]
+fn only_checkout_apps_share_the_dynamic_template() {
+    let workspace = std::path::Path::new("/checkout");
+    let template = |path: &str| super::publish::template_root(workspace, &workspace.join(path));
+    let shared = template("target/dev-macos/apps/hello/host");
+    assert_eq!(shared, template("target/dev-macos/apps/group/alerts/host"));
+    for path in [
+        "target/dev-macos/apps-copy",
+        "apps/hello/.exact/dev-macos",
+        "external",
+    ] {
+        assert_eq!(template(path), workspace.join(path));
+    }
+}

@@ -4,6 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn template_root(workspace: &Path, output: &Path) -> PathBuf {
+    let dev = workspace.join("target/dev-macos");
+    if output.starts_with(dev.join("apps")) {
+        dev.join("dynamic")
+    } else {
+        output.to_owned()
+    }
+}
+
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(path)? {
