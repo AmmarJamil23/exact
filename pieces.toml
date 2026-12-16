@@ -3508,6 +3508,7 @@ grow = [
   [23, "Carry projected buttons with their GTK frame and refuse renderers without perspective support (LLP 1231.000 D30)."],
   [123, "Collect clipped glyphs and opaque button faces for the Windows hardware presenter and replay on overflow (LLP 1231 D3, LLP 1197 D4)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
+  [11, "Keep caption style ranges on the displayed text and service a queued input before the next redraw (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
