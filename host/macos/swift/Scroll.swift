@@ -1,6 +1,28 @@
 import AppKit
 import QuartzCore
 
+@MainActor func updateAppScrollExtent(
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, width: CGFloat = 0,
+  place: () -> Void = {}
+) {
+  guard let scroll = view as? SceneScrollView else {
+    place()
+    return
+  }
+  let size = extent()
+  // Widening the clip first lets AppKit clamp the reader against the old cards.
+  // On contraction the clip must narrow before the document does.
+  if width > scroll.bounds.width, size.width > scroll.flippedDoc.frame.width,
+    scroll.mainAxis().across
+  {
+    scroll.updateExtent(size)
+    place()
+  } else {
+    place()
+    scroll.updateExtent(size)
+  }
+}
+
 struct MacWheelState {
   var unsentBegan: NSEvent?
   var pendingBeganDecision: Bool { unsentBegan != nil }

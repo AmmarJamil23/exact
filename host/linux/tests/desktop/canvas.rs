@@ -481,7 +481,7 @@ fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
         pages: Pages {
             documents: Some(reader::Documents::default()),
         },
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activity-queries")]
         activities: None,
         projector: None,
         providers: Default::default(),

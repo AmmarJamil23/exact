@@ -625,6 +625,16 @@ clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
 a stationary row preserves its hover target.
 
+When a horizontal strip and its pane widen together, give AppKit
+the new document size before widening the pane. Otherwise the new
+clip can consume all the travel in the old document. On contraction
+narrow the pane first. Let the native clip enforce the final limit.
+In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`,
+a reader 91 points into an 868-point strip keeps that position as
+the pane grows from 580 to 930 and the document grows to 1159.
+At a document width of 986 only 56 points remain. Report the final
+position and range once without ending a gesture.
+
 Apply `scrollIntoView` after the scene that contains the target. Walk the
 scene from the target out through each enclosing scroll view, including
 layout-only rows. Translate the rectangle by the inner scroll movement

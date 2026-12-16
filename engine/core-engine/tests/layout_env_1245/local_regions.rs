@@ -166,3 +166,49 @@ component App
         assert_eq!(terms.overlap.bottom, 34.);
     }
 }
+
+#[test]
+fn a_mounted_route_can_restore_its_top_inset() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state hero = false
+  action toggle
+    hero = !hero
+  view
+    main navigationBack="back" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 -exact-safe-area-ignore=(hero ? "container top" : "none") testId="page"
+          button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let page = mounted(&mut engine, &scene, "page");
+    let owner = OwnerSample {
+        width: 402.,
+        height: 874.,
+        safe_area: SafeAreaInsets {
+            top: 62.,
+            ..Default::default()
+        },
+        cover: 0,
+    };
+    engine.update_owner(page, Some(owner));
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_frame(&mut engine, &scene, "page").1, 62.);
+    for top in [0., 62.] {
+        let node = node_id(&mut engine, "toggle");
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_frame(&mut engine, &scene, "page").1, top);
+    }
+}

@@ -34,6 +34,7 @@ struct Sources<'a> {
     activities: Option<&'a std::path::Path>,
 }
 
+#[derive(Default)]
 struct Pages {
     #[cfg(feature = "guest-trial")]
     documents: Option<reader::Documents>,
@@ -48,7 +49,7 @@ impl Http for Pages {
 
 struct Session<P> {
     pages: Pages,
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activity-queries")]
     activities: Option<Box<activity::Service>>,
     engine: CoreDrawing,
     projector: Option<Box<dyn Projector<P>>>,
@@ -191,7 +192,6 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         roster.push((name.to_owned(), arity));
         providers.insert(name.to_owned());
     }
-    let exit = Rc::new(Cell::new(Exit::Closed));
     let bundled = sources.bundle.is_some();
     let ordinary = || {
         if bundled {
@@ -201,14 +201,12 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         }
     };
     #[cfg(feature = "activity-trial")]
-    let (activities, service) = if let Some(root) = sources.activities {
-        let entries = api::activity::drawing(root, &plan, &roster, bundled)?;
-        Some(activity::connect(entries))
+    let placements = if let Some(root) = sources.activities {
+        Some(api::activity::drawing(root, &plan, &roster, bundled)?)
     } else {
         ordinary()?;
         None
-    }
-    .unzip();
+    };
     #[cfg(not(feature = "activity-trial"))]
     ordinary()?;
     #[cfg(not(feature = "guest-trial"))]
@@ -225,9 +223,129 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             })
             .transpose()?,
     };
+    roster.truncate(drawers);
+    let ready = Ready {
+        name,
+        plan,
+        file,
+        drawers: roster,
+        providers,
+        pages,
+        #[cfg(feature = "activity-trial")]
+        placements,
+        #[cfg(all(feature = "activity-queries", not(feature = "activity-trial")))]
+        placements: None,
+        #[cfg(feature = "drawing-activities")]
+        installed: None,
+        #[cfg(feature = "drawing-activities")]
+        commands: None,
+    };
+    present(ready, data, scale, painter, projector)
+}
+
+struct Ready {
+    name: String,
+    plan: exact_plan::Plan,
+    file: PathBuf,
+    drawers: Vec<(String, usize)>,
+    providers: BTreeSet<String>,
+    pages: Pages,
+    #[cfg(feature = "activity-queries")]
+    placements: Option<Vec<api::activity::Placement>>,
+    #[cfg(feature = "drawing-activities")]
+    installed: Option<api::delivery::Identity>,
+    #[cfg(feature = "drawing-activities")]
+    commands: Option<commands::Policy>,
+}
+
+/// A linked release keeps its verified worker open across reloads. Each
+/// session gets a fresh drawing source, projector, painters and channels.
+#[cfg(feature = "drawing-activities")]
+pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+    painter: fn([u32; 2]) -> Result<Render, String>,
+) -> Result<(), String> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let verify = match args.as_slice() {
+        [] => false,
+        [arg] if arg == "--verify" => true,
+        [arg] if arg == "--protocol" => {
+            println!("{}", api::Provider::DrawingActivities.protocol());
+            return Ok(());
+        }
+        _ => return Err("expected --protocol, --verify or no arguments".into()),
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(exe.with_file_name("app.exact")).map_err(|e| e.to_string())?;
+    let (_worker, file) = activity::pin(&exe.with_file_name(api::live::FILE))?;
+    loop {
+        let (data, projector) = make();
+        let drawing = api::activity::Drawing {
+            drawers: data.canvas_surfaces(),
+            projector: projector.as_ref().map(|p| {
+                let (name, arity) = p.surface();
+                (name.to_owned(), arity)
+            }),
+        };
+        let local = drawing.decode(&bytes, checksum, &file)?;
+        if local.plan.app_id != data.app_id() {
+            return Err("the drawing source belongs to another app".into());
+        }
+        if verify {
+            return Ok(());
+        }
+        let ready = Ready {
+            commands: Some(commands::Policy::read(&local.plan)),
+            name: local.name,
+            plan: local.plan,
+            file: file.clone(),
+            drawers: drawing.drawers,
+            providers: drawing
+                .projector
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect(),
+            pages: Pages::default(),
+            placements: Some(local.placements),
+            installed: local.installed,
+        };
+        if present(ready, data, scale, painter, projector)? == Exit::Closed {
+            return Ok(());
+        }
+    }
+}
+
+fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    ready: Ready,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+) -> Result<Exit, String> {
+    let Ready {
+        name,
+        plan,
+        file,
+        drawers,
+        providers,
+        pages,
+        #[cfg(feature = "activity-queries")]
+        placements,
+        #[cfg(feature = "drawing-activities")]
+        installed,
+        #[cfg(feature = "drawing-activities")]
+        commands,
+    } = ready;
+    let exit = Rc::new(Cell::new(Exit::Closed));
+    #[cfg(feature = "activity-queries")]
+    let (activities, service) = placements.map(activity::connect).unzip();
     let options = Options {
         canvas_exit: Some(exit.clone()),
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "drawing-activities")]
+        commands,
+        #[cfg(feature = "activity-queries")]
         activities,
         ..Default::default()
     };
@@ -246,10 +364,14 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         };
         let routed = plan.router.is_some();
         let mut core: CoreEngine = CoreEngine::product(plan, 1, inputs, api::desktop_links())?;
+        #[cfg(feature = "drawing-activities")]
+        if let Some(identity) = installed {
+            core.set_delivery(identity.facts());
+        }
         if let Some(c) = clock.as_ref() {
             c.boot(&mut core);
         }
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activity-queries")]
         let activities = if let Some(make) = service {
             let mut service = make();
             service.origin = origin;
@@ -260,10 +382,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         } else {
             None
         };
-        let drawers = roster[..drawers]
-            .iter()
-            .map(|(n, _)| n.as_str())
-            .collect::<Vec<_>>();
+        let drawers = drawers.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>();
         let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &drawers, scale)?;
         engine.open("/").map_err(|e| format!("{e:?}"))?;
         if engine.live_clock(Box::new(move || origin.elapsed().as_secs_f64() * 1000.))
@@ -293,7 +412,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         )?;
         let mut session = Session {
             pages,
-            #[cfg(feature = "activity-trial")]
+            #[cfg(feature = "activity-queries")]
             activities,
             engine,
             projector,
@@ -427,7 +546,7 @@ impl<P: Into<Motion> + 'static> Session<P> {
             else {
                 return Err("invalid query arguments".into());
             };
-            #[cfg(feature = "activity-trial")]
+            #[cfg(feature = "activity-queries")]
             let Some(answer) =
                 activity::dispatch(self.activities.as_deref_mut(), &call.source, &args, answer)
             else {
@@ -633,7 +752,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
-            #[cfg(feature = "activity-trial")]
+            #[cfg(feature = "activity-queries")]
             Action::Activity(event) => {
                 if let Some(service) = self.activities.as_mut() {
                     service.event(event, &mut self.engine)?;
@@ -674,7 +793,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
     }
     fn deadline(&mut self) -> Option<f64> {
         let due = self.engine.armed_deadline().map(|a| a.time.at_ms);
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activity-queries")]
         let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         self.clock
             .as_ref()
@@ -685,7 +804,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         if let Some(clock) = &mut self.clock {
             clock.refresh(now, &mut self.engine)?;
         }
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activity-queries")]
         if let Some(service) = self.activities.as_mut() {
             service.advance(now)?;
         }

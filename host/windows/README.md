@@ -428,7 +428,9 @@ text fields and buttons. Give each editable input or textarea its own
 string state and one input action that assigns the incoming value to
 that state. For a read-only field, give `value` a string literal or its
 own string state, set `readonly=true` and omit the input and submit
-actions. Labels can show expressions. Keep styles and field settings constant. Leave
+actions. Use a textarea for a value with line breaks. The host checks
+initial values even in hidden branches. Labels can show expressions.
+Keep styles and field settings constant. Leave
 room for every control at the smallest window size, 420 × 446 logical
 pixels. A layout that clips or overlaps controls will close with an error.
 With `apps`, a submit or press action can navigate. Use `if` and `else`

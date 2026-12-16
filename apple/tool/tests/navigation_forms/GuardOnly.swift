@@ -76,6 +76,13 @@ extension Observe {
               && abs(motion.travel - stock.travel) <= 0.10,
             "pop-animation", "Slide \(motion) differs from stock \(stock)")
         }
+        try press(app, "Open hidden", "hidden-setup")
+        try visible(app.staticTexts["Hidden detail"], "hidden-setup", "Hidden detail did not mount")
+        try require(
+          !app.navigationBars.firstMatch.isHittable, "hidden-setup", "Bar remained visible")
+        swipeNativeBack(app)
+        try visible(
+          app.staticTexts["Home calls 2"], "hidden-back", "Hidden bar blocked the edge swipe")
         try require(seed.isEmpty, "escaped-seed", seed)
         print(
           "NAVIGATION FORMS GUARD ONLY \(profile.name): GuardedNavigationController, edge swipe stayed, refused Back stayed for \(refused.count) frames, allowed \(allowed), cleared \(cleared), stock \(stock)"
