@@ -623,20 +623,12 @@ fn seeded_conditional_admission_checks_inactive_controls() {
         ),
         ("nav = back(nav)", "reminder = destination", "live field"),
         (
-            "if expanded:",
-            "for name in [\"one\", \"two\"] key=name:",
+            "button \"Hide reminder\"",
+            "for name in [\"one\", \"two\"] key=name:\n          button \"Hide reminder\"",
             "region",
         ),
     ] {
-        let bytes = contract::compile(
-            &src.replace(
-                "      else:\n        button \"Show reminder\" press=show height=36\n",
-                "",
-            )
-            .replace(from, to),
-        )
-        .unwrap()
-        .encode();
+        let bytes = contract::compile(&src.replace(from, to)).unwrap().encode();
         assert!(
             AppPlan::decode(&bytes, "/").is_err_and(|e| e.contains(reason)),
             "{to}"

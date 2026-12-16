@@ -84,6 +84,28 @@ impl Styles<'_> {
             .collect()
     }
 
+    /// The presenter already validated the original positions. Every
+    /// prepared expression starts by reading the group's only input.
+    pub fn prepared_row(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        item: &Value,
+        index: usize,
+        numbers: &[(BindingsId, exact_core_eval::RowNumber)],
+        values: &mut Vec<f64>,
+    ) -> Result<bool, Trap> {
+        let mut frame = super::super::Item::row(scope, Some(self.region), item, index);
+        for (id, number) in numbers {
+            let value = number(p, &mut frame, item).map_err(|e| e.at(ReadSite::Binding(*id)))?;
+            let Value::Number(value) = value else {
+                return Ok(false);
+            };
+            values.push(value);
+        }
+        Ok(true)
+    }
+
     /// Numeric changes preserve the receipt for the row's rendered bytes.
     /// A different representation needs the ordinary render and budget check.
     pub fn refresh(

@@ -820,7 +820,18 @@ operand and conflicting stack types at a join. A projection test
 compares a fractional change and the following turn against ordinary
 layout (`seeded_projection_prepares_only_pure_arithmetic_and_drops_it_on_relayout`).
 
-Stage one number per dynamic binding in row order. Keep an independent
+When every changing axis has a prepared binding, the first step always
+reads the only slot and no later step can read another cell. Each
+item therefore keeps its original subscriptions. Evaluate one item
+at a time and stage only its displacement. Growing a two-axis group
+from 8 to 256 items adds at most four allocations and 12 bytes per
+added item on the second turn. If any displacement fails, discard
+the candidate and replay the pure bindings in full for publication,
+including earlier items and both axes
+(`seeded_prepared_axes_stage_only_displacements`).
+
+For other bindings, stage one number per dynamic binding in row order.
+Keep an independent
 read set for a row only if its subscriptions change. An empty set may
 reuse storage across rows, never a previous read. Materialize fields
 from the original rows and staged numbers on the ordinary path.

@@ -777,13 +777,15 @@ impl Rows {
             {
                 if let Ok(forest) = crate::links::forest(program.program) {
                     if all_readers_dirty && program.enclosing.is_empty() {
-                        if let Some(updates) =
+                        if let Some(update) =
                             self.retained_styles(forest, p, turn, scope, previous)?
                         {
-                            if let Some(offsets) = self.offsets(&updates) {
-                                patch.staged.offsets = Some(offsets);
-                            } else {
-                                self.publish_styles(updates, turn, previous, program, &mut patch)?;
+                            match update {
+                                leaves::Update::Offsets(offsets) => {
+                                    patch.staged.offsets = Some(offsets)
+                                }
+                                leaves::Update::Fields(fields) => self
+                                    .publish_styles(fields, turn, previous, program, &mut patch)?,
                             }
                             return Ok(Some(patch));
                         }

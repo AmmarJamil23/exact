@@ -1983,6 +1983,7 @@ grow = [
   [9, "Resolve keyboard policy once per published plan and check the number of scans (LLP 1263.002 D2)."],
   [2, "Read current card frames before dispatching a companion action (LLPs 1211 D3 and 1263.003 D1)."],
   [142, "Check root style values and subscriptions before rebuilding fixed keyed rows with leaf children (LLP 1190 C9.2)."],
+  [66, "Stage whole-pixel displacements directly for a group of fully prepared position bindings (LLP 1190 C9.2)."],
 ]
 
 [[piece]]
