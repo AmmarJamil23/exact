@@ -68,9 +68,9 @@ pub enum Payload {
     #[cfg(feature = "providers")]
     Providers([u8; 32]),
     #[cfg(feature = "activities")]
-    Activities(Box<activity::Placement>),
+    Activities(Vec<activity::Placement>),
     #[cfg(feature = "activity-queries")]
-    ActivityQueries(Box<activity::Placement>, live::Receipt),
+    ActivityQueries(Vec<activity::Placement>, live::Receipt),
     Queries(live::Receipt),
     #[cfg(feature = "script")]
     Script(Vec<u8>),

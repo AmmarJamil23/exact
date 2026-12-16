@@ -5,26 +5,25 @@ use gtk4::{glib, prelude::*, subclass::prelude::*, Fixed, Label, Window};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::mpsc::Sender};
 
 pub(in crate::desktop) struct Display {
-    title: String,
     inbox: Inbox,
 }
 
 impl Display {
-    pub(super) fn new(title: String, inbox: Inbox) -> Self {
-        Self { title, inbox }
+    pub(super) fn new(inbox: Inbox) -> Self {
+        Self { inbox }
     }
 
     pub(in crate::desktop) async fn serve(mut self, tx: Sender<Action>) {
         let mut windows = BTreeMap::<String, Companion>::new();
         while let Some(output) = self.inbox.next().await {
             match output {
-                Output::Show(id, rev, rows) => {
+                Output::Show(id, rev, title, rows) => {
                     if rev == 0 && !windows.contains_key(&id) {
                         continue;
                     }
                     let window = windows
                         .entry(id.clone())
-                        .or_insert_with(|| Companion::new(&self.title, id, &tx));
+                        .or_insert_with(|| Companion::new(&title, id, &tx));
                     window.display(rev, rows);
                 }
                 Output::Close(id) => {

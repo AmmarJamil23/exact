@@ -10,7 +10,7 @@ use exact_plan::Value;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 #[cfg(feature = "activity-trial")]
 use std::path::Path;
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 struct Row {
     text: String,
@@ -128,14 +128,26 @@ pub(super) enum Event {
     Closed(String),
 }
 enum Output {
-    Show(String, u64, Vec<Row>),
+    Show(String, u64, String, Vec<Row>),
     Close(String),
 }
 type Inbox = UnboundedReceiver<Output>;
 
 struct Active {
+    entry: Arc<Placement>,
     state: String,
     render: Render,
+}
+
+impl Active {
+    fn show(&self, id: String, revision: u64) -> Result<Output, String> {
+        Ok(Output::Show(
+            id,
+            revision,
+            self.entry.title.clone(),
+            self.render.rows()?,
+        ))
+    }
 }
 
 struct Pending {
@@ -147,7 +159,7 @@ struct Pending {
 
 pub(crate) struct Service {
     pub(super) origin: Instant,
-    entry: Placement,
+    entries: BTreeMap<String, Arc<Placement>>,
     output: UnboundedSender<Output>,
     active: BTreeMap<String, Active>,
     pending: BTreeMap<String, Pending>,
@@ -155,10 +167,13 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    fn new(entry: Placement, output: UnboundedSender<Output>) -> Self {
+    fn new(placements: Vec<Placement>, output: UnboundedSender<Output>) -> Self {
         Self {
             origin: Instant::now(),
-            entry,
+            entries: placements
+                .into_iter()
+                .map(|entry| (entry.kind.clone(), Arc::new(entry)))
+                .collect(),
             output,
             active: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -168,54 +183,60 @@ impl Service {
 
     fn request(&mut self, name: &str, args: &[Value]) -> Result<(String, Option<Active>), String> {
         let (descriptor, values) = args.split_last().ok_or("missing activity arguments")?;
-        let signature = self
-            .entry
-            .signatures
-            .get(name)
-            .ok_or("undeclared activity send")?;
-        if descriptor.as_str() != Some(signature.as_str()) {
-            return Err("unrecognized activity descriptor".into());
-        }
         let [target, state, ..] = values else {
             return Err("missing activity state".into());
         };
         let target = target.as_str().ok_or("missing activity id")?;
-        let id = match (name, values.len()) {
-            ("startActivity", 2) if target == self.entry.kind => {
+        let (id, entry) = match (name, values.len()) {
+            ("startActivity", 2) => {
+                let entry = self.entries.get(target).ok_or("undeclared activity kind")?;
                 if self.active.len()
                     + self
                         .pending
                         .keys()
                         .filter(|k| !self.active.contains_key(*k))
                         .count()
-                    >= 64
+                    >= api::activity::LIMIT
                 {
                     return Err("activity capacity reached".into());
                 }
                 let mut bytes = [0u8; 16];
                 getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-                format!("{:032x}", u128::from_be_bytes(bytes))
+                (format!("{:032x}", u128::from_be_bytes(bytes)), entry)
             }
-            ("updateActivity", 2) if self.active.contains_key(target) => target.to_owned(),
-            ("endActivity", 3)
-                if self.active.contains_key(target) && values[2].as_str() == Some("immediate") =>
-            {
-                target.to_owned()
+            ("updateActivity", 2) | ("endActivity", 3) => {
+                if name == "endActivity" && values[2].as_str() != Some("immediate") {
+                    return Err("expected immediate activity dismissal".into());
+                }
+                let active = self
+                    .active
+                    .get(target)
+                    .ok_or("invalid or retired activity")?;
+                (target.to_owned(), &active.entry)
             }
-            _ => return Err("invalid or retired activity".into()),
+            _ => return Err("invalid activity send".into()),
         };
-        let state_json = self.entry.encode(state)?;
+        let signature = descriptor.as_str().ok_or("missing activity descriptor")?;
+        if !entry
+            .signatures
+            .get(name)
+            .is_some_and(|allowed| allowed.contains(signature))
+        {
+            return Err("unrecognized activity descriptor for this kind".into());
+        }
+        let state_json = entry.encode(state)?;
         if name == "endActivity" {
             return Ok((id, None));
         }
         if self.pending.contains_key(&id) {
             return Err("activity is busy".into());
         }
-        let clock = super::wall::Clock::new(&self.entry.plan)?;
-        let render = Render::new(&self.entry, state, clock)?;
+        let clock = super::wall::Clock::new(&entry.plan)?;
+        let render = Render::new(entry, state, clock)?;
         Ok((
             id,
             Some(Active {
+                entry: entry.clone(),
                 state: state_json,
                 render,
             }),
@@ -232,7 +253,7 @@ impl Service {
         let items = self
             .active
             .iter()
-            .map(|(id, active)| fact(&self.entry.kind, id, &active.state))
+            .map(|(id, active)| fact(&active.entry.kind, id, &active.state))
             .collect::<Vec<_>>();
         let json = facts(items);
         if engine.set_activities(true, Some(&json)) != Verdict::Accepted {
@@ -308,7 +329,7 @@ impl Service {
         for id in expired {
             let p = self.pending.remove(&id).unwrap();
             match self.active.get(&id) {
-                Some(old) => self.send(Output::Show(id, 0, old.render.rows()?))?,
+                Some(old) => self.send(old.show(id, 0)?)?,
                 None => self.send(Output::Close(id))?,
             }
             p.answer.give(Err("activity window timed out".into()));
@@ -321,9 +342,8 @@ impl Service {
                     .is_some_and(|due| due <= now)
                 && active.render.refresh()?
             {
-                let rows = active.render.rows()?;
                 self.output
-                    .unbounded_send(Output::Show(id.clone(), 0, rows))
+                    .unbounded_send(active.show(id.clone(), 0)?)
                     .map_err(|_| "closed activity display")?;
             }
         }
@@ -340,8 +360,8 @@ impl Service {
         self.revision += 1;
         let revision = self.revision;
         let output = match &next {
-            Some(a) => match a.render.rows() {
-                Ok(rows) => Output::Show(id.clone(), revision, rows),
+            Some(a) => match a.show(id.clone(), revision) {
+                Ok(output) => output,
                 Err(reason) => return answer.give(Err(reason)),
             },
             None => Output::Close(id.clone()),
@@ -425,7 +445,7 @@ fn show(
     Local {
         name,
         plan,
-        placement,
+        placements,
     }: Local,
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
@@ -433,7 +453,7 @@ fn show(
     let (output, inbox) = futures_channel::mpsc::unbounded();
     let options = super::Options {
         dev,
-        activities: Some(Display::new(placement.title.clone(), inbox)),
+        activities: Some(Display::new(inbox)),
         ..Default::default()
     };
     super::window(name, options, move |font, channels| {
@@ -445,7 +465,7 @@ fn show(
             Default::default(),
             font,
             channels,
-            Some(Box::new(Service::new(placement, output))),
+            Some(Box::new(Service::new(placements, output))),
         )
     })
 }

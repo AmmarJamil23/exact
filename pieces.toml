@@ -3509,6 +3509,7 @@ grow = [
   [91, "Route local activity sends, window receipts and placement deadlines through their Linux session (LLP 1231.000 D30)."],
   [568, "Move the GTK companion and activity lifecycle out of the trial and load it from a verified package (LLP 1231.000 D30)."],
   [36, "Serve live queries and local activity windows in one GTK session with a stable worker file (LLP 1231.000 D30)."],
+  [19, "Keep the placement, title and state with each activity ID in the GTK session (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3530,6 +3531,7 @@ grow = [
   [388, "Share activity plan admission and state validation between the Linux compiler and the package reader (LLP 1231.000 D30)."],
   [4, "Explain which compiled plan failed to load and how to rebuild the activity package (LLP 1231.000 D30)."],
   [125, "Check both services and bind the worker to the app and its named activity placement (LLP 1231.000 D30)."],
+  [121, "Bind multiple named placements and their typed activity sends in the Linux compiler and presenter (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

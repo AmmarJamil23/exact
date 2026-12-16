@@ -7,7 +7,7 @@ fn fixture() -> &'static Path {
 #[test]
 fn seeded_activity_refuses_push_and_unsupported_sends_before_linking() {
     let app = load(fixture()).unwrap();
-    assert_eq!(app.placement.plan.activity_slots.len(), 8);
+    assert_eq!(app.placements[0].plan.activity_slots.len(), 8);
     let staging = tempfile::tempdir().unwrap();
     let copy = |file: &str, from: &str, to: &str| {
         let content = std::fs::read_to_string(fixture().join(file)).unwrap();
@@ -44,7 +44,7 @@ fn seeded_activity_refuses_push_and_unsupported_sends_before_linking() {
 
 #[test]
 fn seeded_activity_uses_sent_state_and_only_the_named_placement() {
-    let entry = load(fixture()).unwrap().placement;
+    let entry = load(fixture()).unwrap().placements.remove(0);
     let state = Value::record(vec![
         Value::str("Palo Alto"),
         Value::str("San Jose"),
@@ -88,7 +88,7 @@ fn open(local: Local) -> (Board, Inbox) {
 
 fn open_with<C: crate::Calls>(
     Local {
-        plan, placement, ..
+        plan, placements, ..
     }: Local,
     calls: C,
 ) -> (crate::Host<C>, Inbox) {
@@ -107,7 +107,7 @@ fn open_with<C: crate::Calls>(
         Box::new(crate::font::Measurer),
     )
     .unwrap();
-    host.activities = Some(Box::new(Service::new(placement, output)));
+    host.activities = Some(Box::new(Service::new(placements, output)));
     host.settle().unwrap();
     host.frame().unwrap();
     (host, inbox)
@@ -122,7 +122,7 @@ fn press(host: &mut crate::Host<impl crate::Calls>, button: &str) {
 }
 
 fn shown(inbox: &mut Inbox, status: &str) -> (String, u64) {
-    let Output::Show(id, rev, rows) = inbox.try_recv().unwrap() else {
+    let Output::Show(id, rev, _, rows) = inbox.try_recv().unwrap() else {
         panic!("no window")
     };
     assert!(rows.iter().any(|r| r.text.contains(status)));
@@ -193,6 +193,9 @@ fn seeded_activity_retires_a_hidden_start_and_restores_a_hidden_update() {
     assert_eq!(host.unanswered(), 0);
     press(&mut host, "later");
     let (_, retry) = shown(&mut inbox, "Delayed by 10 minutes");
+    deliver(&mut host, Event::Drawn(id.clone(), update));
+    assert_eq!(host.unanswered(), 1);
+    assert_eq!(service(&mut host).active[&id].state, before);
     deliver(&mut host, Event::Drawn(id.clone(), retry));
     assert_ne!(service(&mut host).active[&id].state, before);
     deliver(&mut host, Event::Closed(id));
@@ -215,7 +218,11 @@ fn seeded_activity_refuses_foreign_or_retired_ids_and_oversized_states() {
         .slot_by_name(contract::snapshot::STATE_SLOT)
         .unwrap()
         .clone();
-    let descriptor = Value::str(&service(&mut first).entry.signatures["updateActivity"]);
+    let descriptor = Value::str(
+        service(&mut first).entries["departure"].signatures["updateActivity"]
+            .first()
+            .unwrap(),
+    );
     let args = [Value::str(&id), state, descriptor];
     assert!(service(&mut other)
         .request("updateActivity", &args)
@@ -241,7 +248,9 @@ fn seeded_activity_refuses_foreign_or_retired_ids_and_oversized_states() {
 
 #[test]
 fn seeded_activity_reserves_capacity_before_first_paint() {
-    let (mut host, _inbox) = session();
+    let dir = tempfile::tempdir().unwrap();
+    timetable(dir.path());
+    let (mut host, _inbox) = open(load(dir.path()).unwrap());
     let start = "startActivity";
     let args = [
         Value::str("departure"),
@@ -252,14 +261,33 @@ fn seeded_activity_reserves_capacity_before_first_paint() {
             Value::Number(300_000.),
             Value::str("Boarding"),
         ]),
-        Value::str(&service(&mut host).entry.signatures[start]),
+        Value::str(
+            service(&mut host).entries["departure"].signatures[start]
+                .first()
+                .unwrap(),
+        ),
     ];
     let mailbox = std::sync::Arc::new(crate::answer::Mailbox::default());
+    let alert = [
+        Value::str("service-alert"),
+        Value::record(vec![
+            Value::str("Delay"),
+            Value::str("Northbound"),
+            Value::Number(0.),
+        ]),
+        Value::str(
+            service(&mut host).entries["service-alert"].signatures[start]
+                .first()
+                .unwrap(),
+        ),
+    ];
     for key in 1..=64 {
-        service(&mut host).call(start, &args, Answer::to(key, mailbox.clone()));
+        let state = if key % 2 == 0 { &args } else { &alert };
+        service(&mut host).call(start, state, Answer::to(key, mailbox.clone()));
     }
     assert_eq!(service(&mut host).pending.len(), 64);
     assert!(service(&mut host).request(start, &args).is_err());
+    assert!(service(&mut host).request(start, &alert).is_err());
     let dismiss = service(&mut host).pending.keys().next().unwrap().clone();
     deliver(&mut host, Event::Closed(dismiss));
     assert!(service(&mut host).request(start, &args).is_ok());
@@ -300,8 +328,8 @@ fn seeded_activity_loader_rechecks_the_plans_and_policy_after_a_valid_checksum()
     let bytes = api::encode(&app, &plan).unwrap();
     assert!(api::decode(&bytes).is_err());
     let loaded = api::activity::decode(&bytes).unwrap();
-    assert_eq!(loaded.placement.kind, "departure");
-    assert_eq!(loaded.placement.plan.app_id, plan.app_id);
+    assert_eq!(loaded.placements[0].kind, "departure");
+    assert_eq!(loaded.placements[0].plan.app_id, plan.app_id);
 
     let mut parts = bytes[32..].splitn(3, |b| *b == b'\n');
     let header = parts.next().unwrap();
@@ -349,7 +377,7 @@ fn seeded_activity_loader_rechecks_the_plans_and_policy_after_a_valid_checksum()
     let Some(api::Payload::Activities(entry)) = &mut other.payload else {
         panic!()
     };
-    entry.plan.app_id = "org.other.board".into();
+    entry[0].plan.app_id = "org.other.board".into();
     let wrong = api::encode(&other, &plan).unwrap();
     assert!(api::activity::decode(&wrong).is_err());
     let mut unbound = programs.to_vec();
@@ -364,7 +392,7 @@ fn seeded_activity_loader_rechecks_the_plans_and_policy_after_a_valid_checksum()
 
 #[test]
 fn seeded_activity_enforces_the_compiler_payload_limit_at_runtime() {
-    let entry = load(fixture()).unwrap().placement;
+    let entry = load(fixture()).unwrap().placements.remove(0);
     let digest = contract::snapshot::shape_digest(&entry.plan);
     let state = serde_json::json!({
         "station":"A/B","destination":"San Jose","train":55.0,"at":300000.0,"status":""
@@ -488,4 +516,235 @@ fn seeded_activity_queries_finish_independently_of_a_pending_draw() {
         calls.try_recv(),
         Err(std::sync::mpsc::TryRecvError::Empty)
     ));
+}
+
+fn timetable(root: &Path) {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/caltrain");
+    std::fs::copy(
+        sample.join("activities.contract"),
+        root.join("activities.contract"),
+    )
+    .unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(sample.join("app.json")).unwrap()).unwrap();
+    let mut kinds = manifest["live_activities"].take();
+    assert_eq!(kinds[1]["push"], true);
+    kinds[1].as_object_mut().unwrap().remove("push");
+    let app = serde_json::json!({"app": manifest["app"], "data": manifest["data"], "live_activities": kinds});
+    std::fs::write(root.join("app.json"), app.to_string()).unwrap();
+    let source = std::fs::read_to_string(fixture().join("app.contract")).unwrap()
+        .replace("Departure, Trip", "DepartureActivity, DepartureState, ServiceAlertActivity, ServiceAlertState")
+        .replace("Trip(", "DepartureState(")
+        .replace("destination=", "headsign=")
+        .replace("first(facts.activities)", r#"first(facts.activities.filter(a => a.kind == "departure"))"#)
+        .replace("  state delay", r#"  mutation alert as shape Handle
+  derive notice = first(facts.activities.filter(a => a.kind == "service-alert"))
+  derive alertId = match notice { case some(a) => a.id, case none => "" }
+  action warn:
+    send alert = startActivity("service-alert", ServiceAlertState(title="Delay", message="Trains delayed.", updatedAt=clock.epochAtZero + 1000))
+  action clear:
+    send alert = endActivity(alertId, ServiceAlertState(title="Clear", message="On time.", updatedAt=clock.epochAtZero), "immediate")
+  state delay"#)
+        .replace("      if facts.linked:", r#"      if alertId == "":
+        button "Alert" press=warn testId="warn"
+      else:
+        button "Clear" press=clear testId="clear"
+      if facts.linked:"#);
+    std::fs::write(root.join("app.contract"), source).unwrap();
+}
+
+#[test]
+fn seeded_activity_kinds_commit_and_retire_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    timetable(dir.path());
+    let (mut host, mut inbox) = open(load(dir.path()).unwrap());
+    press(&mut host, "follow");
+    let (train, first) = shown(&mut inbox, "Train 101");
+    press(&mut host, "warn");
+    let (alert, second) = shown(&mut inbox, "Trains delayed.");
+    assert_ne!(train, alert);
+    deliver(&mut host, Event::Drawn(train.clone(), second));
+    assert_eq!(host.unanswered(), 2);
+    deliver(&mut host, Event::Drawn(alert.clone(), second));
+    assert!(host.find("clear").is_some());
+    assert!(host.find("active").is_none());
+    deliver(&mut host, Event::Drawn(train.clone(), first));
+    assert!(host.find("active").is_some());
+    let svc = service(&mut host);
+    let end = "endActivity";
+    let trip = &svc.active[&train];
+    let state = trip
+        .render
+        .host
+        .engine
+        .slot_by_name(contract::snapshot::STATE_SLOT)
+        .unwrap()
+        .clone();
+    let descriptor = Value::str(trip.entry.signatures[end].first().unwrap());
+    let mut args = [
+        Value::str(&alert),
+        state,
+        Value::str("immediate"),
+        descriptor,
+    ];
+    assert!(svc.request(end, &args).is_err());
+    args[1] = svc.active[&alert]
+        .render
+        .host
+        .engine
+        .slot_by_name(contract::snapshot::STATE_SLOT)
+        .unwrap()
+        .clone();
+    assert!(
+        svc.request(end, &args).is_err(),
+        "the descriptor belongs to the train"
+    );
+    assert_eq!(svc.active.len(), 2);
+    press(&mut host, "later");
+    let (delayed, rev) = shown(&mut inbox, "Delayed by 10 minutes");
+    assert_eq!(train, delayed);
+    press(&mut host, "clear");
+    assert!(matches!(inbox.try_recv(), Ok(Output::Close(id)) if id == alert));
+    deliver(&mut host, Event::Closed(alert.clone()));
+    deliver(&mut host, Event::Drawn(alert, second));
+    assert!(host.find("warn").is_some());
+    assert_eq!(host.unanswered(), 1);
+    deliver(&mut host, Event::Drawn(train.clone(), rev));
+    assert_eq!(host.unanswered(), 0);
+    assert!(service(&mut host).active[&train].state.contains("Delayed"));
+}
+
+#[test]
+fn seeded_activity_kinds_reject_swapped_snapshots_and_partial_support() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    timetable(root);
+    let plan = compile_plan(root).unwrap();
+    let app = api::activity::compile(root, &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    let mut parts = bytes[32..].splitn(3, |b| *b == b'\n');
+    let header = parts.next().unwrap();
+    let line = parts.next().unwrap();
+    let body = parts.next().unwrap();
+    let mut entries: Vec<serde_json::Value> = serde_json::from_slice(line).unwrap();
+    assert_eq!(entries.len(), 2);
+    let refuse = |entries: &[serde_json::Value], body: &[u8]| {
+        let line = serde_json::to_vec(entries).unwrap();
+        let package = [header, b"\n", &line, b"\n", body].concat();
+        let mut stamped = Sha256::digest(&package).to_vec();
+        stamped.extend(package);
+        assert!(api::activity::decode(&stamped).is_err());
+    };
+    let (train, rest) = body.split_at(entries[0]["bytes"].as_u64().unwrap() as usize);
+    let (alert, owner) = rest.split_at(entries[1]["bytes"].as_u64().unwrap() as usize);
+    let swapped = [alert, train, owner].concat();
+    entries.swap(0, 1);
+    refuse(&entries, &swapped);
+    entries.swap(0, 1);
+    entries[0]["bytes"] = alert.len().into();
+    entries[1]["bytes"] = train.len().into();
+    refuse(&entries, &swapped);
+    entries[0]["bytes"] = train.len().into();
+    entries[1]["bytes"] = alert.len().into();
+    entries[1]["push"] = true.into();
+    refuse(&entries, body);
+    entries[1] = entries[0].clone();
+    refuse(&entries, &[train, train, owner].concat());
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file).unwrap();
+    for bad in [
+        source.replace(
+            r#"startActivity("service-alert""#,
+            r#"startActivity("departure""#,
+        ),
+        source.replace(
+            r#"title="Delay""#,
+            r#"title=(delay > 0 ? "Delay" : "Notice")"#,
+        ),
+        source.replace(
+            r#"startActivity("service-alert""#,
+            r#"startActivity((delay > 0 ? "foreign" : "service-alert")"#,
+        ),
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        let plan = compile_plan(root).unwrap();
+        assert!(api::activity::compile(root, &plan, false).is_err());
+    }
+}
+
+#[test]
+fn seeded_activity_kinds_follow_the_id_when_shapes_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    timetable(root);
+    let json = root.join("app.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    let mut other = manifest["live_activities"][0].clone();
+    other["kind"] = "express".into();
+    other["title"] = "Express".into();
+    manifest["live_activities"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    std::fs::write(json, manifest.to_string()).unwrap();
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace(
+            "  action warn:",
+            r#"  action express:
+    send alert = startActivity("express", departure)
+  action warn:"#,
+        )
+        .replace(
+            "      if facts.linked:",
+            r#"      button "Express" press=express testId="express"
+      if facts.linked:"#,
+        );
+    std::fs::write(file, source).unwrap();
+    let (mut host, mut inbox) = open(load(root).unwrap());
+    press(&mut host, "follow");
+    let (train, rev) = shown(&mut inbox, "On time");
+    deliver(&mut host, Event::Drawn(train.clone(), rev));
+    press(&mut host, "express");
+    let Output::Show(express, rev, title, _) = inbox.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(title, "Express");
+    deliver(&mut host, Event::Drawn(express.clone(), rev));
+    let svc = service(&mut host);
+    let state = svc.active[&train]
+        .render
+        .host
+        .engine
+        .slot_by_name(contract::snapshot::STATE_SLOT)
+        .unwrap()
+        .clone();
+    let update = "updateActivity";
+    let descriptor = svc.entries["departure"].signatures[update].first().unwrap();
+    let args = [Value::str(&express), state, Value::str(descriptor)];
+    let (id, next) = svc.request(update, &args).unwrap();
+    assert_eq!(id, express);
+    assert_eq!(next.unwrap().entry.kind, "express");
+    assert_eq!(svc.active[&train].entry.kind, "departure");
+}
+
+#[test]
+fn seeded_activity_kinds_explain_the_remaining_timetable_services() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/caltrain");
+    let plan = compile_plan(&root).unwrap();
+    let error = api::activity::compile_for(&root, &plan, false, Some("caltrain-logic"))
+        .err()
+        .expect("the desktop presenter cannot deliver push updates");
+    for missing in [
+        "service-alert",
+        "push",
+        "delivery commands",
+        "drawing surfaces",
+        "embedded document",
+    ] {
+        assert!(error.contains(missing), "missing {missing} in {error}");
+    }
 }
