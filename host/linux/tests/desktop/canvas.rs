@@ -391,3 +391,33 @@ component Scheme:
         "ready"
     );
 }
+
+#[test]
+fn seeded_canvas_forgets_past_ticks_without_rewinding_the_board() {
+    let mut engine = drawing(
+        r#"component App:
+  state n = 0
+  action tick:
+    n = n + 1
+  task ticker mount:
+    every(1000, tick)
+  view:
+    column:
+      text n.toString() id="ticks"
+      canvas surface=chart(1) width=160 height=90
+"#,
+    );
+    let mut scene = exact_scene::Snapshot::default();
+    let mut display = TerminalCompanion::default();
+    publish(&mut engine, &mut display, &mut scene);
+    let start = engine.next_turn_index();
+    for _ in 0..32 {
+        let arm = engine.armed_deadline().unwrap();
+        assert_eq!(engine.post_deadline(arm, arm.time.at_ms), Verdict::Queued);
+        run_turns(&mut engine).unwrap();
+        publish(&mut engine, &mut display, &mut scene);
+    }
+    assert_eq!(crate::paint::label(&scene, named(&display, "ticks")), "32");
+    assert!(engine.next_turn_index() >= start + 32);
+    assert_eq!(engine.turns(0).len(), 1);
+}

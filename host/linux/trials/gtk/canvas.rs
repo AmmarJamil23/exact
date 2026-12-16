@@ -277,6 +277,20 @@ fn update(
 #[path = "../../tests/desktop/canvas.rs"]
 mod tests;
 
+fn run_turns(engine: &mut CoreDrawing) -> Result<(), String> {
+    loop {
+        match engine.run() {
+            Verdict::Idle => break,
+            v @ (Verdict::Suspended | Verdict::QueueFull | Verdict::CommitRefused) => {
+                return Err(format!("canvas turn failed with {v:?}"));
+            }
+            _ => {}
+        }
+    }
+    engine.forget_turns(engine.next_turn_index());
+    Ok(())
+}
+
 impl<P: Into<Motion> + 'static, H> Session<P, H> {
     fn post(&mut self, target: Target, event: Event) {
         let identity = self.engine.shown_identity();
@@ -285,15 +299,7 @@ impl<P: Into<Motion> + 'static, H> Session<P, H> {
     }
 
     fn pump(&mut self) -> Result<(), String> {
-        loop {
-            match self.engine.run() {
-                Verdict::Idle => break,
-                v @ (Verdict::Suspended | Verdict::QueueFull | Verdict::CommitRefused) => {
-                    return Err(format!("canvas turn failed with {v:?}"));
-                }
-                _ => {}
-            }
-        }
+        run_turns(&mut self.engine)?;
         for entry in self.mail.take() {
             if let Mail::Called(key, value) = entry {
                 if let Some(cap) = self.pending.remove(&key) {
