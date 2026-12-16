@@ -131,3 +131,101 @@ component App:
         }
     }
 }
+
+#[test]
+fn seeded_stable_row_reuses_only_unchanged_subtrees() {
+    let source = r##"component App:
+  state picked = -1
+  action pick(n: number):
+    picked = n
+  view:
+    scroll(width="100%", height="100%"):
+      for tint, n in ["#182332", "#222332", "#2c2332", "#362332"] key=n:
+        button(display="flex", press=pick(n), width="100%", height=48, flex-shrink=0, appearance="none", background-color=(picked == n ? "#008356" : tint)):
+          text(`Ticket ${n} end`, color="#ffffff", font-size=16)
+"##;
+    for changing_label in [false, true] {
+        let label = if changing_label { "${picked}" } else { "${n}" };
+        let source = source.replace("${n}", label);
+        let p = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+        let scene = s.reader();
+        let buttons = scene.child_order(scene.node_at(0).unwrap().id);
+        let colors = ["#182332", "#222332", "#2c2332", "#362332"];
+        assert_eq!(buttons.len() as usize, colors.len());
+        for (selected, expected) in [(1, 1), (3, 2), (7, 1), (8, 0), (0, 1)] {
+            let before = s.core().table_work().read();
+            if selected < colors.len() {
+                s.dispatch(
+                    buttons.get(selected as u32).unwrap(),
+                    EventKind::Press,
+                    None,
+                )
+                .unwrap();
+            } else {
+                s.action(ActionsId(0), &[Value::Number(selected as f64)])
+                    .unwrap();
+            }
+            let work = s.core().table_work().read();
+            if cfg!(debug_assertions) {
+                assert_eq!(
+                    work.rows_rendered - before.rows_rendered,
+                    if changing_label { 4 } else { expected }
+                );
+            }
+            let live = s.reader();
+            for (i, &color) in colors.iter().enumerate() {
+                let id = buttons.get(i as u32).unwrap();
+                let want = if selected == i { "#008356" } else { color };
+                assert!(
+                    s.row_fields(id).iter().any(|(field, value)| matches!(
+                        field,
+                        Field::HostStyle(_)
+                    ) && value
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        == Some(want)),
+                    "{i}: {:?}",
+                    s.row_fields(id)
+                );
+                let child = live.child_order(id).get(0).unwrap();
+                let n = if changing_label { selected } else { i };
+                assert_eq!(
+                    live.get(child).unwrap().text.try_string().unwrap(),
+                    format!("Ticket {n} end")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_stable_row_subscribes_to_the_new_branch_even_for_equal_colors() {
+    let source = r##"component App:
+  state swapped = false
+  state a = "#112233"
+  state b = "#112233"
+  action flip():
+    swapped = true
+  action edit():
+    b = "#445566"
+  view:
+    column:
+      for i in [1, 2] key=i:
+        box(background-color=(swapped ? b : a)):
+          text("Child")
+"##;
+    let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&p, 1, Default::default()).unwrap();
+    s.action(ActionsId(0), &[]).unwrap();
+    s.action(ActionsId(1), &[]).unwrap();
+    let scene = s.reader();
+    let rows = scene.child_order(scene.node_at(0).unwrap().id);
+    assert_eq!(rows.len(), 2);
+    for i in 0..rows.len() {
+        assert!(s
+            .row_fields(rows.get(i).unwrap())
+            .iter()
+            .any(|(_, value)| value.as_ref().and_then(Value::as_str) == Some("#445566")));
+    }
+}

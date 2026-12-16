@@ -347,5 +347,53 @@ impl Rows {
     }
 }
 
+impl Rows {
+    /// A changed read set needs a fresh subscription even for equal colors.
+    pub(super) fn changed_styles<'a>(
+        &'a self,
+        forest: &Forest,
+        p: &Plan,
+        turn: &Turn<'_>,
+        scope: &mut dyn Scope,
+        previous: &Instances<Value>,
+    ) -> Option<BTreeSet<&'a str>> {
+        let mut styles = forest.row_styles(self.region, p)?;
+        let mut dirty = BTreeSet::new();
+        let mut empty = BTreeSet::new();
+        let mut checked = 0;
+        for (index, kept) in self.kept.iter().enumerate() {
+            let [slot] = kept.slots.as_slice() else {
+                return None;
+            };
+            let ((same, count), mut reads) = reading_with(scope, empty, |scope| {
+                Ok(styles.unchanged(
+                    p,
+                    scope,
+                    &self.context,
+                    &kept.item,
+                    index,
+                    previous.fields(*slot),
+                ))
+            })
+            .ok()?;
+            checked += count;
+            if !same || reads != kept.reads {
+                dirty.insert(kept.identity.as_str());
+            }
+            empty = if reads.len() <= 1 {
+                reads.pop_first();
+                reads
+            } else {
+                BTreeSet::new()
+            };
+        }
+        turn.table_work().count(|c| {
+            c.bindings_run += checked as u64;
+            c.rows_visited += self.kept.len() as u64;
+        });
+        Some(dirty)
+    }
+}
+
 #[cfg(test)]
 mod tests;

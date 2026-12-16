@@ -769,8 +769,19 @@ of the changed cells. Collect the other bindings and their reads in order.
 Only numeric replacements preserve the charge without recomputing it. Decide
 that for the whole group before publishing any field, otherwise render the
 rows in full. Publish through the ordinary style cascade and install changed
-subscriptions with the field cache only on commit. A nested child forces
-the ordinary walk (`retained_leaf_keeps_slots_and_updates_the_selected_reader`).
+subscriptions with the field cache only on commit. A nested child excludes
+this numeric refresh (`retained_leaf_keeps_slots_and_updates_the_selected_reader`).
+
+For a fixed keyed collection with one root per item and direct leaf
+children, a shared input can affect only a few rows. When every row
+reads that input, check the root style bindings again in each item frame.
+Require all other fields to depend only on constants, the item and its
+ordinal. Exclude local state, nested regions, themes and enclosing frames.
+Reuse a row and its handlers only when both the style values and the
+set of cells read are unchanged. A mismatch or trap takes the ordinary
+path in field order, including the byte charge and subscription update
+(`seeded_stable_row_reuses_only_unchanged_subtrees`,
+`seeded_stable_row_subscribes_to_the_new_branch_even_for_equal_colors`).
 
 During one such refresh, the evaluator can use the same operand and
 local buffers for successive expressions. Each expression starts with
