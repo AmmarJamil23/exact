@@ -186,6 +186,8 @@ pub struct Host<
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
     #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
+    #[cfg(all(target_os = "linux", feature = "activity-trial"))]
+    pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
     calls: C,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
@@ -358,6 +360,8 @@ where
             engine,
             #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
             wall: None,
+            #[cfg(all(target_os = "linux", feature = "activity-trial"))]
+            activities: None,
             calls,
             http,
             mailbox: Arc::default(),
@@ -691,6 +695,16 @@ where
             Value::List(items) => items.as_ref(),
             value => std::slice::from_ref(value),
         };
+        #[cfg(all(target_os = "linux", feature = "activity-trial"))]
+        if matches!(
+            call.source.as_str(),
+            "startActivity" | "updateActivity" | "endActivity"
+        ) {
+            return match &mut self.activities {
+                Some(service) => service.call(&call.source, args, answer),
+                None => answer.give(Err("local activities require a presenter".into())),
+            };
+        }
         #[cfg(feature = "providers")]
         if let Some(cmd) = self.calls.view_command(&call.source, args) {
             if self.view_commands.len() >= 32 {

@@ -9,6 +9,9 @@ mod script;
 pub use documents::run as run_documents;
 #[cfg(feature = "script")]
 pub use script::run as run_script;
+#[cfg(feature = "activity-trial")]
+#[path = "../trials/gtk/activity.rs"]
+pub mod activity;
 mod backend;
 #[cfg(feature = "camera")]
 pub mod camera;
@@ -895,6 +898,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(feature = "activity-trial")]
+    activities: Option<activity::Display>,
     #[cfg(feature = "providers")]
     views: views::Registry,
     #[cfg(feature = "providers")]
@@ -937,6 +942,8 @@ fn new_window(name: &str) -> Window {
 async fn session(
     name: String,
     Options {
+        #[cfg(feature = "activity-trial")]
+        activities,
         #[cfg(feature = "providers")]
         views,
         #[cfg(feature = "providers")]
@@ -1122,6 +1129,9 @@ async fn session(
             .unwrap_or_default()
             .to_string(),
     };
+    #[cfg(feature = "activity-trial")]
+    let companion =
+        activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
     let channels = worker::Channels {
         #[cfg(feature = "commands")]
@@ -1287,6 +1297,10 @@ async fn session(
                 let _ = alert.choose_future(Some(&window)).await;
             }
         }
+    }
+    #[cfg(feature = "activity-trial")]
+    if let Some(task) = companion {
+        task.abort();
     }
     window.destroy();
     drop(frames);

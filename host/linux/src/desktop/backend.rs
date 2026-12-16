@@ -160,6 +160,13 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
+            #[cfg(feature = "activity-trial")]
+            Action::Activity(event) => {
+                if let Some(service) = self.activities.as_mut() {
+                    service.event(event, &mut self.engine)?;
+                }
+                self.settle()
+            }
             #[cfg(feature = "reader-trial")]
             Action::Measured(value) => self.size_document(*value),
             #[cfg(feature = "guest-trial")]
@@ -239,6 +246,15 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn deadline(&mut self) -> Option<f64> {
         let due = self.deadline();
+        #[cfg(feature = "activity-trial")]
+        let due = match self
+            .activities
+            .as_mut()
+            .and_then(|service| service.deadline())
+        {
+            Some(next) => Some(due.map_or(next, |at| at.min(next))),
+            None => due,
+        };
         #[cfg(feature = "query-clock")]
         if let Some(clock) = &self.wall {
             return Some(due.map_or(clock.next, |at| at.min(clock.next)));
@@ -251,6 +267,11 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             if clock.refresh(now, &mut self.engine)? {
                 self.settle()?;
             }
+        }
+        #[cfg(feature = "activity-trial")]
+        if let Some(service) = self.activities.as_mut() {
+            service.advance(now)?;
+            self.settle()?;
         }
         self.wake(now)
     }
