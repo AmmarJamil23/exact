@@ -23,6 +23,8 @@ pub mod paint;
 pub mod providers;
 #[cfg(all(target_os = "linux", feature = "reads"))]
 pub mod reads;
+#[cfg(any(test, target_os = "linux"))]
+mod redraw;
 pub mod remote;
 #[cfg(all(target_os = "linux", feature = "sends"))]
 mod sends;
