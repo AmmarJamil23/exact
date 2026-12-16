@@ -481,6 +481,7 @@ grow = [
   [8, "Select the Linux clipboard provider and its SDK lockfile only for a callable writer (LLP 1231.000 D29)."],
   [2, "Verify and reload Linux query apps that read the clock (LLP 1231.000 D30)."],
   [26, "Select the local activity presenter, disclose its lifetime and verify the package before returning it (LLP 1231.000 D30)."],
+  [3, "Plan, verify and install a Linux app with both a query worker and activity windows (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3520,6 +3521,7 @@ grow = [
   [-3, "Use the shared GTK worker scheduling rule for both reader wakes and passive motion (LLP 1231.000 D3)."],
   [91, "Route local activity sends, window receipts and placement deadlines through their Linux session (LLP 1231.000 D30)."],
   [568, "Move the GTK companion and activity lifecycle out of the trial and load it from a verified package (LLP 1231.000 D30)."],
+  [36, "Serve live queries and local activity windows in one GTK session with a stable worker file (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3541,6 +3543,7 @@ grow = [
   [15, "Select the timed Linux query presenter for a live date without an explicit clock resource (LLP 1231.000 D30)."],
   [388, "Share activity plan admission and state validation between the Linux compiler and the package reader (LLP 1231.000 D30)."],
   [4, "Explain which compiled plan failed to load and how to rebuild the activity package (LLP 1231.000 D30)."],
+  [125, "Check both services and bind the worker to the app and its named activity placement (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

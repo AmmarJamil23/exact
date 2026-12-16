@@ -696,10 +696,7 @@ where
             value => std::slice::from_ref(value),
         };
         #[cfg(all(target_os = "linux", feature = "activities"))]
-        if matches!(
-            call.source.as_str(),
-            "startActivity" | "updateActivity" | "endActivity"
-        ) {
+        if exact_linux_api::activity::is_send(&call.source) {
             return match &mut self.activities {
                 Some(service) => service.call(&call.source, args, answer),
                 None => answer.give(Err("local activities require a presenter".into())),

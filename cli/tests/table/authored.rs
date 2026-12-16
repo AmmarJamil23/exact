@@ -987,6 +987,36 @@ fn seeded_live_rust_queries_cannot_be_repaired_by_generating_a_snapshot() {
     );
 }
 
+fn live_files<'a>(contract: &'a [u8], app: &'a [u8]) -> Vec<(&'a str, &'a [u8])> {
+    let logic = br#"[package]
+name="sample-logic"
+version="0.1.0"
+[lib]
+crate-type=["cdylib"]
+[dependencies]
+sample-data={path="../data"}
+exact-logic-abi={path="../../sdk/logic/abi"}"#;
+    let data = br#"[package]
+name="sample-data"
+version="0.1.0"
+[dependencies]
+exact-data-seam={path="../../sdk/data/seam"}"#;
+    vec![
+        ("app.contract", contract),
+        ("app.json", app),
+        ("logic/Cargo.toml", logic),
+        ("data/Cargo.toml", data),
+        (
+            "data/src/lib.rs",
+            br#"compile_error!("check must not compile application code");"#,
+        ),
+        (
+            "logic/src/lib.rs",
+            b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);",
+        ),
+    ]
+}
+
 #[test]
 fn seeded_live_rust_queries_select_the_declared_export_without_building() {
     let contract = br#"component App:
@@ -1003,33 +1033,7 @@ fn seeded_live_rust_queries_select_the_declared_export_without_building() {
         "app": {"id":"org.example.live","name":"Live"},
         "rust": {"module":{"package":"sample-logic"}}
     }"#;
-    let logic = br#"[package]
-name="sample-logic"
-version="0.1.0"
-[lib]
-crate-type=["cdylib"]
-[dependencies]
-sample-data={path="../data"}
-exact-logic-abi={path="../../sdk/logic/abi"}"#;
-    let data = br#"[package]
-name="sample-data"
-version="0.1.0"
-[dependencies]
-exact-data-seam={path="../../sdk/data/seam"}"#;
-    let mut files: Vec<(&str, &[u8])> = vec![
-        ("app.contract", contract),
-        ("app.json", app),
-        ("logic/Cargo.toml", logic),
-        ("data/Cargo.toml", data),
-        (
-            "data/src/lib.rs",
-            br#"compile_error!("check must not compile application code");"#,
-        ),
-        (
-            "logic/src/lib.rs",
-            b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);",
-        ),
-    ];
+    let mut files = live_files(contract, app);
     let (answer, dir) = run("exact check linux", &files);
     assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
     assert!(!dir.0.join("target").exists());
@@ -1126,5 +1130,43 @@ fn seeded_linux_local_activity_planning_checks_the_entire_declaration() {
         files.push(("app.ts", b"export function unused() {}"));
         let (out, _) = run(command, &files);
         assert_ne!(out.exit_code, 0);
+    }
+}
+
+#[test]
+fn seeded_linux_activity_queries_require_both_services_without_running_cargo() {
+    let source = include_str!("../../../host/linux/trials/gtk/departure/app.contract");
+    let placement = include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract");
+    let app = source
+        .replace(
+            "component App:",
+            "component App:\n  resource train = twice(55) as shape number",
+        )
+        .replace("train=101", "train=train");
+    let json = include_str!("../../../host/linux/trials/gtk/departure/app.json").replace(
+        "\"live_activities\":",
+        r#""rust":{"module":{"package":"sample-logic"}},"live_activities":"#,
+    );
+    let push = json.replace("\"title\":", "\"push\": true, \"title\":");
+    for command in ["exact check linux", "exact build linux --plan"] {
+        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            continue;
+        }
+        let mut files = live_files(app.as_bytes(), json.as_bytes());
+        files.push(("activities.contract", placement));
+        let (out, dir) = run(command, &files);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.result["activities"]["lifetime"], "session");
+        if command.contains("build") {
+            assert_eq!(out.result["host"]["runner"], "exact-linux-activity-queries");
+        }
+        assert!(!dir.0.join(".exact/linux-queries").exists());
+        for (index, invalid) in [(0, source), (1, push.as_str())] {
+            let mut variant = files.clone();
+            variant[index].1 = invalid.as_bytes();
+            assert_ne!(run(command, &variant).0.exit_code, 0);
+        }
+        files.push(("rust/answers.json", b"[]"));
+        assert_ne!(run(command, &files).0.exit_code, 0);
     }
 }

@@ -372,24 +372,53 @@ pub fn installed() -> Result<(), String> {
     let Some((bytes, dev)) = super::package(api::Provider::Activities)? else {
         return Ok(());
     };
-    show(api::activity::decode(&bytes)?, dev)
+    show(api::activity::decode(&bytes)?, dev, ())
+}
+
+#[cfg(feature = "activity-queries")]
+pub fn installed_queries() -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+
+    let Some((bytes, dev)) = super::package(api::Provider::ActivityQueries)? else {
+        return Ok(());
+    };
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(api::live::FILE);
+    let worker = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", api::live::FILE))?;
+    // An upgrade can replace the sibling between worker generations.
+    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", worker.as_raw_fd()));
+    let local = api::activity::decode_queries(&bytes, &pinned)?;
+    let (calls, supervisor) = crate::live::Queries::start(pinned)?;
+    let result = show(local, dev, calls);
+    supervisor
+        .join()
+        .map_err(|_| "Linux query supervisor failed")?;
+    drop(worker);
+    result
 }
 
 #[cfg(feature = "activity-trial")]
-fn load(root: &Path) -> Result<Local, String> {
+fn compile_plan(root: &Path) -> Result<exact_plan::Plan, String> {
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|e| contract::format_compile_errors(&e))?;
     let contract::PortCompiled::Ordinary(plan, _) = compiled else {
         return Err("local activities require an ordinary plan".into());
     };
+    Ok(plan)
+}
+
+#[cfg(feature = "activity-trial")]
+fn load(root: &Path) -> Result<Local, String> {
+    let plan = compile_plan(root)?;
     let app = api::activity::compile(root, &plan, false)?;
     api::activity::decode(&api::encode(&app, &plan)?)
 }
 
 #[cfg(feature = "activity-trial")]
 pub fn run(root: &Path) -> Result<(), String> {
-    show(load(root)?, false)
+    show(load(root)?, false, ())
 }
 
 fn show(
@@ -399,6 +428,7 @@ fn show(
         placement,
     }: Local,
     dev: bool,
+    calls: impl crate::Calls + Send + 'static,
 ) -> Result<(), String> {
     let (output, inbox) = futures_channel::mpsc::unbounded();
     let options = super::Options {
@@ -410,7 +440,7 @@ fn show(
         super::worker::work_session::<false, _>(
             plan,
             false,
-            ((), ()),
+            (calls, ()),
             Default::default(),
             Default::default(),
             font,
