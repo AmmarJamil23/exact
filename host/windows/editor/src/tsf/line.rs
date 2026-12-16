@@ -63,7 +63,69 @@ fn color(value: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a: 1. }
 }
 
+#[cfg(feature = "gpu-fields")]
+#[derive(Default)]
+enum Device {
+    #[default]
+    Cold,
+    Ready(ID2D1DCRenderTarget, ID2D1SolidColorBrush),
+    Software,
+}
+
+/// One window thread can reuse the same drawing target across ordinary
+/// fields. Each field retains its own bitmap, caret and layout.
+#[cfg(feature = "gpu-fields")]
+#[derive(Default, Clone)]
+pub struct FieldDevice(Rc<std::cell::RefCell<Device>>);
+
+#[cfg(feature = "gpu-fields")]
+impl FieldDevice {
+    pub fn line(&self, hwnd: HWND) -> Result<Line> {
+        let mut line = Line::interactive(hwnd)?;
+        line.device = Some(self.clone());
+        Ok(line)
+    }
+
+    pub fn active(&self) -> bool {
+        self.0.try_borrow().is_ok_and(|state| match &*state {
+            Device::Ready(target, _) => unsafe {
+                target
+                    .IsSupported(&Line::properties(D2D1_RENDER_TARGET_TYPE_HARDWARE))
+                    .as_bool()
+            },
+            _ => false,
+        })
+    }
+
+    fn paint(
+        &self,
+        draw: impl FnOnce(&ID2D1DCRenderTarget, &ID2D1SolidColorBrush) -> Result<bool>,
+    ) -> Option<bool> {
+        let mut state = self.0.try_borrow_mut().ok()?;
+        if matches!(*state, Device::Cold) {
+            let open = || -> Result<Device> {
+                let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE)?;
+                let brush = unsafe { target.CreateSolidColorBrush(&color(0), None)? };
+                Ok(Device::Ready(target, brush))
+            };
+            *state = open().unwrap_or(Device::Software);
+        }
+        let Device::Ready(target, brush) = &*state else {
+            return None;
+        };
+        match draw(target, brush) {
+            Ok(colored) => Some(colored),
+            Err(_) => {
+                *state = Device::Software;
+                None
+            }
+        }
+    }
+}
+
 pub struct Line {
+    #[cfg(feature = "gpu-fields")]
+    device: Option<FieldDevice>,
     pub(super) factory: IDWriteFactory,
     pub(super) target: ID2D1DCRenderTarget,
     pub(super) decorate: fn(usize, &[u16]) -> Vec<Decoration>,
@@ -113,18 +175,26 @@ impl Line {
 
     /// Use the same software rasterizer for the form labels and the editor.
     pub fn software_target() -> Result<ID2D1DCRenderTarget> {
+        Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE)
+    }
+
+    fn properties(kind: D2D1_RENDER_TARGET_TYPE) -> D2D1_RENDER_TARGET_PROPERTIES {
+        D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: kind,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.,
+            dpiY: 96.,
+            ..Default::default()
+        }
+    }
+
+    fn target(kind: D2D1_RENDER_TARGET_TYPE) -> Result<ID2D1DCRenderTarget> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
-                },
-                dpiX: 96.,
-                dpiY: 96.,
-                ..Default::default()
-            })
+            d2d.CreateDCRenderTarget(&Self::properties(kind))
         }
     }
 
@@ -143,6 +213,8 @@ impl Line {
                 None,
             )?;
             Ok(Self {
+                #[cfg(feature = "gpu-fields")]
+                device: None,
                 factory,
                 target,
                 decorate,
@@ -171,8 +243,8 @@ impl Line {
             self.bitmap.Resize(width as u32, height as u32)?;
         }
         let memory = self.bitmap.GetMemoryDC();
-        self.target.BindDC(memory, &local)?;
         if let Some((text, brush)) = placeholder {
+            self.target.BindDC(memory, &field)?;
             let row = view.paragraphs.front().ok_or(E_FAIL)?;
             let bounds = D2D_RECT_F {
                 left: row.x,
@@ -193,8 +265,61 @@ impl Line {
             self.target.EndDraw(None, None)?;
             return Ok(false);
         }
+        let paint = |target: &ID2D1DCRenderTarget, ink: &ID2D1SolidColorBrush| -> Result<bool> {
+            target.BindDC(memory, &local)?;
+            Self::paint_text(
+                target,
+                ink,
+                self.prepare.is_some(),
+                view,
+                field,
+                local,
+                selected,
+            )
+        };
+        #[cfg(feature = "gpu-fields")]
+        let hardware = self.device.as_ref().and_then(|device| device.paint(paint));
+        #[cfg(not(feature = "gpu-fields"))]
+        let hardware = None;
+        let colored = match hardware {
+            Some(colored) => colored,
+            None => paint(&self.target, &self.ink)?,
+        };
+        if let Some(mark) = marked {
+            let underline = |range: &Range<usize>, height| -> Result<()> {
+                for b in view.boxes(range.clone())? {
+                    PatBlt(
+                        memory,
+                        b.left,
+                        b.bottom - height,
+                        b.right - b.left,
+                        height,
+                        BLACKNESS,
+                    )
+                    .ok()?;
+                }
+                Ok(())
+            };
+            underline(&mark.range, 1)?;
+            if let Some(target) = &mark.target {
+                underline(target, 2)?;
+            }
+        }
+        Ok(colored)
+    }
+
+    unsafe fn paint_text(
+        target: &ID2D1DCRenderTarget,
+        ink: &ID2D1SolidColorBrush,
+        cull: bool,
+        view: &Layout,
+        field: RECT,
+        local: RECT,
+        selected: Option<&Selection>,
+    ) -> Result<bool> {
+        let (width, height) = (field.right, field.bottom);
         let draw = |target: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, paper| {
-            let mut cull = self.prepare.is_some();
+            let mut visible_only = cull;
             'paint: loop {
                 // Retained pixels may still contain color glyphs.
                 let mut colored = local != field;
@@ -203,13 +328,14 @@ impl Line {
                     if row.y + row.height <= local.top as f32 || row.y >= height as f32 {
                         continue;
                     }
-                    if cull && (row.height > 2. * height as f32 || row.x < -(width as f32)) {
+                    if visible_only && (row.height > 2. * height as f32 || row.x < -(width as f32))
+                    {
                         match visible::draw(target, brush, row, local) {
                             Ok(color) => colored |= color,
                             Err(_) => {
                                 // A callback can fail after drawing. Clear
                                 // partial ink before retrying the rectangle.
-                                cull = false;
+                                visible_only = false;
                                 continue 'paint;
                             }
                         }
@@ -238,7 +364,7 @@ impl Line {
                 IntersectRect(b, &local, &original).as_bool()
             });
             if !boxes.is_empty() {
-                let surface = self.target.CreateCompatibleRenderTarget(
+                let surface = target.CreateCompatibleRenderTarget(
                     None,
                     None,
                     None,
@@ -251,8 +377,8 @@ impl Line {
                 overlay = Some((surface.GetBitmap()?, boxes));
             }
         }
-        self.target.BeginDraw();
-        let colored = draw(&self.target, &self.ink, 0xffffff);
+        target.BeginDraw();
+        let colored = draw(target, ink, 0xffffff);
         if let Some((bitmap, boxes)) = overlay {
             for b in boxes {
                 let rect = D2D_RECT_F {
@@ -261,7 +387,7 @@ impl Line {
                     right: b.right as f32,
                     bottom: b.bottom as f32,
                 };
-                self.target.DrawBitmap(
+                target.DrawBitmap(
                     &bitmap,
                     Some(&rect),
                     1.,
@@ -270,27 +396,7 @@ impl Line {
                 );
             }
         }
-        self.target.EndDraw(None, None)?;
-        if let Some(mark) = marked {
-            let underline = |range: &Range<usize>, height| -> Result<()> {
-                for b in view.boxes(range.clone())? {
-                    PatBlt(
-                        memory,
-                        b.left,
-                        b.bottom - height,
-                        b.right - b.left,
-                        height,
-                        BLACKNESS,
-                    )
-                    .ok()?;
-                }
-                Ok(())
-            };
-            underline(&mark.range, 1)?;
-            if let Some(target) = &mark.target {
-                underline(target, 2)?;
-            }
-        }
+        target.EndDraw(None, None)?;
         Ok(colored)
     }
 

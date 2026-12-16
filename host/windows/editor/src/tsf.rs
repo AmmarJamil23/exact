@@ -15,6 +15,8 @@ mod viewport;
 mod word;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
+#[cfg(feature = "gpu-fields")]
+pub use line::FieldDevice;
 pub use line::{Decoration, Line};
 use std::{
     cell::{Cell, RefCell},

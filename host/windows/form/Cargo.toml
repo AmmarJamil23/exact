@@ -14,6 +14,9 @@ name = "exact-windows-form"
 path = "src/main.rs"
 bench = false
 
+[features]
+gpu-fields = ["exact-windows-editor/gpu-fields"]
+
 [build-dependencies]
 contract = { path = "../../../contract/cli" }
 

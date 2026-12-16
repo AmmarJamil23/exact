@@ -716,6 +716,24 @@ the position during a copy, on failure, after a height change and on focus loss.
 An edit retires geometry. A transform invalidates layout before the next
 query. Test a real TSF composition and a hit on its glyph.
 
+The optional `gpu-fields` trial shares one [hardware-only Direct2D
+target](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_render_target_type)
+among ordinary fields of a form. Create it on the first draw that needs
+it. Bind the field's own bitmap, draw text and selection with the same
+layout and finish the GDI copy before publishing geometry. Keep password
+fields, placeholders and decorated layouts on software. If initialization
+or drawing fails, discard the device resources and repaint in software.
+Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
+still copies the result back to the window.
+
+[Compare](../host/windows/form/tests/desktop/device.rs) caret, selection,
+visible ranges, screen rectangles, hits and every channel at 96, 120, 144
+and 192 DPI. Allow up to 12 levels per channel for rasterization, 16
+within the color emoji's rectangle and a total below one level per
+32 pixels. Alternate the two painters on the same field for four pairs
+of 100 timed replacements. Exclude 20 warmups per batch. Measure from
+the first UTF-16 unit through local copy and caret placement.
+
 [Hold the engine](../host/windows/tests/field.rs) until system input appears on
 the desktop. Check Contract echoes in order. Time from the first UTF-16 unit
 including both halves of a surrogate pair. Record first use separately, then

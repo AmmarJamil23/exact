@@ -3351,6 +3351,7 @@ grow = [
   [81, "Submit single-line input in edit order and reject writes to any live field (LLP 1197 D2)."],
   [287, "Route native button presses through the form edit queue and preserve reading order across fields and buttons (LLP 1197 D2)."],
   [24, "Keep deletion and line breaks in key order while the Windows editor waits for wrapped rows (LLP 1197 D2)."],
+  [12, "Share a lazy hardware text target across ordinary fields of a Windows form (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3368,6 +3369,7 @@ interface = "host/windows/editor/src/lib.rs"
 ceiling = 4989
 grow = [
   [28, "Stop obsolete paragraph measurements during conversion and font lookup and discard late replies (LLP 1197 D2)."],
+  [97, "Try Direct2D hardware on live field layouts and recover on the software target before publishing geometry (LLP 1197 D2, D4)."],
 ]
 
 [[piece]]

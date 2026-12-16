@@ -103,7 +103,12 @@ pub(super) struct Control {
 }
 
 impl Control {
-    pub unsafe fn new(parent: HWND, face: &Face, revision: u64) -> Result<Self> {
+    pub unsafe fn new(
+        parent: HWND,
+        face: &Face,
+        revision: u64,
+        #[cfg(feature = "gpu-fields")] device: &exact_windows_editor::tsf::FieldDevice,
+    ) -> Result<Self> {
         let title: Vec<_> = face.label.encode_utf16().chain([0]).collect();
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -163,6 +168,9 @@ impl Control {
             line: if face.secure {
                 Line::new()?
             } else {
+                #[cfg(feature = "gpu-fields")]
+                let line = device.line(hwnd)?;
+                #[cfg(not(feature = "gpu-fields"))]
                 let line = Line::interactive(hwnd)?;
                 match &face.placeholder {
                     Some((text, color)) => line.with_placeholder(text, *color)?,
