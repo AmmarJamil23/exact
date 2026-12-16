@@ -1985,6 +1985,7 @@ grow = [
   [9, "Resolve keyboard policy once per published plan and check the number of scans (LLP 1263.002 D2)."],
   [2, "Read current card frames before dispatching a companion action (LLPs 1211 D3 and 1263.003 D1)."],
   [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
+  [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
 ]
 
 [[piece]]
