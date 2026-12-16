@@ -223,3 +223,23 @@ fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
         [(240, false), (260, false), (260, true), (280, false)]
     );
 }
+
+#[test]
+fn seeded_first_font_is_prepared_only_for_text_and_fields() {
+    let font = text::Font {
+        row: 27.,
+        round: true,
+        description: "Sans 11".into(),
+    };
+    for (child, expected) in [
+        ("view(width=10, height=10)", false),
+        (r#"text("Ready")"#, true),
+        (r#"input(aria-label="Title", bind=title)"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state title = \"\"\n  view:\n    column:\n      {child}\n"
+        ))
+        .unwrap();
+        assert_eq!(font.prepare(&plan).is_some(), expected, "{child}");
+    }
+}

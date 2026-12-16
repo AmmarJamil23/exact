@@ -3495,6 +3495,7 @@ grow = [
   [326, "Serve named first-party files in WebKitGTK and bind the limited message queue to a live page (LLP 1231.000 D30)."],
   [44, "Advance a pending display cycle for a validated native activation after its reply reaches the window (LLP 1231.000 D3)."],
   [23, "Carry projected buttons with their GTK frame and refuse renderers without perspective support (LLP 1231.000 D30)."],
+  [20, "Resolve the desktop font while GTK opens a window for text or input (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

@@ -92,6 +92,25 @@ pub(super) struct Measurer {
 }
 
 impl Font {
+    pub(super) fn prepare(&self, plan: &exact_plan::Plan) -> Option<Measurer> {
+        use exact_schema::NodeType;
+        plan.nodes
+            .iter()
+            .any(|node| {
+                matches!(
+                    NodeType::from_wire(node.node_type),
+                    Some(NodeType::Text | NodeType::TextInput)
+                )
+            })
+            .then(|| {
+                let measure = self.measurer();
+                if let Some(face) = measure.context.font_description() {
+                    let _ = measure.context.load_font(&face);
+                }
+                measure
+            })
+    }
+
     pub fn measurer(&self) -> Measurer {
         let context = pangocairo::FontMap::new().create_context();
         context.set_round_glyph_positions(self.round);
