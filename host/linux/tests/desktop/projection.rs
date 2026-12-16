@@ -483,3 +483,23 @@ fn moving_shapes() {
     let _ = ground.fills(&[rounded(1, 0xff0011ff)], (12, 8));
     assert_eq!(ground.imp().shapes.borrow().len(), 1);
 }
+
+#[test]
+fn seeded_first_font_is_prepared_only_for_text_and_fields() {
+    let font = text::Font {
+        row: 27.,
+        round: true,
+        description: "Sans 11".into(),
+    };
+    for (child, expected) in [
+        ("view(width=10, height=10)", false),
+        (r#"text("Ready")"#, true),
+        (r#"input(aria-label="Title", bind=title)"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state title = \"\"\n  view:\n    column:\n      {child}\n"
+        ))
+        .unwrap();
+        assert_eq!(font.prepare(&plan).is_some(), expected, "{child}");
+    }
+}
