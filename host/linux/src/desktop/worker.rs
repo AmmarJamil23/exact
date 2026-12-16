@@ -29,7 +29,7 @@ impl Receipt {
 }
 
 pub(super) enum Action {
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activities")]
     Activity(activity::Event),
     #[cfg(feature = "providers")]
     Child(Target, views::Message),
@@ -809,7 +809,7 @@ pub(super) fn work<const MOTION: bool, H: Http>(
         images,
         font,
         channels,
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activities")]
         None,
     )
 }
@@ -822,7 +822,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     images: api::Images,
     font: text::Font,
     channels: Channels,
-    #[cfg(feature = "activity-trial")] activities: Option<Box<activity::Service>>,
+    #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
     let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
@@ -853,7 +853,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
             if let Some(clock) = &wall {
                 clock.boot(engine);
             }
-            #[cfg(feature = "activity-trial")]
+            #[cfg(feature = "activities")]
             if activities.is_some() {
                 engine.set_activities(true, None);
             }
@@ -874,7 +874,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
         links,
         Box::new(font.measurer()),
     )?;
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activities")]
     {
         host.activities = activities;
     }
@@ -892,7 +892,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     };
     #[cfg(not(feature = "query-clock"))]
     let origin = Instant::now();
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activities")]
     if let Some(service) = host.activities.as_mut() {
         service.origin = origin;
     }
@@ -1160,7 +1160,7 @@ pub(super) fn drive<const MOTION: bool>(
                     draining = true;
                     continue;
                 }
-                #[cfg(feature = "activity-trial")]
+                #[cfg(feature = "activities")]
                 Action::Activity(_) => {
                     host.input(action)?;
                     continue;

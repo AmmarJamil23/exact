@@ -85,7 +85,8 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
-activity-trial = ["query-clock", "dep:contract", "dep:serde_json"]
+activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
+activity-trial = ["activities", "dep:contract", "exact-linux-api/activity-compiler"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
@@ -174,6 +175,12 @@ required-features = ["region-provider"]
 name = "exact-linux-origin"
 path = "src/origin_main.rs"
 required-features = ["origin"]
+test = false
+
+[[bin]]
+name = "exact-linux-activities"
+path = "src/activities_main.rs"
+required-features = ["activities"]
 test = false
 
 [[bin]]

@@ -186,7 +186,7 @@ pub struct Host<
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
     #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
-    #[cfg(all(target_os = "linux", feature = "activity-trial"))]
+    #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
     calls: C,
     http: H,
@@ -360,7 +360,7 @@ where
             engine,
             #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
             wall: None,
-            #[cfg(all(target_os = "linux", feature = "activity-trial"))]
+            #[cfg(all(target_os = "linux", feature = "activities"))]
             activities: None,
             calls,
             http,
@@ -695,7 +695,7 @@ where
             Value::List(items) => items.as_ref(),
             value => std::slice::from_ref(value),
         };
-        #[cfg(all(target_os = "linux", feature = "activity-trial"))]
+        #[cfg(all(target_os = "linux", feature = "activities"))]
         if matches!(
             call.source.as_str(),
             "startActivity" | "updateActivity" | "endActivity"

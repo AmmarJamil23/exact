@@ -6,12 +6,16 @@ license.workspace = true
 publish = false
 
 [features]
+activities = ["query-clock", "dep:exact-plan-analysis"]
+activity-compiler = ["activities", "dep:contract"]
 providers = []
 query-clock = ["dep:exact-origin-state"]
 script = ["dep:exact-js-ibex"]
 account = ["dep:exact-auth-oauth"]
 
 [dependencies]
+contract = { path = "../../../contract/cli", optional = true }
+exact-plan-analysis = { path = "../../../plan/analysis", optional = true }
 exact-origin-state = { path = "../../../engine/origin-state", optional = true }
 exact-js-ibex = { path = "../../../js/ibex", optional = true }
 exact-auth-oauth = { path = "../../../auth/oauth", optional = true }

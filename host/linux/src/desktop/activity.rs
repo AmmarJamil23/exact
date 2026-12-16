@@ -1,243 +1,16 @@
-//! Session-owned activity windows for the GTK trial (LLP 1231.000 D30).
+//! Session-owned GTK activity windows (LLP 1231.000 D30).
 use crate::Answer;
-use contract::snapshot::{self, Declaration};
 use exact_core_engine::CoreEngine;
-use exact_core_plan::{host_facts, vocab::NodeType};
 use exact_engine_api::Verdict;
-use exact_plan::{bytecode::Instruction, Opcode, Plan, SlotsId, StrId, TypeKind, TypesId, Value};
+use exact_linux_api::{
+    self as api,
+    activity::{fact, facts, Local, Placement},
+};
+use exact_plan::Value;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use serde_json::json;
-use std::time::Instant;
-use std::{collections::BTreeMap, path::Path};
-
-fn fact(kind: &str, id: &str, state: &str) -> serde_json::Value {
-    json!({
-        "id": id,
-        "kind": kind,
-        "state": state,
-        "activityState": "active",
-        "token": null
-    })
-}
-
-fn facts(items: Vec<serde_json::Value>) -> String {
-    json!({"activities": items, "frequentPushesEnabled": false}).to_string()
-}
-
-struct Local {
-    name: String,
-    plan: Plan,
-    placement: Placement,
-}
-
-struct Placement {
-    kind: String,
-    title: String,
-    plan: Plan,
-    slot: SlotsId,
-    state: TypesId,
-    shape: String,
-    index: usize,
-    signatures: BTreeMap<String, String>,
-}
-
-fn load(root: &Path) -> Result<Local, String> {
-    let manifest = contract::Manifest::read(root)?;
-    let declarations = manifest.live_activities()?;
-    let [item] = declarations.as_slice() else {
-        return Err("the GTK trial requires one local activity kind".into());
-    };
-    if item.push || item.frequent {
-        return Err("local activities cannot receive push updates".into());
-    }
-    let plan = contract::compile_path(&root.join("app.contract")).map_err(|e| format!("{e:?}"))?;
-    let mut entries = snapshot::compile_entries(root, &manifest).map_err(|e| format!("{e:?}"))?;
-    let entry = entries.remove(&item.kind).ok_or("missing activity plan")?;
-    let Declaration::Activity(declared) = entry.declaration else {
-        return Err("expected an activity entry".into());
-    };
-    let mut placement = Placement::new(declared, entry.plan)?;
-    placement.admit(&plan)?;
-    Ok(Local {
-        name: manifest.name,
-        plan,
-        placement,
-    })
-}
-
-fn fields(plan: &Plan, ty: TypesId) -> Result<Vec<(&str, TypeKind)>, String> {
-    let row = plan.type_(ty);
-    if row.kind != TypeKind::Record {
-        return Err("expected a record".into());
-    }
-    row.fields
-        .iter()
-        .map(|id| {
-            let f = plan.field(id);
-            let field = plan.type_(f.ty);
-            if !field.fields.is_empty()
-                || !matches!(
-                    field.kind,
-                    TypeKind::String | TypeKind::Number | TypeKind::Bool
-                )
-            {
-                return Err("activity records require scalar fields".into());
-            }
-            Ok((plan.str(f.name), field.kind))
-        })
-        .collect()
-}
-
-impl Placement {
-    fn new(item: contract::Activity, plan: Plan) -> Result<Self, String> {
-        let (id, row) = plan
-            .slots
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.owner.is_none() && plan.str(s.name) == snapshot::STATE_SLOT)
-            .ok_or("missing activity state")?;
-        let state = row.ty;
-        let index = plan
-            .activity_slots
-            .iter()
-            .position(|s| plan.str(s.name) == "lockScreen")
-            .ok_or("missing desktop placement")?;
-        let root = plan.activity_slots[index].root;
-        for (index, node) in plan.nodes.iter().enumerate() {
-            let mut ancestor = Some(exact_plan::NodesId(index as u32));
-            while let Some(id) = ancestor {
-                if id == root {
-                    if !matches!(
-                        NodeType::from_wire(node.node_type),
-                        Some(NodeType::Text | NodeType::View)
-                    ) || node.handlers.len != 0
-                    {
-                        return Err(
-                            "the desktop placement supports passive text and time only".into()
-                        );
-                    }
-                    break;
-                }
-                ancestor = plan.node(id).parent;
-            }
-        }
-        let shape = snapshot::shape_digest(&plan);
-        Ok(Self {
-            title: item.title.unwrap_or_else(|| item.kind.clone()),
-            kind: item.kind,
-            plan,
-            slot: SlotsId(id as u32),
-            state,
-            shape,
-            index,
-            signatures: BTreeMap::new(),
-        })
-    }
-
-    fn admit(&mut self, p: &Plan) -> Result<(), String> {
-        // A projection with an empty list would never visit the authored row type.
-        let sample = host_facts::HostFacts {
-            activities_linked: true,
-            activities_json: Some(facts(vec![fact(&self.kind, "1", "{}")])),
-            ..Default::default()
-        };
-        for r in &p.resources {
-            if !matches!(
-                p.str(r.source),
-                "exactActivities" | "exactTime" | "exactViewport"
-            ) || host_facts::project(p, r, &sample).is_none()
-            {
-                return Err(format!("unsupported activity resource {}", p.str(r.source)));
-            }
-        }
-        if !p.modules.is_empty()
-            || !p.fetches.is_empty()
-            || !p.surfaces.is_empty()
-            || exact_core_plan::any_command(p, |_, _| true)
-        {
-            return Err("a local activity trial does not provide other services".into());
-        }
-        let mut result = Ok(());
-        p.each_code(&mut |code| {
-            if result.is_ok() {
-                result = self.check_sends(p, p.code(code));
-            }
-        });
-        result?;
-        if !self.signatures.contains_key("startActivity") {
-            return Err("no local activity start".into());
-        }
-        Ok(())
-    }
-
-    fn check_sends(&mut self, p: &Plan, code: &[u8]) -> Result<(), String> {
-        let mut recent = [None; 3];
-        for ins in exact_plan::bytecode::instructions(code) {
-            let op = ins.map_err(|_| "invalid activity instruction")?;
-            if op.op == Opcode::Send {
-                let [target, source, count] = op.args;
-                let name = p.str(StrId(source as u32));
-                let m = p
-                    .mutations
-                    .get(target as usize)
-                    .ok_or("unknown activity result")?;
-                if fields(p, m.ty)? != [("id", TypeKind::String)]
-                    || m.then.is_some()
-                    || m.mode == exact_plan::MutationMode::Queue
-                {
-                    return Err("expected an immediate activity id result".into());
-                }
-                let literal = |op: Option<Instruction>| {
-                    op.filter(|i| i.op == Opcode::Str)
-                        .map(|i| p.str(StrId(i.args[0] as u32)))
-                };
-                let descriptor = literal(recent[2]).ok_or("missing activity state descriptor")?;
-                let types = descriptor
-                    .split(',')
-                    .map(|text| {
-                        let i = text.parse::<u32>().map_err(|_| "invalid activity type")?;
-                        p.types
-                            .get(i as usize)
-                            .map(|_| TypesId(i))
-                            .ok_or("missing activity type")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let string = |ty: TypesId| p.type_(ty).kind == TypeKind::String;
-                if types.len() + 1 != count as usize
-                    || types.len() < 2
-                    || !string(types[0])
-                    || fields(p, types[1])? != fields(&self.plan, self.state)?
-                {
-                    return Err("activity state does not match the declared placement".into());
-                }
-                match (name, types.len()) {
-                    ("startActivity", 2)
-                        if literal(recent[0]) == Some(self.kind.as_str())
-                            && recent[1].is_some_and(|op| {
-                                matches!(
-                                    op.op,
-                                    Opcode::LoadDerive | Opcode::LoadSlot | Opcode::LoadLocal
-                                )
-                            }) => {}
-                    ("updateActivity", 2) => {}
-                    ("endActivity", 3)
-                        if string(types[2]) && literal(recent[1]) == Some("immediate") => {}
-                    _ => return Err(format!("unsupported local activity send {name}")),
-                }
-                if self
-                    .signatures
-                    .insert(name.to_owned(), descriptor.to_owned())
-                    .is_some_and(|old| old != descriptor)
-                {
-                    return Err("inconsistent activity signatures".into());
-                }
-            }
-            recent.rotate_left(1);
-            recent[2] = Some(op);
-        }
-        Ok(())
-    }
-}
+#[cfg(feature = "activity-trial")]
+use std::path::Path;
+use std::{collections::BTreeMap, time::Instant};
 
 struct Row {
     text: String,
@@ -250,18 +23,18 @@ struct Render {
     origin: Instant,
 }
 
-impl Placement {
-    fn render(
-        &self,
+impl Render {
+    fn new(
+        entry: &Placement,
         state: &Value,
         clock: Option<Box<super::wall::Clock>>,
     ) -> Result<Render, String> {
-        if !state.conforms(&self.plan, self.state) {
+        if !state.conforms(&entry.plan, entry.state) {
             return Err("wrong activity state".into());
         }
         let origin = clock.as_ref().map_or_else(Instant::now, |c| c.origin);
         let mut host: crate::Host = crate::Host::start_measured(
-            self.plan.clone(),
+            entry.plan.clone(),
             (1, "/", |engine| {
                 if let Some(c) = &clock {
                     c.boot(engine);
@@ -275,7 +48,7 @@ impl Placement {
         )?;
         if host.engine.apply_origin_writes(
             1,
-            vec![(self.slot, state.clone())],
+            vec![(entry.slot, state.clone())],
             Vec::new(),
             Vec::new,
         ) != exact_engine_api::Verdict::Accepted
@@ -292,17 +65,15 @@ impl Placement {
             .item(*wrapper)
             .ok_or("missing activity wrapper")?
             .children;
-        if roots.len() != self.plan.activity_slots.len() {
+        if roots.len() != entry.plan.activity_slots.len() {
             return Err("missing activity placement".into());
         }
-        let root = roots[self.index];
+        let root = roots[entry.index];
         host.lend_clock(Box::new(move || origin.elapsed().as_secs_f64() * 1000.))?;
         host.wall = clock;
         Ok(Render { host, root, origin })
     }
-}
 
-impl Render {
     fn deadline(&mut self, session: Instant) -> Option<f64> {
         let offset = self.origin.duration_since(session).as_secs_f64() * 1000.;
         super::backend::Backend::deadline(&mut self.host).map(|due| offset + due)
@@ -441,7 +212,7 @@ impl Service {
             return Err("activity is busy".into());
         }
         let clock = super::wall::Clock::new(&self.entry.plan)?;
-        let render = self.entry.render(state, clock)?;
+        let render = Render::new(&self.entry, state, clock)?;
         Ok((
             id,
             Some(Active {
@@ -560,32 +331,6 @@ impl Service {
     }
 }
 
-impl Placement {
-    fn encode(&self, value: &Value) -> Result<String, String> {
-        if !value.conforms(&self.plan, self.state) {
-            return Err("wrong activity shape".into());
-        }
-        let Value::Record(items) = value else {
-            return Err("missing activity record".into());
-        };
-        let mut object = serde_json::Map::new();
-        for ((key, _), item) in fields(&self.plan, self.state)?
-            .into_iter()
-            .zip(items.iter())
-        {
-            let scalar = match item {
-                Value::Number(n) => json!(n),
-                Value::Bool(b) => json!(b),
-                _ => json!(item.as_str().ok_or("invalid activity field")?),
-            };
-            object.insert(key.to_owned(), scalar);
-        }
-        let state = serde_json::Value::Object(object);
-        snapshot::payload_bytes(&self.kind, &"0".repeat(64), &self.shape, &state)?;
-        Ok(state.to_string())
-    }
-}
-
 impl Service {
     pub(crate) fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
         let (id, next) = match self.request(name, args) {
@@ -623,14 +368,41 @@ impl Service {
 mod display;
 pub(super) use display::Display;
 
+pub fn installed() -> Result<(), String> {
+    let Some((bytes, dev)) = super::package(api::Provider::Activities)? else {
+        return Ok(());
+    };
+    show(api::activity::decode(&bytes)?, dev)
+}
+
+#[cfg(feature = "activity-trial")]
+fn load(root: &Path) -> Result<Local, String> {
+    let compiled = contract::CompileSession::new()
+        .compile_path_ported_for_target(&root.join("app.contract"), "linux")
+        .map_err(|e| contract::format_compile_errors(&e))?;
+    let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+        return Err("local activities require an ordinary plan".into());
+    };
+    let app = api::activity::compile(root, &plan, false)?;
+    api::activity::decode(&api::encode(&app, &plan)?)
+}
+
+#[cfg(feature = "activity-trial")]
 pub fn run(root: &Path) -> Result<(), String> {
-    let Local {
+    show(load(root)?, false)
+}
+
+fn show(
+    Local {
         name,
         plan,
         placement,
-    } = load(root)?;
+    }: Local,
+    dev: bool,
+) -> Result<(), String> {
     let (output, inbox) = futures_channel::mpsc::unbounded();
     let options = super::Options {
+        dev,
         activities: Some(Display::new(placement.title.clone(), inbox)),
         ..Default::default()
     };
@@ -648,6 +420,6 @@ pub fn run(root: &Path) -> Result<(), String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "activity-trial"))]
 #[path = "../../tests/desktop/activity.rs"]
 mod tests;

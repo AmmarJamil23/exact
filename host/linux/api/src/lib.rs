@@ -1,6 +1,8 @@
 //! Installed Linux application format and admission (LLP 1231.000 D1–D2).
 #[cfg(feature = "account")]
 pub mod account;
+#[cfg(feature = "activities")]
+pub mod activity;
 mod artwork;
 #[cfg(feature = "script")]
 pub mod documents;
@@ -65,6 +67,8 @@ pub struct Row {
 pub enum Payload {
     #[cfg(feature = "providers")]
     Providers([u8; 32]),
+    #[cfg(feature = "activities")]
+    Activities(Box<activity::Placement>),
     Queries(live::Receipt),
     #[cfg(feature = "script")]
     Script(Vec<u8>),
@@ -79,6 +83,8 @@ pub enum Payload {
 pub enum Provider {
     #[cfg(feature = "providers")]
     Providers,
+    #[cfg(feature = "activities")]
+    Activities,
     Queries,
     #[cfg(feature = "query-clock")]
     TimedQueries,
@@ -156,6 +162,8 @@ impl App {
         match &self.payload {
             #[cfg(feature = "providers")]
             Some(Payload::Providers(_)) => return Provider::Providers,
+            #[cfg(feature = "activities")]
+            Some(Payload::Activities(_)) => return Provider::Activities,
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(_)) => return Provider::Script,
@@ -196,6 +204,8 @@ impl Provider {
         let flavor = match self {
             #[cfg(feature = "providers")]
             Self::Providers => "rust-module-v2",
+            #[cfg(feature = "activities")]
+            Self::Activities => "local-activities-v1",
             Self::Queries => "rust-queries-v1",
             #[cfg(feature = "query-clock")]
             Self::TimedQueries => "timed-rust-queries-v1",
@@ -227,6 +237,8 @@ impl Provider {
         match self {
             #[cfg(feature = "providers")]
             Self::Providers => "exact-linux-provider",
+            #[cfg(feature = "activities")]
+            Self::Activities => "exact-linux-activities",
             Self::Queries => "exact-linux-queries",
             #[cfg(feature = "query-clock")]
             Self::TimedQueries => "exact-linux-timed-queries",
@@ -1181,6 +1193,19 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     if linked {
         return providers::validate(app, p);
     }
+    #[cfg(feature = "activities")]
+    if let Some(Payload::Activities(_)) = &app.payload {
+        if !DATA
+            || app.world.is_some()
+            || app.regions.is_some()
+            || app.workspace.is_some()
+            || !app.images.empty()
+            || !app.vectors.is_empty()
+        {
+            return Err("use only local controls in an activity app".into());
+        }
+        return Ok(());
+    }
     if let Some(Payload::Queries(receipt)) = &app.payload {
         if !DATA {
             return Err("wrong Linux query presenter".into());
@@ -1298,6 +1323,8 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
             body.extend_from_slice(id);
             body.extend_from_slice(&plan.encode());
         }
+        #[cfg(feature = "activities")]
+        Some(Payload::Activities(entry)) => activity::encode(&mut body, entry, plan)?,
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]
