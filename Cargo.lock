@@ -2394,6 +2394,7 @@ dependencies = [
 name = "exact-linux"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "contract",
  "exact-auth-door",
  "exact-auth-oauth",
