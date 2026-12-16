@@ -894,17 +894,39 @@ impl Layout {
                 <= super::prepare::SAVED_UNITS
     }
 
-    // Both the old and new images must be a single wrapped paragraph
-    // on the same surface. The last line may have scrolled into view.
-    pub fn edited_pair<'a>(&'a self, old: &'a Self) -> Option<(&'a Paragraph, &'a Paragraph)> {
+    // The bitmap can scroll only when one tall paragraph owns the view.
+    // Otherwise exactly one layout can change and every origin must stay put.
+    pub fn edited_pair<'a>(
+        &'a self,
+        old: &'a Self,
+        colored: bool,
+    ) -> Option<(&'a Paragraph, &'a Paragraph)> {
         if self.revision == old.revision
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width.is_none()
             || self.wrap_width != old.wrap_width
-            || self.paragraphs.len() != 1
-            || old.paragraphs.len() != 1
+            || self.target != old.target
+            || self.paragraphs.len() != old.paragraphs.len()
         {
+            return None;
+        }
+        if self.paragraphs.len() > 1 {
+            let mut pair = None;
+            for (a, b) in old.paragraphs.iter().zip(&self.paragraphs) {
+                if a.x != b.x || a.y != b.y {
+                    return None;
+                }
+                if a.layout != b.layout {
+                    if pair.is_some() || a.y <= 0. {
+                        return None;
+                    }
+                    pair = Some((a, b));
+                }
+            }
+            return pair;
+        }
+        if !colored {
             return None;
         }
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);

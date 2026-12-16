@@ -15,7 +15,6 @@ use windows_core::{w, Result};
 
 #[path = "desktop/conversion.rs"]
 mod conversion;
-#[cfg(feature = "gpu-fields")]
 #[path = "desktop/device.rs"]
 mod device;
 #[path = "desktop/ranges.rs"]

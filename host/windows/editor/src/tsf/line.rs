@@ -325,10 +325,14 @@ impl Line {
                 let mut colored = local != field;
                 target.Clear(Some(&color(paper)));
                 for row in &view.paragraphs {
-                    if row.y + row.height <= local.top as f32 || row.y >= height as f32 {
+                    if row.y + row.height <= 0. || row.y >= height as f32 {
                         continue;
                     }
-                    if visible_only && (row.height > 2. * height as f32 || row.x < -(width as f32))
+                    // Ink from a preceding paragraph can cross the first damaged row.
+                    if visible_only
+                        && (row.y + row.height <= local.top as f32
+                            || row.height > 2. * height as f32
+                            || row.x < -(width as f32))
                     {
                         match visible::draw(target, brush, row, local) {
                             Ok(color) => colored |= color,
@@ -525,7 +529,7 @@ impl Line {
             let area = match old {
                 Some(old) if view.same_ink(&old) => RECT::default(),
                 Some(old)
-                    if colored
+                    if self.prepare.is_some()
                         && selected.is_none()
                         && marked.is_none()
                         && store
@@ -534,7 +538,7 @@ impl Line {
                             .as_ref()
                             .is_some_and(|l| Rc::ptr_eq(l, &old)) =>
                 {
-                    view.edited_pair(&old)
+                    view.edited_pair(&old, colored)
                         .and_then(|(a, b)| {
                             visible::retain(self.bitmap.GetMemoryDC(), a, b, field).ok()
                         })

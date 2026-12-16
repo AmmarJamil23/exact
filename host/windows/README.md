@@ -346,12 +346,14 @@ The form still copies the pixels to each child window through GDI.
 Password fields use the software painter. Omit the feature for the
 default software build.
 
-In a signed-in session, run the two comparisons alone. The tests use
-a separate desktop and require hardware rendering. The first checks
-text, selection and accessibility geometry. The second times local
-replacement and paint in a single line and a five-line note.
+Run each comparison alone in a signed-in session. Each uses a separate
+desktop. The first compares the edited note with a fresh paint after
+every replacement. The next two require hardware rendering. They check
+text, selection and accessibility geometry, then time local editing
+through the window copy in a single line and a five-line note.
 
 ```powershell
+cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_tail_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
 ```

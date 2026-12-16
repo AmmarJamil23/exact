@@ -387,6 +387,19 @@ selection, composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
 marks, joined emoji and selections. Time local flush and presentation separately.
 
+For a note with several paragraphs, use the same comparison when exactly
+one paragraph changes below the top of the field. Require the same
+surface, wrap width, paragraph count and origins. Keep the bitmap in
+place. Include ink from earlier paragraphs that reaches the damaged area.
+[Check every pixel](../host/windows/form/tests/desktop/device.rs) against
+a fresh layout through edits, wrapping and changes of scale.
+
+On one Windows 11 x64 host, the median of four 95th percentiles for
+editing the last line of a five-line note fell from 4.79 to 1.83 ms
+on software and from 6.67 to 3.15 ms on hardware. Alternate builds
+and measure 400 edits per painter per run through the local window
+copy. Single-line times overlapped. Measure presentation separately.
+
 Defer ordinary paragraphs from 8,192 UTF-16 units and dense ones from 1,024.
 Count a paragraph as dense if at least two thirds of its units are in
 U+3400–4DBF, U+4E00–9FFF, U+1F000–1FBFF, U+FE0F or single-unit extended

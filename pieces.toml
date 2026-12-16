@@ -3370,6 +3370,7 @@ ceiling = 4989
 grow = [
   [28, "Stop obsolete paragraph measurements during conversion and font lookup and discard late replies (LLP 1197 D2)."],
   [97, "Try Direct2D hardware on live field layouts and recover on the software target before publishing geometry (LLP 1197 D2, D4)."],
+  [25, "Keep unchanged paragraphs above a local Windows edit and redraw overlapping ink (LLP 1197 D2)."],
 ]
 
 [[piece]]

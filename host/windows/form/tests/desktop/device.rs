@@ -1,7 +1,9 @@
 //! Run both painters on the same window and verify the published geometry.
 use super::*;
+#[cfg(feature = "gpu-fields")]
+use exact_windows_editor::tsf::{Binding, FieldDevice, Motion};
 use exact_windows_editor::{
-    tsf::{Binding, FieldDevice, Line, Motion, Store},
+    tsf::{Line, Store},
     Document, Field,
 };
 
@@ -38,6 +40,7 @@ fn sample(
     Ok((caret, selection, image))
 }
 
+#[cfg(feature = "gpu-fields")]
 #[test]
 #[ignore = "requires a signed-in Windows session with hardware Direct2D and TSF"]
 fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
@@ -125,6 +128,7 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gpu-fields")]
 #[test]
 #[ignore = "time local editing in an optimized build on a signed-in Windows session"]
 fn paired_field_copy_cost() -> Result<()> {
@@ -192,6 +196,59 @@ fn paired_field_copy_cost() -> Result<()> {
                 "{name} {mode} n=400 p50={:?} p95={:?} max={:?}",
                 times[199], times[379], times[399]
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows desktop for field pixels"]
+fn seeded_tail_repaint_matches_a_fresh_field() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 4,
+        generation: 1,
+        node: 1,
+    };
+    let line = Line::interactive(hwnd)?;
+    let full = Line::new()?;
+    let head = "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n";
+    let offset = head.encode_utf16().count();
+    let store = Store::multiline(hwnd, Document::new(field, 1, head).unwrap());
+    let mut end = offset;
+    for dpi in [96, 120, 144, 192, 96] {
+        for tail in [
+            "a",
+            "a\u{301}\u{302}\u{303}\u{304}",
+            "🦊",
+            "👨‍👩‍👧‍👦",
+            "שלום",
+            "",
+            "A long line that will wrap when the window becomes narrow",
+            "e",
+        ] {
+            store.select_span(offset..end)?;
+            store.insert(tail)?;
+            end = offset + tail.encode_utf16().count();
+            let text = store.value()?;
+            assert_eq!(text, format!("{head}{tail}"));
+            let mut document = Document::new(field, 1, &text).unwrap();
+            document.select(end..end).unwrap();
+            let reference = Store::multiline(hwnd, document);
+            let (caret, bounds, actual) = sample(hwnd, &store, &line, dpi)?;
+            let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
+            assert_eq!(caret, cursor);
+            assert_eq!(bounds, selection);
+            assert_eq!(actual.len(), expected.len());
+            if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
+                panic!(
+                    "stale tail at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
+                    actual[i], expected[i]
+                );
+            }
         }
     }
     Ok(())
