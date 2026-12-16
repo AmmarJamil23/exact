@@ -208,46 +208,85 @@ fn seeded_tail_repaint_matches_a_fresh_field() -> Result<()> {
     let window = desktop::window()?;
     let hwnd = window.0;
     desktop::show(hwnd)?;
-    let field = Field {
-        session: 4,
-        generation: 1,
-        node: 1,
-    };
-    let line = Line::interactive(hwnd)?;
-    let full = Line::new()?;
-    let head = "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n";
-    let offset = head.encode_utf16().count();
-    let store = Store::multiline(hwnd, Document::new(field, 1, head).unwrap());
-    let mut end = offset;
-    for dpi in [96, 120, 144, 192, 96] {
-        for tail in [
-            "a",
-            "a\u{301}\u{302}\u{303}\u{304}",
-            "🦊",
-            "👨‍👩‍👧‍👦",
-            "שלום",
+    compare_edits(hwnd, Line::interactive(hwnd)?, Line::new()?)
+}
+
+#[cfg(feature = "gpu-fields")]
+#[test]
+#[ignore = "requires a signed-in Windows session with hardware Direct2D"]
+fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let device = FieldDevice::default();
+    compare_edits(hwnd, device.line(hwnd)?, device.line(hwnd)?)?;
+    assert!(device.active());
+    Ok(())
+}
+
+fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
+    let end = [
+        "a",
+        "a\u{301}\u{302}\u{303}\u{304}",
+        "🦊",
+        "👨‍👩‍👧‍👦",
+        "שלום",
+        "",
+        "A long line that will wrap when the window becomes narrow",
+        "e",
+    ];
+    // Keep a long run underneath the edit. Its origin can fall outside
+    // the dirty columns even when its ink crosses both edges.
+    let middle = [
+        "🦊 Bogotá 東京 abc",
+        "🦊 Bogotá 東京 abd",
+        "🦊 Bogotá 東京 שלום",
+        "🦊 Bogotá 東京 שלום!",
+        "🦊 Bogotá 東京 e\u{301}",
+    ];
+    for (head, edits, after) in [
+        (
+            "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
+            &end[..],
             "",
-            "A long line that will wrap when the window becomes narrow",
-            "e",
-        ] {
-            store.select_span(offset..end)?;
-            store.insert(tail)?;
-            end = offset + tail.encode_utf16().count();
-            let text = store.value()?;
-            assert_eq!(text, format!("{head}{tail}"));
-            let mut document = Document::new(field, 1, &text).unwrap();
-            document.select(end..end).unwrap();
-            let reference = Store::multiline(hwnd, document);
-            let (caret, bounds, actual) = sample(hwnd, &store, &line, dpi)?;
-            let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
-            assert_eq!(caret, cursor);
-            assert_eq!(bounds, selection);
-            assert_eq!(actual.len(), expected.len());
-            if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
-                panic!(
-                    "stale tail at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
-                    actual[i], expected[i]
-                );
+        ),
+        (
+            "note\n",
+            &middle[..],
+            "\nWalking across the entire field now",
+        ),
+    ] {
+        let field = Field {
+            session: 4,
+            generation: 1,
+            node: 1,
+        };
+        let offset = head.encode_utf16().count();
+        let document = Document::new(field, 1, &format!("{head}{after}")).unwrap();
+        let store = Store::multiline(hwnd, document);
+        let mut end = offset;
+        for dpi in [96, 120, 144, 192, 96] {
+            for &tail in edits {
+                store.select_span(offset..end)?;
+                store.insert(tail)?;
+                end = offset + tail.encode_utf16().count();
+                let text = store.value()?;
+                assert_eq!(text, format!("{head}{tail}{after}"));
+                let mut document = Document::new(field, 1, &text).unwrap();
+                document.select(end..end).unwrap();
+                let reference = Store::multiline(hwnd, document);
+                let (caret, bounds, actual) = sample(hwnd, &store, &line, dpi)?;
+                let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, selection);
+                assert_eq!(actual.len(), expected.len());
+                if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
+                    panic!(
+                        "stale tail at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
+                        actual[i], expected[i]
+                    );
+                }
             }
         }
     }

@@ -390,13 +390,17 @@ marks, joined emoji and selections. Time local flush and presentation separately
 For a note with several paragraphs, use the same comparison when exactly
 one paragraph changes below the top of the field. Require the same
 surface, wrap width, paragraph count and origins. Keep the bitmap in
-place. Include ink from earlier paragraphs that reaches the damaged area.
+place. For each partial repaint, use the same run bounds on every row.
+An earlier paragraph can reach down into the damaged area. A later
+one can start outside the damaged columns and still cross both edges.
 [Check every pixel](../host/windows/form/tests/desktop/device.rs) against
-a fresh layout through edits, wrapping and changes of scale.
+a fresh paint on the same renderer after each of 65 edits. Cover both
+the last and middle paragraphs, wrapping, mixed scripts, combining
+marks and scale changes on software and hardware.
 
 On one Windows 11 x64 host, the median of four 95th percentiles for
-editing the last line of a five-line note fell from 4.79 to 1.83 ms
-on software and from 6.67 to 3.15 ms on hardware. Alternate builds
+editing the last line of a five-line note fell from 4.87 to 1.21 ms
+on software and from 7.12 to 2.51 ms on hardware. Alternate builds
 and measure 400 edits per painter per run through the local window
 copy. Single-line times overlapped. Measure presentation separately.
 

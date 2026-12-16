@@ -328,9 +328,9 @@ impl Line {
                     if row.y + row.height <= 0. || row.y >= height as f32 {
                         continue;
                     }
-                    // Ink from a preceding paragraph can cross the first damaged row.
+                    // Ink can cross a narrow edit from either side or the row above.
                     if visible_only
-                        && (row.y + row.height <= local.top as f32
+                        && (local != field
                             || row.height > 2. * height as f32
                             || row.x < -(width as f32))
                     {
