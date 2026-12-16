@@ -117,30 +117,16 @@ pub fn run(request: &Request) -> Outcome {
 
     let mut ios = IosRunner::new(app.clone());
     let mut macos = MacosRunner::new(app.clone());
-    if host == Some("web") {
-        if let Some(s) = server.as_ref() {
-            open_browser(&s.url());
-        }
-    } else if host == Some("ios") {
-        if let Err(err) = ios.launch(sim_arg.as_deref(), pick, &mut term) {
-            if let Some(mut guard) = term.take() {
-                guard.restore();
-            }
-            if let Some(mut s) = server.take() {
-                s.shutdown();
-            }
-            return Outcome::refused(vec![refused(err, None)]);
-        }
-    } else if host == Some("macos") {
-        if let Err(err) = macos.launch(&mut inputs) {
-            if let Some(mut guard) = term.take() {
-                guard.restore();
-            }
-            if let Some(mut s) = server.take() {
-                s.shutdown();
-            }
-            return Outcome::refused(vec![refused(err, None)]);
-        }
+    if let (Some("web"), Some(s)) = (host, server.as_ref()) {
+        open_browser(&s.url());
+    }
+    let launch = match host {
+        Some("ios") => ios.launch(sim_arg.as_deref(), pick, &mut term),
+        Some("macos") => macos.launch(&mut inputs),
+        _ => Ok(()),
+    };
+    if let Err(err) = launch {
+        return Outcome::refused(vec![refused(err, None)]);
     }
 
     if interactive {
@@ -217,15 +203,11 @@ pub fn run(request: &Request) -> Outcome {
                 if let Some(s) = server.as_mut() {
                     report_build(inputs, s.rebuild());
                 }
-                if ios.is_active() {
-                    if let Err(err) = ios.reload() {
-                        eprintln!("exact dev (iOS): {err}");
-                    }
+                if let Err(err) = ios.reload() {
+                    eprintln!("exact dev (iOS): {err}");
                 }
-                if macos.is_active() {
-                    if let Err(err) = macos.reload(inputs) {
-                        eprintln!("exact dev (macOS): {err}");
-                    }
+                if let Err(err) = macos.reload(inputs) {
+                    eprintln!("exact dev (macOS): {err}");
                 }
             });
         }
@@ -244,7 +226,7 @@ pub fn run(request: &Request) -> Outcome {
             s.shutdown();
             (json!(u.clone()), r, format!(" ({u})"))
         }
-        None => (Value::Null, macos.rebuilds(), String::new()),
+        None => (Value::Null, macos.rebuilds, String::new()),
     };
 
     let result = json!({
@@ -258,10 +240,24 @@ pub fn run(request: &Request) -> Outcome {
     Outcome::new(result, text)
 }
 
+// The gate fingerprints even ignored files below declared app inputs.
+fn dev_cache(app: &Path, host: &str) -> PathBuf {
+    for apps in app.ancestors().filter(|path| path.ends_with("apps")) {
+        let root = apps.parent().unwrap();
+        if root.join("loop/tables/units.toml").is_file()
+            && root.join("cli/tables/operations.toml").is_file()
+        {
+            let relative = app.strip_prefix(root).unwrap();
+            return root.join("target").join(host).join(relative).join("host");
+        }
+    }
+    app.join(".exact").join(host)
+}
+
 fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
     // Pure native `exact dev macos --once`: never invokes `exact-static-web` (`LLP 1258.002` D1).
     if host == Some("macos") {
-        let cache = app.join(".exact/dev-macos");
+        let cache = dev_cache(app, "dev-macos");
         if let Err(err) = exact_macos::build::build_or_stamp_dev_host(app, &cache) {
             return Outcome::refused(vec![refused(err, None)]);
         }
@@ -281,9 +277,7 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let out_dir = app
-        .join(".exact/dev-web")
-        .join(format!("once-{}-{now_ms}", std::process::id()));
+    let out_dir = dev_cache(app, "dev-web").join(format!("once-{}-{now_ms}", std::process::id()));
     let envelope = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: app.to_path_buf(),
         out: out_dir.clone(),
@@ -379,7 +373,7 @@ impl IosRunner {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let root = app.join(".exact/dev-ios");
+        let root = dev_cache(&app, "dev-ios");
         let run_root = root.join(format!("run-{}-{now_ms}", std::process::id()));
         Self {
             app,
@@ -392,10 +386,6 @@ impl IosRunner {
             log_child: None,
             logs_enabled: false,
         }
-    }
-
-    fn is_active(&self) -> bool {
-        self.active_sim.is_some()
     }
 
     fn launch(
@@ -479,7 +469,7 @@ impl IosRunner {
         let Some(sim) = self.active_sim.clone() else {
             return Err("no iOS Simulator selected".into());
         };
-        prune_stale_ios_runs(&self.app.join(".exact/dev-ios"));
+        prune_stale_ios_runs(self.run_root.parent().unwrap());
         fs::create_dir_all(&self.run_root)
             .map_err(|e| format!("create {}: {e}", self.run_root.display()))?;
         self.generation += 1;
@@ -569,7 +559,7 @@ struct MacosRunner {
 
 impl MacosRunner {
     fn new(app: PathBuf) -> Self {
-        let cache_dir = app.join(".exact/dev-macos");
+        let cache_dir = dev_cache(&app, "dev-macos");
         Self {
             app,
             cache_dir,
@@ -579,14 +569,6 @@ impl MacosRunner {
             child: None,
             active: false,
         }
-    }
-
-    fn is_active(&self) -> bool {
-        self.active
-    }
-
-    fn rebuilds(&self) -> u64 {
-        self.rebuilds
     }
 
     fn launch(&mut self, inputs: &mut InputWatch) -> Result<(), String> {
@@ -910,6 +892,23 @@ mod dev_tests {
             std::env::temp_dir().join(format!("exact3-dev-{tag}-{}-{now}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn dev_products_stay_out_of_gate_inputs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let runner = MacosRunner::new(root.join("apps/hello"));
+        assert_eq!(
+            runner.cache_dir,
+            root.join("target/dev-macos/apps/hello/host")
+        );
+        let nested = root.join("apps/group/hello");
+        assert_ne!(runner.cache_dir, dev_cache(&nested, "dev-macos"));
+        let external = Path::new("other/apps/hello");
+        assert_eq!(
+            dev_cache(external, "dev-web"),
+            external.join(".exact/dev-web")
+        );
     }
 
     pub(super) fn replace_preserving_time(staged: &Path, path: &Path) {

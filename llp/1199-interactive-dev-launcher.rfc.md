@@ -67,7 +67,7 @@ Row in `cli/tables/operations.toml` (raising `budget.verbs` from 41 to 42, raisi
 - **Side effects, progress, cancellation, refusals:**
   - `side_effects = ["writes-files", "network", "spawns", "device"]`
   - `progress = "events"` (all live human progress, keybar, rebuild timing, and log lines go strictly to **stderr** so stdout remains exclusively the final JSON/text envelope)
-  - `cancellation = "instant"` (note: stopping `exact dev` leaves `.exact/dev-web/` build cache directories and leaves any booted user simulator running)
+  - `cancellation = "instant"` (note: stopping `exact dev` leaves web build cache directories and leaves any booted user simulator running)
   - `refusals = ["dev.no-app", "dev.refused"]`
 - **Output schema (`result`):**
   - `url`: string or null (`http://127.0.0.1:<port>/`, or `null` under `--once`)
@@ -140,8 +140,9 @@ Add a dedicated interactive simulator module in `exact-apple-tool`, keeping `app
     - If the plan declares app-source data calls (`Resident::app_sources` non-empty, `ResidentKind::Calls` / `CanvasCalls`), refuse cleanly with `dev.refused` explaining that interactive iOS mode does not yet host an app-source carrier bridge (use `exact open ios` for deterministic carrier sessions), rather than launching an app that hangs.
     - Document clearly that the prebuilt resident binary links no network transport (`apple/development/src/lib.rs:1`, `prebuilt.rs:750`); adding a transport-enabled interactive resident path and carrier bridge is tracked as the immediate follow-up slice.
     - Warm Core cache hits stamp without recompiling Exact's Rust or Swift. The first run after editing `App.swift` or Swift host sources rebuilds the resident cache once (or surfaces the publisher error when `cache:apple-resident` is declared absent); `ResidentKind::Canvas` compiles a per-app binary per `prebuilt.rs:851-879`.
+- **Development cache locations.** For apps under the checkout’s `apps/`, use `target/dev-<platform>/<checkout-relative app path>/host` for web, iOS and macOS. This keeps generated files outside the source paths the gate fingerprints. Other apps use `<app>/.exact/dev-<platform>`.
 - **Rotating generation directories for re-stamping (no `Publication` lock deadlock):**
-  - Each `Publication` holds an exclusive lock on its output directory (`apple/tool/src/build/publication.rs:25-55`). `exact dev` therefore stamps into invocation-unique rotating generation directories `<app>/.exact/dev-ios/run-<pid>-<ms>/gen-<n>/`, retaining the previous `Publication` until the new generation stamps and installs cleanly, then dropping and pruning older generations.
+  - Each `Publication` holds an exclusive lock on its output directory (`apple/tool/src/build/publication.rs:25-55`). `exact dev` therefore stamps into invocation-unique rotating generation directories `<iOS cache>/run-<pid>-<ms>/gen-<n>/`, retaining the previous `Publication` until the new generation stamps and installs cleanly, then dropping and pruning older generations.
   - Serializes watch-triggered and key-triggered stamps so concurrent edits coalesce into one follow-up stamp.
 - **PID-scoped simulator log streaming:**
   - Pressing `l` spawns `xcrun simctl spawn <udid> log stream --style compact --predicate 'processID == <pid> OR eventMessage BEGINSWITH "Exact refused"'` using the exact PID returned by `simctl launch` (never filtering on the shared resident executable name `"Hello"` or `#if OBSERVATION`-gated `org.exact.skeleton`), and automatically restarts the stream with the new PID after each edit-triggered relaunch.
@@ -151,7 +152,7 @@ Add a dedicated interactive simulator module in `exact-apple-tool`, keeping `app
 Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpListener` (no new external Cargo crates, no process-wide mutable state per P12).
 
 - **Run-unique generation directories and verdict handling:**
-  - Creates a run-unique root `<app>/.exact/dev-web/run-<pid>-<ms>/` (cleaning stale directories from dead prior runs on start) and builds each generation into `gen-<n>/` (always a fresh non-existent directory, satisfying `web/src/output.rs:77`).
+  - Creates a run-unique root `<web cache>/run-<pid>-<ms>/` (cleaning stale directories from dead prior runs on start) and builds each generation into `gen-<n>/` (always a fresh non-existent directory, satisfying `web/src/output.rs:77`).
   - Calls `exact_static_web::build(&Build { app, out, development: true, fragment: None })`.
   - Branches on `envelope.verdict == Verdict::Pass` (not `envelope.findings.is_empty()`, so builds with warnings still serve normally while printing warnings to stderr).
   - Retains the current and previous generation directories while active HTTP connections finish, pruning older generations safely.
