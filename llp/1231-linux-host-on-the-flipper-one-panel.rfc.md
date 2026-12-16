@@ -78,6 +78,25 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - Each edge of a box is moved to the nearest pixel boundary, so boxes that share an edge in layout share it on the display. A pixel is in a shape when its centre is. Nothing is antialiased.
   - For opaque fills with four equal corners under a rectangular clip, fit the radii once. Each row has equal insets on both sides. Write the intersection of that span and the visible rectangle. The filled pixels must match those selected by inversion, including a clipped or oversized corner.
   - A presenter can collect opaque fills with equal circular corners under rectangular clips. Keep the fitted radius, unclipped box and visible edges in paint order. Cap the list at 65,536 and the longest box edge at 16,384 pixels so doubled distances fit the shader's integer arithmetic. At the first unsupported draw or exceeded bound, replay the prefix into the frame and finish there in the same walk. Input and scroll records are collected on either path.
+  - A window can pair its own measurer with a [native label painter](../host/linux/src/paint.rs).
+    Hand it the inherited clip and ink at the label's place in paint order.
+    A button title follows the border and precedes focus inversion. The
+    [Windows reference](1197-the-windows-host-in-exact3.rfc.md) uses this
+    path for both software and device frames. Project each logical edge to the
+    nearest physical pixel, rounding ties up. Derive border widths from
+    those edges. Keep controls and scrollports in layout units and map
+    each input pixel to the last edge that rounded to it or earlier.
+    Check every cell on both axes (`seeded_physical_clicks_hit_the_painted_cell`).
+    The panel uses one physical pixel per layout unit.
+  - A native painter can record each label at the number of fills that
+    precede it. Keep the fills and labels together through expose. The
+    Windows preview accepts up to 4,096 visible opaque labels with
+    rectangular clips. The first unsupported draw replays both lists
+    in order and finishes the frame on the CPU. At fractional scale a
+    button inset can have unequal corners. Use one rectangle for the
+    middle and a row per scanline at each end, up to 32 rows per end.
+    Check the switch to keyboard focus after a scaled button
+    (`seeded_native_text_stays_on_the_device_until_an_unsupported_draw`).
   - The hardware path can also collect opaque bitmap text under rectangular clips. Use the same glyph index, advance, line breaks, alignment and integer scale as the CPU. Keep the original cell origin and clip its 16 columns and full height. A space advances without a command. A glyph index must fit one byte. Keep the same edge and command limits as for fills. If a line exceeds either, remove its incomplete commands, replay the prefix and paint the entire line on the CPU. Check overflow at the last slot (`seeded_bitmap_batch_falls_back_in_the_middle_of_a_line`).
   - Draw an opaque button as its rounded outline filled with ink, the inset filled with the ground and its clipped caption. Keep keyboard focus inversion on the CPU. Check the same targets and pixels after a pointer press, Tab, Enter, expose and resize (`seeded_tally_labels_survive_keyboard_focus_and_a_new_count`). The panel, ordinary CPU frames and fill-only callers keep their existing text path.
   - After painting a single static hardware scrollport, verify that the ordered input targets match the direct children. When they do, record two limits on how far ink reaches above and below a row’s top. Require a flat list of controls in child order, without editors, nested scrollers or role-drawn faces. Only passive text leaves may occur below each row. Include wrapped text beyond its box. Require integral vertical geometry within the exact translation range.

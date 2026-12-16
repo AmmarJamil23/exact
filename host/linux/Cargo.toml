@@ -94,7 +94,8 @@ camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
 facts = ["exact-linux-api/facts"]
 queries = ["facts", "dep:exact-engine-carrier", "exact-linux-api/queries"]
-query-clock = ["desktop", "queries", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/query-clock"]
+wall-clock = ["desktop", "facts", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/wall-clock"]
+query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
 commands = ["desktop", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
@@ -195,6 +196,12 @@ test = false
 name = "exact-linux-timed-queries"
 path = "src/timed_queries_main.rs"
 required-features = ["query-clock"]
+test = false
+
+[[bin]]
+name = "exact-linux-timed-facts"
+path = "src/timed_facts_main.rs"
+required-features = ["wall-clock"]
 test = false
 
 [[bin]]

@@ -460,3 +460,82 @@ component App:
         );
     }
 }
+
+#[test]
+fn seeded_desktop_clock_matches_the_decoded_plan_and_presenter() {
+    use exact_linux_api::{delivery, services};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("app.json"),
+        r#"{"app":{"id":"org.example.time","name":"Time"}}"#,
+    )
+    .unwrap();
+    let entry = root.path().join("app.contract");
+    let compile = |source: &str| {
+        std::fs::write(&entry, source).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    let release = r#"type Release = { version: string }
+component App:
+  resource release = exactDelivery() as shape Release
+  state show = false
+  action toggle:
+    show = !show
+  view:
+    column:
+      button "Toggle" press=toggle
+      text release.version
+"#;
+    let hidden = format!(
+        "{release}      if show:\n        time datetime=1700000300000 format=\"countdown\"\n"
+    );
+    let time = r#"type Clock = { timeZone: string }
+component App:
+  resource clock = exactTime() as shape Clock
+  view:
+    text clock.timeZone
+"#;
+    let countdown =
+        "component App:\n  view:\n    time datetime=1700000300000 format=\"countdown\"\n";
+    let raw = compile("component App:\n  view:\n    text \"Ready\"\n");
+    let plain = describe(root.path(), &raw, false).unwrap();
+    let product =
+        |plan: &exact_plan::Plan| delivery::product(root.path(), plan, false, None).unwrap();
+    let before = compile(release);
+    let untimed = product(&before);
+    let ordinary = encode(&untimed, &before).unwrap();
+    assert!(delivery::decode_for(&ordinary, Provider::TimedFacts).is_err());
+    for source in [hidden.as_str(), time, countdown] {
+        let plan = compile(source);
+        let app = product(&plan);
+        assert_eq!(app.provider(&plan), Provider::TimedFacts);
+        let bytes = encode(&app, &plan).unwrap();
+        assert!(live::receipt(&app).is_none());
+        assert!(decode(&bytes).is_err());
+        assert!(decode(&encode(&plain, &plan).unwrap()).is_err());
+        assert!(delivery::decode(&bytes).is_err());
+        let (restored, decoded) = delivery::decode_for(&bytes, Provider::TimedFacts).unwrap();
+        assert_eq!(restored.provider(&decoded), Provider::TimedFacts);
+        assert_eq!(services::select(&decoded), services::select(&plan));
+        assert!(services::needs_clock(&decoded));
+        assert_eq!(delivery::installed(&restored).is_some(), source == hidden);
+    }
+    let rewrite = |package: &[u8], plan: &exact_plan::Plan| {
+        use sha2::{Digest, Sha256};
+        let parts = package[32..].splitn(3, |&b| b == b'\n').collect::<Vec<_>>();
+        let body = [parts[0], b"\n", parts[1], b"\n", &plan.encode()].concat();
+        let mut out = Sha256::digest(&body).to_vec();
+        out.extend(body);
+        out
+    };
+    let offscreen = compile(&hidden);
+    let timed = encode(&product(&offscreen), &offscreen).unwrap();
+    assert!(delivery::decode(&rewrite(&ordinary, &offscreen)).is_err());
+    assert!(delivery::decode_for(&rewrite(&timed, &before), Provider::TimedFacts).is_err());
+    let mixed = compile(&hidden.replace(
+        "  state show",
+        "  resource value = twice(1) as shape number\n  state show",
+    ));
+    assert!(delivery::decode_for(&rewrite(&timed, &mixed), Provider::TimedFacts).is_err());
+    assert_eq!(services::select(&mixed), Some(Provider::TimedQueries));
+}

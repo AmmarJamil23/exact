@@ -573,7 +573,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
 @inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
 @inline(__always) func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool { false }
-@inline(__always) func flushAppScrollReports(_ host: SessionView) {}
+@discardableResult @inline(__always) func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Bool { true }
 @inline(__always) func cancelAppScrollReports(_ host: SessionView) {}
 @inline(__always) func appScrollQuietHits(_ host: SessionView) -> Int { 0 }
 @inline(__always) func appScrollPostedCount(_ host: SessionView) -> Int { 0 }
@@ -608,6 +608,9 @@ fn emit_router_and_href_links(selected: &SelectedPlan, swift: &mut String) {
         swift.push_str(include_str!("../swift/RouteOwners.swift"));
         swift.push_str(include_str!("../swift/RoutePlacement.swift"));
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
+        if selected.field || selected.local_drops {
+            swift.push_str(include_str!("../swift/SheetDrops.swift"));
+        }
         if !(selected.nav_chrome && selected.native_hints) {
             swift.push_str("@inline(__always) func syncRouteToolbars(_ host: SessionView, _ snapshot: Snapshot) {}\n");
         }

@@ -32,6 +32,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// retained map.
     pub(super) stacking_written: crate::stacking::Written,
     pub(super) plan: exact_core_plan::PlanRef,
+    pub(super) keyboard_policy: core::cell::OnceCell<Option<KeyboardPolicy>>,
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
@@ -164,6 +165,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             stacking,
             stacking_written: Default::default(),
             plan: shared.clone(),
+            keyboard_policy: Default::default(),
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,

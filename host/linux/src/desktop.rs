@@ -45,7 +45,7 @@ mod vector;
 pub mod views;
 #[cfg(feature = "showcase")]
 pub use vector::draw_static;
-#[cfg(feature = "query-clock")]
+#[cfg(feature = "wall-clock")]
 pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
@@ -676,8 +676,8 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         return Ok(None);
     }
     #[cfg(feature = "facts")]
-    if provider == api::Provider::Facts && args.len() == 1 && args[0] == "--verify" {
-        api::delivery::decode(&bytes)?;
+    if provider.is_facts() && args.len() == 1 && args[0] == "--verify" {
+        api::delivery::decode_for(&bytes, provider)?;
         return Ok(None);
     }
     #[cfg(feature = "queries")]
@@ -710,7 +710,7 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
     Ok(Some((bytes, dev)))
 }
 
-#[cfg(any(feature = "origin", feature = "query-clock"))]
+#[cfg(any(feature = "origin", feature = "wall-clock"))]
 fn wall_time(
     start: std::time::Instant,
 ) -> Result<(exact_origin_state::time::WallTime, glib::DateTime, f64), String> {
@@ -721,7 +721,7 @@ fn wall_time(
     Ok((wall_at(&now, before, after)?, now, after))
 }
 
-#[cfg(any(feature = "origin", feature = "query-clock"))]
+#[cfg(any(feature = "origin", feature = "wall-clock"))]
 fn wall_at(
     now: &glib::DateTime,
     before: f64,
@@ -843,11 +843,11 @@ fn queries(provider: api::Provider) -> Result<(), String> {
 }
 
 #[cfg(feature = "facts")]
-pub fn run_facts() -> Result<(), String> {
-    let Some((bytes, dev)) = package(api::Provider::Facts)? else {
+pub fn run_facts(provider: api::Provider) -> Result<(), String> {
+    let Some((bytes, dev)) = package(provider)? else {
         return Ok(());
     };
-    let (app, plan) = api::delivery::decode(&bytes)?;
+    let (app, plan) = api::delivery::decode_for(&bytes, provider)?;
     if dev && !app.dev {
         return Err("wrong Linux launch mode".into());
     }

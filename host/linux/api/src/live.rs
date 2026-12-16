@@ -22,18 +22,9 @@ pub struct Receipt {
     pub(super) installed: Option<delivery::Identity>,
 }
 
-#[cfg(feature = "query-clock")]
-pub fn needs_clock(plan: &Plan) -> bool {
-    exact_origin_state::time::reads_wall_clock(plan)
-        || plan
-            .bindings
-            .iter()
-            .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
-}
-
 pub(super) fn provider(_plan: &Plan) -> Provider {
     #[cfg(feature = "query-clock")]
-    if needs_clock(_plan) {
+    if services::needs_clock(_plan) {
         return Provider::TimedQueries;
     }
     Provider::Queries

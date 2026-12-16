@@ -893,7 +893,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     let start = windows::start(channels.port.as_ref(), focused);
     #[cfg(not(feature = "commands"))]
     let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
-    #[cfg(feature = "query-clock")]
+    #[cfg(feature = "wall-clock")]
     let wall = wall::Clock::new(&plan)?;
     #[cfg(feature = "facts")]
     let start = (
@@ -904,7 +904,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
             if let Some(identity) = installed {
                 engine.set_delivery(identity.facts());
             }
-            #[cfg(feature = "query-clock")]
+            #[cfg(feature = "wall-clock")]
             if let Some(clock) = &wall {
                 clock.boot(engine);
             }
@@ -938,14 +938,14 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     for url in early {
         host.input(Action::Open(url))?;
     }
-    #[cfg(feature = "query-clock")]
+    #[cfg(feature = "wall-clock")]
     let origin = {
         host.wall = wall;
         host.wall
             .as_ref()
             .map_or_else(Instant::now, |clock| clock.origin)
     };
-    #[cfg(not(feature = "query-clock"))]
+    #[cfg(not(feature = "wall-clock"))]
     let origin = Instant::now();
     #[cfg(feature = "activities")]
     if let Some(service) = host.activities.as_mut() {

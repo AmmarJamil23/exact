@@ -58,7 +58,7 @@ impl IRawElementProviderSimple_Impl for Provider_Impl {
             | UIA_IsContentElementPropertyId => true.into(),
             UIA_HasKeyboardFocusPropertyId => (unsafe { GetFocus() } == self.hwnd).into(),
             UIA_IsPasswordPropertyId => false.into(),
-            UIA_ValueIsReadOnlyPropertyId if !self.multiline => false.into(),
+            UIA_ValueIsReadOnlyPropertyId if !self.multiline => self.live()?.is_read_only().into(),
             UIA_NamePropertyId => self.label.as_str().into(),
             UIA_HelpTextPropertyId => self.help.as_deref().unwrap_or_default().into(),
             UIA_AutomationIdPropertyId => self.node.to_string().as_str().into(),
@@ -85,6 +85,9 @@ impl IValueProvider_Impl for Provider_Impl {
             return Err(E_NOINTERFACE.into());
         }
         let store = self.live()?;
+        if store.is_read_only() {
+            return Err(HRESULT(UIA_E_INVALIDOPERATION as i32).into());
+        }
         if value.is_null() {
             return Err(E_INVALIDARG.into());
         }
@@ -100,7 +103,7 @@ impl IValueProvider_Impl for Provider_Impl {
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        Ok(false.into())
+        Ok(self.live()?.is_read_only().into())
     }
 }
 

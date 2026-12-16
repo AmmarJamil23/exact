@@ -240,6 +240,8 @@ impl Window {
             // Tab and the native accessibility tree follow child creation order.
             let mut fields = Vec::new();
             let mut buttons = Vec::new();
+            #[cfg(feature = "gpu-fields")]
+            let device = exact_windows_editor::tsf::FieldDevice::default();
             let mut actions = page.buttons.iter().peekable();
             for index in 0..page.fields.len() + page.buttons.len() {
                 if let Some(button) = actions.next_if(|b| b.index == index) {
@@ -249,6 +251,8 @@ impl Window {
                         self.hwnd,
                         &page.fields[fields.len()],
                         page.revision,
+                        #[cfg(feature = "gpu-fields")]
+                        &device,
                     )?);
                 }
             }
