@@ -2039,6 +2039,11 @@ exception = "copied"
 reason = "Changed in place against its oracle (copied/kernel.toml)."
 
 [[piece]]
+path = "docs"
+exception = "copied"
+reason = "The docs site retains the Exact 2 publisher and versioned guides (copied/contract.toml)."
+
+[[piece]]
 path = "contract"
 exception = "copied"
 reason = "Changed in place against its oracle (copied/contract.toml)."

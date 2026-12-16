@@ -1464,11 +1464,10 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
 ## Sound
 
 - **A local speech recognizer may still need a language download.**
-  `speechRecognitionStatus.local` describes the engine, not its installed
-  languages. Gate recognition on `speechRecognitionAvailability` and offer
-  `installSpeechRecognition` when it answers `downloadable`. Recorder hid
-  Download behind `not speech.local` on an iPhone whose `en_KR` model was
-  missing. Refresh availability after installation. (LLP 1133.020.)
+  The `local` field of `speechRecognitionStatus` describes the engine.
+  Check `speechRecognitionAvailability` for the language. Offer
+  `installSpeechRecognition` when it answers `downloadable`. Check again
+  after installation. (LLP 1133.020.)
 - **An audio player is silent in iPhone Silent mode.** The default audio
   session is `ambient`. An app whose purpose includes media playback should
   set `"audio_session": "playback"` in `app.json`, as Recorder does. For sound
@@ -1719,8 +1718,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
     scroll shrinks the content, so put a hairline on the content (Splitter DIARY,
     rough 10). A grouped list's row is exempt (its list cell swipes), but there
     `width="100%"` on the scroll runs past the card by the section's inset and clips
-    the content's last control on every host: write no `width` on it (grocery-list
-    DIARY, issue 2, round 3).
+    the content's last control on every host: omit its `width`.
   - An action button indented as the `scroll`'s sibling, not its child, is no swipe
     action: iOS refuses the row and the web draws the button as a second line (warning
     `lower-swipe-wiring`; grocery-list, round 12).
@@ -2169,7 +2167,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   refuses `activate` from the background). Fix: read the focus from `state`, and
   for the ring itself make the presenter's window an `NSPanel` with
   `.nonactivatingPanel` in an XCTest (it becomes key without activating the app)
-  and read its pixels with `CGWindowListCreateImage`. (Issue #179, 2026-10-07.)
+  and read its pixels with `CGWindowListCreateImage`.
 
 - **A drive script kept in the app folder makes the build stale.** A `drive.py` beside
   `app.contract` made the driver refuse the next drive until `bun exact.mjs web-build`.
@@ -2449,8 +2447,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   answering everything the view shows (a `snapshot`), and writes that
   `db.write` (admit; the device predicts) rather than `db.send`, so no write
   waits on a round: the write's `refreshes world` runs it. Gate the live
-  timer on `not pending(...)` of every mutation. (Harmony, `~/projects/harmony`,
-  2026-10-21.)
+  timer on `not pending(...)` of every mutation.
 
 - **The Mac or iOS app says `Snapback4: the native module is not available: …
   link exact_snapback4::Module`.** `exact new --snapback` wires the web's wasm
@@ -2742,7 +2739,7 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   use `--dirty` when those files differ from the committed source. Mach-O helpers and libraries are signed in
   the bundle, which changes their signature bytes; other files stay identical.
   `exact release` signs these files with the release identity before sealing
-  the outer bundle. This field is macOS-only. (Issue #103, 2026-10-07.)
+  the outer bundle. This field is macOS-only.
 
 - **A background, border or radius makes a text field your own box.** A text
   field is the platform's own by default. Any such row, including a shorthand,

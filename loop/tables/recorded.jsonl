@@ -1462,3 +1462,4 @@
 {"command":"cargo test -p exact-windows-editor","seconds":0.327,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows-password","seconds":0.142,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-windows-form","seconds":0.247,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun test ./docs/site/tests/worker.test.ts","seconds":0.095,"build_seconds":0.0,"evidence":"apportioned"}

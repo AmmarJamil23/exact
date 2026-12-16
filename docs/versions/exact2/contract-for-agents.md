@@ -3048,7 +3048,7 @@ offers to open the app.
 - `document.modelContext` exists only in a secure context: on `https`, on
   `localhost` and on `127.0.0.1`, not on a LAN address over `http`
   (Chrome 157 with `--enable-features=WebMCP`: none at
-  `http://10.0.0.4:<port>`). To try a LAN host, serve it over HTTPS or
+  `http://192.0.2.4:<port>`). To try a LAN host, serve it over HTTPS or
   start Chrome with `--unsafely-treat-insecure-origin-as-secure=<origin>`.
 - The web build writes each web-door tool's registration as a literal
   `registerTool({ name, title, description, inputSchema, outputSchema,
@@ -7953,11 +7953,9 @@ scroller takes sooner shows none. Native buttons and native list rows keep
 unwritten fields of the platform's highlighted state. Leave feedback unwritten
 for the platform default. A press that changes layout uses app state.
 
-`-exact-hit-slop` grows where a pointer reaches a node without moving or
-painting anything, as React Native's `hitSlop` and a UIKit `point(inside:with:)`
-override do (Charlie, 2026-11-10). It takes one to four nonnegative lengths, as
-`padding` does, with no percentage; `-exact-hit-slop-top` and its siblings set
-one side. `-exact-hit-slop="12px"` on a 24px icon button takes a tap 12px
+`-exact-hit-slop` expands a node's hit area without moving or repainting it.
+It takes one to four nonnegative lengths like `padding` and rejects percentages.
+`-exact-hit-slop-top` and its siblings set one side. `-exact-hit-slop="12px"` on a 24px icon button takes a tap 12px
 outside it. Where boxes overlap, the front one still takes the pointer, slop
 and all, so a button written after a slopped one keeps its own box. An
 `overflow` other than `visible` on the node or an ancestor clips the slop.
