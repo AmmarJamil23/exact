@@ -2,7 +2,7 @@
 use super::*;
 use exact_core_engine::{ParagraphFacts, TerminalNodeMeta};
 use exact_scene::{
-    text::{AxisOffer, Measurement, StyledPlatform, WhiteSpace},
+    text::{AxisOffer, Measurement, Paragraph, ResolvedStyle, StyledPlatform, WhiteSpace},
     Metrics, Role, Text,
 };
 
@@ -86,7 +86,19 @@ pub(super) struct Font {
     pub description: String,
 }
 
+type Widths = HashMap<Box<str>, [Option<Metrics>; 2]>;
+
+#[derive(Default)]
+struct Captions {
+    face: Option<(ResolvedStyle, Paragraph, u32, u32)>,
+    current: Widths,
+    previous: Widths,
+}
+
 pub(super) struct Measurer {
+    captions: Option<Box<RefCell<Captions>>>,
+    #[cfg(test)]
+    layouts: Cell<usize>,
     context: pango::Context,
     row: f32,
 }
@@ -103,12 +115,24 @@ impl Font {
                 )
             })
             .then(|| {
-                let measure = self.measurer();
+                let measure = self.for_plan(plan);
                 if let Some(face) = measure.context.font_description() {
                     let _ = measure.context.load_font(&face);
                 }
                 measure
             })
+    }
+
+    pub fn for_plan(&self, plan: &exact_plan::Plan) -> Measurer {
+        let mut measure = self.measurer();
+        if plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_core_plan::vocab::PropId::Virtualized as u16
+                && exact_core_plan::literal_value(plan, &b) != Some(exact_plan::Value::Bool(false))
+        }) {
+            measure.captions = Some(Box::default());
+        }
+        measure
     }
 
     pub fn measurer(&self) -> Measurer {
@@ -118,6 +142,9 @@ impl Font {
             &self.description,
         )));
         Measurer {
+            captions: None,
+            #[cfg(test)]
+            layouts: Cell::new(0),
             context,
             row: self.row,
         }
@@ -146,7 +173,48 @@ fn balanced(layout: &pango::Layout, width: i32) -> i32 {
 
 impl StyledPlatform for Measurer {
     fn measure(&self, m: &Measurement<'_>) -> Metrics {
-        self.layout(m, (1.5 * m.paragraph.strut.font_size).ceil().min(self.row))
+        let fresh = || self.layout(m, (1.5 * m.paragraph.strut.font_size).ceil().min(self.row));
+        let (Some(captions), [run]) = (&self.captions, m.runs) else {
+            return fresh();
+        };
+        if run.text.len() > 128 || run.inline.is_some() {
+            return fresh();
+        }
+        let index = match m.width {
+            AxisOffer::MinContent => 0,
+            AxisOffer::MaxContent => 1,
+            AxisOffer::Definite(_) => return fresh(),
+        };
+        let face = (
+            run.style,
+            m.paragraph,
+            self.context.serial(),
+            self.context.font_map().map_or(0, |map| map.serial()),
+        );
+        let cache = &mut *captions.borrow_mut();
+        if cache.face.as_ref() != Some(&face) {
+            cache.current.clear();
+            cache.previous.clear();
+            cache.face = Some(face);
+        }
+        // Keep the preceding batch across a reversal. Both widths share one caption.
+        let text = run.text.as_ref();
+        if let Some(pair) = cache
+            .current
+            .get_mut(text)
+            .or_else(|| cache.previous.get_mut(text))
+        {
+            return *pair[index].get_or_insert_with(fresh);
+        }
+        if cache.current.len() == 128 {
+            std::mem::swap(&mut cache.current, &mut cache.previous);
+            cache.current.clear();
+        }
+        let result = fresh();
+        let mut pair = [None; 2];
+        pair[index] = Some(result);
+        cache.current.insert(text.into(), pair);
+        result
     }
     fn measure_field(&self, m: &Measurement<'_>) -> Metrics {
         self.layout(m, self.row)
@@ -155,6 +223,8 @@ impl StyledPlatform for Measurer {
 
 impl Measurer {
     fn layout(&self, m: &Measurement<'_>, minimum: f32) -> Metrics {
+        #[cfg(test)]
+        self.layouts.set(self.layouts.get() + 1);
         let p = m.paragraph;
         let layout = pango::Layout::new(&self.context);
         let attrs = pango::AttrList::new();
