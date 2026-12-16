@@ -1966,6 +1966,7 @@ grow = [
   [49, "Read the mounted link offer during authored assertions (LLP 1263.003 D1)."],
   [6, "Check each expansion of a bundled iframe against the same literal entry (LLP 1231.000 D30)."],
   [279, "Prepare bounded arithmetic for projected positions and resume after the original slot read on a type change (LLP 1190 C9.2)."],
+  [59, "Read adjacent local operands directly and preserve forward targets in prepared position bindings (LLP 1190 C9.2)."],
 ]
 
 [[piece]]

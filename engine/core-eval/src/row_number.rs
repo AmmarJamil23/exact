@@ -94,7 +94,61 @@ impl Shape {
     }
 }
 
-fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
+#[derive(Copy, Clone)]
+struct Instruction {
+    action: Action,
+    dst: u8,
+    left: u8,
+    right: u8,
+}
+
+// Only a move immediately before its consumer can disappear. Never
+// reach behind a jump target, even when the target emits no instruction.
+fn emit(code: &mut Vec<Instruction>, start: usize, dst: u8, action: Action) {
+    use Action::*;
+    match action {
+        Skip => return,
+        Copy(from) if from == dst + 1 && code.len() > start => {
+            // Dropping a local moves the result into its slot. Let the
+            // producer write there after reading its original operands.
+            let prev = code.last_mut().unwrap();
+            if prev.dst == from && !matches!(prev.action, Jump(_) | Branch(_)) {
+                prev.dst = dst;
+                return;
+            }
+        }
+        _ => (),
+    }
+    let mut source = |slot| {
+        if code.len() > start {
+            let prev = *code.last().unwrap();
+            if let Copy(from) = prev.action {
+                if prev.dst == slot {
+                    code.pop();
+                    return from;
+                }
+            }
+        }
+        slot
+    };
+    let (left, right) = match action {
+        Field(_) | Constant(_) | Copy(_) | Jump(_) | Skip => (0, 0),
+        Neg | Floor | Ceil | Branch(_) | Return => (source(dst), 0),
+        _ => {
+            let right = source(dst + 1);
+            let left = if right == dst { dst } else { source(dst) };
+            (left, right)
+        }
+    };
+    code.push(Instruction {
+        action,
+        dst,
+        left,
+        right,
+    });
+}
+
+fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<Instruction>> {
     use Action::*;
     let instruction = |i: usize| {
         let bytes = wire.get(body.get(i)?.pc..)?;
@@ -106,13 +160,19 @@ fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
     let mut shape = Shape::default();
     shape.push(false)?;
     let mut labels = vec![None; body.len()];
-    let mut code = vec![(0, Skip); body.len()];
+    let mut code = Vec::with_capacity(body.len());
+    let mut positions = vec![0u16; body.len()];
+    let mut start = 0;
     let mut next = Some(shape);
     let mut i = 1;
     while i < body.len() {
+        positions[i] = code.len() as u16;
         let mut stack = next.or(labels[i])?;
         if labels[i].is_some_and(|k| k != stack) {
             return None;
+        }
+        if labels[i].is_some() {
+            start = code.len();
         }
         let (op, args) = instruction(i)?;
         let operand = body[i].operand;
@@ -204,23 +264,28 @@ fn prepare(wire: &[u8], body: &[Step]) -> Option<Vec<(u8, Action)>> {
                 math
             }
         };
-        code[i] = (dest, action);
+        emit(&mut code, start, dest, action);
         i += 1;
         next = (op != Opcode::Jump).then_some(stack);
     }
-    matches!(code.last()?.1, Return).then_some(code)
+    for op in &mut code {
+        if let Jump(i) | Branch(i) = &mut op.action {
+            *i = positions[*i as usize];
+        }
+    }
+    matches!(code.last()?.action, Return).then_some(code)
 }
 
-fn evaluate(code: &[(u8, Action)], input: f64, item: &Value) -> Option<f64> {
+fn evaluate(code: &[Instruction], input: f64, item: &Value) -> Option<f64> {
     use Action::*;
     let mut r = [0.0; 32];
     r[0] = input;
-    let mut pc = 1;
+    let mut pc = 0;
     loop {
-        let (dst, op) = *code.get(pc)?;
+        let op = *code.get(pc)?;
         pc += 1;
-        let j = dst as usize;
-        let value = match op {
+        let (j, k) = (op.left as usize, op.right as usize);
+        let value = match op.action {
             Field(index) => {
                 let Value::Record(fields) = item else {
                     return None;
@@ -229,14 +294,14 @@ fn evaluate(code: &[(u8, Action)], input: f64, item: &Value) -> Option<f64> {
             }
             Constant(c) => c,
             Copy(i) => r[i as usize],
-            Add => r[j] + r[j + 1],
-            Sub => r[j] - r[j + 1],
-            Mul => r[j] * r[j + 1],
-            Div => r[j] / r[j + 1],
-            Rem => super::expressions::rem_f64(r[j], r[j + 1]),
+            Add => r[j] + r[k],
+            Sub => r[j] - r[k],
+            Mul => r[j] * r[k],
+            Div => r[j] / r[k],
+            Rem => super::expressions::rem_f64(r[j], r[k]),
             Neg => -r[j],
-            Max => exact_stdlib::number::js_max(r[j], r[j + 1]),
-            Min => exact_stdlib::number::js_min(r[j], r[j + 1]),
+            Max => exact_stdlib::number::js_max(r[j], r[k]),
+            Min => exact_stdlib::number::js_min(r[j], r[k]),
             #[cfg(not(exact_core_no_std))]
             Floor => r[j].floor(),
             #[cfg(exact_core_no_std)]
@@ -245,9 +310,9 @@ fn evaluate(code: &[(u8, Action)], input: f64, item: &Value) -> Option<f64> {
             Ceil => r[j].ceil(),
             #[cfg(exact_core_no_std)]
             Ceil => libm::ceil(r[j]),
-            Eq => f64::from(r[j] == r[j + 1]),
-            Gt => f64::from(r[j] > r[j + 1]),
-            Lt => f64::from(r[j] < r[j + 1]),
+            Eq => f64::from(r[j] == r[k]),
+            Gt => f64::from(r[j] > r[k]),
+            Lt => f64::from(r[j] < r[k]),
             Jump(next) => {
                 pc = next as usize;
                 continue;
@@ -261,6 +326,6 @@ fn evaluate(code: &[(u8, Action)], input: f64, item: &Value) -> Option<f64> {
             Skip => continue,
             Return => return Some(r[j]),
         };
-        r[j] = value;
+        r[op.dst as usize] = value;
     }
 }

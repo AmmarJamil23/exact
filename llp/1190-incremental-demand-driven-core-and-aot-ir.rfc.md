@@ -803,6 +803,15 @@ immediately after the slot read with its original value. Keep the
 read, trap site, evaluation order and numeric results of the ordinary
 binding. Discard the prepared bindings with the projection.
 
+A local load immediately before its consumer can supply the source
+register directly. When dropping a local, its producer can write the
+result to the vacated register after reading both operands. Neither
+rewrite crosses a branch target. A target on a binding that emits no
+instruction still starts a new block. Remap every target to its first
+executable instruction after removing moves. The core unit compares
+both arms of a join followed by arithmetic or a local drop
+(`seeded_projected_copies_do_not_cross_a_branch_target`).
+
 The core unit compares numeric results at signed zero, nonfinite values
 and finite extremes. It rejects a substituted handler, an altered
 operand and conflicting stack types at a join. A projection test

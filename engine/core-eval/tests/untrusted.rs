@@ -552,3 +552,54 @@ fn projected_operators_keep_numeric_results_and_stack_limits() {
         assert_eq!(row_number(&wire, &steps).is_some(), depth == 32);
     }
 }
+
+#[test]
+fn seeded_projected_copies_do_not_cross_a_branch_target() {
+    use exact_core_eval::row_number;
+    use exact_plan::asm::Asm;
+
+    let plan = plan();
+    for drop_first in [false, true] {
+        let mut a = Asm::new();
+        let positive = a.label();
+        let join = a.label();
+        a.load_slot(SlotsId(0))
+            .bind_local()
+            .number(7.)
+            .bind_local()
+            .load_local(0)
+            .number(0.)
+            .simple(Opcode::Lt)
+            .jump_if_false(positive)
+            .load_local(0)
+            .jump(join)
+            .place(positive)
+            .load_local(1)
+            .place(join);
+        // Both paths provide a result. Folding the last load through this
+        // target would make a negative input use the positive path's value.
+        if drop_first {
+            a.drop_local();
+        }
+        a.load_local(0).simple(Opcode::Sub);
+        if !drop_first {
+            a.drop_local();
+        }
+        a.drop_local();
+        let wire = a.finish();
+        let steps = lower(&wire).unwrap();
+        let prepared = row_number(&wire, &steps).unwrap();
+        for input in [-3., 2.] {
+            let mut scope = Row {
+                input: Value::Number(input),
+                item: Value::Unit,
+                reads: 0,
+                copies: 0.into(),
+            };
+            let expected = run(&steps, &plan, &mut scope).unwrap();
+            let got = prepared(&plan, &mut scope, &Value::Unit).unwrap();
+            assert_eq!(got.as_number(), expected.as_number());
+            assert_eq!(scope.reads, 2);
+        }
+    }
+}
