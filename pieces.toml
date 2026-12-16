@@ -1982,6 +1982,7 @@ grow = [
   [96, "Keep sheet and scroll geometry local, dispatch Back to actionable controls and carry keyed rotation and field styles."],
   [9, "Resolve keyboard policy once per published plan and check the number of scans (LLP 1263.002 D2)."],
   [2, "Read current card frames before dispatching a companion action (LLPs 1211 D3 and 1263.003 D1)."],
+  [66, "Stage whole-pixel displacements directly for a group of fully prepared position bindings (LLP 1190 C9.2)."],
 ]
 
 [[piece]]

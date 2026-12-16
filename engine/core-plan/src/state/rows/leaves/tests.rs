@@ -131,3 +131,79 @@ component App:
         }
     }
 }
+
+#[test]
+fn seeded_prepared_axes_stage_only_displacements() {
+    fn sample(n: usize, seed: bool) -> (usize, usize) {
+        let items = (1..=n)
+            .map(|i| format!("Row(id={i}, size={i})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            r#"type Row = {{ id: number, size: number }}
+fn shift(clock: number, size: number) -> number = clock > 2 ? (size == {n} ? 0.5 : clock) : floor((clock + size) * 2)
+component App:
+  state t = 0
+  task animate mount:
+    every(8, advance)
+  action advance():
+    t = t + 1
+  derive data = [{items}]
+  view:
+    column(width=800, height=600, position="relative", overflow="hidden"):
+      for r in data key=r.id:
+        box(position="absolute", left=shift(t, r.size), top=shift(t, r.id) * 2, width=r.id, height=14)
+"#
+        );
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+        if !seed {
+            s.project_positions(|id| Some(id.slot)).unwrap();
+            let region = s.state.as_ref().unwrap().region.as_ref().unwrap();
+            let rows = region
+                .rows
+                .as_ref()
+                .unwrap()
+                .1
+                .downcast_ref::<Rows>()
+                .unwrap();
+            assert_eq!(rows.projection.as_ref().unwrap().numbers.len(), 2);
+        }
+        s.action(ActionsId(0), &[]).unwrap();
+        let work = allocation_work(|| {
+            s.action(ActionsId(0), &[]).unwrap();
+        });
+        if !seed {
+            let (revision, offsets) = s.presentation_offsets().unwrap();
+            assert_eq!(revision, 2);
+            assert_eq!(offsets.len(), n);
+            assert!(offsets.iter().all(|&(_, x, y)| (x, y) == (4, 8)));
+            // A fraction on the final row must also restore the preceding rows.
+            let mut plain = crate::boot(&plan, 1, Default::default()).unwrap();
+            for _ in 0..2 {
+                plain.action(ActionsId(0), &[]).unwrap();
+            }
+            for _ in 0..2 {
+                s.action(ActionsId(0), &[]).unwrap();
+                plain.action(ActionsId(0), &[]).unwrap();
+                assert!(s.presentation_offsets().is_none());
+                for index in 1..=n as u32 {
+                    let id = s.reader().node_at(index).unwrap().id;
+                    assert_eq!(s.row_fields(id), plain.row_fields(id));
+                    assert_eq!(
+                        *s.core().computed_style(id).unwrap(),
+                        *plain.core().computed_style(id).unwrap()
+                    );
+                }
+            }
+        }
+        work
+    }
+    for seed in [false, true] {
+        let small = sample(8, seed);
+        let large = sample(256, seed);
+        eprintln!("seed={seed} allocations and bytes {small:?} {large:?}");
+        assert_eq!(large.0 <= small.0 + 4, !seed);
+        assert_eq!(large.1 <= small.1 + 12 * 248, !seed);
+    }
+}
