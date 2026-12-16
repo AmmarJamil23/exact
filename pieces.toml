@@ -3515,6 +3515,7 @@ grow = [
   [7, "Hand painted pixels to a GTK texture and bypass native control construction for passive motion (LLP 1231.000 D3)."],
   [93, "Reuse clipped opaque shapes under bounded passive motion and replay larger scenes into one image (LLP 1231.000 D3)."],
   [20, "Resolve the desktop font while GTK opens a window for text or input (LLP 1231.000 D3)."],
+  [17, "Check current GTK label attributes and child translations before invalidating retained controls (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
