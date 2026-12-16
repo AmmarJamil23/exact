@@ -154,7 +154,7 @@ struct WindowState {
     window: Window,
     ground: Ground,
     #[cfg(feature = "world-trial")]
-    picture: Option<gtk4::Picture>,
+    game_output: Option<world::Output>,
     fixed: Fixed,
     layers: layers::Display,
     editors: Rc<native::Editors>,
@@ -173,23 +173,34 @@ struct WindowState {
 }
 
 impl Ground {
-    fn background(pixels: Vec<u8>, size: (u32, u32)) -> Result<gsk::RenderNode, String> {
+    fn texture(pixels: Vec<u8>, size: (u32, u32)) -> gdk::MemoryTexture {
+        // The worker supplies opaque 0xffRRGGBB words in native byte order.
+        let format = if cfg!(target_endian = "little") {
+            gdk::MemoryFormat::B8g8r8a8Premultiplied
+        } else {
+            gdk::MemoryFormat::A8r8g8b8Premultiplied
+        };
+        let (w, h) = size;
+        gdk::MemoryTexture::new(
+            w as i32,
+            h as i32,
+            format,
+            &glib::Bytes::from_owned(pixels),
+            w as usize * 4,
+        )
+    }
+
+    fn background(pixels: Vec<u8>, size: (u32, u32)) -> gsk::RenderNode {
         let (w, h) = (size.0 as i32, size.1 as i32);
         // Scrolling can allocate more than the painted viewport.
         let bounds = graphene::Rect::new(0., 0., w as f32, h as f32);
         if let Ok(pixel) = pixels.as_slice().try_into() {
             let [_, r, g, b] = u32::from_ne_bytes(pixel).to_be_bytes();
             let rgb = gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
-            return Ok(gsk::ColorNode::new(&rgb, &bounds).upcast());
+            return gsk::ColorNode::new(&rgb, &bounds).upcast();
         }
-        let node = gsk::CairoNode::new(&bounds);
-        let ctx = node.draw_context();
-        let image = cairo::ImageSurface::create_for_data(pixels, cairo::Format::Rgb24, w, h, w * 4)
-            .map_err(|e| e.to_string())?;
-        ctx.set_source_surface(&image, 0., 0.)
-            .and_then(|_| ctx.paint())
-            .map_err(|e| e.to_string())?;
-        Ok(node.upcast())
+        let texture = Self::texture(pixels, size);
+        gsk::TextureNode::new(&texture, &bounds).upcast()
     }
 }
 
@@ -205,11 +216,10 @@ impl WindowState {
     }
     fn set_background(&self, pixels: Vec<u8>, size: (u32, u32)) -> Result<(), String> {
         #[cfg(feature = "world-trial")]
-        if let Some(picture) = &self.picture {
-            world::paint(picture, pixels, size);
-            return Ok(());
+        if let Some(output) = &self.game_output {
+            return output.paint(&self.ground, pixels, size);
         }
-        let node = Ground::background(pixels, size)?;
+        let node = Ground::background(pixels, size);
         self.ground.imp().node.replace(Some(node));
         Ok(())
     }
@@ -998,8 +1008,9 @@ async fn session(
             .map_err(|_| "game prompt unavailable")?;
     }
     #[cfg(feature = "world-trial")]
-    let picture =
-        matches!(game, Some((world::Transport::Memory, _))).then(|| world::picture(&overlay));
+    let game_output = game
+        .as_ref()
+        .map(|(mode, _)| world::Output::new(mode, &overlay));
     overlay.add_overlay(&fixed);
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let popup = Fixed::new();
@@ -1161,7 +1172,7 @@ async fn session(
         window: window.clone(),
         ground,
         #[cfg(feature = "world-trial")]
-        picture,
+        game_output,
         fixed,
         layers: layers::Display::new(&root, &window, input.clone()),
         editors: native::Editors::watch(&window, input.clone()),

@@ -131,7 +131,35 @@ fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
     for solid in [true, false, true] {
         frame.pixels[5] = if solid { 0xff123456 } else { 0xffef9721 };
         let bytes = background_bytes(&frame, None).unwrap();
-        let node = Ground::background(bytes, (3, 2)).unwrap();
+        #[cfg(feature = "world-trial")]
+        {
+            let overlay = gtk4::Overlay::new();
+            let memory = world::Output::new(&world::Transport::Memory, &overlay);
+            memory.paint(&ground, bytes.clone(), (3, 2)).unwrap();
+            let world::Output::Memory(picture) = memory else {
+                panic!("missing game picture");
+            };
+            let image = picture.paintable().and_downcast::<gdk::Texture>().unwrap();
+            let mut actual = vec![0; bytes.len()];
+            image.download(&mut actual, if solid { 4 } else { 12 });
+            assert_eq!(actual, bytes);
+
+            let output = world::Output::new(&world::Transport::Cairo, &overlay);
+            output.paint(&ground, bytes.clone(), (3, 2)).unwrap();
+            let kind = if solid {
+                gsk::RenderNodeType::ColorNode
+            } else {
+                gsk::RenderNodeType::CairoNode
+            };
+            assert_eq!(data.node.borrow().as_ref().unwrap().node_type(), kind);
+        }
+        let node = Ground::background(bytes, (3, 2));
+        let kind = if solid {
+            gsk::RenderNodeType::ColorNode
+        } else {
+            gsk::RenderNodeType::TextureNode
+        };
+        assert_eq!(node.node_type(), kind);
         data.node.replace(Some(node.clone()));
         for _ in 0..2 {
             data.drawn.set(false);
@@ -320,8 +348,16 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         reference.wake(clock.get()).unwrap();
         host.wake(clock.get()).unwrap();
         assert_eq!(host.presentation_offsets().is_some(), i < 2);
-        let (staged, _, _) = project(
-            &host.surface(),
+        // A synthetic native group makes a visit to the control builder observable.
+        let mut surface = host.surface();
+        let mut companion = surface.view.companion.clone();
+        let root = surface.view.snapshot.roots()[0];
+        let marker = companion.nodes.entry(root).or_default();
+        marker.opacity = 1.;
+        marker.id = Some("probe".into());
+        surface.view.companion = &companion;
+        let (staged, controls, _) = project(
+            &surface,
             None,
             Visits::default(),
             false,
@@ -331,6 +367,7 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
             &mut Receipt::default(),
         )
         .unwrap();
+        assert_eq!(controls.len(), usize::from(i >= 2));
         let expected = reference.frame().unwrap();
         for y in 0..34 {
             for x in 0..41 {

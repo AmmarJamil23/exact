@@ -3507,6 +3507,7 @@ grow = [
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [11, "Keep caption style ranges on the displayed text and service a queued input before the next redraw (LLP 1231.000 D3)."],
   [55, "Share the displacement lookup and paint passive view motion on a changed offset revision (LLP 1231 D3, LLP 1231.000 D3)."],
+  [7, "Hand painted pixels to a GTK texture and bypass native control construction for passive motion (LLP 1231.000 D3)."],
   [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
   [20, "Check the reported Pango width against line breaks for text with positive letter spacing (LLP 1231.000 D3)."],
   [5, "Map shared page bytes to each checked iframe declaration (LLP 1231.000 D30)."],
