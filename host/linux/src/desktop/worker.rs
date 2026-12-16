@@ -916,6 +916,7 @@ pub(super) fn drive<const MOTION: bool>(
         let mut visits = Visits::default();
         let mut activated = false;
         let mut changed = false;
+        let mut input_due = false;
         let mut draining = false;
         let mut flushing = false;
         #[cfg(feature = "account")]
@@ -972,7 +973,10 @@ pub(super) fn drive<const MOTION: bool>(
             if MOTION && pending.is_none() && queued.is_empty() {
                 host.advance_height(clock())?;
             }
-            let ground = if pending.is_none() {
+            // A busy provider can request a new frame before every acknowledgement.
+            // Give one waiting input a turn before drawing again.
+            let can_draw = pending.is_none() && !std::mem::take(&mut input_due);
+            let ground = if can_draw {
                 host.picture(clock())?
             } else {
                 None
@@ -997,7 +1001,7 @@ pub(super) fn drive<const MOTION: bool>(
                 }
             }
             let active = visits.active;
-            if pending.is_none() && (ground.is_some() || host.stale() || changed) {
+            if can_draw && (ground.is_some() || host.stale() || changed) {
                 changed = false;
                 let scene = surface.view.snapshot;
                 let (rows, vectors) = surface
@@ -1170,6 +1174,7 @@ pub(super) fn drive<const MOTION: bool>(
                     if id == receipt.id {
                         if let Some((staged, sizes, outcomes)) = pending.take() {
                             host.present(staged, &sizes)?;
+                            input_due = !queued.is_empty();
                             if !outcomes.is_empty() {
                                 host.image_results(outcomes)?;
                             }

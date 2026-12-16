@@ -3508,6 +3508,7 @@ grow = [
   [20, "Check the reported Pango width against line breaks for text with positive letter spacing (LLP 1231.000 D3)."],
   [5, "Map shared page bytes to each checked iframe declaration (LLP 1231.000 D30)."],
   [23, "Deliver a Caltrain reload on the GTK frame channel and distinguish it from closing the window (LLP 1231.000 D30)."],
+  [4, "Dispatch a queued GTK input before repeated provider updates request another frame (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

@@ -26,6 +26,7 @@ enum Page {
 }
 
 /// Only admission can add bundled documents. A computed source has no file key.
+#[cfg_attr(test, derive(Default))]
 pub struct Documents(Vec<(usize, Page)>);
 
 impl crate::Http for Documents {

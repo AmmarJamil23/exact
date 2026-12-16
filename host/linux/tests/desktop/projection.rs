@@ -167,7 +167,11 @@ fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
 "#,
     )
     .unwrap();
-    let host: Host = Host::boot(plan, "/", (), (), (240, 96)).unwrap();
+    #[cfg(feature = "reader-trial")]
+    let provider = reader::Documents::default();
+    #[cfg(not(feature = "reader-trial"))]
+    let provider = ();
+    let host = Host::boot(plan, "/", (), provider, (240, 96)).unwrap();
     let node = host.find("go").unwrap();
     let target = Target {
         visit: 1,
@@ -187,8 +191,10 @@ fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
         Action::Presented(1),
         Action::Press(Target { visit: 0, ..target }),
         Action::Size(260, 96),
-        Action::Presented(2),
         Action::Press(target),
+        // A reader wake requests another frame while the press waits for presentation.
+        Action::Wake,
+        Action::Presented(2),
         Action::Presented(3),
         Action::Size(280, 96),
         Action::End,
