@@ -3509,6 +3509,7 @@ grow = [
   [5, "Map shared page bytes to each checked iframe declaration (LLP 1231.000 D30)."],
   [23, "Deliver a Caltrain reload on the GTK frame channel and distinguish it from closing the window (LLP 1231.000 D30)."],
   [4, "Dispatch a queued GTK input before repeated provider updates request another frame (LLP 1231.000 D3)."],
+  [5, "Check GTK reader ownership across pending layout, a new visit and source replacement (LLP 1231.000 D20 and D30)."],
 ]
 
 [[piece]]

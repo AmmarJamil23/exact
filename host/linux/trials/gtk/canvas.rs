@@ -52,7 +52,6 @@ struct Session<P, H> {
     pictures: HashMap<String, crate::Picture>,
     ack: Option<CanvasAcknowledgement>,
     shown: Option<Painted>,
-    held: bool,
     dirty: bool,
 }
 
@@ -230,7 +229,6 @@ fn launch<
             pictures: HashMap::new(),
             ack: None,
             shown: None,
-            held: false,
             dirty: false,
         };
         session.settle()?;
@@ -362,7 +360,7 @@ impl<P: Into<Motion> + 'static, H> Session<P, H> {
     }
 
     fn publish(&mut self) -> Result<(), String> {
-        if self.held || self.ack.is_some() {
+        if self.ack.is_some() {
             return Ok(());
         }
         let frame = if self.projector.is_some() {
@@ -514,7 +512,6 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
         self.dirty
     }
     fn hold(&mut self) {
-        self.held = true;
         self.dirty = false;
     }
     fn present(
@@ -523,7 +520,6 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
         _: &[exact_image_api::ImageSize],
     ) -> Result<(), String> {
         self.shown = Some(painted);
-        self.held = false;
         if let Some(ack) = self.ack.take() {
             if self.engine.acknowledge_canvas(&ack) != Verdict::Accepted {
                 return Err("canvas presentation refused".into());
@@ -532,8 +528,13 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
-        self.pump()?;
-        self.publish()
+        self.pump()
+    }
+    fn picture(&mut self, _: f64) -> Result<Option<crate::Frame>, String> {
+        // Take the scene after any waiting input. A later turn can invalidate
+        // document grants before the worker collects the frame's controls.
+        self.publish()?;
+        Ok(None)
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {

@@ -452,3 +452,75 @@ fn seeded_canvas_requests_a_new_session_only_on_bare_reload() {
     assert!(take_reload(&mut engine));
     assert!(!take_reload(&mut engine));
 }
+
+#[cfg(feature = "guest-trial")]
+#[test]
+fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
+    let engine = drawing(
+        r#"component App:
+  state seconds = 0
+  state message = ""
+  action tick:
+    seconds = seconds + 1
+  action receive(value):
+    message = value
+  task ticker mount:
+    every(1000, tick)
+  view:
+    column:
+      iframe id="page" src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      text `${seconds} ${message}` id="status"
+      if seconds > 1:
+        canvas surface=chart(1) width=160 height=90
+"#,
+    );
+    let (queries, thread) = crate::live::Queries::start(PathBuf::new()).unwrap();
+    let mut app: Session<Motion, _> = Session {
+        engine,
+        queries,
+        pages: reader::Documents::default(),
+        projector: None,
+        providers: Default::default(),
+        bindings: Vec::new(),
+        clock: None,
+        size: (400, 500),
+        mail: Default::default(),
+        worker: DrawCarrier::start(|| (), |_, _| unreachable!()).unwrap(),
+        results: mpsc::channel().1,
+        painter: Box::new(|_| unreachable!()),
+        pending: Default::default(),
+        retire: Default::default(),
+        backings: Default::default(),
+        scene: Default::default(),
+        display: Default::default(),
+        nav: Default::default(),
+        fields: Default::default(),
+        typed: Default::default(),
+        scroll: Default::default(),
+        pictures: Default::default(),
+        ack: None,
+        shown: None,
+        dirty: false,
+    };
+    app.settle().unwrap();
+    app.picture(0.).unwrap();
+    let page = named(&app.display, "page");
+    let (target, site, source) = app.engine.webview_grant(page).unwrap();
+    let first = crate::paint::paint(&app.surface().view);
+    app.hold();
+    let at = app.deadline().unwrap();
+    app.wake(at).unwrap();
+    app.present(first, &[]).unwrap();
+    app.engine
+        .webview_message(1, target, site, &source, "ready")
+        .unwrap();
+    app.settle().unwrap();
+    app.picture(at).unwrap();
+    assert!(app.pages.packet(&app.surface(), 1, page, 300).is_some());
+    assert_eq!(
+        crate::paint::label(&app.scene, named(&app.display, "status")),
+        "1 ready"
+    );
+    drop(app);
+    thread.join().unwrap();
+}
