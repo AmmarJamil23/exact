@@ -1259,6 +1259,8 @@ grow = [
   [2, "Size control clips from the same publication as their paint (LLP 1263 R26)."],
   [80, "Let an overflowing UIKit strip draw through side padding paid by its vertical parent (LLP 1245.000 S3)."],
   [3, "Leave a configured title label to UIKit during a button update (LLP 1258.003 D1)."],
+  [229, "Present grouped links in the native sidebar and restore their compact appearance (LLP 1263.001 D1)."],
+  [7, "Share the published box size between direct UIKit gradients and clips (LLP 1263.001 D2)."],
 ]
 
 [[piece]]
@@ -1957,6 +1959,7 @@ grow = [
   [14, "Dispatch load to the current passive document after the GTK reader measures it (LLP 1231.000 D20)."],
   [77, "Share declaration checks across reader profiles and validate the current page before dispatching a string (LLP 1231.000 D30)."],
   [39, "Publish host canvas arguments with the display when a material changes without a draw or scene edit (LLP 1231.000 D30)."],
+  [12, "Identify default route and scroll backgrounds on split primaries (LLP 1263.001 D1)."],
 ]
 
 [[piece]]
@@ -3495,6 +3498,7 @@ grow = [
   [326, "Serve named first-party files in WebKitGTK and bind the limited message queue to a live page (LLP 1231.000 D30)."],
   [44, "Advance a pending display cycle for a validated native activation after its reply reaches the window (LLP 1231.000 D3)."],
   [23, "Carry projected buttons with their GTK frame and refuse renderers without perspective support (LLP 1231.000 D30)."],
+  [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [20, "Resolve the desktop font while GTK opens a window for text or input (LLP 1231.000 D3)."],
 ]
 

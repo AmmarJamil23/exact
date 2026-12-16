@@ -188,6 +188,16 @@ extension SessionView {
     }
     return true
   }
+  func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
+    // Boxes and controls get their style before their new bounds. Use the size
+    // from the same publication as the clip and paint, even on first mount.
+    var bounds = view.bounds
+    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
+      bounds.size = node.frame.size
+    }
+    return bounds
+  }
+
   func clip(_ id: UInt32, _ view: UIView) {
     let (r, scroll): (ExactSceneClipRect?, SceneScroll?) = (
       snapshot?.row(id, .cliprect), view as? SceneScroll
@@ -216,12 +226,7 @@ extension SessionView {
     #endif
     let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
     suppressLayerActions(mask)
-    // Boxes and controls get their style before their new bounds. Use the size
-    // from the same publication as the clip and paint, even on first mount.
-    var bounds = view.bounds
-    if view is SceneBox || view is SceneControl, let node = snapshot?.node(id) {
-      bounds.size = node.frame.size
-    }
+    let bounds = paintBounds(id, view)
     (mask.frame, mask.path) = (
       bounds,
       CGPath(
@@ -394,6 +399,7 @@ extension SessionView {
       return
     }
     adjustInspectorPaint(self, id, &p)
+    adjustSidebarPaint(self, id, &p)
     #if COLOUR_SCOPES
       let solidDirect = p.background_light == p.background_dark
     #else
@@ -737,6 +743,9 @@ private func borderStrokeHook<T: UIView>(
 ) -> BorderStroke? { nil }
 @inline(__always)
 private func adjustInspectorPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
+
+@inline(__always)
+private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactScenePaint) {}
 
 @inline(__always) private func paintGroupedLines<T: UIView>(_: T, _: UInt32) {}
 

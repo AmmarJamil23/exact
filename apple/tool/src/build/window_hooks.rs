@@ -636,6 +636,14 @@ impl super::SwiftHooks {
         }
     }
 
+    fn sidebar_lists(&self) -> bool {
+        self.grouped_rows
+            && self.owner.inspector
+            && self.window_host
+            && self.route_split
+            && self.chrome_badges
+    }
+
     pub(crate) fn select_list_paint(
         &mut self,
         plan: &exact_plan::Plan,
@@ -655,6 +663,9 @@ impl super::SwiftHooks {
         }
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
+            if self.sidebar_lists() {
+                sources.push(crate::root().join("apple/swift/SidebarList.swift"));
+            }
         }
     }
 
@@ -665,6 +676,16 @@ impl super::SwiftHooks {
         if self.grouped_rows {
             let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
             let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+            if !self.sidebar_lists() {
+                out.push_str("struct SidebarLists {}\n");
+            } else if !self.images {
+                out.push_str(
+                    r#"extension SessionView {
+  @inline(__always) func currentImageSource(_ snapshot: Snapshot, _ id: UInt32) -> String { "" }
+}
+"#,
+                );
+            }
         } else {
             out.push_str(r#"struct GroupedLines {
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ touched: Set<UInt32>, _ ancestors: Set<UInt32>) {}

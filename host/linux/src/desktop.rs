@@ -138,6 +138,8 @@ type Gesture = fn(
 ) -> Result<Rc<Cell<photo::Pose>>, String>;
 
 struct WindowState {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    projected: canvas::Display,
     #[cfg(feature = "drag-trial")]
     transfers: drag::Controller,
     #[cfg(feature = "commands")]
@@ -464,9 +466,8 @@ impl WindowState {
             self.widgets.insert(target, native);
         }
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-        for layer in frame.projections {
-            layer.apply(&self.widgets)?;
-        }
+        self.projected
+            .present(&self.window, frame.projections, &self.widgets)?;
         #[cfg(feature = "commands")]
         if let Some(menus) = self.commands.as_mut() {
             menus.update(frame.commands, &self.widgets, frame.dialog.is_some());
@@ -1081,6 +1082,8 @@ async fn session(
         });
     }
     let (close, mut closed) = unbounded();
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    let projected = canvas::Display::new(close.clone());
     #[cfg(feature = "commands")]
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]
@@ -1089,7 +1092,7 @@ async fn session(
         let quit = close.clone();
         thread::spawn(move || {
             let _ = std::io::stdin().read(&mut [0]);
-            let _ = quit.unbounded_send(());
+            let _ = quit.unbounded_send(Ok(()));
         });
     }
     #[cfg(feature = "commands")]
@@ -1102,7 +1105,7 @@ async fn session(
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
     window.connect_close_request(move |_| {
-        let _ = close.unbounded_send(());
+        let _ = close.unbounded_send(Ok(()));
         glib::Propagation::Stop
     });
     let vertical = gtk4::Orientation::Vertical;
@@ -1136,6 +1139,8 @@ async fn session(
     });
     let mounted = ground.downgrade();
     let mut state = WindowState {
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        projected,
         #[cfg(feature = "commands")]
         workspace,
         #[cfg(feature = "drag-trial")]
@@ -1236,7 +1241,7 @@ async fn session(
         #[cfg(not(feature = "providers"))]
         let event = next.await;
         match event {
-            Either::Left(_) => break Ok(()),
+            Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
             Either::Right((Some(page), _)) => {
                 if let Err(error) = page.and_then(|frame| state.present(frame)) {
                     break Err(error);

@@ -3,6 +3,7 @@ import UIKit
 // The card's background and its separator path share one coordinate system.
 // Moving the scroll view or its adjusted edge never moves individual lines.
 @MainActor final class GroupedLines {
+  let sidebars = SidebarLists()
   private var shapes: [UInt32: CAShapeLayer] = [:]
 
   func retire(_ id: UInt32, _ departing: Bool) {
@@ -39,7 +40,16 @@ import UIKit
     }
     for id in touched { changed(id) }
     for id in ancestors where !touched.contains(id) { changed(id) }
+    updateSidebars(host, touched, ancestors)
+    draw(host, snapshot, cards)
+  }
+
+  func draw(_ host: SessionView, _ snapshot: Snapshot, _ cards: Set<UInt32>) {
     for card in cards {
+      if sidebarCard(host, card) {
+        retire(card, false)
+        continue
+      }
       let path = CGMutablePath()
       var pending: CGRect?
       for id in snapshot.children(card) {
@@ -106,3 +116,6 @@ import UIKit
   }
   return UIListContentConfiguration.cell().imageProperties.preferredSymbolConfiguration
 }
+
+@inline(__always) private func sidebarCard<T: UIView>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func updateSidebars<T: UIView>(_: T, _: Set<UInt32>, _: Set<UInt32>) {}

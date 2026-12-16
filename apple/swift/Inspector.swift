@@ -68,6 +68,7 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
 
   private func releaseSidebar() {
     guard let primary = sidebar, let parent, let host else { return }
+    refreshSidebar(host, primary, nil, force: false)
     sidebar = nil
     setViewController(nil, for: .primary)
     preferredDisplayMode = .secondaryOnly
@@ -262,8 +263,14 @@ private func adjacentSplitColumns(_ frames: [CGRect]) -> Bool {
   guard #available(iOS 26.0, *), let split = secondary.splitViewController as? DetailSplit else {
     return false
   }
-  return split.share(primary, frames: frames)
+  let shared = split.share(primary, frames: frames)
+  if shared, let host = split.host { refreshSidebar(host, primary, secondary, force: false) }
+  return shared
 }
+
+@inline(__always) private func refreshSidebar<T: UIView>(
+  _: T, _: UINavigationController, _: UINavigationController?, force: Bool
+) {}
 
 @MainActor func makeColumnContainer(_ host: SessionView, _ nav: UINavigationController)
   -> UIViewController
