@@ -63,7 +63,7 @@ unsafe fn press_key(
 }
 
 pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) -> Result<()> {
-    let fields = window.fields.get().unwrap();
+    let fields = &window.children().fields;
     let note = &fields[1];
     window.activate(0);
     window.tab(Some(fields[0].hwnd), false)?;
@@ -118,11 +118,11 @@ pub(super) unsafe fn check(
     // A pending paint anywhere on this thread would keep the wait for
     // the editor's next layout awake.
     UpdateWindow(window.hwnd).ok()?;
-    for field in window.fields.get().unwrap() {
+    for field in &window.children().fields {
         UpdateWindow(field.hwnd).ok()?;
     }
     window.activate(1);
-    let note = &window.fields.get().unwrap()[1];
+    let note = &window.children().fields[1];
     let hwnd = note.hwnd;
     assert_eq!(GetFocus(), hwnd);
     let press = |key, ctrl, count| press_key(window, note, key, ctrl, count);
@@ -275,7 +275,7 @@ pub(super) unsafe fn check(
     press(VK_RETURN, false, 1)?;
     assert!(drain(form, None).is_empty());
     press(VK_TAB, false, 1)?;
-    assert_eq!(GetFocus(), window.fields.get().unwrap()[0].hwnd);
+    assert_eq!(GetFocus(), window.children().fields[0].hwnd);
     let edits = drain(form, None);
     let [(deleted, empty), (inserted, newline)] = &edits[..] else {
         panic!("lost edits during focus transfer");

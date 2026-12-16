@@ -1020,7 +1020,29 @@ dismissal against the picker window itself.
   [Hold a frame](../host/windows/form/tests/plans.rs)
   while submitting one stop and editing the next. From a second process,
   check that Back restores the heading and the same text provider still
-  reports the selected draft. Conditional mounts remain outside D2.
+  reports the selected draft.
+
+  In [Packing List](../host/windows/form/packing.contract), an `if`
+  can add or remove fields and buttons. Give each control its session,
+  node and mount generation. Check that the displayed revision belongs
+  to that mount. An edit can remove a control before its replacement
+  reaches the screen. [Read the live generation](../host/linux/src/host/stage.rs)
+  before dispatch, even while an earlier frame awaits presentation.
+  Discard input for retired controls. [Remove and restore a field](../host/windows/form/tests/plans.rs)
+  during a single held frame. Restore its last accepted value and start
+  a new edit history.
+
+  [Keep the windows](../host/windows/form/src/desktop.rs) of surviving
+  controls, including their selection and undo history. End a departing
+  field’s focus session, disconnect its automation provider and destroy
+  its window. Put the new controls in reading order. If focus belonged
+  to a removed control, give it to the control at the same position,
+  the last remaining control or the window when none remain.
+  [Hold a text range and a value provider](../host/windows/form/tests/desktop/runner.rs)
+  across repeated replacements. Check that both expire, that Tab follows
+  the new order and that Undo still works in a surviving field.
+  Navigate to a preview with no controls and use Browser Back from the
+  window. Require the returning field to regain focus with its draft.
 
   Keep the compiler out of the executable. The `host/windows/form`
   ceiling covers the executable, admission, field routing, clipboard,
@@ -1028,15 +1050,16 @@ dismissal against the picker window itself.
   per field or button to exercise focus, hit testing and UIA reads.
   W3 still needs retained editing surfaces with shared clipping and stacking.
   - Use one admission path for embedded and supplied plans. Before creating
-    a window, check the plan against the linked engine and require a fixed
-    tree of views, labels, plain fields and buttons. Each editable field
+    a window, check the plan against the linked engine. Allow views,
+    labels, plain fields and buttons in every branch. Only the combined
+    runner admits conditional regions. Each editable field
     owns a distinct state slot. Its input action assigns the incoming text
     directly to that slot. A supplied single-line input or button may
     invoke a local action without arguments.
     [Check every submit and press body](../host/windows/form/src/admit.rs)
     after collecting all fields. Reject a write to any editor’s slot,
     including one declared later in the form. Reject other handlers,
-    conditional mounts and app services. Only the embedded Profile may
+    repeated rows, match regions and app services. Only the embedded Profile may
     use a password field during this trial.
   - Keep [read-only fields](../host/windows/form/pickup.contract)
     focusable. Accept a constant `readonly=true` with a string literal or

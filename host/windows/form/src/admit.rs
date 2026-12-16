@@ -1,5 +1,4 @@
-//! The editor owns each live value until support for authored replacements
-//! and conditional field lifetimes is available.
+//! A field owns its value while mounted. Check every branch before launch.
 use exact_core_plan::{
     direct,
     vocab::{NodeType, PropId, StyleId},
@@ -11,7 +10,11 @@ use std::collections::BTreeSet;
 pub(super) const LINKS: Links = Links {
     data: None,
     fetches: None,
-    regions: None,
+    regions: if cfg!(feature = "apps") {
+        exact_core_link::dynamic(StyleColumn::Neutral).regions
+    } else {
+        None
+    },
     routes: if cfg!(feature = "apps") {
         Some(exact_core_plan::ROUTES)
     } else {
@@ -103,9 +106,20 @@ impl FormPlan {
     }
 
     fn admit(plan: Plan, entry: Entry<'_>) -> Result<Self, String> {
-        if !plan.regions.is_empty() || !plan.component_uses.is_empty() || !plan.surfaces.is_empty()
-        {
-            return Err("use a fixed form without regions or embedded components".into());
+        if !plan.component_uses.is_empty() || !plan.surfaces.is_empty() {
+            return Err("use a form without embedded components".into());
+        }
+        if !plan.regions.is_empty() {
+            if !cfg!(feature = "apps") || !matches!(entry, Entry::App(_)) {
+                return Err("use a fixed form or enable apps for conditional regions".into());
+            }
+            if plan
+                .regions
+                .iter()
+                .any(|r| r.kind != exact_plan::RegionKind::When)
+            {
+                return Err("form regions support only if and else".into());
+            }
         }
         let embedded = matches!(entry, Entry::Profile);
         let url = match entry {
@@ -114,7 +128,7 @@ impl FormPlan {
                 return Err("open a routed form with the apps feature".into());
             }
             Entry::App(url) if url != "/" => {
-                return Err("a fixed Windows form opens only at /".into())
+                return Err("a Windows form without routes opens only at /".into())
             }
             _ => None,
         };

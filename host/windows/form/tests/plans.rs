@@ -443,7 +443,16 @@ component Draft:
         input value=name input=rename aria-label="Name"
 "#,
     );
+    #[cfg(not(feature = "apps"))]
     assert!(AppPlan::decode(&inactive, "/").is_err_and(|e| e.contains("fixed form")));
+    #[cfg(feature = "apps")]
+    {
+        let AppPlan::Form(plan) = AppPlan::decode(&inactive, "/").unwrap() else {
+            panic!("an inactive editor still selects the form")
+        };
+        let home = plan.open((640, 480)).unwrap().stage().unwrap();
+        assert!(home.fields.is_empty());
+    }
 }
 
 #[test]
@@ -520,4 +529,176 @@ fn seeded_route_keeps_the_draft_through_submit_press_and_back() {
         };
         check(&mut form, expected);
     }
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_fields_keep_only_the_current_mount() {
+    let bytes = contract::compile(include_str!("../packing.contract"))
+        .unwrap()
+        .encode();
+    assert!(FormPlan::decode(&bytes).is_err());
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+        panic!("expected a form")
+    };
+    let mut form = plan.open((420, 446)).unwrap();
+    let page = form.stage().unwrap();
+    let [destination, notes] = &page.fields[..] else {
+        panic!("expected two fields")
+    };
+    let first = page.revision;
+    let mut draft = Document::new(notes.field, first, "").unwrap();
+    let show = page.buttons[0].id;
+    assert_eq!(page.buttons[0].index, 1);
+    form.present(page.painted).unwrap();
+
+    form.edit(draft.replace(0..0, "🦊").unwrap().unwrap())
+        .unwrap();
+    let pending = form.stage().unwrap();
+    form.press(show, first).unwrap();
+    assert!(form.press(show, first).is_err());
+    assert!(form.present(pending.painted).unwrap());
+    let page = form.stage().unwrap();
+    let [before, reminder, after] = &page.fields[..] else {
+        panic!("missing reminder")
+    };
+    assert_eq!(before.field, destination.field);
+    assert_eq!(after.field, notes.field);
+    assert_eq!(page.buttons[0].index, 2);
+    assert_eq!(&*reminder.initial, "Bring water");
+    let detail = page.revision;
+    let hide = page.buttons[0].id;
+    let mut extra = Document::new(reminder.field, detail, &reminder.initial).unwrap();
+    form.present(page.painted).unwrap();
+    assert!(form.press(hide, first).is_err());
+    form.edit(extra.replace(6..11, "tea").unwrap().unwrap())
+        .unwrap();
+    let held = form.stage().unwrap();
+    form.submit(reminder.field, detail, 1).unwrap();
+    let late = extra.replace(0..0, "!").unwrap().unwrap();
+    assert!(form.edit(late.clone()).is_err());
+    assert!(form.press(hide, detail).is_err());
+    assert!(form.present(held.painted).unwrap());
+
+    let page = form.stage().unwrap();
+    assert_eq!(page.fields.len(), 2);
+    assert_ne!(page.buttons[0].id, show);
+    assert_eq!(page.fields[1].field, notes.field);
+    form.present(page.painted).unwrap();
+    form.edit(draft.replace(2..2, " map").unwrap().unwrap())
+        .unwrap();
+    let pending = form.stage().unwrap();
+    form.submit(destination.field, first, 0).unwrap();
+    assert!(form.present(pending.painted).unwrap());
+    let page = form.stage().unwrap();
+    let fresh = &page.fields[1];
+    assert_ne!(fresh.field, reminder.field);
+    assert_eq!(&*fresh.initial, "Bring tea");
+    assert_eq!(page.fields[2].field, notes.field);
+    assert!(form.submit(fresh.field, page.revision, 0).is_err());
+    form.present(page.painted).unwrap();
+    assert!(form.edit(late).is_err());
+    assert!(form.submit(fresh.field, detail, 0).is_err());
+    let mut input = Document::new(fresh.field, page.revision, &fresh.initial).unwrap();
+    form.edit(input.replace(6..9, "juice").unwrap().unwrap())
+        .unwrap();
+    form.back().unwrap();
+    assert!(form.submit(fresh.field, page.revision, 1).is_err());
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_admission_checks_inactive_controls() {
+    let src = include_str!("../packing.contract");
+    for (from, to, reason) in [
+        (
+            "value=reminder",
+            "type=\"password\" value=reminder",
+            "plain text",
+        ),
+        (
+            "value=reminder input=edit",
+            "value=notes input=write",
+            "distinct",
+        ),
+        ("nav = back(nav)", "reminder = destination", "live field"),
+        (
+            "if expanded:",
+            "for name in [\"one\", \"two\"] key=name:",
+            "region",
+        ),
+    ] {
+        let bytes = contract::compile(
+            &src.replace(
+                "      else:\n        button \"Show reminder\" press=show height=36\n",
+                "",
+            )
+            .replace(from, to),
+        )
+        .unwrap()
+        .encode();
+        assert!(
+            AppPlan::decode(&bytes, "/").is_err_and(|e| e.contains(reason)),
+            "{to}"
+        );
+    }
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_mount_follows_input_while_a_frame_is_held() {
+    let src = LETTER.replace(
+        "      textarea",
+        "      if subject != \"\":\n        textarea",
+    );
+    let bytes = contract::compile(&src).unwrap().encode();
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+        panic!("expected fields")
+    };
+    let mut form = plan.open((640, 480)).unwrap();
+    let first = form.stage().unwrap();
+    let title = &first.fields[0];
+    let body = &first.fields[1];
+    let mut input = Document::new(title.field, first.revision, &title.initial).unwrap();
+    let mut message = Document::new(body.field, first.revision, &body.initial).unwrap();
+    form.present(first.painted).unwrap();
+    form.edit(
+        message
+            .replace(0..message.units(), "Saved ✉")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let held = form.stage().unwrap();
+    form.edit(input.replace(0..input.units(), "").unwrap().unwrap())
+        .unwrap();
+    assert!(form
+        .edit(message.replace(0..0, "stale").unwrap().unwrap())
+        .is_err());
+    form.edit(input.replace(0..0, "New title").unwrap().unwrap())
+        .unwrap();
+    assert!(form.present(held.painted).unwrap());
+    let new = form.stage().unwrap();
+    assert_eq!(title.field, new.fields[0].field);
+    assert_ne!(body.field, new.fields[1].field);
+    assert_eq!(&*new.fields[1].initial, "Saved ✉");
+}
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_conditional_deep_link_visits_the_reminder_once() {
+    let plan = contract::compile(include_str!("../packing.contract")).unwrap();
+    let AppPlan::Form(plan) = AppPlan::decode(&plan.encode(), "/details").unwrap() else {
+        panic!("expected fields")
+    };
+    let mut form = plan.open((640, 480)).unwrap();
+    let page = form.stage().unwrap();
+    assert_eq!(page.buttons[0].caption, "Hide reminder");
+    let shown = page.revision;
+    form.present(page.painted).unwrap();
+    form.submit(page.fields[0].field, shown, 0).unwrap();
+    let detail = form.stage().unwrap();
+    form.present(detail.painted).unwrap();
+    form.press(detail.buttons[0].id, detail.revision).unwrap();
+    assert_eq!(form.stage().unwrap().buttons[0].caption, "Show reminder");
 }

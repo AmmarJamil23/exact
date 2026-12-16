@@ -85,6 +85,7 @@ impl Pending {
 }
 
 pub(super) struct Control {
+    pub id: exact_windows_editor::Field,
     pub hwnd: HWND,
     pub area: Cell<RECT>,
     pub revision: Cell<u64>,
@@ -155,6 +156,7 @@ impl Control {
         };
         let access = (!face.secure).then(|| access::Access::new(hwnd, face, store.clone()));
         Ok(Self {
+            id: face.field,
             hwnd,
             private,
             access,

@@ -17,10 +17,12 @@ Use a fresh build of each plan from this checkout.
 cargo run -p contract --bin contract -- build host/windows/form/letter.contract --target windows -o target/Letter.plan
 cargo run -p contract --bin contract -- build host/windows/tests/reading-list.contract --target windows -o target/Reading.plan
 cargo run -p contract --bin contract -- build host/windows/form/journal.contract --target windows -o target/Journal.plan
+cargo run -p contract --bin contract -- build host/windows/form/packing.contract --target windows -o target/Packing.plan
 cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
 .\target\release\exact-windows-form.exe .\target\Letter.plan
 .\target\release\exact-windows-form.exe .\target\Reading.plan /read/navigation
 .\target\release\exact-windows-form.exe .\target\Journal.plan /stop/Bay
+.\target\release\exact-windows-form.exe .\target\Packing.plan
 ```
 
 Edit Subject and check the draft heading. Close that window and open
@@ -33,6 +35,12 @@ in **Notes for the whole trip**. In **Next stop**, enter **Lake** and
 press Enter. Try another stop with **Visit**. Press Alt+Left or Browser
 Back to retrace the trip. Only the heading changes. The two fields keep
 their text, selection and undo history.
+
+In [Packing List](form/packing.contract), type a destination and press
+Enter. Tab to **Reminder**, replace **Bring water** with **Bring tea**
+and press Enter again. Focus moves to **Show reminder**. Press Enter to
+reopen it. The reminder keeps your text and starts a new undo history.
+The destination and packing list keep their existing undo histories.
 
 Add `exact-windows/quads` to the feature list to try hardware D3D11
 for the reading list. Forms keep their native fields and DirectWrite
@@ -415,7 +423,7 @@ keyboard. Use `text`, `numeric`, `decimal`, `email`, `tel`, `url` or `search`.
 The hint leaves typing and paste unrestricted. The preview rejects
 `none` because it cannot suppress the touch keyboard.
 
-For your own form, use a fixed layout of views, text labels, plain
+For your own form, use views, text labels, plain
 text fields and buttons. Give each editable input or textarea its own
 string state and one input action that assigns the incoming value to
 that state. For a read-only field, give `value` a string literal or its
@@ -423,10 +431,11 @@ own string state, set `readonly=true` and omit the input and submit
 actions. Labels can show expressions. Keep styles and field settings constant. Leave
 room for every control at the smallest window size, 420 × 446 logical
 pixels. A layout that clips or overlaps controls will close with an error.
-The preview rejects conditional fields, styled or disabled buttons,
+With `apps`, a submit or press action can navigate. Use `if` and `else`
+to show fields and buttons as the route or a draft changes. Use a
+distinct string state for each field, even in mutually exclusive branches.
+The form preview rejects repeated rows, styled or disabled buttons,
 other controls, services and password fields in supplied plans.
-With `apps`, a submit or press action can navigate. Keep every field
-and button mounted on every route. Show the current route in a label.
 
 ## Compare hardware and software field painting
 
@@ -809,8 +818,8 @@ cargo test --release -p exact-windows-editor --test shaping -- --include-ignored
 Use trusted local plans. The preview checks the plan before creating a
 window, including controls behind conditions and unopened routes.
 `exact-windows` omits the editor. The default `exact-windows-form` build
-opens forms without routes. Enable `apps` for routed forms and the
-general display.
+opens fixed forms. Enable `apps` for routes, conditional fields and
+the general display.
 Images, application functions, HTTP, host commands, native modules and
 explicit link targets remain outside the preview.
 

@@ -69,6 +69,11 @@ where
         self.stage_with(|_, _, _| false)
     }
 
+    /// An action can retire a control while its last frame still awaits presentation.
+    pub fn live_generation(&self, node: u32) -> Option<u32> {
+        self.engine.node_generation(node)
+    }
+
     /// A platform that returns true for a node draws its face over the frame.
     pub fn stage_with(&self, native: impl FnMut(u32, Kind, Rect) -> bool) -> Painted {
         self.stage_in(Vec::new(), native)
