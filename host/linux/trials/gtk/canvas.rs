@@ -45,6 +45,7 @@ struct Session<P> {
     scene: exact_scene::Snapshot,
     display: TerminalCompanion,
     nav: Navigation,
+    fields: FieldEvents,
     typed: HashMap<u32, String>,
     scroll: HashMap<u32, f32>,
     pictures: HashMap<String, crate::Picture>,
@@ -88,7 +89,11 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
     }
     api::live::drawing_services(&plan, &roster)?;
     let (queries, supervisor) = crate::live::Queries::start(file)?;
-    let result = window(name, Options::default(), move |font, channels| {
+    let options = Options {
+        canvas_fields: true,
+        ..Default::default()
+    };
+    let result = window(name, options, move |font, channels| {
         let size = match channels.events.recv() {
             Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
             _ => return Ok(()),
@@ -154,6 +159,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
             scene: Default::default(),
             display: Default::default(),
             nav: Default::default(),
+            fields: FieldEvents::default(),
             typed: HashMap::new(),
             scroll: HashMap::new(),
             pictures: HashMap::new(),
@@ -472,7 +478,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
             Action::Back(_) => {
                 self.engine.post(Event::Back);
             }
-            _ => {}
+            other => self.fields.apply(&mut self.engine, &self.display, other)?,
         }
         self.settle()
     }
@@ -684,13 +690,15 @@ impl Playback {
 }
 
 pub(super) struct Display {
+    fields: bool,
     playback: Rc<RefCell<Playback>>,
     close: UnboundedSender<Result<(), String>>,
 }
 
 impl Display {
-    pub(super) fn new(close: UnboundedSender<Result<(), String>>) -> Self {
+    pub(super) fn new(close: UnboundedSender<Result<(), String>>, fields: bool) -> Self {
         Self {
+            fields,
             playback: Rc::default(),
             close,
         }
@@ -766,4 +774,106 @@ impl Display {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct FieldEvents {
+    active: Option<(Target, u64)>,
+}
+
+impl FieldEvents {
+    fn apply(
+        &mut self,
+        engine: &mut CoreEngine,
+        display: &TerminalCompanion,
+        action: Action,
+    ) -> Result<(), String> {
+        let current = |t: Target| engine.node_generation(t.node) == Some(t.generation);
+        match action {
+            Action::Editor(t, serial, entered) if current(t) => {
+                if entered {
+                    if self.active.is_some_and(|(_, n)| n >= serial) {
+                        return Ok(());
+                    }
+                    self.active = Some((t, serial));
+                } else {
+                    if self.active != Some((t, serial)) {
+                        return Ok(());
+                    }
+                    self.active = None;
+                }
+                engine.terminal_focus(t.node, entered)?;
+            }
+            Action::FieldKey(t, key)
+                if current(t)
+                    && self.active.is_some_and(|(active, _)| active == t)
+                    && display
+                        .nodes
+                        .get(&t.node)
+                        .is_some_and(|m| m.has_key && !m.secure) =>
+            {
+                engine.dispatch_terminal_key(Some(t.node), None, &key)?;
+            }
+            Action::Hover(t, over)
+                if current(t)
+                    && display
+                        .nodes
+                        .get(&t.node)
+                        .is_some_and(|m| m.has_hover && !m.pointer_ignored) =>
+            {
+                engine.terminal_hover(t.node, over)?;
+            }
+            Action::Submit(t) if current(t) => engine.terminal_submit(t.node)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Display {
+    pub(super) fn watch(&self, widget: &Widget, control: &Control, input: &Sender<Action>) {
+        if !self.fields || !control.meta.has_key || control.meta.secure {
+            return;
+        }
+        let target = control.target;
+        let tx = input.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if let Some(name) = field_key(key, mods) {
+                let _ = tx.send(Action::FieldKey(target, name));
+            }
+            glib::Propagation::Proceed
+        });
+        widget.add_controller(keys);
+    }
+}
+
+fn field_key(key: gdk::Key, mods: gdk::ModifierType) -> Option<String> {
+    use gdk::{Key as K, ModifierType as M};
+    if mods.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
+    {
+        return None;
+    }
+    let name = match key {
+        K::Return | K::KP_Enter => "Enter",
+        K::BackSpace => "Backspace",
+        K::Delete | K::KP_Delete => "Delete",
+        K::Tab | K::ISO_Left_Tab => "Tab",
+        K::Up | K::KP_Up => "ArrowUp",
+        K::Down | K::KP_Down => "ArrowDown",
+        K::Left | K::KP_Left => "ArrowLeft",
+        K::Right | K::KP_Right => "ArrowRight",
+        K::Home | K::KP_Home => "Home",
+        K::End | K::KP_End => "End",
+        K::Page_Up | K::KP_Page_Up => "PageUp",
+        K::Page_Down | K::KP_Page_Down => "PageDown",
+        _ => {
+            return key
+                .to_unicode()
+                .filter(|c| !c.is_control())
+                .map(|c| c.to_string())
+        }
+    };
+    Some(name.into())
 }

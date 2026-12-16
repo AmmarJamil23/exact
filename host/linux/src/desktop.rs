@@ -329,6 +329,8 @@ impl WindowState {
                     &self.views,
                 )?;
                 if c.kind == Kind::Field {
+                    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                    self.projected.watch(&new.widget, &c, &self.input);
                     self.editors
                         .fields
                         .borrow_mut()
@@ -895,6 +897,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    canvas_fields: bool,
     #[cfg(feature = "providers")]
     views: views::Registry,
     #[cfg(feature = "providers")]
@@ -937,6 +941,8 @@ fn new_window(name: &str) -> Window {
 async fn session(
     name: String,
     Options {
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        canvas_fields,
         #[cfg(feature = "providers")]
         views,
         #[cfg(feature = "providers")]
@@ -1083,7 +1089,7 @@ async fn session(
     }
     let (close, mut closed) = unbounded();
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    let projected = canvas::Display::new(close.clone());
+    let projected = canvas::Display::new(close.clone(), canvas_fields);
     #[cfg(feature = "commands")]
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]

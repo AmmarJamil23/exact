@@ -3499,6 +3499,7 @@ grow = [
   [44, "Advance a pending display cycle for a validated native activation after its reply reaches the window (LLP 1231.000 D3)."],
   [23, "Carry projected buttons with their GTK frame and refuse renderers without perspective support (LLP 1231.000 D30)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
+  [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

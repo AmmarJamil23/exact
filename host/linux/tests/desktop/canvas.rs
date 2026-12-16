@@ -168,9 +168,22 @@ fn seeded_canvas_motion_follows_a_mount_and_rejects_a_bad_tick() {
     assert!(wrong.sample(dt).is_err());
 }
 
+fn drawing(source: &str) -> CoreDrawing {
+    let plan = contract::compile(source).unwrap();
+    let inputs = HostInputs {
+        viewport: viewport((400, 500)),
+        platform: Box::new(crate::font::Measurer),
+        column: exact_core_plan::StyleColumn::Neutral,
+    };
+    let core: CoreEngine = CoreEngine::product(plan, 1, inputs, api::desktop_links()).unwrap();
+    let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &["chart"], 1.).unwrap();
+    engine.open("/").unwrap();
+    engine
+}
+
 #[test]
 fn seeded_canvas_projects_only_the_visible_route() {
-    let plan = contract::compile(
+    let mut engine = drawing(
         r#"routes nav:
   home "/":
     picker "/picker"
@@ -190,16 +203,7 @@ component App:
           else:
             button "Back" press=leave id="back"
 "#,
-    )
-    .unwrap();
-    let inputs = HostInputs {
-        viewport: viewport((400, 500)),
-        platform: Box::new(crate::font::Measurer),
-        column: exact_core_plan::StyleColumn::Neutral,
-    };
-    let core: CoreEngine = CoreEngine::product(plan, 1, inputs, api::desktop_links()).unwrap();
-    let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &["chart"], 1.).unwrap();
-    engine.open("/").unwrap();
+    );
     let mut scene = exact_scene::Snapshot::default();
     let mut display = TerminalCompanion::default();
     let mut bindings = Vec::new();
@@ -234,5 +238,90 @@ component App:
             assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
             assert_eq!(engine.run(), Verdict::Accepted);
         }
+    }
+}
+
+#[test]
+fn seeded_canvas_field_events_follow_the_current_edit() {
+    let mut engine = drawing(
+        r#"component App:
+  state trace = ""
+  action record(name: string):
+    trace = trace + name
+  action over(inside: bool):
+    trace = trace + (inside ? "+" : "-")
+  view:
+    column:
+      input id="search" aria-label="Search" focus=record("in") blur=record("out") keydown=record
+      button "Pick" id="pick" hover=over
+      text trace id="trace"
+      canvas surface=chart(1) width=140 height=80
+"#,
+    );
+    let mut scene = exact_scene::Snapshot::default();
+    let mut display = TerminalCompanion::default();
+    let publish = |engine: &mut CoreDrawing,
+                   display: &mut TerminalCompanion,
+                   scene: &mut exact_scene::Snapshot| {
+        let frame = engine.take_canvas_with_display(display).unwrap().unwrap();
+        scene.apply(&frame.scene).unwrap();
+        assert_eq!(
+            engine.acknowledge_canvas(&frame.acknowledgement),
+            Verdict::Accepted
+        );
+    };
+    publish(&mut engine, &mut display, &mut scene);
+    let target = |id: &str| {
+        let (&node, _) = display
+            .nodes
+            .iter()
+            .find(|(_, m)| m.id.as_deref() == Some(id))
+            .unwrap();
+        Target {
+            visit: 1,
+            node,
+            generation: scene.item(node).unwrap().node.generation,
+        }
+    };
+    let field = target("search");
+    let button = target("pick");
+    let trace = target("trace");
+    let mut edit = FieldEvents::default();
+    let stale = Target {
+        generation: field.generation + 1,
+        ..field
+    };
+    for action in [
+        Action::Editor(stale, 1, true),
+        Action::FieldKey(field, "wrong".into()),
+        Action::Editor(field, 2, true),
+        Action::Editor(field, 2, true),
+        Action::Editor(field, 1, true),
+        Action::Editor(field, 1, false),
+        Action::FieldKey(field, "A".into()),
+        Action::Hover(button, true),
+        Action::Hover(button, false),
+        Action::Editor(field, 2, false),
+        Action::FieldKey(field, "late".into()),
+    ] {
+        edit.apply(&mut engine, &display, action).unwrap();
+    }
+    publish(&mut engine, &mut display, &mut scene);
+    assert_eq!(crate::paint::label(&scene, trace.node), "inA+-out");
+}
+
+#[test]
+fn seeded_canvas_names_editing_keys_and_leaves_shortcuts_to_gtk() {
+    use gdk::{Key as K, ModifierType as M};
+    for (key, mods, name) in [
+        (K::A, M::SHIFT_MASK, Some("A")),
+        (K::eacute, M::empty(), Some("é")),
+        (K::KP_Left, M::empty(), Some("ArrowLeft")),
+        (K::BackSpace, M::empty(), Some("Backspace")),
+        (K::c, M::CONTROL_MASK, None),
+        (K::Left, M::ALT_MASK, None),
+        (K::Shift_L, M::SHIFT_MASK, None),
+    ] {
+        assert_eq!(field_key(key, mods).as_deref(), name);
     }
 }

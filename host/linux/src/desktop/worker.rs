@@ -64,6 +64,8 @@ pub(super) enum Action {
     Hover(Target, bool),
     Height(Target, Box<height::Event>),
     Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    FieldKey(Target, String),
     Editor(Target, u64, bool),
     Edit(Target, u64, String),
     End,
@@ -1331,6 +1333,8 @@ pub(super) fn drive<const MOTION: bool>(
                         continue;
                     }
                 }
+                #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                Action::FieldKey(t, _) if shown(*t) == Some(Kind::Field) => {}
                 Action::Editor(t, _, true) | Action::Submit(t)
                     if shown(*t) == Some(Kind::Field) => {}
                 Action::Editor(t, _, false) if live(*t) => {}
