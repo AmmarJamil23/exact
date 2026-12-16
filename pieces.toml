@@ -3526,6 +3526,7 @@ grow = [
   [5, "Require one provider per canvas name when GTK combines drawers with projected controls (LLP 1231.000 D30)."],
   [15, "Select the timed Linux query presenter for a live date without an explicit clock resource (LLP 1231.000 D30)."],
   [388, "Share activity plan admission and state validation between the Linux compiler and the package reader (LLP 1231.000 D30)."],
+  [4, "Explain which compiled plan failed to load and how to rebuild the activity package (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
