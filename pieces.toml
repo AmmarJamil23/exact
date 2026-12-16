@@ -3509,6 +3509,7 @@ grow = [
   [123, "Collect clipped glyphs and opaque button faces for the Windows hardware presenter and replay on overflow (LLP 1231 D3, LLP 1197 D4)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [116, "Track missing rows in each shared buffer and replay the affected strip before presenting it (LLP 1231 D6)."],
+  [39, "Reuse the displayed image for redraw, restore its pixels on transfer failure and scale only the changed rows (LLP 1231 D6, D12)."],
 ]
 
 [[piece]]

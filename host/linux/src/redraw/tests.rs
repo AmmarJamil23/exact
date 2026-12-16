@@ -38,12 +38,17 @@ fn update(
     };
     rows.next.clear();
     rows.next.extend_from_slice(commands);
-    let y = rows.paint(slot, &mut strip);
-    assert_eq!(strip.pixels.len(), 24 * strip.height as usize);
-    let offset = y as usize * 24;
-    slots[slot][offset..offset + strip.pixels.len()].copy_from_slice(&strip.pixels);
-    assert_eq!(slots[slot], image(commands).pixels);
-    y..y + strip.height
+    let mut previous = image(&rows.shown);
+    let span = rows
+        .transfer(slot, &mut strip, Some(&mut previous), |frame, r| {
+            let i = r.start as usize * 24..r.end as usize * 24;
+            slots[slot][i.clone()].copy_from_slice(&frame.pixels[i]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(strip.pixels, image(commands).pixels);
+    assert_eq!(slots[slot], strip.pixels);
+    span
 }
 
 #[test]
@@ -91,7 +96,10 @@ fn seeded_insert_remove_overlap_and_cpu_fallback_match_full_paint() {
     assert_eq!(update(&mut rows, &mut slots, 0, &base), 8..12);
     let mut cpu = image(&[inserted]);
     let original = cpu.clone();
-    assert_eq!(rows.paint(0, &mut cpu), 0);
+    assert_eq!(
+        rows.transfer(0, &mut cpu, None, |_, _| Ok(())).unwrap(),
+        0..32
+    );
     assert_eq!(cpu.pixels, original.pixels);
     slots[0] = cpu.pixels;
     assert_eq!(update(&mut rows, &mut slots, 0, &base), 0..32);
@@ -127,19 +135,64 @@ fn seeded_presented_frame_and_scaled_slots_match_the_scene() {
             let mut painted =
                 host.stage_layers::<true>(vec![], &mut rows.next, |_| Default::default());
             assert_eq!(painted.controls, full.controls);
-            let top = rows.paint(slot, &mut painted.frame);
-            assert_eq!(painted.frame.height == height, i == 0 || i == 2);
-            let strip = painted.frame.scaled(scale);
-            let start = (top * scale * strip.width) as usize;
-            slots[slot][start..start + strip.pixels.len()].copy_from_slice(&strip.pixels);
+            let span = rows
+                .transfer(
+                    slot,
+                    &mut painted.frame,
+                    host.displayed_frame(),
+                    |frame, r| {
+                        let raw =
+                            &frame.pixels[(r.start * width) as usize..(r.end * width) as usize];
+                        let pixels = Frame::repeat_pixels(raw, width, scale);
+                        let start = (r.start * scale * scale * width) as usize;
+                        slots[slot][start..start + pixels.len()].copy_from_slice(&pixels);
+                        if r.start != 0 {
+                            let mut wrong = slots[slot].clone();
+                            wrong[..pixels.len()].copy_from_slice(&pixels);
+                            assert_ne!(wrong, slots[slot]);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(span.len() == height as usize, i == 0 || i == 2);
             assert_eq!(slots[slot], full.frame.scaled(scale).pixels);
-            if top != 0 {
-                let mut wrong = slots[slot].clone();
-                wrong[..strip.pixels.len()].copy_from_slice(&strip.pixels);
-                assert_ne!(wrong, slots[slot]);
-            }
-            host.present_rows(painted, top).unwrap();
+            host.present(painted).unwrap();
             assert_eq!(host.presented().unwrap().frame.pixels, full.frame.pixels);
         }
     }
+}
+
+#[test]
+fn seeded_failed_transfer_restores_displayed_pixels_and_reuses_their_storage() {
+    let old = [block(8, 0x882244ff)];
+    let new = [block(14, 0x224488ff)];
+    let mut rows = Rows {
+        shown: old.to_vec(),
+        next: new.to_vec(),
+        ..Rows::default()
+    };
+    let mut shown = image(&old);
+    let mut pending = Frame {
+        width: 24,
+        height: 32,
+        pixels: vec![],
+    };
+    let storage = shown.pixels.as_ptr();
+    let result = rows.transfer(0, &mut pending, Some(&mut shown), |frame, span| {
+        assert_eq!(span, 8..18);
+        assert_eq!(frame.pixels.as_ptr(), storage);
+        assert_eq!(frame.pixels, image(&new).pixels);
+        Err("short write".into())
+    });
+    assert!(result.is_err());
+    assert_eq!(shown.pixels, image(&old).pixels);
+    assert_eq!(rows.shown, old);
+    rows.next = new.to_vec();
+    let span = rows
+        .transfer(0, &mut pending, Some(&mut shown), |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(span, 8..18);
+    assert_eq!(pending.pixels.as_ptr(), storage);
+    assert_eq!(pending.pixels, image(&new).pixels);
 }

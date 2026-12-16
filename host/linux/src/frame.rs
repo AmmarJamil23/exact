@@ -442,8 +442,16 @@ impl Frame {
         if let Some(ink) = self.solid() {
             return Self::new(self.width * scale, self.height * scale, ink.rotate_left(8));
         }
-        let mut pixels = Vec::with_capacity(self.pixels.len() * (scale * scale) as usize);
-        for row in self.pixels.chunks(self.width.max(1) as usize) {
+        Self {
+            width: self.width * scale,
+            height: self.height * scale,
+            pixels: Self::repeat_pixels(&self.pixels, self.width, scale),
+        }
+    }
+
+    pub(crate) fn repeat_pixels(source: &[u32], width: u32, scale: u32) -> Vec<u32> {
+        let mut pixels = Vec::with_capacity(source.len() * (scale * scale) as usize);
+        for row in source.chunks(width.max(1) as usize) {
             let wide: Vec<u32> = row
                 .iter()
                 .flat_map(|&pixel| std::iter::repeat_n(pixel, scale as usize))
@@ -452,11 +460,7 @@ impl Frame {
                 pixels.extend_from_slice(&wide);
             }
         }
-        Self {
-            width: self.width * scale,
-            height: self.height * scale,
-            pixels,
-        }
+        pixels
     }
 
     /// The frame as a binary PPM image, for a person or a test to look at.

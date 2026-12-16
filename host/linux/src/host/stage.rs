@@ -162,21 +162,9 @@ where
         self.present_recycling(painted).map(drop)
     }
 
-    /// Only after the write succeeds can a strip replace rows in the displayed image.
     #[cfg(any(test, target_os = "linux"))]
-    pub(crate) fn present_rows(&mut self, mut painted: Painted, top: u32) -> Result<(), String> {
-        if painted.frame.height != self.size.1 {
-            let shown = &mut self
-                .presented
-                .as_mut()
-                .expect("a strip follows a full frame")
-                .frame;
-            let start = top as usize * shown.width as usize;
-            let pixels = &painted.frame.pixels;
-            shown.pixels[start..start + pixels.len()].copy_from_slice(pixels);
-            std::mem::swap(shown, &mut painted.frame);
-        }
-        self.present(painted)
+    pub(crate) fn displayed_frame(&mut self) -> Option<&mut Frame> {
+        self.presented.as_mut().map(|p| &mut p.frame)
     }
 
     /// Present and give the caller the pixels of the frame this one replaced.

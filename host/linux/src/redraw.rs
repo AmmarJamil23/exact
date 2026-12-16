@@ -56,39 +56,75 @@ impl Rows {
         rows
     }
 
-    /// Render consecutive full-width rows so the pool takes one contiguous write.
-    /// A command that required CPU fallback already supplied the complete image.
-    pub(crate) fn paint(&mut self, slot: usize, frame: &mut Frame) -> u32 {
+    /// The caller commits and acknowledges the new frame only after this succeeds.
+    pub(crate) fn transfer(
+        &mut self,
+        slot: usize,
+        frame: &mut Frame,
+        previous: Option<&mut Frame>,
+        send: impl FnOnce(&Frame, Range<u32>) -> Result<(), String>,
+    ) -> Result<Range<u32>, String> {
         let changed = self.changed(frame.height);
         for pending in &mut self.pending {
             include(pending, changed.clone());
         }
-        let rows = std::mem::take(&mut self.pending[slot]);
+        let rows = self.pending[slot].clone();
+        if self.next.is_empty() {
+            // CPU fallback already supplied a complete frame.
+            send(frame, rows.clone())?;
+        } else if self.shown.is_empty() {
+            repaint(frame, &self.next, &rows);
+            send(frame, rows.clone())?;
+        } else {
+            let displayed = previous.expect("a command list has a displayed frame");
+            repaint(displayed, &self.next, &rows);
+            if let Err(error) = send(displayed, rows.clone()) {
+                // The previous commands can restore the original pixels without a backup.
+                repaint(displayed, &self.shown, &rows);
+                return Err(error);
+            }
+            std::mem::swap(frame, displayed);
+        }
+        self.pending[slot] = 0..0;
         std::mem::swap(&mut self.next, &mut self.shown);
         self.next.clear();
-        if self.shown.is_empty() || rows.is_empty() {
-            frame.height = rows.end - rows.start;
-            return rows.start;
+        Ok(rows)
+    }
+}
+
+fn repaint(frame: &mut Frame, mut commands: &[Quad], rows: &Range<u32>) {
+    if rows.is_empty() {
+        return;
+    }
+    let mut ground = GROUND;
+    let first = commands[0];
+    if first.clip == frame.bounds()
+        && first.glyph.is_none()
+        && first.radius == 0
+        && first.rgba & 255 == 255
+    {
+        ground = first.rgba;
+        commands = &commands[1..];
+    }
+    let band = crate::Rect {
+        y: rows.start as i32,
+        h: rows.len() as i32,
+        ..frame.bounds()
+    };
+    if frame.pixels.is_empty() {
+        *frame = Frame::new(frame.width, frame.height, ground);
+    } else {
+        frame.fill(
+            band,
+            crate::frame::SQUARE,
+            crate::frame::Clip::to(band),
+            ground,
+        );
+    }
+    for q in commands {
+        let clip = q.clip.intersect(band);
+        if !clip.is_empty() {
+            Quad { clip, ..*q }.rasterize(frame);
         }
-        let mut commands = &self.shown[..];
-        let mut ground = GROUND;
-        let first = commands[0];
-        if first.clip == frame.bounds()
-            && first.glyph.is_none()
-            && first.radius == 0
-            && first.rgba & 255 == 255
-        {
-            ground = first.rgba;
-            commands = &commands[1..];
-        }
-        *frame = Frame::new(frame.width, rows.end - rows.start, ground);
-        for mut q in commands.iter().copied() {
-            q.clip.y -= rows.start as i32;
-            if q.clip.y < frame.height as i32 && q.clip.y + q.clip.h > 0 {
-                q.rect.y -= rows.start as i32;
-                q.rasterize(frame);
-            }
-        }
-        rows.start
     }
 }

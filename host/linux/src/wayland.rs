@@ -317,30 +317,43 @@ impl Surface {
         };
         let mut painted =
             host.stage_layers::<true>(Vec::new(), &mut buffers.rows.next, |_| Default::default());
-        let top = buffers.rows.paint(free, &mut painted.frame);
-        let y = top * self.scale;
-        let dense = (self.scale > 1).then(|| painted.frame.scaled(self.scale));
-        let frame = dense.as_ref().unwrap_or(&painted.frame);
-        if frame.height > 0 {
-            let offset = free * bytes + y as usize * size.0 as usize * 4;
-            buffers
-                .file
-                .write_all_at(&xrgb(&frame.pixels), offset as u64)
-                .map_err(|e| format!("the frame could not be written: {e}"))?;
-        }
+        let scale = self.scale;
+        let span = buffers.rows.transfer(
+            free,
+            &mut painted.frame,
+            host.displayed_frame(),
+            |frame, rows| {
+                if rows.is_empty() {
+                    return Ok(());
+                }
+                let start = rows.start as usize * width as usize;
+                let raw = &frame.pixels[start..rows.end as usize * width as usize];
+                let dense = (scale > 1).then(|| crate::Frame::repeat_pixels(raw, width, scale));
+                let pixels = dense.as_deref().unwrap_or(raw);
+                let offset = free * bytes + start * scale as usize * scale as usize * 4;
+                buffers
+                    .file
+                    .write_all_at(&xrgb(pixels), offset as u64)
+                    .map_err(|e| format!("the frame could not be written: {e}"))
+            },
+        )?;
         buffers.each[free].1 = true;
         self.surface.set_buffer_scale(self.scale as i32);
         self.shown_scale = self.scale;
         self.surface.attach(Some(&buffers.each[free].0), 0, 0);
-        if frame.height > 0 {
-            self.surface
-                .damage_buffer(0, y as i32, size.0 as i32, frame.height as i32);
+        if !span.is_empty() {
+            self.surface.damage_buffer(
+                0,
+                (span.start * scale) as i32,
+                size.0 as i32,
+                (span.len() as u32 * scale) as i32,
+            );
         }
         self.surface.frame(handle, ());
         self.surface.commit();
         self.pending_configure = false;
         self.waiting = true;
-        host.present_rows(painted, top)
+        host.present(painted)
     }
 }
 
