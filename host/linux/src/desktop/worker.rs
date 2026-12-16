@@ -736,10 +736,10 @@ fn project(
         true
     };
     let mut scratch = HashMap::new();
-    let rows = host
-        .engine
-        .presentation_offsets()
-        .map_or(&[][..], |(_, rows)| rows);
+    // While the engine projects positions, the entire plan is passive views
+    // with style bindings only (LLP 1190 C9.2). No GTK controls can occur.
+    let positions = host.engine.presentation_offsets();
+    let rows = positions.map_or(&[][..], |(_, rows)| rows);
     let effects = paint::Effects::rows(rows, &mut scratch);
     let staged = paint::paint_with::<false>(
         &host.view,
@@ -750,7 +750,7 @@ fn project(
             pixels: vec![crate::frame::opaque(paint::GROUND)],
         })),
         Vec::new(),
-        &mut native,
+        &mut |id, kind, rect| positions.is_none() && native(id, kind, rect),
         None,
         &|id| effects.get(id),
         None,
