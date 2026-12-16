@@ -3507,6 +3507,7 @@ grow = [
   [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
   [20, "Check the reported Pango width against line breaks for text with positive letter spacing (LLP 1231.000 D3)."],
   [5, "Map shared page bytes to each checked iframe declaration (LLP 1231.000 D30)."],
+  [23, "Deliver a Caltrain reload on the GTK frame channel and distinguish it from closing the window (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

@@ -33,6 +33,10 @@ impl Surface<'_> {
 }
 
 pub(super) trait Backend {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    fn take_reload(&mut self) -> bool {
+        false
+    }
     #[cfg(feature = "commands")]
     fn report(&mut self, _: &mut windows::Port) {}
     #[cfg(feature = "account")]

@@ -898,7 +898,7 @@ fn show<const MOTION: bool, H: Http + 'static>(
 #[derive(Default)]
 struct Options {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    canvas_fields: bool,
+    canvas_exit: Option<Rc<Cell<canvas::Exit>>>,
     #[cfg(feature = "providers")]
     views: views::Registry,
     #[cfg(feature = "providers")]
@@ -942,7 +942,7 @@ async fn session(
     name: String,
     Options {
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-        canvas_fields,
+        canvas_exit,
         #[cfg(feature = "providers")]
         views,
         #[cfg(feature = "providers")]
@@ -1089,7 +1089,7 @@ async fn session(
     }
     let (close, mut closed) = unbounded();
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    let projected = canvas::Display::new(close.clone(), canvas_fields);
+    let projected = canvas::Display::new(close.clone(), canvas_exit.is_some());
     #[cfg(feature = "commands")]
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]
@@ -1248,6 +1248,13 @@ async fn session(
         let event = next.await;
         match event {
             Either::Left((reason, _)) => break reason.unwrap_or(Ok(())),
+            #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+            Either::Right((Some(Ok(frame)), _)) if frame.reload => {
+                if let Some(exit) = &canvas_exit {
+                    exit.set(canvas::Exit::Reload);
+                }
+                break Ok(());
+            }
             Either::Right((Some(page), _)) => {
                 if let Err(error) = page.and_then(|frame| state.present(frame)) {
                     break Err(error);

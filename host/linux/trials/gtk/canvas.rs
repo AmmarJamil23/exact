@@ -56,6 +56,14 @@ struct Session<P, H> {
     dirty: bool,
 }
 
+/// Rebuild the app from its files only after the previous session returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Exit {
+    Closed,
+    Reload,
+}
+
 /// Run a locally linked drawing source against a separate query worker.
 /// Create a fresh painter at the requested pixel dimensions when a
 /// recorder starts. Keep it until reset, resize or unmount.
@@ -66,7 +74,7 @@ pub fn run<D: DrawingSource + Send + 'static>(
     data: D,
     scale: f64,
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
-) -> Result<(), String> {
+) -> Result<Exit, String> {
     run_with_projector::<_, Motion>(name, plan, file, data, scale, painter, None)
 }
 
@@ -79,7 +87,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
     scale: f64,
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
-) -> Result<(), String> {
+) -> Result<Exit, String> {
     launch(
         name,
         plan,
@@ -103,7 +111,7 @@ pub fn run_with_bundle<D: DrawingSource + Send + 'static, P: Into<Motion> + 'sta
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
     names: &[&str],
-) -> Result<(), String> {
+) -> Result<Exit, String> {
     launch(
         name,
         plan,
@@ -133,7 +141,7 @@ fn launch<
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
     admit: impl FnOnce(&exact_plan::Plan, &[(String, usize)], &std::path::Path) -> Result<H, String>,
-) -> Result<(), String> {
+) -> Result<Exit, String> {
     let mut roster = data.canvas_surfaces();
     let drawers = roster.len();
     let mut providers = BTreeSet::new();
@@ -144,8 +152,9 @@ fn launch<
     }
     let pages = admit(&plan, &roster, &file)?;
     let (queries, supervisor) = crate::live::Queries::start(file)?;
+    let exit = Rc::new(Cell::new(Exit::Closed));
     let options = Options {
-        canvas_fields: true,
+        canvas_exit: Some(exit.clone()),
         ..Default::default()
     };
     let result = window(name, options, move |font, channels| {
@@ -239,7 +248,7 @@ fn launch<
         )
     });
     supervisor.join().map_err(|_| "query supervisor failed")?;
-    result
+    result.map(|()| exit.get())
 }
 
 type Backings = HashMap<(u32, u32), (Render, Arc<api::Raster>)>;
@@ -276,6 +285,13 @@ fn update(
 #[cfg(test)]
 #[path = "../../tests/desktop/canvas.rs"]
 mod tests;
+
+fn take_reload(engine: &mut CoreDrawing) -> bool {
+    engine
+        .drain_terminal_commands()
+        .into_iter()
+        .any(|(name, args)| name == "reload" && args.is_empty())
+}
 
 fn run_turns(engine: &mut CoreDrawing) -> Result<(), String> {
     loop {
@@ -424,6 +440,10 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
             presented: self.shown.as_ref(),
         }
     }
+    fn take_reload(&mut self) -> bool {
+        take_reload(&mut self.engine)
+    }
+
     fn provider(&self) -> &impl Http {
         &self.pages
     }

@@ -161,6 +161,8 @@ fn background_bytes(frame: &crate::Frame, shown: Option<&crate::Frame>) -> Optio
 
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    pub reload: bool,
     pub activation: bool,
     #[cfg(feature = "providers")]
     pub view_commands: Vec<crate::providers::ViewCommand>,
@@ -919,6 +921,14 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "account")]
         let mut screen = account::Screen::Fixed;
         loop {
+            #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+            if host.take_reload() {
+                let _ = frames.unbounded_send(Ok(Frame {
+                    reload: true,
+                    ..Default::default()
+                }));
+                break;
+            }
             // A press with no revision must not advance a later background update.
             let activation = std::mem::take(&mut activated);
             #[cfg(feature = "commands")]
@@ -1056,6 +1066,8 @@ pub(super) fn drive<const MOTION: bool>(
                 receipt.id += 1;
                 receipt.hold = hold.take();
                 let frame = Frame {
+                    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                    reload: false,
                     activation,
                     #[cfg(feature = "account")]
                     screen: screen.clone(),

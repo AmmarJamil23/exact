@@ -421,3 +421,34 @@ fn seeded_canvas_forgets_past_ticks_without_rewinding_the_board() {
     assert!(engine.next_turn_index() >= start + 32);
     assert_eq!(engine.turns(0).len(), 1);
 }
+
+#[test]
+fn seeded_canvas_requests_a_new_session_only_on_bare_reload() {
+    let mut engine = drawing(
+        r#"component App:
+  action refresh:
+    reload("preview")
+  action restart:
+    reload()
+  view:
+    column:
+      button "Refresh page" press=refresh id="refresh"
+      iframe id="preview" src="about:blank" partition="test" width=120 height=100
+      button "Reload" press=restart id="restart"
+      canvas surface=chart(1) width=160 height=90
+"#,
+    );
+    let mut scene = exact_scene::Snapshot::default();
+    let mut display = TerminalCompanion::default();
+    publish(&mut engine, &mut display, &mut scene);
+    assert!(!take_reload(&mut engine));
+    let frame = named(&display, "refresh");
+    assert_eq!(engine.post(Event::Press { node: frame }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    assert!(!take_reload(&mut engine));
+    let node = named(&display, "restart");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    run_turns(&mut engine).unwrap();
+    assert!(take_reload(&mut engine));
+    assert!(!take_reload(&mut engine));
+}
