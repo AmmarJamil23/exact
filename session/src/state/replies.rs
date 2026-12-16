@@ -58,6 +58,36 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
+    /// The failed resources and sends, each with the request whose reply failed it: the last
+    /// delivered to it in a turn that stood, or whose reply was refused and so failed it.
+    pub(super) fn test_failures(&self) -> Result<Vec<api::TestFailure>, String> {
+        if self.test_work.is_none() {
+            return Err("reading test failures requires an authored test session".into());
+        }
+        let mut failed = self.engine.test_failures()?;
+        if failed.is_empty() {
+            return Ok(failed);
+        }
+        let turns = self.engine.turns(0);
+        let landed = |turn: usize| {
+            let verdict = turns.get(turn).map(|turn| turn.verdict);
+            matches!(verdict, Some(Verdict::Accepted | Verdict::ReplyRefused))
+        };
+        let target = |ticket: &Ticket| self.books.held.get(ticket).map(|(_, seen)| &seen.target);
+        for failure in &mut failed {
+            let mut delivered = self.journal.iter().enumerate().rev();
+            failure.ticket = delivered.find_map(|(turn, entry)| match entry {
+                Entry::Deliver(ticket, _)
+                    if landed(turn) && target(ticket) == Some(&failure.target) =>
+                {
+                    Some(*ticket)
+                }
+                _ => None,
+            });
+        }
+        Ok(failed)
+    }
+
     pub fn test_delivery(&mut self, ticket: Ticket, reply: Reply) -> Result<Seen, String> {
         let work = self.books.held[&ticket].1.clone();
         let answer = self

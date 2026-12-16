@@ -8,6 +8,8 @@ mod clock_budget_tests;
 mod clock_real_tests;
 #[path = "test_driver_tests/controls_tests.rs"]
 mod controls_tests;
+#[path = "test_driver_tests/expect_no_failures_tests.rs"]
+mod expect_no_failures_tests;
 #[path = "test_driver_tests/menu_tests.rs"]
 mod menu_tests;
 #[path = "test_driver_tests/source_error_code_tests.rs"]

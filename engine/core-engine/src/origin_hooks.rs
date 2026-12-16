@@ -235,6 +235,13 @@ where
             .map_or_else(Vec::new, Session::failed_resources)
     }
 
+    /// Return `(send_name, failure_message)` for every send whose last reply failed.
+    pub fn failed_sends(&self) -> Vec<(String, String)> {
+        self.session
+            .as_ref()
+            .map_or_else(Vec::new, Session::failed_sends)
+    }
+
     /// Append a line to the open session's journal buffer.
     pub fn push_log(&mut self, line: String) {
         if let Some(session) = self.session.as_mut() {

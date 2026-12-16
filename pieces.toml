@@ -1296,6 +1296,7 @@ grow = [
   [17, "Check enabled and disabled controls against the committed value during authored tests (LLP 1172.025 A2)."],
   [27, "Resolve a unique visible control by accessible name when a test ID is absent."],
   [73, "Check persistence across reloads without sharing settings between test cases."],
+  [141, "Read the failures a hostless test did not arrange for its `expect no failures` step in session/src/test_driver/unarranged.rs (LLP 1146 D4)."],
 ]
 
 [[piece]]
@@ -1922,6 +1923,7 @@ grow = [
   [14, "Align inset section labels with the current controller margin and row text inset (LLP 1263.004 D6)."],
   [3, "Resolve the shared style parser’s plan import in unit tests."],
   [72, "Keep authored focus on a live editor and deliver incoming locations to the root handler (LLP 1172.025.000 §1.4)."],
+  [28, "List the sends whose last reply failed beside the failed resources, for an authored test's `expect no failures` (LLP 1146 D4)."],
 ]
 
 [[piece]]

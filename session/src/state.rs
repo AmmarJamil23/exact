@@ -479,6 +479,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     None => Err("reading test values requires an authored test session".into()),
                 }))
             }
+            Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),

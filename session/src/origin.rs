@@ -962,6 +962,9 @@ impl<D: Door> Resolved for Collected<D> {
     fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
         self.engine.engine().test_value(path)
     }
+    fn test_failures(&self) -> Result<Vec<api::TestFailure>, String> {
+        self.engine.engine().test_failures()
+    }
     fn screen(&self) -> Result<Vec<String>, String> {
         self.engine.engine().screen()
     }

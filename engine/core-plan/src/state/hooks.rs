@@ -412,6 +412,32 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .collect()
     }
 
+    /// Return the declared name and failure message of every send whose last reply failed.
+    pub fn failed_sends(&self) -> Vec<(String, String)> {
+        let Some(state) = self.state.as_ref().filter(|_| DATA) else {
+            return Vec::new();
+        };
+        self.plan
+            .mutations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let cell = data::mutation_cell(state.mutation_start, index, true);
+                let Value::Option(Some(failure)) = &state.graph.slots.get(cell)?.value else {
+                    return None;
+                };
+                let message = match failure.as_ref() {
+                    Value::Record(fields) => fields.get(1).and_then(Value::as_str),
+                    _ => None,
+                };
+                Some((
+                    self.plan.str(row.name).to_owned(),
+                    message.unwrap_or("failed").to_owned(),
+                ))
+            })
+            .collect()
+    }
+
     /// Evaluate all currently mounted `Canvas` nodes whose declared surface is in `drawers`,
     /// returning `(slot_id, surface_name, arg_names, arg_values)` in document preorder.
     pub fn evaluate_canvas_surfaces(

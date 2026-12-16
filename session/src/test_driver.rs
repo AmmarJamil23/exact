@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::test_faults::{Failure, Hit};
 
+mod unarranged;
+
 /// The source records kept by the hostless test session.
 #[derive(Clone, Copy)]
 pub enum CompileMode {
@@ -387,7 +389,12 @@ fn run_lines(
     });
     let mut observed_hits = 0;
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
+    let watches = (steps.iter()).any(|step| matches!(step, Step::ExpectNoFailures { .. }));
+    let mut watch = unarranged::Unarranged::default();
     for step in steps {
+        if watches {
+            watch.observe(client, faults)?;
+        }
         if faults.lock().arm(step) {
             continue;
         }
@@ -531,6 +538,10 @@ fn run_lines(
                         "expected wakelock {want}, the session has it {got}"
                     ));
                 }
+            }
+            Step::ExpectNoFailures { .. } => {
+                let arrived = watch.take().into_iter();
+                assertions.extend(arrived.map(|what| format!("expected no failures, but {what}")));
             }
             Step::ExpectNoRequests { .. } => {
                 let issued = take_requests(client)?;

@@ -33,6 +33,18 @@ pub enum TestValue {
     NonemptyList,
 }
 
+/// A resource or send whose last reply failed, as an authored test reads it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TestFailure {
+    /// The declared name of the resource or send.
+    pub target: String,
+    pub send: bool,
+    pub message: String,
+    /// The request whose reply failed it, or none where no reply in the journal did. A later
+    /// reply that fails it the same way is another request.
+    pub ticket: Option<Ticket>,
+}
+
 /// The engine's methods (LLP 1172.005), one each, then what the session adds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +74,8 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    /// The resources and sends that stand failed. Only available in an authored test session.
+    TestFailures,
     Screen,
     /// Read the requested test IDs and dimensions from one settled hostless scene.
     Layout(Vec<(String, String)>),
@@ -244,6 +258,7 @@ pub enum Answer {
     PublishedSite(Result<(String, exact_engine_api::Site, String), String>),
     State(Result<Vec<String>, String>),
     TestValue(Result<TestValue, String>),
+    TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),

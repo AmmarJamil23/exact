@@ -1,5 +1,5 @@
 //! Read one authored assertion against the running plan and its own committed values.
-use crate::api::TestValue;
+use crate::api::{TestFailure, TestValue};
 use contract_syntax::{Expr, StateComparison};
 use exact_core_engine::CoreEngine;
 use exact_plan::{TypeKind, Value};
@@ -82,6 +82,22 @@ pub(super) fn read(engine: &CoreEngine, path: &str) -> Result<TestValue, String>
         }
     }
     Err("state path exceeds the value depth limit".into())
+}
+
+/// The resources, then the sends, that stand failed, each in declaration order.
+pub(super) fn failures(engine: &CoreEngine) -> Vec<TestFailure> {
+    let failed = |send: bool, (target, message): (String, String)| TestFailure {
+        target,
+        send,
+        message,
+        ticket: None,
+    };
+    let resources = engine.failed_resources().into_iter();
+    let sends = engine.failed_sends().into_iter();
+    resources
+        .map(|failure| failed(false, failure))
+        .chain(sends.map(|failure| failed(true, failure)))
+        .collect()
 }
 
 fn literal(expr: &Expr) -> Result<TestValue, String> {

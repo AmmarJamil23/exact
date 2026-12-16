@@ -113,6 +113,9 @@ pub trait Resolved {
     fn test_value(&self, _path: &str) -> Result<api::TestValue, String> {
         Err("the engine cannot read authored test values".into())
     }
+    fn test_failures(&self) -> Result<Vec<api::TestFailure>, String> {
+        Err("the engine cannot read authored test failures".into())
+    }
     fn screen(&self) -> Result<Vec<String>, String>;
     /// The controls with this accessible name that a person could press now.
     fn named(&self, _name: &str) -> Result<Vec<u32>, String> {
@@ -281,6 +284,9 @@ impl Resolved for CoreEngine {
     }
     fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
         test_value::read(self, path)
+    }
+    fn test_failures(&self) -> Result<Vec<api::TestFailure>, String> {
+        Ok(test_value::failures(self))
     }
     fn screen(&self) -> Result<Vec<String>, String> {
         CoreEngine::screen(self)
