@@ -154,16 +154,18 @@ fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
     }
 }
 
-#[test]
-fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
+fn counter() -> (Host<(), impl Http>, Target) {
     let plan = contract::compile(
         r#"component App:
   state n = 0
   action advance:
     n = n + 1
   view:
-    button(testId="go", press=advance):
-      text(`Next ${n}`)
+    column:
+      button(testId="go", aria-label="Advance", press=advance):
+        text(`Café     ${n}`)
+      button(press=advance):
+        text("Keep    gaps", white-space="pre")
 "#,
     )
     .unwrap();
@@ -185,20 +187,13 @@ fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
             .node
             .generation,
     };
+    (host, target)
+}
+
+fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>) -> Vec<Frame> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
-    for action in [
-        Action::Presented(1),
-        Action::Press(Target { visit: 0, ..target }),
-        Action::Size(260, 96),
-        Action::Press(target),
-        // A reader wake requests another frame while the press waits for presentation.
-        Action::Wake,
-        Action::Presented(2),
-        Action::Presented(3),
-        Action::Size(280, 96),
-        Action::End,
-    ] {
+    for action in actions {
         input.send(action).unwrap();
     }
     drive::<false>(
@@ -219,13 +214,133 @@ fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
         },
     )
     .unwrap();
-    let mut turns = Vec::new();
+    let mut replies = Vec::new();
     while let Ok(frame) = sent.try_recv() {
-        let frame = frame.unwrap();
-        turns.push((frame.size.0, frame.activation));
+        replies.push(frame.unwrap());
     }
+    replies
+}
+
+#[test]
+fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
+    let (host, target) = counter();
+    let frames = replies(
+        host,
+        [
+            Action::Presented(1),
+            Action::Press(Target { visit: 0, ..target }),
+            Action::Size(260, 96),
+            Action::Press(target),
+            // A reader wake requests another frame while the press waits for presentation.
+            Action::Wake,
+            Action::Presented(2),
+            Action::Presented(3),
+            Action::Size(280, 96),
+            Action::End,
+        ],
+    );
+    let turns: Vec<_> = frames
+        .iter()
+        .map(|frame| (frame.size.0, frame.activation))
+        .collect();
     assert_eq!(
         turns,
         [(240, false), (260, false), (260, true), (280, false)]
     );
+}
+
+#[test]
+fn seeded_caption_uses_the_text_that_its_styles_cover() {
+    let (host, target) = counter();
+    let frames = replies(host, [Action::End]);
+    let button = frames[0]
+        .controls
+        .iter()
+        .find(|c| c.target == target)
+        .unwrap();
+    assert_eq!(button.title, "Café 0");
+    assert_eq!(button.name, "Advance");
+    assert!(frames[0].controls.iter().any(|c| c.title == "Keep    gaps"));
+}
+
+#[test]
+fn seeded_busy_frame_allows_a_waiting_resize() {
+    let (mut host, target) = counter();
+    // The wake publishes new content while the first frame is in flight.
+    host.engine
+        .post(exact_engine_api::Event::Press { node: target.node });
+    let frames = replies(
+        host,
+        [
+            Action::Size(260, 96),
+            Action::Size(280, 96),
+            Action::Wake,
+            Action::Presented(1),
+            Action::End,
+        ],
+    );
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[1].size, (280, 96));
+    assert!(frames[1]
+        .controls
+        .iter()
+        .any(|c| c.target == target && c.title == "Café 1"));
+}
+
+#[test]
+fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
+    use std::{cell::Cell, rc::Rc};
+    let plan = contract::compile(
+        r##"component App:
+  state t = 0
+  task animate mount:
+    every(8, step)
+  action step:
+    t = t + 1
+  derive data = [3, 7, 11]
+  view:
+    column(width=41, height=34, position="relative", overflow="hidden"):
+      for i in data key=i:
+        box(position="absolute", left=(t == 2 && i == 7 ? 1.5 : i + t * 13), top=i - t * 3, width=i, height=14, background-color="#aa2424")
+"##,
+    )
+    .unwrap();
+    let clock = Rc::new(Cell::new(0.0));
+    let boot = || {
+        let mut host: Host = Host::boot(plan.clone(), "/", (), (), (41, 34)).unwrap();
+        let read = clock.clone();
+        host.lend_clock(Box::new(move || read.get())).unwrap();
+        host
+    };
+    let mut reference = boot();
+    let mut host = boot();
+    host.project_positions().unwrap();
+    for i in 0..=3 {
+        clock.set(i as f64 * 8.);
+        reference.wake(clock.get()).unwrap();
+        host.wake(clock.get()).unwrap();
+        assert_eq!(host.presentation_offsets().is_some(), i < 2);
+        let (staged, _, _) = project(
+            &host.surface(),
+            None,
+            Visits::default(),
+            false,
+            &HashMap::new(),
+            Pictures::default(),
+            #[cfg(feature = "world-trial")]
+            &mut Receipt::default(),
+        )
+        .unwrap();
+        let expected = reference.frame().unwrap();
+        for y in 0..34 {
+            for x in 0..41 {
+                assert_eq!(
+                    staged.frame.pixel(x, y),
+                    expected.pixel(x, y),
+                    "step {i} at {x},{y}"
+                );
+            }
+        }
+        host.present(staged).unwrap();
+    }
 }

@@ -485,6 +485,16 @@ fn project(
                 .as_ref()
                 .is_some_and(|name| panes.contains(name));
         let mut runs = Vec::new();
+        let mut caption = || {
+            if let Some(&child) = item.children.first() {
+                let mut text = String::new();
+                runs = text::runs(scene, companion, child, &mut text);
+                if item.children.len() == 1 && !runs.is_empty() {
+                    return text;
+                }
+            }
+            paint::label(scene, node)
+        };
         let title = match kind {
             #[cfg(feature = "providers")]
             Kind::NativeView => String::new(),
@@ -509,7 +519,7 @@ fn project(
                     graphic=drawings.remove(child);
                     photo=photos.remove(child);
                 }
-                paint::label(scene,node)
+                caption()
             }
             #[cfg(feature="commands")]
             Kind::Checkbox|Kind::Switch|Kind::Range=>String::new(),
@@ -523,7 +533,7 @@ fn project(
                 if paint::single_caption(scene,node) =>
             {
                 delegated.extend(item.children.iter().copied());
-                let title = paint::label(scene, node);
+                let title = caption();
                 if role==Role::Menuitem && scene.row::<exact_scene::Label>(node).is_none() {
                     name=item.children.iter().filter(|&&id|scene.row::<Authored>(id).is_none_or(|(a,_)|a.state & state::HIDDEN ==0))
                         .filter_map(|&id|scene.row::<Text>(id).map(|(_,text)|text.as_str())).collect::<Vec<_>>().join(" ");
@@ -656,9 +666,6 @@ fn project(
         } else {
             node
         };
-        if style_node != node && symbol.is_none() && graphic.is_none() && photo.is_none() {
-            runs = text::runs(scene, companion, style_node, &mut String::new());
-        }
         let font = scene
             .row::<exact_scene::Font>(style_node)
             .map(|(r, _)| r.size);
@@ -732,6 +739,12 @@ fn project(
         });
         true
     };
+    let mut scratch = HashMap::new();
+    let rows = host
+        .engine
+        .presentation_offsets()
+        .map_or(&[][..], |(_, rows)| rows);
+    let effects = paint::Effects::rows(rows, &mut scratch);
     let staged = paint::paint_with::<false>(
         &host.view,
         host.nav,
@@ -743,7 +756,7 @@ fn project(
         Vec::new(),
         &mut native,
         None,
-        &|_| paint::Effect::default(),
+        &|id| effects.get(id),
         None,
     );
     if canvas.is_some() {
@@ -872,6 +885,7 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     }));
     // A request can finish between boot and installing the mailbox wake.
     host.settle()?;
+    let _ = host.project_positions();
     drive::<MOTION>(
         host,
         Interactions { routed, reorder },
@@ -908,6 +922,8 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
+        let mut last_positions = None;
+        let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
         let mut receipt = Receipt::default();
         let mut hold = None;
@@ -916,7 +932,6 @@ pub(super) fn drive<const MOTION: bool>(
         let mut visits = Visits::default();
         let mut activated = false;
         let mut changed = false;
-        let mut input_due = false;
         let mut draining = false;
         let mut flushing = false;
         #[cfg(feature = "account")]
@@ -944,6 +959,7 @@ pub(super) fn drive<const MOTION: bool>(
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
                     queued.clear();
+                    resume_input = false;
                     previous = None;
                     hold = None;
                     live = LiveRegions::default();
@@ -973,10 +989,10 @@ pub(super) fn drive<const MOTION: bool>(
             if MOTION && pending.is_none() && queued.is_empty() {
                 host.advance_height(clock())?;
             }
-            // A busy provider can request a new frame before every acknowledgement.
-            // Give one waiting input a turn before drawing again.
-            let can_draw = pending.is_none() && !std::mem::take(&mut input_due);
-            let ground = if can_draw {
+            // A busy clock can dirty every frame before its receipt arrives.
+            // Give a waiting input one turn before staging the next frame.
+            let can_stage = pending.is_none() && !std::mem::take(&mut resume_input);
+            let ground = if can_stage {
                 host.picture(clock())?
             } else {
                 None
@@ -1001,7 +1017,12 @@ pub(super) fn drive<const MOTION: bool>(
                 }
             }
             let active = visits.active;
-            if can_draw && (ground.is_some() || host.stale() || changed) {
+            // A turn can move passive leaves without publishing a new scene.
+            let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            if can_stage
+                && (ground.is_some() || host.stale() || changed || positions != last_positions)
+            {
+                last_positions = positions;
                 changed = false;
                 let scene = surface.view.snapshot;
                 let (rows, vectors) = surface
@@ -1174,7 +1195,7 @@ pub(super) fn drive<const MOTION: bool>(
                     if id == receipt.id {
                         if let Some((staged, sizes, outcomes)) = pending.take() {
                             host.present(staged, &sizes)?;
-                            input_due = !queued.is_empty();
+                            resume_input = !queued.is_empty();
                             if !outcomes.is_empty() {
                                 host.image_results(outcomes)?;
                             }

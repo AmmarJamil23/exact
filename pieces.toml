@@ -3395,6 +3395,7 @@ grow = [
   [65, "Admit a plan before launch and bind queued input to displayed targets in each app session (LLP 1197 D1)."],
   [18, "Link the same Windows compatibility and DPI manifest into the MSVC apps and reference tests (LLP 1197 D2, D6)."],
   [43, "Draw bitmap labels in the D3D11 batch and load the shared strike on first use (LLP 1197 D4)."],
+  [-42, "Use the shared displacement lookup for the hardware presenter (LLP 1197 D4)."],
 ]
 
 [[piece]]
@@ -3504,12 +3505,15 @@ grow = [
   [23, "Carry projected buttons with their GTK frame and refuse renderers without perspective support (LLP 1231.000 D30)."],
   [123, "Collect clipped glyphs and opaque button faces for the Windows hardware presenter and replay on overflow (LLP 1231 D3, LLP 1197 D4)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
+  [11, "Keep caption style ranges on the displayed text and service a queued input before the next redraw (LLP 1231.000 D3)."],
+  [55, "Share the displacement lookup and paint passive view motion on a changed offset revision (LLP 1231 D3, LLP 1231.000 D3)."],
   [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
   [20, "Check the reported Pango width against line breaks for text with positive letter spacing (LLP 1231.000 D3)."],
   [5, "Map shared page bytes to each checked iframe declaration (LLP 1231.000 D30)."],
   [23, "Deliver a Caltrain reload on the GTK frame channel and distinguish it from closing the window (LLP 1231.000 D30)."],
   [4, "Dispatch a queued GTK input before repeated provider updates request another frame (LLP 1231.000 D3)."],
   [5, "Check GTK reader ownership across pending layout, a new visit and source replacement (LLP 1231.000 D20 and D30)."],
+  [-3, "Use the shared GTK worker scheduling rule for both reader wakes and passive motion (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
