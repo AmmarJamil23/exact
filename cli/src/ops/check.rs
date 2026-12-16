@@ -376,7 +376,7 @@ pub(super) fn check_source(
             if !is_origin {
                 match super::linux::ordinary(app_dir, &plan, false, false) {
                     Ok((app, _)) => {
-                        activities = app.provider(&plan) == exact_linux_api::Provider::Activities;
+                        activities = app.provider(&plan).has_activities();
                         regions = app.regions;
                     }
                     Err(message) => refuse(message, None, None, Default::default()),

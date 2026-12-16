@@ -69,6 +69,8 @@ pub enum Payload {
     Providers([u8; 32]),
     #[cfg(feature = "activities")]
     Activities(Box<activity::Placement>),
+    #[cfg(feature = "activity-queries")]
+    ActivityQueries(Box<activity::Placement>, live::Receipt),
     Queries(live::Receipt),
     #[cfg(feature = "script")]
     Script(Vec<u8>),
@@ -85,6 +87,8 @@ pub enum Provider {
     Providers,
     #[cfg(feature = "activities")]
     Activities,
+    #[cfg(feature = "activity-queries")]
+    ActivityQueries,
     Queries,
     #[cfg(feature = "query-clock")]
     TimedQueries,
@@ -164,6 +168,8 @@ impl App {
             Some(Payload::Providers(_)) => return Provider::Providers,
             #[cfg(feature = "activities")]
             Some(Payload::Activities(_)) => return Provider::Activities,
+            #[cfg(feature = "activity-queries")]
+            Some(Payload::ActivityQueries(..)) => return Provider::ActivityQueries,
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(_)) => return Provider::Script,
@@ -200,12 +206,19 @@ impl App {
 }
 
 impl Provider {
+    #[cfg(feature = "activity-queries")]
+    pub fn has_activities(self) -> bool {
+        matches!(self, Self::Activities | Self::ActivityQueries)
+    }
+
     pub fn protocol(self) -> String {
         let flavor = match self {
             #[cfg(feature = "providers")]
             Self::Providers => "rust-module-v2",
             #[cfg(feature = "activities")]
             Self::Activities => "local-activities-v1",
+            #[cfg(feature = "activity-queries")]
+            Self::ActivityQueries => "activity-queries-v1",
             Self::Queries => "rust-queries-v1",
             #[cfg(feature = "query-clock")]
             Self::TimedQueries => "timed-rust-queries-v1",
@@ -239,6 +252,8 @@ impl Provider {
             Self::Providers => "exact-linux-provider",
             #[cfg(feature = "activities")]
             Self::Activities => "exact-linux-activities",
+            #[cfg(feature = "activity-queries")]
+            Self::ActivityQueries => "exact-linux-activity-queries",
             Self::Queries => "exact-linux-queries",
             #[cfg(feature = "query-clock")]
             Self::TimedQueries => "exact-linux-timed-queries",
@@ -1064,9 +1079,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     continue;
                 }
                 #[cfg(feature = "query-clock")]
-                if matches!(prop, Datetime | TimeFormat)
-                    && matches!(app.payload, Some(Payload::Queries(_)))
-                {
+                if matches!(prop, Datetime | TimeFormat) && live::receipt(app).is_some() {
                     continue;
                 }
                 if linked && matches!(prop, NativeViewModuleName | NativeViewProps) {
@@ -1194,7 +1207,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         return providers::validate(app, p);
     }
     #[cfg(feature = "activities")]
-    if let Some(Payload::Activities(_)) = &app.payload {
+    if activity::present(app) {
         if !DATA
             || app.world.is_some()
             || app.regions.is_some()
@@ -1325,6 +1338,11 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
         }
         #[cfg(feature = "activities")]
         Some(Payload::Activities(entry)) => activity::encode(&mut body, entry, plan)?,
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(entry, r)) => {
+            r.write(&mut body)?;
+            activity::encode(&mut body, entry, plan)?;
+        }
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]

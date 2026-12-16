@@ -99,10 +99,11 @@ pub(super) fn ordinary(
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
     if api::activity::requested(plan) {
-        if package.is_some() {
-            return Err("Linux cannot combine activities with Rust queries. Use one local kind without push or a query worker.".into());
+        if let Some(name) = &package {
+            live::selection(root, name)?;
         }
-        return Ok((api::activity::compile(root, plan, dev)?, None));
+        let app = api::activity::compile_for(root, plan, dev, package.as_deref())?;
+        return Ok((app, None));
     }
     if exact_core_plan::clipboard_writer_required(plan)
         || plan
@@ -226,6 +227,7 @@ fn stamp(
                 | api::Provider::Documents
                 | api::Provider::Queries
                 | api::Provider::Activities
+                | api::Provider::ActivityQueries
                 | api::Provider::TimedQueries
         )
     {
@@ -309,7 +311,7 @@ fn debian(
     for file in ["app", "app.exact"].iter().chain(resources) {
         fs::copy(dir.join(file), lib.join(file))?;
     }
-    if matches!(app.payload, Some(api::Payload::Queries(_))) {
+    if api::live::receipt(app).is_some() {
         fs::copy(dir.join(api::live::FILE), lib.join(api::live::FILE))?;
     }
     let (details, comment) = if let Some(profile) = app.regions {
@@ -409,7 +411,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             "requires": "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts."
         });
     }
-    if provider == api::Provider::Activities {
+    if provider.has_activities() {
         result["activities"] = api::activity::report();
     }
     let account = result["account"]["requires"].as_str().map(str::to_owned);
@@ -425,7 +427,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             result,
             if let Some(message) = account.as_deref() {
                 message
-            } else if provider == api::Provider::Activities {
+            } else if provider.has_activities() {
                 api::activity::LIFETIME
             } else if let Some(profile) = app.regions {
                 profile.summary()
@@ -455,7 +457,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     if let Some(message) = account {
         text.push_str(&format!("\n{message}"));
     }
-    if product.provider == api::Provider::Activities {
+    if product.provider.has_activities() {
         text.push_str(&format!("\n{}", api::activity::LIFETIME));
     }
     if matches!(product.provider, api::Provider::World(_)) {
@@ -541,6 +543,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 | api::Provider::Script
                 | api::Provider::Queries
                 | api::Provider::Activities
+                | api::Provider::ActivityQueries
                 | api::Provider::TimedQueries
         ) {
             match launch(&next) {

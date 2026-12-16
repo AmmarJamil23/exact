@@ -575,6 +575,11 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         api::activity::decode(&bytes)?;
         return Ok(None);
     }
+    #[cfg(feature = "activity-queries")]
+    if provider == api::Provider::ActivityQueries && args.len() == 1 && args[0] == "--verify" {
+        api::activity::decode_queries(&bytes, &path.with_file_name(api::live::FILE))?;
+        return Ok(None);
+    }
     #[cfg(feature = "queries")]
     let queries = match provider {
         api::Provider::Queries => true,

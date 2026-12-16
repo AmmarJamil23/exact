@@ -82,20 +82,25 @@ fn session() -> (Board, Inbox) {
     open(load(fixture()).unwrap())
 }
 
-fn open(
+fn open(local: Local) -> (Board, Inbox) {
+    open_with(local, NoQueries)
+}
+
+fn open_with<C: crate::Calls>(
     Local {
         plan, placement, ..
     }: Local,
-) -> (Board, Inbox) {
+    calls: C,
+) -> (crate::Host<C>, Inbox) {
     let (output, inbox) = futures_channel::mpsc::unbounded();
     let clock = super::super::wall::Clock::new(&plan).unwrap().unwrap();
-    let mut host: Board = crate::Host::start_measured(
+    let mut host = crate::Host::start_measured(
         plan,
         (1, "/", |engine| {
             clock.boot(engine);
             engine.set_activities(true, None);
         }),
-        NoQueries,
+        calls,
         (),
         (540, 480),
         exact_linux_api::desktop_links(),
@@ -108,7 +113,7 @@ fn open(
     (host, inbox)
 }
 
-fn press(host: &mut Board, button: &str) {
+fn press(host: &mut crate::Host<impl crate::Calls>, button: &str) {
     let id = host
         .find(button)
         .unwrap_or_else(|| panic!("missing {button}"));
@@ -124,7 +129,7 @@ fn shown(inbox: &mut Inbox, status: &str) -> (String, u64) {
     (id, rev)
 }
 
-fn deliver(host: &mut Board, event: Event) {
+fn deliver(host: &mut crate::Host<impl crate::Calls>, event: Event) {
     use super::super::{backend::Backend, worker::Action};
     host.input(Action::Activity(event)).unwrap();
     host.frame().unwrap();
@@ -377,4 +382,110 @@ fn seeded_activity_enforces_the_compiler_payload_limit_at_runtime() {
     };
     entry.encode(&value(4096 - bytes)).unwrap();
     assert!(entry.encode(&value(4097 - bytes)).is_err());
+}
+
+fn combined(root: &Path) -> (api::App, exact_plan::Plan) {
+    for file in ["activities.contract", "app.json"] {
+        std::fs::copy(fixture().join(file), root.join(file)).unwrap();
+    }
+    let source = std::fs::read_to_string(fixture().join("app.contract")).unwrap()
+        .replace("component App:", "component App:\n  state n = 1\n  resource train = board(n) as shape number\n  action changeStation:\n    n = n + 1")
+        .replace("train=101", "train=train")
+        .replace("      text \"Mountain View\"", "      button \"Next\" press=changeStation testId=\"next\"\n      text \"Mountain View\"");
+    std::fs::write(root.join("app.contract"), source).unwrap();
+    let plan = compile_plan(root).unwrap();
+    assert!(api::activity::compile(root, &plan, false).is_err());
+    assert!(api::live::describe(root, &plan, false, "schedule").is_err());
+    let app = api::activity::compile_for(root, &plan, false, Some("schedule")).unwrap();
+    assert_eq!(app.provider(&plan), api::Provider::ActivityQueries);
+    (app, plan)
+}
+
+#[test]
+fn seeded_activity_queries_bind_the_worker_and_the_whole_placement() {
+    use sha2::{Digest, Sha256};
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join(api::live::FILE);
+    let (mut app, plan) = combined(folder.path());
+    assert!(api::encode(&app, &plan).is_err());
+    std::fs::write(&file, b"schedule").unwrap();
+    api::live::seal(&mut app, &plan, &file).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    api::activity::decode_queries(&bytes, &file).unwrap();
+    assert!(api::activity::decode(&bytes).is_err());
+    assert!(api::live::decode(&bytes, &file, api::Provider::TimedQueries).is_err());
+    let body = &bytes[32..];
+    for word in ["Train departure", "board", "schedule"] {
+        let mut changed = body.to_vec();
+        let at = body
+            .windows(word.len())
+            .rposition(|v| v == word.as_bytes())
+            .unwrap();
+        changed[at] ^= 0x20;
+        let mut stamped = Sha256::digest(&changed).to_vec();
+        stamped.extend(changed);
+        let err = api::activity::decode_queries(&stamped, &file)
+            .err()
+            .unwrap();
+        assert!(
+            err.contains("worker and plan do not match"),
+            "{word}: {err}"
+        );
+    }
+    std::fs::write(&file, b"replacement").unwrap();
+    assert!(api::activity::decode_queries(&bytes, &file).is_err());
+    let plain = load(fixture()).unwrap();
+    let mut mixed = app;
+    api::live::seal(&mut mixed, &plain.plan, &file).unwrap();
+    let bytes = api::encode(&mixed, &plain.plan).unwrap();
+    assert!(api::activity::decode_queries(&bytes, &file).is_err());
+}
+
+#[test]
+fn seeded_activity_queries_finish_independently_of_a_pending_draw() {
+    struct Schedule(std::sync::mpsc::Sender<Answer>);
+    impl crate::Calls for Schedule {
+        fn call(&mut self, name: &str, _: &[Value], answer: Answer) {
+            assert_eq!(name, "board");
+            self.0.send(answer).unwrap();
+        }
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join(api::live::FILE);
+    let (mut app, plan) = combined(folder.path());
+    std::fs::write(&file, b"schedule").unwrap();
+    api::live::seal(&mut app, &plan, &file).unwrap();
+    let local = api::activity::decode_queries(&api::encode(&app, &plan).unwrap(), &file).unwrap();
+    let (send, calls) = std::sync::mpsc::channel();
+    let (mut host, mut inbox) = open_with(local, Schedule(send));
+    calls.try_recv().unwrap().give(Ok(Value::Number(131.)));
+    host.settle().unwrap();
+    host.frame().unwrap();
+    press(&mut host, "follow");
+    let (id, rev) = shown(&mut inbox, "Train 131");
+    press(&mut host, "next");
+    assert_eq!(host.unanswered(), 2);
+    calls
+        .try_recv()
+        .unwrap()
+        .give(Err("schedule unavailable".into()));
+    host.settle().unwrap();
+    assert_eq!(host.unanswered(), 1);
+    deliver(&mut host, Event::Drawn(id.clone(), rev));
+    assert_eq!(host.unanswered(), 0);
+    assert!(host.find("active").is_some());
+    press(&mut host, "next");
+    let pending = calls.try_recv().unwrap();
+    deliver(&mut host, Event::Closed(id.clone()));
+    assert!(matches!(inbox.try_recv(), Ok(Output::Close(closed)) if id == closed));
+    assert_eq!(host.unanswered(), 1);
+    pending.give(Ok(Value::Number(129.)));
+    host.settle().unwrap();
+    host.frame().unwrap();
+    press(&mut host, "follow");
+    shown(&mut inbox, "Train 129");
+    assert!(matches!(
+        calls.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
 }

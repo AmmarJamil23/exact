@@ -1,5 +1,7 @@
 //! Local activity programs and their Linux package section (LLP 1231.000 D30).
-use super::{Payload, Provider};
+#[cfg(feature = "activity-queries")]
+use super::live;
+use super::{App, Payload, Provider};
 use exact_core_plan::{host_facts, vocab::NodeType};
 use exact_plan::{bytecode::Instruction, Opcode, Plan, SlotsId, StrId, TypeKind, TypesId, Value};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,10 @@ struct Description {
     bytes: usize,
 }
 
+pub fn is_send(name: &str) -> bool {
+    matches!(name, "startActivity" | "updateActivity" | "endActivity")
+}
+
 #[cfg(feature = "activity-compiler")]
 pub fn requested(plan: &Plan) -> bool {
     let mut found = false;
@@ -46,20 +52,24 @@ pub fn requested(plan: &Plan) -> bool {
         plan.each_code(&mut |code| {
             found |= exact_plan::bytecode::instructions(plan.code(code))
                 .flatten()
-                .any(|i| {
-                    i.op == Opcode::Send
-                        && matches!(
-                            plan.str(StrId(i.args[1] as u32)),
-                            "startActivity" | "updateActivity" | "endActivity"
-                        )
-                });
+                .any(|i| i.op == Opcode::Send && is_send(plan.str(StrId(i.args[1] as u32))));
         });
     }
     found
 }
 
 #[cfg(feature = "activity-compiler")]
-pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<super::App, String> {
+pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<App, String> {
+    compile_for(root, owner, dev, None)
+}
+
+#[cfg(feature = "activity-compiler")]
+pub fn compile_for(
+    root: &std::path::Path,
+    owner: &Plan,
+    dev: bool,
+    package: Option<&str>,
+) -> Result<App, String> {
     use contract::snapshot::{self, Declaration};
     let items = contract::Manifest::read(root)?.live_activities()?;
     if items.iter().any(|item| item.push || item.frequent) {
@@ -88,13 +98,9 @@ pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<super:
         return Err("expected an activity entry".into());
     };
     let title = declared.title.unwrap_or_else(|| declared.kind.clone());
-    let placement = Placement::new(declared.kind, title, entry.plan, owner)?;
-    super::describe_inner(
-        root,
-        owner,
-        dev,
-        Some(Payload::Activities(Box::new(placement))),
-    )
+    let placement = Placement::new(declared.kind, title, entry.plan, owner, package.is_some())?;
+    let payload = bundle(placement, package.map(live::Receipt::new));
+    super::describe_inner(root, owner, dev, Some(payload))
 }
 
 pub(super) fn encode(out: &mut Vec<u8>, entry: &Placement, owner: &Plan) -> Result<(), String> {
@@ -116,15 +122,54 @@ pub(super) fn encode(out: &mut Vec<u8>, entry: &Placement, owner: &Plan) -> Resu
     Ok(())
 }
 
-pub fn decode(bytes: &[u8]) -> Result<Local, String> {
-    decode_package(bytes).map_err(|reason| format!("Rebuild the Linux activity package. {reason}"))
+#[cfg(feature = "activity-queries")]
+fn bundle(entry: Placement, receipt: Option<live::Receipt>) -> Payload {
+    match receipt {
+        Some(r) => Payload::ActivityQueries(Box::new(entry), r),
+        None => Payload::Activities(Box::new(entry)),
+    }
 }
 
-fn decode_package(bytes: &[u8]) -> Result<Local, String> {
+pub(super) fn present(app: &App) -> bool {
+    match app.payload {
+        Some(Payload::Activities(_)) => true,
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(..)) => true,
+        _ => false,
+    }
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Local, String> {
+    decode_package(bytes, None).map_err(remedy)
+}
+
+#[cfg(feature = "activity-queries")]
+pub fn decode_queries(bytes: &[u8], file: &std::path::Path) -> Result<Local, String> {
+    decode_package(bytes, Some(file)).map_err(remedy)
+}
+
+fn remedy(reason: String) -> String {
+    format!("Rebuild the Linux activity package. {reason}")
+}
+
+fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local, String> {
     let (mut header, body) = super::unpack(bytes)?;
-    if header.protocol != Provider::Activities.protocol() || header.schema.is_some() {
+    let presenter = match file {
+        #[cfg(feature = "activity-queries")]
+        Some(_) => Provider::ActivityQueries,
+        _ => Provider::Activities,
+    };
+    if header.protocol != presenter.protocol() || header.schema.is_some() {
         return Err("wrong Linux activity presenter".into());
     }
+    #[cfg(feature = "activity-queries")]
+    let (receipt, body) = match file {
+        Some(path) => {
+            let (r, body) = live::Receipt::read(body, path, presenter)?;
+            (Some(r), body)
+        }
+        None => (None, body),
+    };
     let split = body
         .iter()
         .position(|b| *b == b'\n')
@@ -140,11 +185,24 @@ fn decode_package(bytes: &[u8]) -> Result<Local, String> {
     let plan = Plan::decode(owner).map_err(|_| "The app plan is unreadable.")?;
     let activity = Plan::decode_snapshot(entry, &description.kind)
         .map_err(|_| "The snapshot is unreadable or belongs to another activity kind.")?;
-    let placement = Placement::new(description.kind, description.title, activity, &plan)?;
-    header.app.payload = Some(Payload::Activities(Box::new(placement)));
+    let placement = Placement::new(
+        description.kind,
+        description.title,
+        activity,
+        &plan,
+        file.is_some(),
+    )?;
+    #[cfg(feature = "activity-queries")]
+    let payload = bundle(placement, receipt);
+    #[cfg(not(feature = "activity-queries"))]
+    let payload = Payload::Activities(Box::new(placement));
+    header.app.payload = Some(payload);
     let mut app = super::validate_header::<false, true>(header, &plan)?;
-    let Some(Payload::Activities(placement)) = app.payload.take() else {
-        return Err("missing activity placement".into());
+    let placement = match app.payload.take() {
+        Some(Payload::Activities(entry)) => entry,
+        #[cfg(feature = "activity-queries")]
+        Some(Payload::ActivityQueries(entry, _)) => entry,
+        _ => return Err("missing activity placement".into()),
     };
     Ok(Local {
         name: app.name,
@@ -191,7 +249,13 @@ fn fields(plan: &Plan, ty: TypesId) -> Result<Vec<(&str, TypeKind)>, String> {
 }
 
 impl Placement {
-    fn new(kind: String, title: String, plan: Plan, owner: &Plan) -> Result<Self, String> {
+    fn new(
+        kind: String,
+        title: String,
+        plan: Plan,
+        owner: &Plan,
+        queries: bool,
+    ) -> Result<Self, String> {
         if !exact_plan::entry_identifier(&kind)
             || title.trim().is_empty()
             || title.contains(['\0', '\n', '\r'])
@@ -247,11 +311,15 @@ impl Placement {
             index,
             signatures: BTreeMap::new(),
         };
-        entry.admit(owner)?;
+        entry.admit(owner, queries)?;
         Ok(entry)
     }
 
-    fn admit(&mut self, p: &Plan) -> Result<(), String> {
+    fn admit(&mut self, p: &Plan, queries: bool) -> Result<(), String> {
+        #[cfg(feature = "activity-queries")]
+        if queries {
+            live::services(p, p.surfaces.is_empty(), true)?;
+        }
         // A projection with an empty list would never visit the authored row type.
         let sample = host_facts::HostFacts {
             activities_linked: true,
@@ -259,10 +327,12 @@ impl Placement {
             ..Default::default()
         };
         for r in &p.resources {
-            if !matches!(
-                p.str(r.source),
-                "exactActivities" | "exactTime" | "exactViewport"
-            ) || host_facts::project(p, r, &sample).is_none()
+            let name = p.str(r.source);
+            if queries && (!exact_plan::host_owned_source(name) || name == "exactDelivery") {
+                continue;
+            }
+            if !matches!(name, "exactActivities" | "exactTime" | "exactViewport")
+                || host_facts::project(p, r, &sample).is_none()
             {
                 return Err(format!("unsupported activity resource {}", p.str(r.source)));
             }
