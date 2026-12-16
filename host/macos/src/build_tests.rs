@@ -166,3 +166,63 @@ fn source_apps_share_the_dynamic_template_only_when_writable() {
     assert_eq!(template(local), ws.join(local));
     assert_eq!(fs::read_to_string(shared).unwrap(), "occupied");
 }
+
+#[test]
+fn compiled_plan_and_app_bindings_decide_reuse() {
+    use super::{compatibility::requirements, compile_presented_app, MacosAppConfig};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("app.contract"),
+        "component App:\n  view:\n    text \"Hello\"\n",
+    )
+    .unwrap();
+    let mut app = compile_presented_app(dir, None).unwrap();
+    let mut config = MacosAppConfig::defaults_for("hello");
+    let (compatible, report) = requirements(&app, &config, dir, false);
+    assert!(compatible, "{report}");
+    assert!(requirements(&app, &config, dir, true).1["missing"] == serde_json::json!(["worlds"]));
+    for file in ["app.ts", "delivery.json"] {
+        fs::write(dir.join(file), "").unwrap();
+        assert!(!requirements(&app, &config, dir, false).0);
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    config.store = true;
+    config.launch.push("Launch.swift".into());
+    config.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "panes": ["a","b"], "dividers": ["d"], "rows": "r",
+            "documentField": "f", "documentTitle": "t"
+        }))
+        .unwrap(),
+    );
+    app.origin_envelope = Some(vec![]);
+    assert_eq!(
+        requirements(&app, &config, dir, false).1["missing"],
+        serde_json::json!(["launch", "origin", "store", "workspace_bindings"])
+    );
+}
+
+#[test]
+fn only_an_intact_template_with_the_same_native_inputs_is_reusable() {
+    use super::compatibility::{mismatch, seal};
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let exe = dir.join("host");
+    fs::write(&exe, b"host").unwrap();
+    let key = json!({"target":"mac", "minimum_os":"14", "plan_format":"a", "provided":["field"],
+        "sdk":"1", "swift":"2", "clang":"3", "builder":"b", "inputs":"c", "archive":"d"});
+    assert!(mismatch(dir, &exe, &key).is_some());
+    seal(dir, &exe, &key).unwrap();
+    assert_eq!(mismatch(dir, &exe, &key), None);
+    for field in key.as_object().unwrap().keys() {
+        let mut changed = key.clone();
+        changed[field] = json!("changed");
+        assert_eq!(mismatch(dir, &exe, &changed), Some(field.as_str()));
+    }
+    fs::write(&exe, b"edit").unwrap();
+    assert!(mismatch(dir, &exe, &key).is_some());
+    fs::write(dir.join(".host-key"), b"legacy").unwrap();
+    assert!(mismatch(dir, &exe, &key).is_some());
+}

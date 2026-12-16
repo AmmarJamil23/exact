@@ -62,6 +62,8 @@ Run these in the app's directory. The first build for a platform compiles its ho
 | [Windows](host/windows/README.md) | `contract build app.contract --target windows -o app.plan`, then `exact-windows app.plan` |
 | Terminal | `exact tui dev terminal.contract app.ts` runs with live reload. `exact tui build terminal.contract app.ts -o my-app` writes one executable. |
 
+On macOS, run `exact dev macos --once` and then `exact why macos/publication` in the app directory. Add `--json` to the second command to see the required and available features. Exact reuses a verified host when it covers the compiled plan and the native inputs match. It copies the host, adds the app’s plan and assets, and signs the copy. A changed host input triggers a rebuild. App-specific bindings such as a native store get a dedicated build.
+
 Windows and the terminal each need one more install, run from the clone:
 
 ```sh
