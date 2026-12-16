@@ -689,6 +689,17 @@ final class SessionView: UIView {
         check(box.layer.animation(forKey: "exact.transform.translation.x") == nil,
               "resizing started a second scale transition")
 
+        row.transitions = 128
+        row.axis_z = 1
+        row.rotate_timing.duration = 0.25
+        present(1)
+        row.angle = 90
+        present(1)
+        let turn = box.layer.animation(forKey: "exact.transform.rotation.z") as? CABasicAnimation
+        check((turn?.fromValue as? NSNumber)?.doubleValue == 0, "rotation missed the initial angle")
+        check((turn?.toValue as? NSNumber)?.doubleValue == Double.pi / 2, "rotation needs radians")
+        row.angle = 0
+
         let name = "exact.backgroundColor"
         let red = UIColor.red.cgColor
         let blue = UIColor.blue.cgColor

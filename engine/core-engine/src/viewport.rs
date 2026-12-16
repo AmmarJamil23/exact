@@ -1392,6 +1392,7 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     clips: bool,
     extended: Option<exact_core::layout_seam::Extended>,
     item: &exact_scene::Node,
+    style: Option<&exact_core::style_ir::ComputedStyle>,
 ) -> Result<(), &'static str> {
     use super::publication::side;
     use exact_core::scene_delta::columns::Value;
@@ -1464,15 +1465,16 @@ pub(super) fn publish_overflow<const SELECT: u32>(
             0.
         }
     };
-    if dismissal != 0 || p.horizontal_maximum > 0. || p.maximum > 0. {
+    // Zero lets the host infer horizontal travel from clipped descendants.
+    let content_width = if style.is_some_and(|s| matches!(s.overflow[0], 1 | 4)) {
+        width
+    } else {
+        span(width, p.horizontal_maximum)
+    };
+    if dismissal != 0 || content_width > 0. || p.maximum > 0. {
         side(
             sides,
-            exact_scene::ScrollExtent::new(
-                node,
-                span(width, p.horizontal_maximum),
-                span(height, p.maximum),
-                dismissal,
-            ),
+            exact_scene::ScrollExtent::new(node, content_width, span(height, p.maximum), dismissal),
         );
     }
     Ok(())

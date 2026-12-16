@@ -553,21 +553,30 @@ component App:
     assert_ne!(out.exit_code, 0);
     assert!(out.findings[0].message.contains("HTTPS"));
     files[0].1 = source;
-    for invalid in [
-        &b"module:\n  present read(value: string) -> string\n"[..],
-        b"module:\n  async read(value: string) -> string\n  stream events: string lossless(4)\n",
-    ] {
-        files[2].1 = invalid;
-        assert_ne!(run("exact check linux", &files).0.exit_code, 0);
-    }
+    files[2].1 = b"module:\n  present read(value: string) -> string\n";
+    let (present, dir) = run("exact check linux", &files);
+    assert_eq!(present.exit_code, 0, "{:?}", present.findings);
+    assert!(!dir.0.join("target").exists());
+    files[2].1 =
+        b"module:\n  async read(value: string) -> string\n  stream events: string lossless(4)\n";
+    let (stream, _) = run("exact check linux", &files);
+    assert_ne!(stream.exit_code, 0);
+    assert!(
+        stream.findings[0]
+            .message
+            .contains("unsupported Linux module surface"),
+        "{:?}",
+        stream.findings
+    );
 }
 
 #[test]
 fn seeded_linux_widget_planning_checks_the_declared_surface() {
     let schema =
         "module:\n  view meter-view:\n    prop prompt: string\n    event entered(value: string)\n";
-    let unsupported = format!("{schema}    command clear() once\n");
-    for (schema, expected) in [(schema, true), (&unsupported, false)] {
+    let once = format!("{schema}    command clear() once\n");
+    let replay = once.replace("once", "replay-safe");
+    for (schema, expected) in [(schema, true), (&once, true), (&replay, false)] {
         let files: Files = &[
             (
                 "app.contract",
@@ -1062,6 +1071,46 @@ fn seeded_live_rust_queries_select_the_declared_export_without_building() {
             run("exact check linux", &variant).0.exit_code,
             0,
             "{prefix}"
+        );
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let mut release = files.clone();
+        release[0].1 = br#"type Delivery = { version: string, buildNumber: string }
+component App:
+  resource delivery = exactDelivery() as shape Delivery
+  resource result = twice(1) as shape number
+  view:
+    text `${delivery.version} ${delivery.buildNumber} ${result}`
+"#;
+        release[1].1 = br#"{
+          "app":{"id":"org.example.live","name":"Live","version":"0.0.1","buildNumber":"9"},
+          "host":{"linux":{"buildNumber":"007"}},
+          "rust":{"module":{"package":"sample-logic"}}
+        }"#;
+        let (check, _) = run("exact check linux", &release);
+        assert_eq!(check.exit_code, 0, "{:?}", check.findings);
+        let plan = "exact build linux --release --plan";
+        for (flags, version, number) in [
+            ("", env!("CARGO_PKG_VERSION"), "007"),
+            ("--version 2.0 --build-number 010", "2.0", "010"),
+        ] {
+            let (answer, dir) = run(&format!("{plan} {flags}"), &release);
+            assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
+            let facts = &answer.result["host"]["delivery"];
+            assert_eq!(facts["version"], version);
+            assert_eq!(facts["buildNumber"], number);
+            assert!(!dir.0.join("target").exists());
+        }
+        for command in [
+            "exact build linux --plan --build-number 1",
+            "exact build linux --plan --release --build-number ../1",
+            "exact build linux --plan --release --version 1..2",
+        ] {
+            assert_ne!(run(command, &release).0.exit_code, 0);
+        }
+        assert_ne!(
+            run(&format!("{plan} --build-number 1"), &files).0.exit_code,
+            0
         );
     }
     files.push(("rust/answers.json", b"[]"));

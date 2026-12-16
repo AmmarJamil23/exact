@@ -1,7 +1,7 @@
 //! Local activity programs and their Linux package section (LLP 1231.000 D30).
 #[cfg(feature = "activity-queries")]
 use super::live;
-use super::{App, Payload, Provider};
+use super::{delivery, App, Payload, Provider};
 use exact_core_plan::{host_facts, vocab::NodeType};
 use exact_plan::{bytecode::Instruction, Opcode, Plan, SlotsId, StrId, TypeKind, TypesId, Value};
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ pub struct Local {
     pub name: String,
     pub plan: Plan,
     pub placements: Vec<Placement>,
+    pub installed: Option<delivery::Identity>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +73,17 @@ pub fn compile_for(
     dev: bool,
     package: Option<&str>,
 ) -> Result<App, String> {
+    product(root, owner, dev, package, None)
+}
+
+#[cfg(feature = "activity-compiler")]
+pub fn product(
+    root: &std::path::Path,
+    owner: &Plan,
+    dev: bool,
+    package: Option<&str>,
+    release: Option<delivery::Release<'_>>,
+) -> Result<App, String> {
     use contract::snapshot::{self, Declaration};
     let items = contract::Manifest::read(root)?.live_activities()?;
     if !(1..=LIMIT).contains(&items.len()) {
@@ -111,14 +123,23 @@ pub fn compile_for(
         placements.push(Placement::new(declared.kind, title, entry.plan, owner)?);
     }
     placements.sort_by(|a, b| a.kind.cmp(&b.kind));
+    let installed = if package.is_some() {
+        delivery::read(root, owner, release)?
+    } else {
+        None
+    };
     let push = items.iter().find(|item| item.push || item.frequent);
     admit(
         &mut placements,
         owner,
         package.is_some(),
+        installed.as_ref(),
         push.map(|item| item.kind.as_str()),
     )?;
-    let payload = bundle(placements, package.map(live::Receipt::new));
+    let payload = bundle(
+        placements,
+        package.map(|name| live::Receipt::new(name, installed)),
+    );
     super::describe_inner(root, owner, dev, Some(payload))
 }
 
@@ -237,7 +258,17 @@ fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local,
             .map_err(|_| "The snapshot is unreadable or belongs to another activity kind.")?;
         placements.push(Placement::new(d.kind, d.title, activity, &plan)?);
     }
-    admit(&mut placements, &plan, file.is_some(), None)?;
+    #[cfg(feature = "activity-queries")]
+    let installed = receipt.as_ref().and_then(|r| r.installed.clone());
+    #[cfg(not(feature = "activity-queries"))]
+    let installed = None;
+    admit(
+        &mut placements,
+        &plan,
+        file.is_some(),
+        installed.as_ref(),
+        None,
+    )?;
     #[cfg(feature = "activity-queries")]
     let payload = bundle(placements, receipt);
     #[cfg(not(feature = "activity-queries"))]
@@ -251,6 +282,7 @@ fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local,
         _ => return Err("missing activity placement".into()),
     };
     Ok(Local {
+        installed,
         name: app.name,
         plan,
         placements,
@@ -368,6 +400,7 @@ fn admit(
     entries: &mut [Placement],
     p: &Plan,
     queries: bool,
+    _installed: Option<&delivery::Identity>,
     push: Option<&str>,
 ) -> Result<(), String> {
     let mut result = Ok(());
@@ -387,7 +420,7 @@ fn admit(
         .map(|kind| format!("Activity {kind} requires push. Use only local activities on Linux."));
     #[cfg(feature = "activity-queries")]
     if queries {
-        if let Err(reason) = live::services(p, &[], false, true) {
+        if let Err(reason) = live::services(p, &[], false, true, _installed) {
             return Err(match unsupported {
                 Some(push) => format!("{push} {reason}"),
                 None => reason,

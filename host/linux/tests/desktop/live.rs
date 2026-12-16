@@ -1,6 +1,68 @@
 use super::*;
 use exact_linux_api::live;
 
+#[test]
+fn seeded_live_queries_installed_fields_are_bound_to_the_plan_and_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let file = path.join(live::FILE);
+    let entry = path.join("app.contract");
+    std::fs::write(&file, b"worker").unwrap();
+    std::fs::write(
+        path.join("app.json"),
+        r#"{"app":{"id":"org.example.release","name":"Facts","buildNumber":"008.2"}}"#,
+    )
+    .unwrap();
+    for (shape, version, build) in [
+        ("version: string", true, false),
+        ("buildNumber: string", false, true),
+        ("version: string, buildNumber: string", true, true),
+    ] {
+        let source = format!(
+            "type Delivery = {{ {shape} }}\n{}",
+            SOURCE.replace(
+                "  state n",
+                "  resource delivery = exactDelivery() as shape Delivery\n  state n"
+            )
+        );
+        std::fs::write(&entry, source).unwrap();
+        let plan = contract::compile_path(&entry).unwrap();
+        assert!(live::drawing_services(&plan, &[]).is_err());
+        let mut app = live::describe(path, &plan, false, "sample").unwrap();
+        live::seal(&mut app, &plan, &file).unwrap();
+        let bytes = encode(&app, &plan).unwrap();
+        let _ = live::decode(&bytes, &file, Provider::Queries).unwrap();
+        let (_, body) = bytes.split_at(32);
+        let mut parts = body.splitn(3, |b| *b == b'\n');
+        let head = parts.next().unwrap();
+        let row: serde_json::Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+        let plan = parts.next().unwrap();
+        assert_eq!(row["installed"]["version"].is_string(), version);
+        assert_eq!(row["installed"]["buildNumber"].is_string(), build);
+        if build {
+            assert_eq!(row["installed"]["buildNumber"], "008.2");
+        }
+        for bad in [
+            serde_json::Value::Null,
+            serde_json::json!({"version":"9.9", "buildNumber":"23"}),
+            serde_json::json!({"version":"1..0"}),
+            serde_json::json!({"buildNumber":"../"}),
+        ] {
+            use sha2::{Digest, Sha256};
+            let mut mixed = row.clone();
+            mixed["installed"] = bad;
+            let mut body = head.to_vec();
+            body.push(b'\n');
+            serde_json::to_writer(&mut body, &mixed).unwrap();
+            body.push(b'\n');
+            body.extend_from_slice(plan);
+            let mut bytes = Sha256::digest(&body).to_vec();
+            bytes.extend(body);
+            assert!(live::decode(&bytes, &file, Provider::Queries).is_err());
+        }
+    }
+}
+
 const SOURCE: &str = r#"component App:
   state n = 1
   resource result = twice(n) as shape number
@@ -227,7 +289,7 @@ component App:
     for changed in [
         source.replace("linked: bool", "linked: string"),
         source.replace("seq: number", "seq: string"),
-        source.replace("seq: number", "seq: number, version: string"),
+        source.replace("seq: number", "seq: number, compatibilityId: string"),
     ] {
         assert!(live::describe(root.path(), &compile(&changed), false, "sample").is_err());
     }

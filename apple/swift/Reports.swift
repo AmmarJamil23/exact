@@ -268,7 +268,7 @@ extension SessionView: UIScrollViewDelegate {
         completed = true
       }
     }
-    if allowQuiet, !completed, let session {
+    if allowQuiet, !completed, node.flags & SceneFlag.scrollChanges == 0, let session {
       var q = reports.quiet[id]
       if q?.revision != header.revision || q?.bounds != scroll.bounds.size {
         var (lo, hi) = (0.0, 0.0)
@@ -290,7 +290,7 @@ extension SessionView: UIScrollViewDelegate {
     // Prefetch may lead the finger. Authored scroll actions read the view itself.
     let predict =
       allowQuiet && node.flags & (SceneFlag.scrollChanges | SceneFlag.scrollCompletion) == 0
-    let reportOffset = predict ? max(0, min(axis.maximum, offset + clampedLead)) : offset
+    let reportOffset = predict ? max(0, min(axis.maximum, offset + clampedLead)) : axis.offset
     reports.settleWork.removeValue(forKey: id)?.cancel()
     reports.skipped.remove(id)
     if active || (predict && abs(clampedLead) > 0.5) {
@@ -359,7 +359,7 @@ extension SessionView: UIScrollViewDelegate {
         let axis = mainAxis(scroll)
         guard axis.valid else { continue }
         maximum = axis.maximum
-        offset = max(0, min(maximum, axis.offset))
+        offset = axis.offset
       }
       sent = true
       exact_session_scroll_interactive(session, report.interactive)

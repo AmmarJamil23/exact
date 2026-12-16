@@ -140,7 +140,7 @@ final class TransformHost {
     }
     applyMatrix(matrix, to: id, on: session)
     // The first frame must commit the model and its transform animations together.
-    if row.transitions & 5 != 0 { policies[id]?.finish(in: session, transformsOnly: true) }
+    if row.transitions & (5 | 128) != 0 { policies[id]?.finish(in: session, transformsOnly: true) }
   }
 
   func sync(_ id: UInt32, on session: SessionView) {
@@ -316,7 +316,7 @@ private final class PresentationPolicy {
   private let keys = [
     "transform.scale.x", "transform.scale.y", "opacity", "transform.translation.x",
     "transform.translation.y", "bounds.size.height", "position.y", "bounds.size.width",
-    "position.x",
+    "position.x", "transform.rotation.z",
   ]
   init(_ row: ExactSceneTransform) { self.row = row }
 
@@ -421,6 +421,10 @@ private final class PresentationPolicy {
         if row.transitions & 1 != 0 {
           update(keys[0], CGFloat(row.scale), row.scale_timing)
           update(keys[1], CGFloat(row.scale), row.scale_timing)
+        }
+        if row.transitions & 128 != 0 {
+          let degrees = row.axis_z < 0 ? -row.angle : row.angle
+          update(keys[9], CGFloat(degrees) * .pi / 180, row.rotate_timing)
         }
         if row.transitions & 4 != 0 {
           update(keys[3], layer.transform.m41, row.translate_timing)

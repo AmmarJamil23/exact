@@ -446,6 +446,7 @@ fn show(
         name,
         plan,
         placements,
+        installed,
     }: Local,
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
@@ -465,6 +466,7 @@ fn show(
             Default::default(),
             font,
             channels,
+            installed.as_ref(),
             Some(Box::new(Service::new(placements, output))),
         )
     })

@@ -374,7 +374,7 @@ pub(super) fn check_source(
         };
         if host == "linux" {
             if !is_origin {
-                match super::linux::ordinary(app_dir, &plan, false, false) {
+                match super::linux::ordinary(app_dir, &plan, false, None) {
                     Ok((app, _)) => {
                         activities = app.provider(&plan).has_activities();
                         regions = app.regions;

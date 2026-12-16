@@ -825,6 +825,10 @@ fn queries(provider: api::Provider) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
     let (app, plan) = api::live::decode(&bytes, &file, provider)?;
+    if dev && !app.dev {
+        return Err("wrong Linux query launch mode".into());
+    }
+    let installed = api::live::installed(&app).cloned();
     let catalogue = vector::decode(&app)?;
     let (calls, supervisor) = crate::live::Queries::start(file)?;
     let result = window(
@@ -834,7 +838,7 @@ fn queries(provider: api::Provider) -> Result<(), String> {
             ..Default::default()
         },
         move |font, channels| {
-            worker::work::<false, _>(
+            worker::work_session::<false, _>(
                 plan,
                 false,
                 (calls, ()),
@@ -842,6 +846,9 @@ fn queries(provider: api::Provider) -> Result<(), String> {
                 app.images,
                 font,
                 channels,
+                installed.as_ref(),
+                #[cfg(feature = "activities")]
+                None,
             )
         },
     );

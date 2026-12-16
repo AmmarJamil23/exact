@@ -19,6 +19,8 @@ pub fn receipt(app: &App) -> Option<&Receipt> {
 pub struct Receipt {
     pub package: String,
     digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) installed: Option<delivery::Identity>,
 }
 
 #[cfg(feature = "query-clock")]
@@ -40,13 +42,13 @@ pub(super) fn provider(_plan: &Plan) -> Provider {
 
 /// Each surface has one locally linked provider. Installed query products have none.
 pub fn drawing_services(p: &Plan, providers: &[(String, usize)]) -> Result<(), String> {
-    services(p, providers, false, false)
+    services(p, providers, false, false, None)
 }
 
 /// A drawing presenter with a page also checks the files before opening the query worker.
 pub fn drawing_bundle(p: &Plan, providers: &[(String, usize)]) -> Result<(), String> {
     exact_core_link::reader::bundled_entry(p)?;
-    services(p, providers, true, false)
+    services(p, providers, true, false, None)
 }
 
 pub(super) fn services(
@@ -54,7 +56,13 @@ pub(super) fn services(
     providers: &[(String, usize)],
     bundled_page: bool,
     activities: bool,
+    identity: Option<&delivery::Identity>,
 ) -> Result<(), String> {
+    delivery::validate(p, identity)?;
+    let mut facts = host_facts::HostFacts::default();
+    if let Some(id) = identity {
+        facts.delivery = id.facts();
+    }
     let mut missing = BTreeSet::new();
     let status = |name: &str| {
         matches!(name, "exactDelivery" | "exactActivities")
@@ -76,13 +84,11 @@ pub(super) fn services(
             continue;
         }
         let unavailable = name == "exactDelivery"
-            && p.type_(row.ty).fields.iter().any(|id| {
-                matches!(
-                    p.str(p.field(id).name),
-                    "version" | "buildNumber" | "compatibilityId"
-                )
-            });
-        if unavailable || host_facts::project(p, row, &Default::default()).is_none() {
+            && p.type_(row.ty)
+                .fields
+                .iter()
+                .any(|id| p.str(p.field(id).name) == "compatibilityId");
+        if unavailable || host_facts::project(p, row, &facts).is_none() {
             missing.insert(name);
         }
     }
@@ -140,12 +146,27 @@ pub(super) fn validate(app: &App, p: &Plan, r: &Receipt) -> Result<(), String> {
     {
         return Err("Linux live Rust requires one declared module".into());
     }
-    services(p, &[], false, false)
+    services(p, &[], false, false, r.installed.as_ref())
 }
 
 pub fn describe(root: &Path, p: &Plan, dev: bool, package: &str) -> Result<App, String> {
-    services(p, &[], false, false)?;
-    let payload = Payload::Queries(Receipt::new(package));
+    product(root, p, dev, package, None)
+}
+
+pub fn installed(app: &App) -> Option<&delivery::Identity> {
+    receipt(app).and_then(|r| r.installed.as_ref())
+}
+
+pub fn product(
+    root: &Path,
+    p: &Plan,
+    dev: bool,
+    package: &str,
+    release: Option<delivery::Release<'_>>,
+) -> Result<App, String> {
+    let installed = delivery::read(root, p, release)?;
+    services(p, &[], false, false, installed.as_ref())?;
+    let payload = Payload::Queries(Receipt::new(package, installed));
     super::describe_inner(root, p, dev, Some(payload))
 }
 
@@ -153,12 +174,17 @@ fn fingerprint(
     file: &Path,
     provider: Provider,
     body: &[u8],
-    package: &str,
+    receipt: &Receipt,
 ) -> Result<[u8; 32], String> {
     let mut worker = fs::File::open(file).map_err(|e| format!("open {FILE}: {e}"))?;
     let mut hash = Sha256::new();
     hash.update(provider.protocol());
-    hash.update(Sha256::digest(package.as_bytes()));
+    hash.update(Sha256::digest(receipt.package.as_bytes()));
+    if let Some(identity) = &receipt.installed {
+        hash.update(Sha256::digest(
+            serde_json::to_vec(identity).map_err(|e| e.to_string())?,
+        ));
+    }
     hash.update(Sha256::digest(body));
     let n = std::io::copy(&mut worker, &mut hash).map_err(|e| e.to_string())?;
     if n == 0 {
@@ -168,10 +194,11 @@ fn fingerprint(
 }
 
 impl Receipt {
-    pub(super) fn new(package: &str) -> Self {
+    pub(super) fn new(package: &str, installed: Option<delivery::Identity>) -> Self {
         Self {
             package: package.to_owned(),
             digest: None,
+            installed,
         }
     }
 
@@ -193,8 +220,7 @@ impl Receipt {
             .ok_or("missing query plan")?;
         let r: Self = serde_json::from_slice(&bytes[..split]).map_err(|e| e.to_string())?;
         let body = &bytes[split + 1..];
-        if r.package.is_empty() || r.digest != Some(fingerprint(file, presenter, body, &r.package)?)
-        {
+        if r.package.is_empty() || r.digest != Some(fingerprint(file, presenter, body, &r)?) {
             return Err("Linux query worker and plan do not match".into());
         }
         Ok((r, body))
@@ -213,7 +239,7 @@ pub fn seal(app: &mut App, plan: &Plan, file: &Path) -> Result<(), String> {
         }
         _ => return Err("missing query provider".into()),
     };
-    r.digest = Some(fingerprint(file, presenter, &body, &r.package)?);
+    r.digest = Some(fingerprint(file, presenter, &body, r)?);
     Ok(())
 }
 

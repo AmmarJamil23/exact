@@ -4,11 +4,14 @@ pub mod account;
 #[cfg(feature = "activities")]
 pub mod activity;
 mod artwork;
+#[cfg(feature = "queries")]
+pub mod delivery;
 #[cfg(feature = "script")]
 pub mod documents;
 mod images;
 mod metadata;
 pub use metadata::check_dataset;
+#[cfg(feature = "queries")]
 pub mod live;
 #[cfg(feature = "providers")]
 pub mod providers;
@@ -71,6 +74,7 @@ pub enum Payload {
     Activities(Vec<activity::Placement>),
     #[cfg(feature = "activity-queries")]
     ActivityQueries(Vec<activity::Placement>, live::Receipt),
+    #[cfg(feature = "queries")]
     Queries(live::Receipt),
     #[cfg(feature = "script")]
     Script(Vec<u8>),
@@ -89,6 +93,7 @@ pub enum Provider {
     Activities,
     #[cfg(feature = "activity-queries")]
     ActivityQueries,
+    #[cfg(feature = "queries")]
     Queries,
     #[cfg(feature = "query-clock")]
     TimedQueries,
@@ -170,6 +175,7 @@ impl App {
             Some(Payload::Activities(_)) => return Provider::Activities,
             #[cfg(feature = "activity-queries")]
             Some(Payload::ActivityQueries(..)) => return Provider::ActivityQueries,
+            #[cfg(feature = "queries")]
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
             Some(Payload::Script(_)) => return Provider::Script,
@@ -219,6 +225,7 @@ impl Provider {
             Self::Activities => "local-activities-v1",
             #[cfg(feature = "activity-queries")]
             Self::ActivityQueries => "activity-queries-v1",
+            #[cfg(feature = "queries")]
             Self::Queries => "rust-queries-v1",
             #[cfg(feature = "query-clock")]
             Self::TimedQueries => "timed-rust-queries-v1",
@@ -254,6 +261,7 @@ impl Provider {
             Self::Activities => "exact-linux-activities",
             #[cfg(feature = "activity-queries")]
             Self::ActivityQueries => "exact-linux-activity-queries",
+            #[cfg(feature = "queries")]
             Self::Queries => "exact-linux-queries",
             #[cfg(feature = "query-clock")]
             Self::TimedQueries => "exact-linux-timed-queries",
@@ -1219,6 +1227,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         }
         return Ok(());
     }
+    #[cfg(feature = "queries")]
     if let Some(Payload::Queries(receipt)) = &app.payload {
         if !DATA {
             return Err("wrong Linux query presenter".into());
@@ -1343,6 +1352,7 @@ pub fn encode(app: &App, plan: &Plan) -> Result<Vec<u8>, String> {
             r.write(&mut body)?;
             activity::encode(&mut body, entry, plan)?;
         }
+        #[cfg(feature = "queries")]
         Some(Payload::Queries(r)) => live::encode(&mut body, r, plan)?,
         Some(Payload::Device(bytes)) => body.extend_from_slice(bytes),
         #[cfg(feature = "account")]

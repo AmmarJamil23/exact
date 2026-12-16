@@ -482,6 +482,7 @@ grow = [
   [2, "Verify and reload Linux query apps that read the clock (LLP 1231.000 D30)."],
   [26, "Select the local activity presenter, disclose its lifetime and verify the package before returning it (LLP 1231.000 D30)."],
   [3, "Plan, verify and install a Linux app with both a query worker and activity windows (LLP 1231.000 D30)."],
+  [21, "Pass the Linux package version and requested build number to the query presenter (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -1263,6 +1264,7 @@ grow = [
   [3, "Leave a configured title label to UIKit during a button update (LLP 1258.003 D1)."],
   [229, "Present grouped links in the native sidebar and restore their compact appearance (LLP 1263.001 D1)."],
   [7, "Share the published box size between direct UIKit gradients and clips (LLP 1263.001 D2)."],
+  [126, "Restore sheet focus, inline highlights, tab motion, select insets, header menus and native scroll geometry on UIKit."],
 ]
 
 [[piece]]
@@ -1966,6 +1968,7 @@ grow = [
   [49, "Read the mounted link offer during authored assertions (LLP 1263.003 D1)."],
   [6, "Check each expansion of a bundled iframe against the same literal entry (LLP 1231.000 D30)."],
   [279, "Prepare bounded arithmetic for projected positions and resume after the original slot read on a type change (LLP 1190 C9.2)."],
+  [96, "Keep sheet and scroll geometry local, dispatch Back to actionable controls and carry keyed rotation and field styles."],
   [59, "Read adjacent local operands directly and preserve forward targets in prepared position bindings (LLP 1190 C9.2)."],
 ]
 
@@ -3532,6 +3535,7 @@ grow = [
   [19, "Keep the placement, title and state with each activity ID in the GTK session (LLP 1231.000 D30)."],
   [20, "Resolve the desktop font while GTK opens a window for text or input (LLP 1231.000 D3)."],
   [17, "Check current GTK label attributes and child translations before invalidating retained controls (LLP 1231.000 D3)."],
+  [16, "Seed each Linux query session from the verified release before its first route (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3555,6 +3559,7 @@ grow = [
   [4, "Explain which compiled plan failed to load and how to rebuild the activity package (LLP 1231.000 D30)."],
   [125, "Check both services and bind the worker to the app and its named activity placement (LLP 1231.000 D30)."],
   [121, "Bind multiple named placements and their typed activity sends in the Linux compiler and presenter (LLP 1231.000 D30)."],
+  [185, "Bind the requested version and build number to a Linux query receipt (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

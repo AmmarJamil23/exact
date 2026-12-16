@@ -837,7 +837,16 @@ pub(crate) fn bar_menu_nodes(plan: &Plan) -> BTreeSet<NodesId> {
             if NodeType::from_wire(plan.node(id).node_type).is_some_and(NodeType::is_metadata) {
                 continue;
             }
-            if plan.node(id).arm != node.arm
+            // A single optional search field has its own native slot. Showing it
+            // does not move the menu button or change the heading.
+            let optional_search = shape.search == Some(id)
+                && plan.node(id).arm.is_some_and(|arm| {
+                    let region = plan.region(plan.arm(arm).region);
+                    region.kind == exact_plan::RegionKind::When
+                        && region.parent == Some(shape.header)
+                        && region.arm == node.arm
+                });
+            if (plan.node(id).arm != node.arm && !optional_search)
                 || !visible(id)
                 || [
                     Type,

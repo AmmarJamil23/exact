@@ -430,6 +430,38 @@ fn combined(root: &Path) -> (api::App, exact_plan::Plan) {
 }
 
 #[test]
+fn seeded_activity_queries_bind_the_release_before_opening_the_worker() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    combined(root);
+    let source = root.join("app.contract");
+    let body = std::fs::read_to_string(&source).unwrap().replace(
+        "component App:",
+        "type Delivery = { version: string, buildNumber: string }\ncomponent App:\n  resource installed = exactDelivery() as shape Delivery",
+    );
+    std::fs::write(source, body).unwrap();
+    let plan = compile_plan(root).unwrap();
+    assert!(api::activity::compile_for(root, &plan, false, Some("schedule")).is_err());
+    let release = api::delivery::Release {
+        version: "3.1",
+        build_number: Some("009"),
+    };
+    let mut app =
+        api::activity::product(root, &plan, false, Some("schedule"), Some(release)).unwrap();
+    let file = root.join(api::live::FILE);
+    std::fs::write(&file, b"schedule").unwrap();
+    api::live::seal(&mut app, &plan, &file).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    let local = api::activity::decode_queries(&bytes, &file).unwrap();
+    let facts = local.installed.unwrap().facts();
+    assert_eq!(
+        (facts.version.as_str(), facts.build_number.as_str()),
+        ("3.1", "009")
+    );
+    assert!(!facts.staged);
+}
+
+#[test]
 fn seeded_activity_queries_bind_the_worker_and_the_whole_placement() {
     use sha2::{Digest, Sha256};
     let folder = tempfile::tempdir().unwrap();
@@ -439,7 +471,8 @@ fn seeded_activity_queries_bind_the_worker_and_the_whole_placement() {
     std::fs::write(&file, b"schedule").unwrap();
     api::live::seal(&mut app, &plan, &file).unwrap();
     let bytes = api::encode(&app, &plan).unwrap();
-    api::activity::decode_queries(&bytes, &file).unwrap();
+    let local = api::activity::decode_queries(&bytes, &file).unwrap();
+    assert!(local.installed.is_none());
     assert!(api::activity::decode(&bytes).is_err());
     assert!(api::live::decode(&bytes, &file, api::Provider::TimedQueries).is_err());
     let body = &bytes[32..];

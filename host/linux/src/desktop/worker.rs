@@ -855,6 +855,8 @@ pub(super) fn work<const MOTION: bool, H: Http>(
         images,
         font,
         channels,
+        #[cfg(feature = "queries")]
+        None,
         #[cfg(feature = "activities")]
         None,
     )
@@ -868,6 +870,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     images: api::Images,
     font: text::Font,
     channels: Channels,
+    #[cfg(feature = "queries")] installed: Option<&api::delivery::Identity>,
     #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
@@ -892,12 +895,16 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     let start = (1, "/", |_: &mut exact_core_engine::CoreEngine| {});
     #[cfg(feature = "query-clock")]
     let wall = wall::Clock::new(&plan)?;
-    #[cfg(feature = "query-clock")]
+    #[cfg(feature = "queries")]
     let start = (
         start.0,
         start.1,
         |engine: &mut exact_core_engine::CoreEngine| {
             (start.2)(engine);
+            if let Some(identity) = installed {
+                engine.set_delivery(identity.facts());
+            }
+            #[cfg(feature = "query-clock")]
             if let Some(clock) = &wall {
                 clock.boot(engine);
             }
