@@ -288,22 +288,21 @@ impl<const SELECT: u32> Sites<SELECT> {
         kind: u32,
         ink: Option<[u32; 2]>,
         tint: Option<exact_core_plan::paint::Tint>,
-    ) -> (bool, Option<exact_core_plan::paint::Tint>) {
+    ) -> Option<exact_core_plan::paint::Tint> {
         use exact_core_plan::paint::Tint;
         if kind != 2 {
-            return (false, tint);
+            return tint;
         }
         let caption = self.button_caption(core, row);
         // Only a native button face accepts a symbol tint. With no tint,
         // leave the template image to the control, including its pressed state.
         if caption && tint != Some(Tint::Current) {
-            (true, tint)
+            tint
         } else {
-            let ink = match row.layout {
+            match row.layout {
                 Some(l) if l.text.role_ink() && ink.is_some() => Some(Tint::Role(l.color as u8)),
                 _ => ink.map(Tint::Pair),
-            };
-            (caption, ink)
+            }
         }
     }
 
@@ -348,7 +347,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut stacking_inputs = crate::stacking::Retained::new(&self.stacking_written);
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
-        let mut navigation = self.navigation.then(crate::native::Navigation::default);
+        let mut navigation = self
+            .navigation
+            .then(|| crate::native::Navigation::new(&self.plan));
         #[cfg(exact_native)]
         let mut dialogs = crate::native::Dialogs::default();
         #[cfg(exact_native)]
@@ -923,7 +924,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                 extended.map_or_else(Default::default, |e| e.border),
                 style,
                 paint.as_ref(),
-                matches!(kind, Kind::Text | Kind::Field),
+                matches!(kind, Kind::Text | Kind::Field)
+                    || (cfg!(exact_native) && kind == Kind::Button),
                 symbol,
             )? {
                 side(sides, paint);
@@ -1157,9 +1159,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 exact_schema::apple_symbol_name
             };
             if let Some(image) = row.image(resolve).map_err(fault)? {
-                // AppKit sizes a symbol at its own point size before placing it.
-                // A native button also uses the symbol's weight beside the title.
-                let (caption, tint) = self.image_paint(
+                let tint = self.image_paint(
                     core,
                     row,
                     image.kind,
@@ -1171,7 +1171,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                         side(sides, Font::new(node, layout.text.size(layout.font_size)));
                     }
                     let weight = layout.text.scene_weight(false);
-                    if caption && weight != 0 {
+                    if weight != 0 {
                         side(
                             sides,
                             TextStyle {

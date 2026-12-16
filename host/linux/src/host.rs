@@ -12,6 +12,7 @@ use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
 use crate::paint::{field_value, paint_with, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
+pub use exact_core_engine::ExactApp;
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
 use exact_core_plan::{Links, StyleColumn};
 use exact_engine_api::{
@@ -49,6 +50,14 @@ pub trait Calls {
     }
 
     fn cancel(&mut self, _key: u64) {}
+
+    #[cfg(all(target_os = "linux", any(test, feature = "providers")))]
+    fn view_command(&self, _name: &str, _args: &[Value]) -> Option<crate::providers::ViewCommand> {
+        None
+    }
+
+    #[cfg(feature = "clipboard")]
+    fn write_text(&self, _text: &str) {}
 
     /// Answer the call, here or by moving `answer` to the thread that does the work. A
     /// function that would wait (for a device, a child process, the network) answers
@@ -175,6 +184,8 @@ pub struct Host<
     const SELECT: u32 = { u32::MAX },
 > {
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+    pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     calls: C,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
@@ -203,6 +214,8 @@ pub struct Host<
     posted: bool,
     /// What actions asked of a node by name, until the revision that may hold it is applied.
     aimed: Vec<(Aimed, String)>,
+    #[cfg(feature = "providers")]
+    pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
     native_aim: Option<Vec<(u32, bool)>>,
     editor: Option<Editing>,
     blur: Option<Editor>,
@@ -239,7 +252,7 @@ impl<C: Calls, H: Http> Host<C, H> {
         &mut self,
         measurement: crate::desktop::reader::Measurement,
     ) -> Result<(), String> {
-        if measurement.apply(&mut self.engine) {
+        if measurement.apply(&mut self.engine)? {
             self.settle()?;
         }
         Ok(())
@@ -311,7 +324,7 @@ where
     }
 
     pub(crate) fn start_measured(
-        plan: Plan,
+        plan: impl exact_core_plan::IntoPlan,
         (session, url, configure): (
             u64,
             &str,
@@ -323,6 +336,7 @@ where
         links: Links,
         platform: Box<dyn exact_scene::text::StyledPlatform>,
     ) -> Result<Self, String> {
+        let plan = plan.into_plan();
         let inputs = HostInputs {
             viewport: viewport(size),
             platform,
@@ -342,6 +356,8 @@ where
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
         Ok(Self {
             engine,
+            #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+            wall: None,
             calls,
             http,
             mailbox: Arc::default(),
@@ -364,6 +380,8 @@ where
             prevented: false,
             posted: false,
             aimed: Vec::new(),
+            #[cfg(feature = "providers")]
+            view_commands: Vec::new(),
             native_aim: None,
             editor: None,
             blur: None,
@@ -484,6 +502,8 @@ where
     fn settle_from(&mut self, press: bool) -> Result<(), String> {
         for turn in 0..64 {
             while self.engine.run() != Verdict::Idle {}
+            // This display never replays old turns. Each can hold a whole field.
+            self.engine.forget_turns(self.engine.next_turn_index());
             let calls: Vec<exact_engine_api::Call<Capability>> = self.engine.released_calls();
             let work = self.engine.take_work();
             if C::cancellable() {
@@ -496,6 +516,11 @@ where
                         false
                     });
                 }
+            }
+            #[cfg(feature = "clipboard")]
+            if press && turn == 0 {
+                self.engine
+                    .take_clipboard_writes(|text| self.calls.write_text(text));
             }
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {
@@ -654,15 +679,28 @@ where
             answer
         };
         let mut reader = exact_plan::bytes::Reader::new(&call.args);
-        match Value::decode(&mut reader) {
-            Ok(Value::List(items)) => self.calls.call(&call.source, &items, answer),
-            Ok(other) => self.calls.call(&call.source, &[other], answer),
+        let decoded = match Value::decode(&mut reader) {
+            Ok(value) => value,
             Err(e) => {
                 let source = &call.source;
                 let message = format!("the arguments of `{source}` do not decode: {e:?}");
-                answer.fail_or(Err(message), CallFailureKind::BadArguments);
+                return answer.fail_or(Err(message), CallFailureKind::BadArguments);
             }
+        };
+        let args = match &decoded {
+            Value::List(items) => items.as_ref(),
+            value => std::slice::from_ref(value),
+        };
+        #[cfg(feature = "providers")]
+        if let Some(cmd) = self.calls.view_command(&call.source, args) {
+            if self.view_commands.len() >= 32 {
+                return answer.give(Err("too many pending Linux view commands".into()));
+            }
+            self.view_commands.push(cmd);
+            self.stale = true;
+            return answer.give(Ok(Value::Unit));
         }
+        self.calls.call(&call.source, args, answer);
     }
 
     /// Call `wake` whenever something arrives for the session from another thread: the

@@ -178,8 +178,9 @@ impl Compiled {
 
 #[derive(Clone)]
 pub(super) struct DevState {
-    authored: bool,
+    pub(super) authored: bool,
     pub(super) focused_field: Option<(exact_core::SlotId, u32)>,
+    pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
     locations: Rc<Locations>,
@@ -198,6 +199,7 @@ impl DevState {
         Self {
             authored: false,
             focused_field: None,
+            tracks_context: false,
             open_menu: None,
             directory: PathBuf::from("."),
             locations: locations.into(),
@@ -523,6 +525,21 @@ where
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
                 },
             ),
+            Event::KeyboardHeight { points }
+                if self
+                    .window
+                    .env
+                    .as_ref()
+                    .map_or(0., |e| e.announced_keyboard)
+                    != points.unwrap_or(0.) =>
+            {
+                let root = *self.view.sites.roots.first()?;
+                (
+                    session.reader().get(root)?.number,
+                    EventKind::Keyboardgeometrychange,
+                )
+            }
+            Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } => (*node, EventKind::Input),
             #[cfg(exact_native)]
@@ -542,6 +559,19 @@ where
                             && session.handler(id, EventKind::Change).is_some() =>
                     {
                         EventKind::Change
+                    }
+                    #[cfg(not(exact_native))]
+                    Event::Press { .. }
+                        if session.handler(id, kind).is_none()
+                            && matches!(
+                                self.view.sites.site(session.core(), id),
+                                Some((Kind::Checkbox | Kind::Switch, _))
+                            ) =>
+                    {
+                        [EventKind::Input, EventKind::Change]
+                            .into_iter()
+                            .find(|&fallback| session.handler(id, fallback).is_some())
+                            .unwrap_or(kind)
                     }
                     Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
                     _ => kind,
