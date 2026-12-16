@@ -35,10 +35,21 @@ cargo run --release -p exact-windows --features quads -- target/tally.plan
 ```
 
 The first run uses GDI. The second sends the same pixels to DirectComposition
-on the WARP software adapter. The third requests hardware D3D11. It draws
-eligible opaque fills directly and uploads a CPU frame when a page includes
-bitmap text, as the tally does. Run `cargo test -p exact-windows --test quads`
-to check fill order and transitions between the two paths.
+on the WARP software adapter. The third requests hardware D3D11. It draws the
+tally’s opaque backgrounds, button faces and bitmap labels in one draw.
+Press **Tab** to show keyboard focus. The inverted control needs a CPU
+frame. Click **Admit** to return to hardware drawing. Translucent text
+and text under a rounded clip also use a CPU frame.
+
+Check the commands and compare the shader output with the CPU image.
+The last command needs a hardware D3D11 adapter. The readback checks
+use offscreen textures and leave the desktop alone.
+
+```powershell
+cargo test -p exact-windows --test quads
+cargo test -p exact-windows --features quads --test shaders
+cargo test -p exact-windows --features quads --test shaders seeded_bitmap_labels_match_hardware_readback -- --ignored --nocapture
+```
 
 Repeat the pointer and keyboard steps at each scale. Resize, minimize
 and restore the window. Watch for uncovered edges, stale frames or shifted

@@ -1,6 +1,59 @@
 use exact_windows::{dispatch_layers, Animation, Effect, Frame, Host, Input, Quad};
 use std::time::Duration;
 
+#[path = "quads/labels.rs"]
+mod labels;
+
+#[test]
+fn seeded_hardware_labels_match_the_cpu_frame() {
+    labels::frames(|expected, commands| {
+        let blank = Frame::new(expected.width, expected.height, display::paint::GROUND);
+        assert!(commands.iter().any(|c| c.glyph.is_some()));
+        assert_eq!(std::mem::size_of::<Quad>(), 40);
+        let mut missing = commands.to_vec();
+        missing.retain(|c| c.glyph.is_none());
+        assert!(&replay(blank.clone(), &missing) != expected);
+        assert!(&replay(blank, commands) == expected);
+    });
+}
+
+#[test]
+fn seeded_tally_labels_survive_keyboard_focus_and_a_new_count() {
+    use exact_windows::{Held, Input::*};
+    let plan = contract::compile(include_str!("tally.contract")).unwrap();
+    let mut display = exact_windows::Display::boot(plan, (320, 240), 96).unwrap();
+    let targets = display.targets();
+    let mut image = None;
+    let mut send = |window: &mut exact_windows::Display, input| {
+        window
+            .composed(targets.capture(input), None, |base, commands, _| {
+                let labels = commands.iter().any(|c| c.glyph.is_some());
+                assert_eq!(base.pixels.is_empty(), labels);
+                image = Some((replay(base.clone(), &commands), labels));
+                Ok((base, commands))
+            })
+            .unwrap();
+        let expected = window.host.stage();
+        assert_eq!(window.host.presented().unwrap().controls, expected.controls);
+        let (shown, labels) = image.as_ref().unwrap();
+        assert!(shown == &expected.frame);
+        *labels
+    };
+    assert!(send(&mut display, Expose));
+    let button = display.host.presented().unwrap().controls[0].rect;
+    let (x, y) = (button.x + 8, button.y + 8);
+    send(&mut display, Down(x, y));
+    assert!(send(&mut display, Up(x, y)));
+    assert_eq!(display.host.text("total").as_deref(), Some("Total: 1"));
+    assert!(send(&mut display, Expose));
+    assert!(!send(&mut display, Stroke("Tab", Held::default(), false)));
+    send(&mut display, Stroke("Enter", Held::default(), false));
+    assert_eq!(display.host.text("total").as_deref(), Some("Total: 0"));
+    send(&mut display, Down(x, y));
+    assert!(send(&mut display, Up(x, y)));
+    assert!(send(&mut display, Resize((480, 360), 144)));
+}
+
 const BOXES: &str = r##"component App:
   view:
     column(width=43, height=42, position="relative", overflow="hidden", background-color="#eeeedd"):
@@ -391,7 +444,8 @@ fn seeded_contract_motion_requires_immutable_members_and_simple_geometry() {
 fn seeded_hardware_batch_uses_no_cpu_surface_and_falls_back_completely() {
     for source in [
         BOXES.to_string(),
-        format!("{BOXES}      text \"finish\"\n"),
+        format!("{BOXES}      text \"recorded\"\n      text(\"finish\", opacity=0.5)\n"),
+        format!("{BOXES}      text \"recorded\"\n      box(width=30, height=8, background-color=\"#226611\", opacity=0.6)\n"),
         "component App:\n  view:\n    box(width=8, height=8)\n".to_owned(),
     ] {
         let mut host = boot(&source);
