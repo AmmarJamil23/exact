@@ -502,7 +502,7 @@ pub(super) fn form_control_row(
         }
         #[cfg(any(not(exact_core_product), exact_file_input))]
         exact_scene::Kind::File => {
-            let multiple = properties.flag(PropId::Multiple as u16) == Some(true);
+            let multiple = properties.flag(exact_schema::PropId::Multiple as u16) == Some(true);
             Some(exact_scene::FormControl::new(
                 node,
                 u32::from(multiple) << 5,

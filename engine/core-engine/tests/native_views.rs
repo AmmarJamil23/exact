@@ -1102,6 +1102,7 @@ fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
     log = log + " " + files.map(f => f.path + " " + f.type + " " + f.size.toString()).join(",")
   view:
     column:
+      input type="file" change=picked aria-label="Choose Photo" testId="single"
       input type="file" accept="image/*" multiple input=preview change=picked aria-label="Choose Photos" testId="files"
       text log testId="log"
 "#).unwrap();
@@ -1127,16 +1128,16 @@ fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
         };
         id
     };
+    let single = find("single");
     let file = find("files");
     let log = find("log");
     let node = scene.item(file).unwrap().node;
 
+    let flags = |id| scene.row::<exact_scene::FormControl>(id).unwrap().0.flags;
     assert_eq!(node.kind, Kind::File as u32);
     assert_eq!(scene.row::<exact_scene::Text>(file).unwrap().1, "image/*");
-    assert_eq!(
-        scene.row::<exact_scene::FormControl>(file).unwrap().0.flags,
-        32
-    );
+    assert_eq!(flags(single), 0);
+    assert_eq!(flags(file), 32);
     let target = Target::new(scene.header.revision, file, node.generation);
     let wire = [
         "app:/tmp/picked/a/0",
