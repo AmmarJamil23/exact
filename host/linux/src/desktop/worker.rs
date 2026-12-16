@@ -481,6 +481,16 @@ fn project(
                 .as_ref()
                 .is_some_and(|name| panes.contains(name));
         let mut runs = Vec::new();
+        let mut caption = || {
+            if let Some(&child) = item.children.first() {
+                let mut text = String::new();
+                runs = text::runs(scene, companion, child, &mut text);
+                if item.children.len() == 1 && !runs.is_empty() {
+                    return text;
+                }
+            }
+            paint::label(scene, node)
+        };
         let title = match kind {
             #[cfg(feature = "providers")]
             Kind::NativeView => String::new(),
@@ -505,7 +515,7 @@ fn project(
                     graphic=drawings.remove(child);
                     photo=photos.remove(child);
                 }
-                paint::label(scene,node)
+                caption()
             }
             #[cfg(feature="commands")]
             Kind::Checkbox|Kind::Switch|Kind::Range=>String::new(),
@@ -519,7 +529,7 @@ fn project(
                 if paint::single_caption(scene,node) =>
             {
                 delegated.extend(item.children.iter().copied());
-                let title = paint::label(scene, node);
+                let title = caption();
                 if role==Role::Menuitem && scene.row::<exact_scene::Label>(node).is_none() {
                     name=item.children.iter().filter(|&&id|scene.row::<Authored>(id).is_none_or(|(a,_)|a.state & state::HIDDEN ==0))
                         .filter_map(|&id|scene.row::<Text>(id).map(|(_,text)|text.as_str())).collect::<Vec<_>>().join(" ");
@@ -652,9 +662,6 @@ fn project(
         } else {
             node
         };
-        if style_node != node && symbol.is_none() && graphic.is_none() && photo.is_none() {
-            runs = text::runs(scene, companion, style_node, &mut String::new());
-        }
         let font = scene
             .row::<exact_scene::Font>(style_node)
             .map(|(r, _)| r.size);
@@ -904,6 +911,7 @@ pub(super) fn drive<const MOTION: bool>(
         #[cfg(feature = "drag-trial")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
+        let mut resume_input = false;
         let mut queued = std::collections::VecDeque::new();
         let mut receipt = Receipt::default();
         let mut hold = None;
@@ -931,6 +939,7 @@ pub(super) fn drive<const MOTION: bool>(
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
                     queued.clear();
+                    resume_input = false;
                     previous = None;
                     hold = None;
                     live = LiveRegions::default();
@@ -960,7 +969,10 @@ pub(super) fn drive<const MOTION: bool>(
             if MOTION && pending.is_none() && queued.is_empty() {
                 host.advance_height(clock())?;
             }
-            let ground = if pending.is_none() {
+            // A busy clock can dirty every frame before its receipt arrives.
+            // Give a waiting input one turn before staging the next frame.
+            let can_stage = pending.is_none() && !std::mem::take(&mut resume_input);
+            let ground = if can_stage {
                 host.picture(clock())?
             } else {
                 None
@@ -985,7 +997,7 @@ pub(super) fn drive<const MOTION: bool>(
                 }
             }
             let active = visits.active;
-            if pending.is_none() && (ground.is_some() || host.stale() || changed) {
+            if can_stage && (ground.is_some() || host.stale() || changed) {
                 changed = false;
                 let scene = surface.view.snapshot;
                 let (rows, vectors) = surface
@@ -1156,6 +1168,7 @@ pub(super) fn drive<const MOTION: bool>(
                     if id == receipt.id {
                         if let Some((staged, sizes, outcomes)) = pending.take() {
                             host.present(staged, &sizes)?;
+                            resume_input = !queued.is_empty();
                             if !outcomes.is_empty() {
                                 host.image_results(outcomes)?;
                             }
