@@ -307,7 +307,11 @@ where
             .snapshot()
             .rows::<exact_scene::Entry>()
             .values()
-            .find(|(entry, _)| entry.node == owner.node && entry.modal_group != 0)
+            .find(|(entry, _)| {
+                entry.node == owner.node
+                    && entry.modal_group != 0
+                    && entry.presentation != exact_scene::Presentation::FullScreen as u32
+            })
             .map(|(entry, _)| entry.route);
         match session.update_owner(slot, next, modal_route, resize_content) {
             Ok(true) if session.reader().epoch() != epoch => {
