@@ -1174,6 +1174,13 @@ pub(super) fn present<const SELECT: u32>(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     presentation: exact_core_plan::presentation::Presentation,
 ) -> Result<(), String> {
+    // A symbol-only button has no text run to carry its own foreground.
+    if kind == Kind::Button {
+        if let Some(l) = row.layout.filter(|l| l.text.colour()) {
+            let [light, dark] = l.text.ink(l.color, l.dark);
+            side(sides, exact_scene::TextColour::new(node, light, dark));
+        }
+    }
     if let Some(enabled) = presentation.selection {
         side(sides, exact_scene::TextSelection::new(node, enabled.into()));
     }

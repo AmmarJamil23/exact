@@ -560,6 +560,19 @@ where
                     {
                         EventKind::Change
                     }
+                    #[cfg(not(exact_native))]
+                    Event::Press { .. }
+                        if session.handler(id, kind).is_none()
+                            && matches!(
+                                self.view.sites.site(session.core(), id),
+                                Some((Kind::Checkbox | Kind::Switch, _))
+                            ) =>
+                    {
+                        [EventKind::Input, EventKind::Change]
+                            .into_iter()
+                            .find(|&fallback| session.handler(id, fallback).is_some())
+                            .unwrap_or(kind)
+                    }
                     Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
                     _ => kind,
                 };
