@@ -159,6 +159,11 @@ fn background_bytes(frame: &crate::Frame, shown: Option<&crate::Frame>) -> Optio
     Some(pixels.iter().flat_map(|p| p.to_ne_bytes()).collect())
 }
 
+pub(super) enum Background {
+    Pixels(Vec<u8>),
+    Fills(Vec<paint::Quad>),
+}
+
 #[derive(Default)]
 pub(super) struct Frame {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -174,7 +179,7 @@ pub(super) struct Frame {
     pub url: String,
     pub live: Vec<(Target, bool, String)>,
     // None retains the presented ground. One native-endian RGB24 word fills the viewport.
-    pub pixels: Option<Vec<u8>>,
+    pub background: Option<Background>,
     pub size: (u32, u32),
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     pub projections: Vec<canvas::Layer>,
@@ -282,7 +287,27 @@ impl Visits {
 #[path = "../../tests/desktop/projection.rs"]
 mod tests;
 
+// Large sets cost more to composite than one painted viewport.
+const MAX_MOVING: usize = 512;
+
+fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
+    // Charge the full rounded image even when most of it is clipped.
+    let pixels = fills
+        .iter()
+        .filter(|q| q.radius != 0)
+        .map(|q| q.rect.w as u64 * q.rect.h as u64)
+        .sum::<u64>();
+    let viewport = u64::from(frame.width) * u64::from(frame.height);
+    if fills.len() > 2 * MAX_MOVING || pixels > (2 * viewport).min(1 << 20) {
+        *frame = crate::Frame::new(frame.width, frame.height, paint::GROUND);
+        for fill in fills.drain(..) {
+            fill.rasterize(frame);
+        }
+    }
+}
+
 fn project(
+    fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
     visits: Visits,
@@ -745,7 +770,8 @@ fn project(
     let positions = host.engine.presentation_offsets();
     let rows = positions.map_or(&[][..], |(_, rows)| rows);
     let effects = paint::Effects::rows(rows, &mut scratch);
-    let staged = paint::paint_with::<false>(
+    let batch = !rows.is_empty() && rows.len() <= MAX_MOVING && ground.is_none();
+    let mut staged = paint::paint_with::<true>(
         &host.view,
         host.nav,
         Some(ground.unwrap_or_else(|| crate::Frame {
@@ -755,10 +781,13 @@ fn project(
         })),
         Vec::new(),
         &mut |id, kind, rect| positions.is_none() && native(id, kind, rect),
-        None,
+        batch.then_some(&mut *fills),
         &|id| effects.get(id),
         None,
     );
+    if !fills.is_empty() {
+        limit_fills(&mut staged.frame, fills);
+    }
     if canvas.is_some() {
         return Err("world requires one full-window canvas".into());
     }
@@ -964,7 +993,7 @@ pub(super) fn drive<const MOTION: bool>(
                     hold = None;
                     live = LiveRegions::default();
                     let blank = Frame {
-                        pixels: Some(vec![255; 4]),
+                        background: Some(Background::Pixels(vec![255; 4])),
                         size: (1, 1),
                         screen: account::Screen::Waiting,
                         ..Default::default()
@@ -1065,7 +1094,9 @@ pub(super) fn drive<const MOTION: bool>(
                         parts.insert(node, part);
                     }
                 }
+                let mut fills = Vec::new();
                 let (staged, controls, dialog) = project(
+                    &mut fills,
                     &surface,
                     ground,
                     visits,
@@ -1107,7 +1138,12 @@ pub(super) fn drive<const MOTION: bool>(
                     title: surface.title(),
                     live: live.changes(&controls),
                     layers: layers::Stack::read(&surface, active),
-                    pixels: background_bytes(&staged.frame, surface.presented.map(|p| &p.frame)),
+                    background: if fills.is_empty() {
+                        background_bytes(&staged.frame, surface.presented.map(|p| &p.frame))
+                            .map(Background::Pixels)
+                    } else {
+                        Some(Background::Fills(fills))
+                    },
                     size: surface.view.size,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     projections: host.projections(&controls)?,
