@@ -85,6 +85,7 @@ impl Pending {
 }
 
 pub(super) struct Control {
+    pub id: exact_windows_editor::Field,
     pub hwnd: HWND,
     pub area: Cell<RECT>,
     pub revision: Cell<u64>,
@@ -155,6 +156,7 @@ impl Control {
         };
         let access = (!face.secure).then(|| access::Access::new(hwnd, face, store.clone()));
         Ok(Self {
+            id: face.field,
             hwnd,
             private,
             access,
@@ -736,6 +738,17 @@ impl Control {
             msg = peeked;
         };
         Ok((following, changed))
+    }
+
+    pub(super) unsafe fn prepare_back(&self, window: &Window) -> Result<bool> {
+        self.resume(window, true)?;
+        self.flush(window)?;
+        let store = self.store();
+        if GetFocus() != self.hwnd || store.edit_target().is_none() {
+            return Ok(false);
+        }
+        store.stop_group();
+        Ok(true)
     }
 
     pub unsafe fn key(&self, window: &Window, msg: &MSG) -> Result<bool> {

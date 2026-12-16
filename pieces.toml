@@ -3382,6 +3382,8 @@ grow = [
   [24, "Keep deletion and line breaks in key order while the Windows editor waits for wrapped rows (LLP 1197 D2)."],
   [12, "Share a lazy hardware text target across ordinary fields of a Windows form (LLP 1197 D2)."],
   [59, "Admit stable read-only Windows fields, restrict editing commands and expose their policy to UI Automation (LLP 1197 D2)."],
+  [63, "Open routed forms at a deep link and queue Back alongside native edits without replacing field mounts (LLP 1197 D2)."],
+  [171, "Reconcile conditional Windows fields and buttons, discard retired input and disconnect old providers (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3570,6 +3572,8 @@ grow = [
   [106, "Project boxes, borders and clips into a native window while preserving layout coordinates for input (LLP 1231 D3)."],
   [68, "Interleave deferred native labels with hardware fills and replay them before unsupported draws (LLP 1231 D3)."],
   [8, "Launch a GTK app with a desktop clock and no worker (LLP 1231.000 D30)."],
+  [17, "Share activity replies and deadlines with the drawing trial (LLP 1231.000 D30)."],
+  [3, "Expose the live mount generation to Windows while an earlier scene awaits presentation (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3597,6 +3601,7 @@ grow = [
   [95, "Check the installed status record and share projection checks with query apps (LLP 1231.000 D30)."],
   [69, "Match the GTK resource presenter to reads, sends and countdowns (LLP 1231.000 D30)."],
   [24, "Refuse a missing timed query presenter and exercise both builds (LLP 1231.000 D30)."],
+  [11, "Match local activities to the drawing plan before launch (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

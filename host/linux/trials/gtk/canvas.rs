@@ -27,8 +27,29 @@ use std::{
 /// the entire backing as straight RGBA pixels.
 pub type Render = Box<dyn FnMut(&CanvasDrawing) -> Result<api::Raster, String>>;
 
-struct Session<P, H> {
-    pages: H,
+#[derive(Default)]
+struct Sources<'a> {
+    bundle: Option<&'a [&'a str]>,
+    #[cfg(feature = "activity-trial")]
+    activities: Option<&'a std::path::Path>,
+}
+
+struct Pages {
+    #[cfg(feature = "guest-trial")]
+    documents: Option<reader::Documents>,
+}
+
+impl Http for Pages {
+    #[cfg(feature = "guest-trial")]
+    fn documents(&self) -> Option<&reader::Documents> {
+        self.documents.as_ref()
+    }
+}
+
+struct Session<P> {
+    pages: Pages,
+    #[cfg(feature = "activity-trial")]
+    activities: Option<Box<activity::Service>>,
     engine: CoreDrawing,
     projector: Option<Box<dyn Projector<P>>>,
     providers: BTreeSet<String>,
@@ -95,7 +116,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
         scale,
         painter,
         projector,
-        |plan, roster, _| api::live::drawing_services(plan, roster),
+        Sources::default(),
     )
 }
 
@@ -119,19 +140,40 @@ pub fn run_with_bundle<D: DrawingSource + Send + 'static, P: Into<Motion> + 'sta
         scale,
         painter,
         projector,
-        |plan, roster, file| {
-            api::live::drawing_bundle(plan, roster)?;
-            let root = file.parent().ok_or("missing query directory")?;
-            reader::Documents::bundled(plan, root, names)
+        Sources {
+            bundle: Some(names),
+            ..Default::default()
         },
     )
 }
 
-fn launch<
-    D: DrawingSource + Send + 'static,
-    P: Into<Motion> + 'static,
-    H: Http + Send + 'static,
->(
+/// Compile the timetable and all companion placements together on each launch.
+#[cfg(feature = "activity-trial")]
+pub fn run_with_activities<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    name: String,
+    root: &std::path::Path,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+    bundle: Option<&[&str]>,
+) -> Result<Exit, String> {
+    launch(
+        name,
+        activity::compile_plan(root)?,
+        root.join(api::live::FILE),
+        data,
+        scale,
+        painter,
+        projector,
+        Sources {
+            activities: Some(root),
+            bundle,
+        },
+    )
+}
+
+fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     name: String,
     plan: exact_plan::Plan,
     file: PathBuf,
@@ -139,7 +181,7 @@ fn launch<
     scale: f64,
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
-    admit: impl FnOnce(&exact_plan::Plan, &[(String, usize)], &std::path::Path) -> Result<H, String>,
+    sources: Sources<'_>,
 ) -> Result<Exit, String> {
     let mut roster = data.canvas_surfaces();
     let drawers = roster.len();
@@ -149,13 +191,47 @@ fn launch<
         roster.push((name.to_owned(), arity));
         providers.insert(name.to_owned());
     }
-    let pages = admit(&plan, &roster, &file)?;
-    let (queries, supervisor) = crate::live::Queries::start(file)?;
     let exit = Rc::new(Cell::new(Exit::Closed));
+    let bundled = sources.bundle.is_some();
+    let ordinary = || {
+        if bundled {
+            api::live::drawing_bundle(&plan, &roster)
+        } else {
+            api::live::drawing_services(&plan, &roster)
+        }
+    };
+    #[cfg(feature = "activity-trial")]
+    let (activities, service) = if let Some(root) = sources.activities {
+        let entries = api::activity::drawing(root, &plan, &roster, bundled)?;
+        Some(activity::connect(entries))
+    } else {
+        ordinary()?;
+        None
+    }
+    .unzip();
+    #[cfg(not(feature = "activity-trial"))]
+    ordinary()?;
+    #[cfg(not(feature = "guest-trial"))]
+    if bundled {
+        return Err("link the GTK page provider to open the bundle".into());
+    }
+    let pages = Pages {
+        #[cfg(feature = "guest-trial")]
+        documents: sources
+            .bundle
+            .map(|names| {
+                let root = file.parent().ok_or("missing query directory")?;
+                reader::Documents::bundled(&plan, root, names)
+            })
+            .transpose()?,
+    };
     let options = Options {
         canvas_exit: Some(exit.clone()),
+        #[cfg(feature = "activity-trial")]
+        activities,
         ..Default::default()
     };
+    let (queries, supervisor) = crate::live::Queries::start(file)?;
     let result = window(name, options, move |font, channels| {
         let size = match channels.events.recv() {
             Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
@@ -173,6 +249,17 @@ fn launch<
         if let Some(c) = clock.as_ref() {
             c.boot(&mut core);
         }
+        #[cfg(feature = "activity-trial")]
+        let activities = if let Some(make) = service {
+            let mut service = make();
+            service.origin = origin;
+            if core.set_activities(true, None) != Verdict::Accepted {
+                return Err("cannot link the activity display".into());
+            }
+            Some(service)
+        } else {
+            None
+        };
         let drawers = roster[..drawers]
             .iter()
             .map(|(n, _)| n.as_str())
@@ -206,6 +293,8 @@ fn launch<
         )?;
         let mut session = Session {
             pages,
+            #[cfg(feature = "activity-trial")]
+            activities,
             engine,
             projector,
             providers,
@@ -305,7 +394,7 @@ fn run_turns(engine: &mut CoreDrawing) -> Result<(), String> {
     Ok(())
 }
 
-impl<P: Into<Motion> + 'static, H> Session<P, H> {
+impl<P: Into<Motion> + 'static> Session<P> {
     fn post(&mut self, target: Target, event: Event) {
         let identity = self.engine.shown_identity();
         self.engine
@@ -337,6 +426,12 @@ impl<P: Into<Motion> + 'static, H> Session<P, H> {
             let Ok(exact_plan::Value::List(args)) = exact_plan::Value::from_bytes(&call.args)
             else {
                 return Err("invalid query arguments".into());
+            };
+            #[cfg(feature = "activity-trial")]
+            let Some(answer) =
+                activity::dispatch(self.activities.as_deref_mut(), &call.source, &args, answer)
+            else {
+                continue;
             };
             self.queries.call(&call.source, &args, answer);
         }
@@ -418,7 +513,7 @@ fn projection_canvas<'a>(
     Ok((!nav.covered(scene, binding.node)).then_some(canvas))
 }
 
-impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
+impl<P: Into<Motion> + 'static> Backend for Session<P> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: View {
@@ -538,6 +633,12 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
+            #[cfg(feature = "activity-trial")]
+            Action::Activity(event) => {
+                if let Some(service) = self.activities.as_mut() {
+                    service.event(event, &mut self.engine)?;
+                }
+            }
             Action::Size(w, h) => {
                 self.size = worker::dimensions(w, h)?;
                 if self.engine.resize(viewport(self.size)) != Verdict::Accepted {
@@ -573,6 +674,8 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
     }
     fn deadline(&mut self) -> Option<f64> {
         let due = self.engine.armed_deadline().map(|a| a.time.at_ms);
+        #[cfg(feature = "activity-trial")]
+        let due = activity::next_deadline(self.activities.as_deref_mut(), due);
         self.clock
             .as_ref()
             .map(|c| due.map_or(c.next, |at| at.min(c.next)))
@@ -581,6 +684,10 @@ impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
     fn wake(&mut self, now: f64) -> Result<(), String> {
         if let Some(clock) = &mut self.clock {
             clock.refresh(now, &mut self.engine)?;
+        }
+        #[cfg(feature = "activity-trial")]
+        if let Some(service) = self.activities.as_mut() {
+            service.advance(now)?;
         }
         if let Some(arm) = self
             .engine

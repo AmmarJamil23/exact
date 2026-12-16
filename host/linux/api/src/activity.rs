@@ -69,6 +69,61 @@ pub fn product(
     package: Option<&str>,
     release: Option<delivery::Release<'_>>,
 ) -> Result<App, String> {
+    let installed = if package.is_some() {
+        delivery::read(root, owner, release)?
+    } else {
+        None
+    };
+    let (mut placements, push) = placements(root, owner)?;
+    admit(
+        &mut placements,
+        owner,
+        package.is_some(),
+        installed.as_ref(),
+        push.as_deref(),
+    )?;
+    let payload = bundle(
+        placements,
+        package.map(|name| live::Receipt::new(name, installed)),
+    );
+    super::describe_inner(root, owner, dev, Some(payload))
+}
+
+/// The GTK drawing trial supplies its own drawers and optional bundled page.
+#[cfg(feature = "activity-compiler")]
+pub fn drawing(
+    root: &std::path::Path,
+    owner: &Plan,
+    providers: &[(String, usize)],
+    bundled_page: bool,
+) -> Result<Vec<Placement>, String> {
+    if bundled_page {
+        exact_core_link::reader::bundled_entry(owner)?;
+    }
+    let (mut entries, push) = placements(root, owner)?;
+    let services = live::services(owner, providers, bundled_page, true, None);
+    validate(&mut entries, owner, push.as_deref(), Some(services))?;
+    if providers.is_empty()
+        || providers
+            .iter()
+            .any(|(name, _)| !owner.surfaces.iter().any(|s| owner.str(s.name) == name))
+        || entries
+            .iter()
+            .any(|e| !e.signatures.contains_key("startActivity"))
+    {
+        return Err("match each drawing and activity to the app plan".into());
+    }
+    if exact_core_plan::any_command(owner, |name, args| name != "reload" || args != 0) {
+        return Err("the GTK drawing session supports only reload()".into());
+    }
+    Ok(entries)
+}
+
+#[cfg(feature = "activity-compiler")]
+fn placements(
+    root: &std::path::Path,
+    owner: &Plan,
+) -> Result<(Vec<Placement>, Option<String>), String> {
     use contract::snapshot::{self, Declaration};
     let items = contract::Manifest::read(root)?.live_activities()?;
     if !(1..=LIMIT).contains(&items.len()) {
@@ -108,24 +163,8 @@ pub fn product(
         placements.push(Placement::new(declared.kind, title, entry.plan, owner)?);
     }
     placements.sort_by(|a, b| a.kind.cmp(&b.kind));
-    let installed = if package.is_some() {
-        delivery::read(root, owner, release)?
-    } else {
-        None
-    };
-    let push = items.iter().find(|item| item.push || item.frequent);
-    admit(
-        &mut placements,
-        owner,
-        package.is_some(),
-        installed.as_ref(),
-        push.map(|item| item.kind.as_str()),
-    )?;
-    let payload = bundle(
-        placements,
-        package.map(|name| live::Receipt::new(name, installed)),
-    );
-    super::describe_inner(root, owner, dev, Some(payload))
+    let push = items.into_iter().find(|item| item.push || item.frequent);
+    Ok((placements, push.map(|item| item.kind)))
 }
 
 pub(super) fn encode(out: &mut Vec<u8>, entries: &[Placement], owner: &Plan) -> Result<(), String> {
@@ -388,6 +427,27 @@ fn admit(
     _installed: Option<&delivery::Identity>,
     push: Option<&str>,
 ) -> Result<(), String> {
+    #[cfg(feature = "activity-queries")]
+    let services = queries.then(|| live::services(p, &[], false, true, _installed));
+    #[cfg(not(feature = "activity-queries"))]
+    let services = queries.then(|| Err("missing Linux query presenter".into()));
+    validate(entries, p, push, services)?;
+    if !p.modules.is_empty()
+        || !p.fetches.is_empty()
+        || !p.surfaces.is_empty()
+        || exact_core_plan::any_command(p, |_, _| true)
+    {
+        return Err("Linux local activities cannot be combined with other services".into());
+    }
+    Ok(())
+}
+
+fn validate(
+    entries: &mut [Placement],
+    p: &Plan,
+    push: Option<&str>,
+    queries: Option<Result<(), String>>,
+) -> Result<(), String> {
     let mut result = Ok(());
     p.each_code(&mut |code| {
         if result.is_ok() {
@@ -403,14 +463,11 @@ fn admit(
     }
     let unsupported = push
         .map(|kind| format!("Activity {kind} requires push. Use only local activities on Linux."));
-    #[cfg(feature = "activity-queries")]
-    if queries {
-        if let Err(reason) = live::services(p, &[], false, true, _installed) {
-            return Err(match unsupported {
-                Some(push) => format!("{push} {reason}"),
-                None => reason,
-            });
-        }
+    if let Some(Err(reason)) = queries {
+        return Err(match unsupported {
+            Some(push) => format!("{push} {reason}"),
+            None => reason,
+        });
     }
     if let Some(reason) = unsupported {
         return Err(reason);
@@ -423,7 +480,7 @@ fn admit(
     };
     for r in &p.resources {
         let name = p.str(r.source);
-        if queries && (!exact_plan::host_owned_source(name) || name == "exactDelivery") {
+        if queries.is_some() && (!exact_plan::host_owned_source(name) || name == "exactDelivery") {
             continue;
         }
         if !viewport(p, r)
@@ -432,13 +489,6 @@ fn admit(
         {
             return Err(format!("unsupported activity resource {}", p.str(r.source)));
         }
-    }
-    if !p.modules.is_empty()
-        || !p.fetches.is_empty()
-        || !p.surfaces.is_empty()
-        || exact_core_plan::any_command(p, |_, _| true)
-    {
-        return Err("Linux local activities cannot be combined with other services".into());
     }
     Ok(())
 }

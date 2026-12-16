@@ -419,7 +419,7 @@ pub fn installed_queries() -> Result<(), String> {
 }
 
 #[cfg(feature = "activity-trial")]
-fn compile_plan(root: &Path) -> Result<exact_plan::Plan, String> {
+pub(super) fn compile_plan(root: &Path) -> Result<exact_plan::Plan, String> {
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|e| contract::format_compile_errors(&e))?;
@@ -441,6 +441,37 @@ pub fn run(root: &Path) -> Result<(), String> {
     show(load(root)?, false, ())
 }
 
+pub(super) fn connect(placements: Vec<Placement>) -> (Display, impl FnOnce() -> Box<Service>) {
+    let (output, inbox) = futures_channel::mpsc::unbounded();
+    (Display::new(inbox), move || {
+        Box::new(Service::new(placements, output))
+    })
+}
+
+/// A local send consumes the reply. Only other calls may reach the application.
+pub(crate) fn dispatch(
+    service: Option<&mut Service>,
+    name: &str,
+    args: &[Value],
+    answer: Answer,
+) -> Option<Answer> {
+    if !api::activity::is_send(name) {
+        return Some(answer);
+    }
+    match service {
+        Some(service) => service.call(name, args, answer),
+        None => answer.give(Err("local activities require a presenter".into())),
+    }
+    None
+}
+
+pub(super) fn next_deadline(service: Option<&mut Service>, due: Option<f64>) -> Option<f64> {
+    match service.and_then(Service::deadline) {
+        Some(next) => Some(due.map_or(next, |at| at.min(next))),
+        None => due,
+    }
+}
+
 fn show(
     Local {
         name,
@@ -451,10 +482,10 @@ fn show(
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
 ) -> Result<(), String> {
-    let (output, inbox) = futures_channel::mpsc::unbounded();
+    let (display, service) = connect(placements);
     let options = super::Options {
         dev,
-        activities: Some(Display::new(inbox)),
+        activities: Some(display),
         ..Default::default()
     };
     super::window(name, options, move |font, channels| {
@@ -467,7 +498,7 @@ fn show(
             font,
             channels,
             installed.as_ref(),
-            Some(Box::new(Service::new(placements, output))),
+            Some(service()),
         )
     })
 }
