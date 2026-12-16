@@ -23,6 +23,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "vulkan-canvas")]
+#[path = "../../src/desktop/vulkan.rs"]
+mod vulkan;
+
+type Factory = Box<dyn FnMut([u32; 2]) -> Result<Render, String>>;
+
 /// One recorder's painter. Each call applies the next lists and returns
 /// the entire backing as straight RGBA pixels.
 pub type Render = Box<dyn FnMut(&CanvasDrawing) -> Result<api::Raster, String>>;
@@ -63,7 +69,7 @@ struct Session<P> {
     worker: DrawCarrier<DrawingCapability>,
     retire: VecDeque<u64>,
     results: mpsc::Receiver<(DrawingCapability, Reply)>,
-    painter: Box<dyn FnMut([u32; 2]) -> Result<Render, String>>,
+    painter: Factory,
     backings: Backings,
     scene: exact_scene::Snapshot,
     display: TerminalCompanion,
@@ -240,7 +246,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         #[cfg(feature = "drawing-activities")]
         commands: None,
     };
-    present(ready, data, scale, painter, projector)
+    present(ready, data, scale, move || Ok(Box::new(painter)), projector)
 }
 
 struct Ready {
@@ -266,6 +272,27 @@ pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     scale: f64,
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
     painter: fn([u32; 2]) -> Result<Render, String>,
+) -> Result<(), String> {
+    installed_with(checksum, scale, make, move || Ok(Box::new(painter)))
+}
+
+/// Use one offscreen Vulkan device for the session's Canvas 2D recordings.
+#[cfg(feature = "vulkan-canvas")]
+pub fn installed_vulkan<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+) -> Result<(), String> {
+    vulkan::verify()?;
+    installed_with(checksum, scale, make, vulkan::factory)
+}
+
+#[cfg(feature = "drawing-activities")]
+fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+    painter: impl Fn() -> Result<Factory, String> + Send + Copy + 'static,
 ) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let verify = match args.as_slice() {
@@ -321,7 +348,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     ready: Ready,
     data: D,
     scale: f64,
-    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    painter: impl FnOnce() -> Result<Factory, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
 ) -> Result<Exit, String> {
     let Ready {
@@ -424,7 +451,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             mail,
             worker,
             results,
-            painter: Box::new(painter),
+            painter: painter()?,
             pending: HashMap::new(),
             retire: VecDeque::new(),
             backings: HashMap::new(),

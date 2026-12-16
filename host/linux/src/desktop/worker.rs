@@ -243,9 +243,11 @@ impl LiveRegions {
     }
 }
 
+pub(super) const PIXEL_LIMIT: i32 = 16_777_216;
+
 pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
     match w.checked_mul(h) {
-        Some(1..=16_777_216) if w > 0 => Ok((w as u32, h as u32)),
+        Some(1..=PIXEL_LIMIT) if w > 0 => Ok((w as u32, h as u32)),
         _ => Err("Linux window exceeds the 16 megapixel limit".into()),
     }
 }

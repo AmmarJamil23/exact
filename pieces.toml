@@ -3581,6 +3581,7 @@ grow = [
   [9, "Pin one executable worker across session reloads and upgrades (LLP 1231.000 D30)."],
   [3, "Read computed root strings at startup to validate hidden Windows inputs (LLP 1197 D2)."],
   [-1, "Run the Markdown and snapshot tests on the same GTK thread."],
+  [345, "Bake the Vulkan painter and share a readback device across Linux canvases (LLP 1231.000 D30)."],
   [68, "Cache bounded caption measurements only for workers with virtual list bindings (LLP 1231.000 D3)."],
 ]
 
