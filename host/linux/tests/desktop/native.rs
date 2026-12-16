@@ -66,3 +66,12 @@ fn seeded_activation_only_advances_a_pending_frame_source() {
         );
     }
 }
+
+#[test]
+fn seeded_wheel_requires_a_live_step_on_the_port() {
+    use gdk::ScrollUnit::{Surface, Wheel};
+    assert!(wheel_step([(Wheel, false)].into_iter()));
+    assert!(wheel_step([(Surface, false), (Wheel, false)].into_iter()));
+    assert!(!wheel_step([(Wheel, true), (Surface, false)].into_iter()));
+    assert!(!wheel_step(std::iter::empty()));
+}
