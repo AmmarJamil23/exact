@@ -39,7 +39,7 @@ pub(crate) use tier2_plan_check::core_product_tier2_plan_check;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use catalogue::device_cargo;
-pub use catalogue::HostInputs;
+pub use catalogue::{inputs::build_environment, HostInputs};
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }

@@ -84,6 +84,7 @@ pub fn run(request: &Request) -> Outcome {
         inputs.watch_typescript();
     }
     let mut last_poll = Instant::now();
+    let mut interval = poll_interval(host == Some("macos"), Duration::ZERO);
 
     // `exact dev macos` runs strictly native without starting `DevServer` or invoking
     // `exact-static-web` unless the user explicitly presses `w` (`LLP 1258.002` D1).
@@ -193,11 +194,12 @@ pub fn run(request: &Request) -> Outcome {
                 Err(_) => break,
             }
         } else {
-            thread::sleep(Duration::from_millis(200));
+            thread::sleep(interval.min(Duration::from_millis(200)));
         }
 
-        if manual || last_poll.elapsed() >= Duration::from_millis(300) {
+        if manual || last_poll.elapsed() >= interval {
             last_poll = Instant::now();
+            let mut scan = last_poll;
             inputs.rebuild(manual, |inputs| {
                 eprintln!("exact dev: rebuilding...");
                 if let Some(s) = server.as_mut() {
@@ -209,7 +211,9 @@ pub fn run(request: &Request) -> Outcome {
                 if let Err(err) = macos.reload(inputs) {
                     eprintln!("exact dev (macOS): {err}");
                 }
+                scan = Instant::now();
             });
+            interval = poll_interval(macos.active, scan.elapsed());
         }
     }
 
@@ -238,6 +242,16 @@ pub fn run(request: &Request) -> Outcome {
     });
     let text = format!("exact dev: stopped after {rebuilds} build(s){url_note}\n");
     Outcome::new(result, text)
+}
+
+// Keep the normal cadence on large trees. InputWatch finishes each
+// rebuild with a clean scan, so compiler time never sets the interval.
+fn poll_interval(mac: bool, scan: Duration) -> Duration {
+    if mac && scan <= Duration::from_millis(1) {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_millis(300)
+    }
 }
 
 // The gate fingerprints even ignored files below declared app inputs.

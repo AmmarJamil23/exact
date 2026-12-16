@@ -256,3 +256,36 @@ fn missing_native_features_prevent_reuse() {
         .collect::<Vec<_>>();
     assert_eq!(missing, ["core.clipboard_writer", "prepare_editor"]);
 }
+
+#[test]
+fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
+    use super::compatibility::rust_inputs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("lib.rs");
+    let deps = root.join("host.d");
+    use sha2::Digest;
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    let read = || rust_inputs(&deps, root, later).map(|h| h.finalize());
+    assert!(read().is_none());
+    fs::write(&file, "one").unwrap();
+    fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
+    let stamp = file.metadata().unwrap().modified().unwrap();
+    assert!(rust_inputs(&deps, root, std::time::UNIX_EPOCH).is_none());
+    let first = read().unwrap();
+    fs::write(root.join("Cargo.toml"), "changed").unwrap();
+    let second = read().unwrap();
+    assert_ne!(first, second);
+    let replacement = root.join("replacement");
+    fs::write(&replacement, "two").unwrap();
+    fs::File::open(&replacement)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    fs::rename(&replacement, &file).unwrap();
+    assert_ne!(read().unwrap(), second);
+    fs::remove_file(file).unwrap();
+    assert!(read().is_none());
+    fs::write(&deps, "broken").unwrap();
+    assert!(read().is_none());
+}

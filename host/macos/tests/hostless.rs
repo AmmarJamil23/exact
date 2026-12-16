@@ -832,7 +832,7 @@ component Detail:
     let select_rs =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/select.rs")).unwrap();
     assert!(select_rs.contains("video: true,"));
-    assert!(build_rs.contains("remove_dir_all(&assets_dst)"));
+    assert!(build_rs.contains("let candidate_bundle = stage.path().join(&name)"));
     assert!(build_rs.contains("candidate_bundle.join(\"Contents/Info.plist\")"));
     assert!(origin.contains("Int(min(ns, UInt64(Int.max)))"));
 }
@@ -1321,8 +1321,8 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     assert!(select_rs.contains("dialog_commands: true,"));
     assert!(select_rs.contains("appkit_host: true,"));
     assert!(build_rs.contains("dev_host_cache_key("));
-    assert!(build_rs.contains("args([\"-cR\"])"));
-    assert!(build_rs.contains("if !sign.status.success()"));
+    assert!(build_rs.contains("fs::copy(&template_exec"));
+    assert!(build_rs.contains("codesign failed on dev host"));
     assert!(package_rs.contains("pub fn package_dmg("));
     assert!(package_rs.contains("\"--timestamp\""));
 

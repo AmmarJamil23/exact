@@ -370,3 +370,16 @@ fn macos_publication_explains_the_last_build_without_running_it() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn only_inexpensive_mac_scans_use_the_terminal_tick() {
+    assert_eq!(
+        poll_interval(true, Duration::from_micros(500)).as_millis(),
+        100
+    );
+    assert_eq!(
+        poll_interval(true, Duration::from_millis(2)).as_millis(),
+        300
+    );
+    assert_eq!(poll_interval(false, Duration::ZERO).as_millis(), 300);
+}

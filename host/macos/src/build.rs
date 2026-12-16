@@ -111,6 +111,49 @@ fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn compile_clock(
+    work_dir: &Path,
+    minimum_os: &str,
+    reuse_host: bool,
+) -> Result<(String, String, PathBuf), String> {
+    let ws = root();
+    let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
+        .map_err(|e| format!("locate macOS SDK: {e:?}"))?;
+    let swift_triple = swift_target_triple(minimum_os);
+    let clock = strings(&[
+        "--sdk",
+        "macosx",
+        "clang",
+        "-target",
+        &swift_triple,
+        "-isysroot",
+        &sdk,
+        "-O2",
+        "-I",
+        ws.join("apple/include").to_str().unwrap(),
+        "-c",
+        ws.join("apple/swift/Clock.c").to_str().unwrap(),
+    ]);
+    let clock_o = if reuse_host {
+        reuse::clock_object(work_dir, &clock)
+            .map_err(|e| format!("compile macOS Clock.c: {e:?}"))?
+    } else {
+        let path = work_dir.join("Clock.o");
+        let clang_status = Command::new("xcrun")
+            .args(&clock)
+            .arg("-o")
+            .arg(&path)
+            .status()
+            .map_err(|e| format!("invoke xcrun clang: {e}"))?;
+        if !clang_status.success() {
+            return Err(format!("compiling Clock.c failed with {clang_status}"));
+        }
+        path
+    };
+
+    Ok((sdk, swift_triple, clock_o))
+}
+
 fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
     let mut flags = if release {
         strings(&["-Osize", "-g", "-emit-object"])
@@ -542,39 +585,7 @@ fn build_compiled(
     fs::write(work_dir.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
 
     // 3. Compile Clock.c and link the Swift AppKit presenter against the single Rust archive.
-    let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
-        .map_err(|e| format!("locate macOS SDK: {e:?}"))?;
-    let swift_triple = swift_target_triple(&config.minimum_os);
-    let clock = strings(&[
-        "--sdk",
-        "macosx",
-        "clang",
-        "-target",
-        &swift_triple,
-        "-isysroot",
-        &sdk,
-        "-O2",
-        "-I",
-        ws.join("apple/include").to_str().unwrap(),
-        "-c",
-        ws.join("apple/swift/Clock.c").to_str().unwrap(),
-    ]);
-    let clock_o = if reuse_host {
-        reuse::clock_object(&work_dir, &clock)
-            .map_err(|e| format!("compile macOS Clock.c: {e:?}"))?
-    } else {
-        let path = work_dir.join("Clock.o");
-        let clang_status = Command::new("xcrun")
-            .args(&clock)
-            .arg("-o")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("invoke xcrun clang: {e}"))?;
-        if !clang_status.success() {
-            return Err(format!("compiling Clock.c failed with {clang_status}"));
-        }
-        path
-    };
+    let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, reuse_host)?;
 
     let exec_name = config.executable_name();
     let stage_bundle = stage_root.join(format!("{exec_name}.app"));
@@ -969,17 +980,7 @@ fn build_compiled(
         } else {
             sign_cmd.args(["--force", "--sign", "-"]);
         }
-        let sign = sign_cmd
-            .arg(&stage_bundle)
-            .output()
-            .map_err(|e| format!("invoke codesign: {e}"))?;
-        if !sign.status.success() {
-            return Err(format!(
-                "codesign failed ({}): {}",
-                sign.status,
-                String::from_utf8_lossy(&sign.stderr)
-            ));
-        }
+        package::checked(sign_cmd.arg(&stage_bundle), "codesign failed")?;
         true
     } else {
         false
@@ -1106,7 +1107,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
 
 /// Stage a fresh stamped candidate `.app` bundle (without clobbering any running generation)
 /// for `app_dir` (`LLP 1258.002` D2). When `generation` is `Some(n)`, stamps into
-/// `<cache_dir>/ExactDevHost.app.gen-<n>` using APFS copy-on-write cloning (`/bin/cp -cR`) so
+/// `<cache_dir>/ExactDevHost.app.gen-<n>` using a private staging directory so
 /// the previous running app and its bundle remain untouched until the new candidate launches.
 /// When `generation` is `None`, stages atomically into `<cache_dir>/ExactDevHost.app`.
 pub fn build_or_stamp_dev_host_generation(
@@ -1167,160 +1168,9 @@ pub fn build_dev_generation_observing(
     let ws = root();
     let swift_dir = ws.join("host/macos/swift");
     let (templates, work_dir, lock) = publish::template_workspace(&ws, cache_dir)?;
-    let host_key = dev_host_cache_key(&config.minimum_os, &swift_dir)?;
     let current = templates.join(".dynamic-template");
     let template_bundle = current.join("ExactDevHost.template.app");
     let template_exec = template_bundle.join("Contents/MacOS/ExactDevHost");
-    let (archive, manifest) = std::thread::scope(|scope| {
-        let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
-        let archive = build_target_dynamic_core_archive(
-            &work_dir,
-            macos_target_triple(),
-            Some(&config.minimum_os),
-        )
-        .map_err(|e| format!("build dynamic macOS core archive: {e:?}"))?;
-        let mut manifest = native
-            .join()
-            .map_err(|_| "macOS toolchain check panicked")??;
-        manifest["archive"] = prebuilt::digest(&archive)?.into();
-        Ok::<_, String>((archive, manifest))
-    })?;
-    let mismatch = compatibility::mismatch(&current, &template_exec, &manifest);
-    if let Some(reason) = mismatch {
-        report["reason"] = reason.into();
-        let dynamic_selected = select::dynamic_dev_selection(&config.minimum_os);
-        let (scene_h, scene_swift) = scene_headers(true, true, true, true, true, false);
-        fs::write(work_dir.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
-        fs::write(work_dir.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
-        fs::write(work_dir.join("ShadowWire.swift"), exact_scene::SHADOW_SWIFT)
-            .map_err(|e| e.to_string())?;
-        fs::copy(
-            ws.join("apple/transport/Carrier.h"),
-            work_dir.join("Carrier.h"),
-        )
-        .map_err(|e| e.to_string())?;
-        let (links_h, links_swift) = emit_links(&dynamic_selected);
-        fs::write(work_dir.join("Links.h"), links_h).map_err(|e| e.to_string())?;
-        fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
-        fs::write(
-            work_dir.join("Bridge.h"),
-            "#pragma once\n#define NATIVE_HINTS 1\n#define SCENE_ADMISSION 1\n#define IMAGES 1\n#define VECTORS 1\n#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n",
-        )
-        .map_err(|e| e.to_string())?;
-        let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
-            .map_err(|e| format!("locate macOS SDK: {e:?}"))?;
-        let swift_triple = swift_target_triple(&config.minimum_os);
-        let clock_o = work_dir.join("Clock.o");
-        let st = Command::new("xcrun")
-            .args([
-                "--sdk",
-                "macosx",
-                "clang",
-                "-target",
-                &swift_triple,
-                "-isysroot",
-                &sdk,
-                "-O2",
-                "-I",
-                ws.join("apple/include").to_str().unwrap(),
-                "-c",
-                ws.join("apple/swift/Clock.c").to_str().unwrap(),
-                "-o",
-                clock_o.to_str().unwrap(),
-            ])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !st.success() {
-            return Err("compile Clock.c for macOS dev host failed".into());
-        }
-        let stage = package::private_stage(&templates, ".stage-dev-")?;
-        let staged = stage.path().join(".dynamic-template");
-        let stage_app = staged.join("ExactDevHost.template.app");
-        let stage_macos = stage_app.join("Contents/MacOS");
-        fs::create_dir_all(&stage_macos).map_err(|e| e.to_string())?;
-        let stage_exec = stage_macos.join("ExactDevHost");
-        let mut sources: Vec<PathBuf> = HOST_SOURCES
-            .iter()
-            .chain(&[
-                "FormControls.swift",
-                "TabStrip.swift",
-                "BoxShadow.swift",
-                "Scroll.swift",
-                "RowRecycle.swift",
-                "Router.swift",
-                "Menus.swift",
-                "Dialogs.swift",
-                "Chrome.swift",
-                "Workspace.swift",
-                "WorkspaceRules.swift",
-                "Documents.swift",
-                "DragDrop.swift",
-                "Field.swift",
-                "Recipients.swift",
-                "Images.swift",
-                "Vectors.swift",
-                "TransportHost.swift",
-                "Wake.swift",
-                "Fonts.swift",
-                "VideoView.swift",
-                "ControlServer.swift",
-            ])
-            .map(|f| swift_dir.join(f))
-            .collect();
-        sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
-        sources.push(ws.join("apple/transport/Carrier.swift"));
-        sources.push(work_dir.join("ShadowWire.swift"));
-        sources.push(work_dir.join("Scene.swift"));
-        sources.push(work_dir.join("Links.swift"));
-
-        let mut args = strings(&[
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-Onone",
-            "-D",
-            "DEVELOPMENT",
-            "-D",
-            "CAPTURED_SHOWN",
-            "-target",
-            &swift_triple,
-            "-sdk",
-            &sdk,
-            "-import-objc-header",
-            work_dir.join("Bridge.h").to_str().unwrap(),
-            "-I",
-            work_dir.to_str().unwrap(),
-            "-I",
-            ws.join("apple/include").to_str().unwrap(),
-            "-framework",
-            "AppKit",
-            "-framework",
-            "CoreText",
-            "-framework",
-            "QuartzCore",
-            "-framework",
-            "Security",
-            "-framework",
-            "ImageIO",
-            "-framework",
-            "AVFoundation",
-        ]);
-        for s in &sources {
-            args.push(s.display().to_string());
-        }
-        args.push(clock_o.display().to_string());
-        args.push(archive.display().to_string());
-        args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
-        run_swift(&args, &work_dir).map_err(|e| format!("compile macOS dev host: {e:?}"))?;
-
-        compatibility::seal(&staged, &stage_exec, &manifest)?;
-        publish::publish(stage, &templates, &[&staged])?;
-    }
-    report["manifest"] = manifest;
-
     // Prepare baked resources before mutating any destination bundle (`P13`).
     let baked_vectors = if selection::native(&plan, "Svg") {
         Some(exact_vector::bake(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
@@ -1329,66 +1179,29 @@ pub fn build_dev_generation_observing(
     };
     let font_json = exact_core_link::serialize_custom_font_stacks(&plan);
 
-    // Clone the cached template into a fresh candidate bundle using APFS copy-on-write (`/bin/cp -cR`)
-    // with regular copy fallback on non-APFS volumes, so the running generation is never touched.
-    let target_bundle = match generation {
-        Some(gen_id) => cache_dir.join(format!("ExactDevHost.app.gen-{gen_id}")),
-        None => cache_dir.join("ExactDevHost.app"),
+    let name = match generation {
+        Some(id) => format!("ExactDevHost.app.gen-{id}"),
+        None => "ExactDevHost.app".to_owned(),
     };
-    let candidate_bundle = if generation.is_some() {
-        let _ = fs::remove_dir_all(&target_bundle);
-        target_bundle.clone()
-    } else {
-        let p = cache_dir.join(format!(".ExactDevHost.stage-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        p
-    };
-    let clone_ok = Command::new("/bin/cp")
-        .args(["-cR"])
-        .arg(&template_bundle)
-        .arg(&candidate_bundle)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !clone_ok {
-        let _ = fs::remove_dir_all(&candidate_bundle);
-        let cp = Command::new("/bin/cp")
-            .args(["-R"])
-            .arg(&template_bundle)
-            .arg(&candidate_bundle)
-            .output()
-            .map_err(|e| format!("copy ExactDevHost template: {e}"))?;
-        if !cp.status.success() {
-            return Err(format!(
-                "copy ExactDevHost template failed ({}): {}",
-                cp.status,
-                String::from_utf8_lossy(&cp.stderr).trim()
-            ));
-        }
-    }
-
-    drop(lock);
-    let stamp_result: Result<(), String> = (|| {
+    let target_bundle = cache_dir.join(&name);
+    let prepare = || {
+        let stage = package::private_stage(cache_dir, ".stage-dev-")?;
+        let candidate_bundle = stage.path().join(&name);
+        let binaries = candidate_bundle.join("Contents/MacOS");
+        fs::create_dir_all(&binaries).map_err(|e| e.to_string())?;
+        // Rust's macOS copy clones on APFS and falls back to a regular copy.
+        fs::copy(&template_exec, binaries.join("ExactDevHost")).map_err(|e| e.to_string())?;
         let res_dir = candidate_bundle.join("Contents/Resources");
         fs::create_dir_all(&res_dir).map_err(|e| e.to_string())?;
         fs::write(res_dir.join("plan.bin"), &plan_bytes).map_err(|e| e.to_string())?;
         if let Some(vec_bytes) = &baked_vectors {
             fs::write(res_dir.join("vectors.bin"), vec_bytes).map_err(|e| e.to_string())?;
-        } else {
-            let _ = fs::remove_file(res_dir.join("vectors.bin"));
         }
         if let Some(json) = &font_json {
             fs::write(res_dir.join("font-stacks.json"), json).map_err(|e| e.to_string())?;
-        } else {
-            let _ = fs::remove_file(res_dir.join("font-stacks.json"));
         }
         let assets_dst = res_dir.join("assets");
-        if assets_dst.exists() {
-            let _ = fs::remove_dir_all(&assets_dst);
-        }
-        let assets_src = app_dir.join("assets");
-        if assets_src.is_dir() {
-            copy_dir_recursive(&assets_src, &assets_dst)?;
-        }
+        copy_dir_recursive(&app_dir.join("assets"), &assets_dst)?;
         let mut stamped_cfg = config.clone();
         stamped_cfg.name = "ExactDevHost".to_owned();
         let has_bundled_fonts =
@@ -1396,45 +1209,175 @@ pub fn build_dev_generation_observing(
         let stamped_plist = render_plan_plist(&stamped_cfg, has_bundled_fonts, &plan)?;
         fs::write(candidate_bundle.join("Contents/Info.plist"), stamped_plist)
             .map_err(|e| e.to_string())?;
-        let sign = Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&candidate_bundle)
-            .output()
-            .map_err(|e| format!("invoke codesign on dev host: {e}"))?;
-        if !sign.status.success() {
-            return Err(format!(
-                "codesign failed on dev host ({}): {}",
-                sign.status,
-                String::from_utf8_lossy(&sign.stderr).trim()
-            ));
-        }
-        Ok(())
-    })();
-    if let Err(err) = stamp_result {
-        let _ = fs::remove_dir_all(&candidate_bundle);
-        return Err(err);
-    }
+        package::checked(
+            Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&candidate_bundle),
+            "codesign failed on dev host",
+        )?;
+        Ok::<_, String>((stage, candidate_bundle))
+    };
+    // The candidate is private until both validation and signing pass.
+    // Discard it if the template needs replacement.
+    let started = std::time::SystemTime::now();
+    let snapshot =
+        |key: &str| compatibility::snapshot(&work_dir, &template_exec, &current, key, started);
+    let valid = fs::read_to_string(current.join(".validated")).ok();
+    let (host_key, cached, provisional) = std::thread::scope(|scope| {
+        let pending = valid
+            .as_ref()
+            .filter(|_| template_exec.is_file())
+            .map(|_| scope.spawn(prepare));
+        let key = dev_host_cache_key(&config.minimum_os, &swift_dir)?;
+        let cached = valid.and_then(|old| snapshot(&key).filter(|(now, _)| *now == old));
+        let staged = pending
+            .map(|job| job.join())
+            .transpose()
+            .map_err(|_| "Mac staging panicked")?;
+        Ok::<_, String>((key, cached, staged))
+    })?;
+    let (manifest, mismatch) = if let Some((_, manifest)) = cached {
+        report["validation"] = "snapshot".into();
+        (manifest, None)
+    } else {
+        report["validation"] = "full".into();
+        let (archive, manifest) = std::thread::scope(|scope| {
+            let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
+            let archive = build_target_dynamic_core_archive(
+                &work_dir,
+                macos_target_triple(),
+                Some(&config.minimum_os),
+            )
+            .map_err(|e| format!("build dynamic macOS core archive: {e:?}"))?;
+            let mut manifest = native
+                .join()
+                .map_err(|_| "macOS toolchain check panicked")??;
+            manifest["archive"] = prebuilt::digest(&archive)?.into();
+            Ok::<_, String>((archive, manifest))
+        })?;
+        let mismatch =
+            compatibility::mismatch(&current, &template_exec, &manifest).map(str::to_owned);
+        if let Some(reason) = mismatch.as_deref() {
+            report["reason"] = reason.into();
+            let dynamic_selected = select::dynamic_dev_selection(&config.minimum_os);
+            let (scene_h, scene_swift) = scene_headers(true, true, true, true, true, false);
+            fs::write(work_dir.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
+            fs::write(work_dir.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
+            fs::write(work_dir.join("ShadowWire.swift"), exact_scene::SHADOW_SWIFT)
+                .map_err(|e| e.to_string())?;
+            fs::copy(
+                ws.join("apple/transport/Carrier.h"),
+                work_dir.join("Carrier.h"),
+            )
+            .map_err(|e| e.to_string())?;
+            let (links_h, links_swift) = emit_links(&dynamic_selected);
+            fs::write(work_dir.join("Links.h"), links_h).map_err(|e| e.to_string())?;
+            fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
+            fs::write(
+            work_dir.join("Bridge.h"),
+            "#pragma once\n#define NATIVE_HINTS 1\n#define SCENE_ADMISSION 1\n#define IMAGES 1\n#define VECTORS 1\n#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+            let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, false)?;
+            let stage = package::private_stage(&templates, ".stage-dev-")?;
+            let staged = stage.path().join(".dynamic-template");
+            let stage_app = staged.join("ExactDevHost.template.app");
+            let stage_macos = stage_app.join("Contents/MacOS");
+            fs::create_dir_all(&stage_macos).map_err(|e| e.to_string())?;
+            let stage_exec = stage_macos.join("ExactDevHost");
+            let mut sources: Vec<PathBuf> = HOST_SOURCES
+                .iter()
+                .chain(&[
+                    "FormControls.swift",
+                    "TabStrip.swift",
+                    "BoxShadow.swift",
+                    "Scroll.swift",
+                    "RowRecycle.swift",
+                    "Router.swift",
+                    "Menus.swift",
+                    "Dialogs.swift",
+                    "Chrome.swift",
+                    "Workspace.swift",
+                    "WorkspaceRules.swift",
+                    "Documents.swift",
+                    "DragDrop.swift",
+                    "Field.swift",
+                    "Recipients.swift",
+                    "Images.swift",
+                    "Vectors.swift",
+                    "TransportHost.swift",
+                    "Wake.swift",
+                    "Fonts.swift",
+                    "VideoView.swift",
+                    "ControlServer.swift",
+                ])
+                .map(|f| swift_dir.join(f))
+                .collect();
+            sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
+            sources.push(ws.join("apple/transport/Carrier.swift"));
+            sources.push(work_dir.join("ShadowWire.swift"));
+            sources.push(work_dir.join("Scene.swift"));
+            sources.push(work_dir.join("Links.swift"));
 
-    if generation.is_none() {
-        let backup = cache_dir.join(format!(".ExactDevHost.prev-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&backup);
-        let moved = if target_bundle.exists() {
-            fs::rename(&target_bundle, &backup).map_err(|e| e.to_string())?;
-            true
-        } else {
-            false
-        };
-        if let Err(e) = fs::rename(&candidate_bundle, &target_bundle) {
-            if moved {
-                let _ = fs::rename(&backup, &target_bundle);
+            let mut args = strings(&[
+                "--sdk",
+                "macosx",
+                "swiftc",
+                "-parse-as-library",
+                "-swift-version",
+                "5",
+                "-Onone",
+                "-D",
+                "DEVELOPMENT",
+                "-D",
+                "CAPTURED_SHOWN",
+                "-target",
+                &swift_triple,
+                "-sdk",
+                &sdk,
+                "-import-objc-header",
+                work_dir.join("Bridge.h").to_str().unwrap(),
+                "-I",
+                work_dir.to_str().unwrap(),
+                "-I",
+                ws.join("apple/include").to_str().unwrap(),
+                "-framework",
+                "AppKit",
+                "-framework",
+                "CoreText",
+                "-framework",
+                "QuartzCore",
+                "-framework",
+                "Security",
+                "-framework",
+                "ImageIO",
+                "-framework",
+                "AVFoundation",
+            ]);
+            for s in &sources {
+                args.push(s.display().to_string());
             }
-            let _ = fs::remove_dir_all(&candidate_bundle);
-            return Err(format!("install {}: {e}", target_bundle.display()));
+            args.push(clock_o.display().to_string());
+            args.push(archive.display().to_string());
+            args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
+            run_swift(&args, &work_dir).map_err(|e| format!("compile macOS dev host: {e:?}"))?;
+
+            compatibility::seal(&staged, &stage_exec, &manifest)?;
+            publish::publish(stage, &templates, &[&staged])?;
         }
-        if moved {
-            let _ = fs::remove_dir_all(&backup);
+        if let Some((key, _)) = snapshot(&host_key) {
+            let _ = fs::write(current.join(".validated"), key);
         }
-    }
+        (manifest, mismatch)
+    };
+    report["manifest"] = manifest;
+
+    let (stage, candidate_bundle) = match provisional {
+        Some(result) if mismatch.is_none() => result?,
+        _ => prepare()?,
+    };
+    drop(lock);
+    publish::publish(stage, cache_dir, &[&candidate_bundle])?;
 
     let host_exec = target_bundle.join("Contents/MacOS/ExactDevHost");
     let executable_bytes = fs::metadata(&host_exec).map_err(|e| e.to_string())?.len();
