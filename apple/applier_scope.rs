@@ -22,6 +22,7 @@ const NON_APPLIER: &[&str] = &[
     "FoldHinge.swift",
     "FoldContinuous.swift",
     "KeyboardHost.swift",
+    "FieldKeys.swift",
     "GlyphTextView.swift",
     "IbexCarrier.swift",
 ];

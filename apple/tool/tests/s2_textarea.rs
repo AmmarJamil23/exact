@@ -499,6 +499,33 @@ struct TextAreaProbeMain {
     check(g_posted_focus.count == 2 && g_posted_focus.last?.1 == .blur,
       "subscribed field must deliver blur once")
 
+    // Editing can outrun a reply. Leave a queued or newer value alone and roll back only
+    // a rejected edit whose bytes are still in the editor.
+    for input: TextInputView in [single, area] {
+      let id = UInt32(input.tag)
+      let baseline = input.textInputText
+      let delivered = "e\u{301}"
+      let live = "é"
+      input.textInputText = delivered
+      let posts = g_posted_texts.count
+      if let field = input as? UITextField {
+        host.edit(field)
+      } else {
+        host.textViewDidChange(area)
+      }
+      check(g_posted_texts.count == posts + 1 && g_posted_texts.last?.0.node == id
+        && g_posted_texts.last?.1.utf8.elementsEqual(delivered.utf8) == true,
+        "one edit must post the original bytes once for editor \(id), live \(Array(input.textInputText.utf8)), outputs \(g_posted_texts)")
+      host.settleFields([id])
+      check(input.textInputText.utf8.elementsEqual(delivered.utf8), "a queued edit was rolled back")
+      input.textInputText = live
+      host.settleFields([])
+      check(input.textInputText.utf8.elementsEqual(live.utf8), "a newer spelling was overwritten")
+      host.dirtyFields[id] = live
+      host.settleFields([])
+      check(input.textInputText == baseline, "a rejected edit survived settlement")
+    }
+
     // 3. Focus, multiline edit input delivery, and blur events.
     host.textViewDidBeginEditing(area)
     check(g_posted_focus.count == 3 && g_posted_focus.last?.0 == 2 && g_posted_focus.last?.1 == .focus, "textarea focus event must post")
@@ -635,6 +662,22 @@ struct TextAreaProbeMain {
       s.inertIds.remove(3)
     }
 
+    let singleID = UInt32(single.tag)
+    s.hints[singleID] = ExactSceneFieldHints(capitalization: 0, returnkey: 1, correction_off: 1, secure: 1)
+    _ = host.applyTextInputHints(singleID, single)
+    check(single.isSecureTextEntry, "the secure hint did not reach the field")
+    check(single.becomeFirstResponder(), "secure field did not focus")
+    check(!host.applyTextInputHints(singleID, single) && single.isSecureTextEntry,
+      "reapplying identical secure input traits must not reload the keyboard")
+    check(single.autocapitalizationType == .none && single.autocorrectionType == .no
+      && single.spellCheckingType == .no, "a refresh restored suggestions on a secure field")
+    s.hints[singleID]!.returnkey = 0
+    check(host.applyTextInputHints(singleID, single) && single.returnKeyType == .default,
+      "a different Return key must refresh the secure field")
+    s.hints[singleID] = ExactSceneFieldHints()
+    check(host.applyTextInputHints(singleID, single) && !single.isSecureTextEntry
+      && single.autocapitalizationType == .sentences, "ordinary text traits did not return")
+
     // 7. Row recycling cleanup via shared resetRecycledInput clears SceneTextArea state.
     host.resetRecycledInput(3, changeArea)
     check(changeArea.text == "", "resetRecycledInput must clear SceneTextArea text")
@@ -693,6 +736,22 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         &[&unobserved, &area_path, &harness_path],
         core,
         &unobserved_bin,
+    );
+
+    // Canonical equivalence is correct for a display write, but cannot identify a delivered edit.
+    let spelling = field_src.replacen(
+        "guard delivered?.utf8.elementsEqual(live.utf8) != false else { return }",
+        "guard delivered == nil || delivered == live else { return }",
+        1,
+    );
+    assert_ne!(spelling, field_src);
+    let spelling_path = tmp.path().join("FieldSpelling.swift");
+    let spelling_bin = tmp.path().join("s2_textarea_spelling");
+    fs::write(&spelling_path, spelling).unwrap();
+    compile_swift(
+        &[&spelling_path, &area_path, &harness_path],
+        &defines,
+        &spelling_bin,
     );
 
     // W1 negative control 1: bypassing the `input.markedTextRange != nil` IME guard in Field.swift
@@ -775,6 +834,10 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let traits = run_on_sim(&sim, &traits_bin);
     assert!(!traits.status.success());
     assert!(String::from_utf8_lossy(&traits.stderr).contains("scene replaced native editor traits"));
+
+    let spelling = run_on_sim(&sim, &spelling_bin);
+    assert!(!spelling.status.success());
+    assert!(String::from_utf8_lossy(&spelling.stderr).contains("a newer spelling was overwritten"));
 
     let res_ime = run_on_sim(&sim, &seed_ime_bin);
     assert!(
