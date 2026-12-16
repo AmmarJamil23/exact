@@ -1318,6 +1318,7 @@ grow = [
   [73, "Check persistence across reloads without sharing settings between test cases."],
   [18, "Carry a context gesture through the authored test and its replay record (LLP 1172.025.000 §1.5)."],
   [17, "Record and replay keyboard height and release in authored tests (LLP 1172.025.000 §1.6)."],
+  [130, "Check drag formats and bundled file metadata in authored sessions (LLP 1172.025.000 §1.7)."],
 ]
 
 [[piece]]
@@ -1960,6 +1961,7 @@ grow = [
   [77, "Share declaration checks across reader profiles and validate the current page before dispatching a string (LLP 1231.000 D30)."],
   [39, "Publish host canvas arguments with the display when a material changes without a draw or scene edit (LLP 1231.000 D30)."],
   [12, "Identify default route and scroll backgrounds on split primaries (LLP 1263.001 D1)."],
+  [49, "Read the mounted link offer during authored assertions (LLP 1263.003 D1)."],
 ]
 
 [[piece]]
