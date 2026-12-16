@@ -318,7 +318,7 @@ impl Placement {
     fn admit(&mut self, p: &Plan, queries: bool) -> Result<(), String> {
         #[cfg(feature = "activity-queries")]
         if queries {
-            live::services(p, p.surfaces.is_empty(), false, true)?;
+            live::services(p, &[], false, true)?;
         }
         // A projection with an empty list would never visit the authored row type.
         let sample = host_facts::HostFacts {
