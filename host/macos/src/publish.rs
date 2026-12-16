@@ -8,16 +8,26 @@ pub(super) fn template_workspace(
     workspace: &Path,
     output: &Path,
 ) -> Result<(PathBuf, PathBuf, fs::File), String> {
-    let open = |root: PathBuf| -> Result<_, String> {
-        let work = super::compiler_work_dir(&root)?;
-        let lock = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(work.join(".mac-build.lock"))
-            .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
-        lock.lock().map_err(|e| e.to_string())?;
-        Ok((root, work, lock))
-    };
+    if let Some(root) = shared_root(workspace, output) {
+        if let Ok(shared) = locked_work(root.join("dynamic")) {
+            return Ok(shared);
+        }
+    }
+    locked_work(output.to_owned())
+}
+
+fn locked_work(root: PathBuf) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    let work = super::compiler_work_dir(&root)?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(work.join(".mac-build.lock"))
+        .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
+    lock.lock().map_err(|e| e.to_string())?;
+    Ok((root, work, lock))
+}
+
+fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
     let dev = workspace.join("target/dev-macos");
     // The CLI can serve an app in a different checkout. Keep its bundle
     // there, but validate and lock the template beside the CLI's sources.
@@ -31,13 +41,44 @@ pub(super) fn template_workspace(
         });
     let source_app = (output.ends_with(".exact/dev-macos") || checkout_app)
         && workspace.join("loop/tables/units.toml").is_file();
-    if output.starts_with(dev.join("apps")) || source_app {
-        // A source installation may be read-only to the app's developer.
-        if let Ok(shared) = open(dev.join("dynamic")) {
-            return Ok(shared);
+    (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
+}
+
+// Keep the import path stable for Swift's job keys. Only the compiler stores
+// may survive a change of app. In particular an old module must never satisfy
+// a new import. Hold the lock until the linker has consumed the archives.
+pub(super) fn native_workspace(
+    workspace: &Path,
+    output: &Path,
+    links: &str,
+) -> Option<(PathBuf, PathBuf, fs::File)> {
+    #[cfg(unix)]
+    {
+        let (_, core, lock) = locked_work(shared_root(workspace, output)?.join("native")).ok()?;
+        let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(4)
+            .max(1);
+        let slot = super::reuse::core_slot(&core.join("cores"), links, slots).ok()?;
+        let guard = fs::File::open(&slot).ok()?;
+        guard.lock().ok()?;
+        drop(lock);
+        let swift = slot.join("imports");
+        let cache = core.join("swift-cache");
+        fs::create_dir_all(&cache).ok()?;
+        if swift.try_exists().ok()? {
+            fs::remove_dir_all(&swift).ok()?;
         }
+        fs::create_dir(&swift).ok()?;
+        std::os::unix::fs::symlink(cache, swift.join("swift-cache")).ok()?;
+        Some((slot, swift, guard))
     }
-    open(output.to_owned())
+    #[cfg(not(unix))]
+    {
+        let _ = (workspace, output, links);
+        None
+    }
 }
 
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
