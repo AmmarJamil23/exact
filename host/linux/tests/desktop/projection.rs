@@ -123,11 +123,63 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
     }
 }
 
+fn retained_label_and_position() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    let label = Label::new(Some(&c.title));
+    let fixed = Fixed::new();
+    fixed.put(&label, 0., 0.);
+    let row = fixed.layout_manager().unwrap().layout_child(&label);
+    let child = label.upcast_ref::<Widget>();
+    c.rect.x = -8;
+    c.rect.y = 24;
+    place(&fixed, child, c.rect);
+    text::apply(&label, c);
+    let before = label.attributes().unwrap();
+    let notifications = Rc::new(Cell::new(0));
+    for (object, name) in [
+        (label.upcast_ref::<glib::Object>(), "attributes"),
+        (row.upcast_ref::<glib::Object>(), "transform"),
+    ] {
+        let signals = notifications.clone();
+        object.connect_notify_local(Some(name), move |_, _| signals.set(signals.get() + 1));
+    }
+    place(&fixed, child, c.rect);
+    text::apply(&label, c);
+    let unchanged = notifications.replace(0);
+    c.rect.y = 28;
+    c.role = Role::Link;
+    text::apply(&label, c);
+    place(&fixed, child, c.rect);
+    assert_ne!(before, label.attributes().unwrap());
+    assert_eq!(
+        fixed.child_transform(child).unwrap().to_translate(),
+        (-8., 28.)
+    );
+    assert_eq!(notifications.get(), 2);
+    fixed.set_child_transform(child, Some(&gsk::Transform::new().rotate(45.)));
+    place(&fixed, child, c.rect);
+    assert_eq!(
+        fixed.child_transform(child).unwrap().to_translate(),
+        (-8., 28.)
+    );
+    assert_eq!(
+        unchanged, 0,
+        "reapplying a label changed its style or position"
+    );
+}
+
 #[test]
 #[ignore = "requires a GTK display"]
 fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
     gtk4::init().unwrap();
     moving_shapes();
+    retained_label_and_position();
     let ground: Ground = glib::Object::new();
     let data = ground.imp();
     let mut frame = crate::Frame::new(3, 2, 0x123456ff);

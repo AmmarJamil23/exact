@@ -275,7 +275,9 @@ pub(super) fn apply(label: &Label, c: &Control) {
     if c.role == Role::Link {
         attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
     }
-    label.set_attributes(Some(&attrs));
+    if label.attributes().as_ref() != Some(&attrs) {
+        label.set_attributes(Some(&attrs));
+    }
     if c.kind != Kind::Text {
         return;
     }
