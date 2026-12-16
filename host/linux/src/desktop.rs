@@ -75,7 +75,7 @@ use std::{
     sync::mpsc::{self, Sender},
     thread,
 };
-use worker::{Action, Control, Frame, Receipt, Target};
+use worker::{Action, Background, Control, Frame, Receipt, Target};
 
 fn drawing_area(widget: &Widget) -> DrawingArea {
     #[cfg(feature = "canvas-trial")]
@@ -103,8 +103,11 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+type Shape = (i32, i32, u16, u32);
+
 #[derive(Default)]
 struct GroundData {
+    shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
     pending: Cell<Option<u64>>,
@@ -154,7 +157,7 @@ struct WindowState {
     window: Window,
     ground: Ground,
     #[cfg(feature = "world-trial")]
-    picture: Option<gtk4::Picture>,
+    game_output: Option<world::Output>,
     fixed: Fixed,
     layers: layers::Display,
     editors: Rc<native::Editors>,
@@ -173,23 +176,89 @@ struct WindowState {
 }
 
 impl Ground {
-    fn background(pixels: Vec<u8>, size: (u32, u32)) -> Result<gsk::RenderNode, String> {
+    fn fills(&self, fills: &[crate::paint::Quad], size: (u32, u32)) -> gsk::RenderNode {
+        let bounds =
+            |r: crate::Rect| graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+        let mut previous = self.imp().shapes.borrow_mut();
+        let mut shapes = HashMap::new();
+        let mut nodes = Vec::with_capacity(fills.len() + 1);
+        nodes.push(Self::background(vec![255; 4], size));
+        for &q in fills {
+            let rect = q.rect;
+            if q.radius == 0 {
+                let [r, g, b, _] = q.rgba.to_be_bytes();
+                let color = gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
+                nodes.push(gsk::ColorNode::new(&color, &bounds(q.clip)).upcast());
+                continue;
+            }
+            // Position and clip change independently of the rounded image.
+            let key = (rect.w, rect.h, q.radius, q.rgba);
+            let image = shapes
+                .entry(key)
+                .or_insert_with(|| previous.remove(&key).unwrap_or_else(|| Self::shape(q)));
+            let node = gsk::TextureNode::new(&*image, &bounds(rect));
+            nodes.push(if rect == q.clip {
+                node.upcast()
+            } else {
+                gsk::ClipNode::new(&node, &bounds(q.clip)).upcast()
+            });
+        }
+        *previous = shapes;
+        gsk::ContainerNode::new(&nodes).upcast()
+    }
+
+    fn shape(fill: crate::paint::Quad) -> gdk::MemoryTexture {
+        let (width, height) = (fill.rect.w as u32, fill.rect.h as u32);
+        let mut image = crate::Frame {
+            width,
+            height,
+            pixels: vec![0; (width * height) as usize],
+        };
+        let rect = image.bounds();
+        crate::paint::Quad {
+            rect,
+            clip: rect,
+            ..fill
+        }
+        .rasterize(&mut image);
+        Self::texture(
+            image
+                .pixels
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect(),
+            (width, height),
+        )
+    }
+
+    fn texture(pixels: Vec<u8>, size: (u32, u32)) -> gdk::MemoryTexture {
+        // The native-endian ARGB words are opaque or transparent black.
+        let format = if cfg!(target_endian = "little") {
+            gdk::MemoryFormat::B8g8r8a8Premultiplied
+        } else {
+            gdk::MemoryFormat::A8r8g8b8Premultiplied
+        };
+        let (w, h) = size;
+        gdk::MemoryTexture::new(
+            w as i32,
+            h as i32,
+            format,
+            &glib::Bytes::from_owned(pixels),
+            w as usize * 4,
+        )
+    }
+
+    fn background(pixels: Vec<u8>, size: (u32, u32)) -> gsk::RenderNode {
         let (w, h) = (size.0 as i32, size.1 as i32);
         // Scrolling can allocate more than the painted viewport.
         let bounds = graphene::Rect::new(0., 0., w as f32, h as f32);
         if let Ok(pixel) = pixels.as_slice().try_into() {
             let [_, r, g, b] = u32::from_ne_bytes(pixel).to_be_bytes();
             let rgb = gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
-            return Ok(gsk::ColorNode::new(&rgb, &bounds).upcast());
+            return gsk::ColorNode::new(&rgb, &bounds).upcast();
         }
-        let node = gsk::CairoNode::new(&bounds);
-        let ctx = node.draw_context();
-        let image = cairo::ImageSurface::create_for_data(pixels, cairo::Format::Rgb24, w, h, w * 4)
-            .map_err(|e| e.to_string())?;
-        ctx.set_source_surface(&image, 0., 0.)
-            .and_then(|_| ctx.paint())
-            .map_err(|e| e.to_string())?;
-        Ok(node.upcast())
+        let texture = Self::texture(pixels, size);
+        gsk::TextureNode::new(&texture, &bounds).upcast()
     }
 }
 
@@ -205,11 +274,10 @@ impl WindowState {
     }
     fn set_background(&self, pixels: Vec<u8>, size: (u32, u32)) -> Result<(), String> {
         #[cfg(feature = "world-trial")]
-        if let Some(picture) = &self.picture {
-            world::paint(picture, pixels, size);
-            return Ok(());
+        if let Some(output) = &self.game_output {
+            return output.paint(&self.ground, pixels, size);
         }
-        let node = Ground::background(pixels, size)?;
+        let node = Ground::background(pixels, size);
         self.ground.imp().node.replace(Some(node));
         Ok(())
     }
@@ -238,8 +306,16 @@ impl WindowState {
             self.body.hadjustment().set_value(0.);
             self.url = frame.url;
         }
-        if let Some(pixels) = frame.pixels {
-            self.set_background(pixels, frame.size)?;
+        match frame.background {
+            Some(Background::Fills(fills)) => {
+                let node = self.ground.fills(&fills, frame.size);
+                ground.node.replace(Some(node));
+            }
+            Some(Background::Pixels(pixels)) => {
+                ground.shapes.borrow_mut().clear();
+                self.set_background(pixels, frame.size)?;
+            }
+            None => (),
         }
         self.visit.set(frame.back);
         self.back.set_visible(frame.back.is_some());
@@ -992,8 +1068,9 @@ async fn session(
             .map_err(|_| "game prompt unavailable")?;
     }
     #[cfg(feature = "world-trial")]
-    let picture =
-        matches!(game, Some((world::Transport::Memory, _))).then(|| world::picture(&overlay));
+    let game_output = game
+        .as_ref()
+        .map(|(mode, _)| world::Output::new(mode, &overlay));
     overlay.add_overlay(&fixed);
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let popup = Fixed::new();
@@ -1155,7 +1232,7 @@ async fn session(
         window: window.clone(),
         ground,
         #[cfg(feature = "world-trial")]
-        picture,
+        game_output,
         fixed,
         layers: layers::Display::new(&root, &window, input.clone()),
         editors: native::Editors::watch(&window, input.clone()),

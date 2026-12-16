@@ -35,6 +35,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
     let mut host: Host = Host::boot(plan, "/", (), (), (200, 64)).unwrap();
     host.frame().unwrap();
     let (base, controls, _) = project(
+        &mut Vec::new(),
         &host.surface(),
         None,
         Visits::default(),
@@ -101,6 +102,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             ..Default::default()
         };
         let (_, controls, _) = project(
+            &mut Vec::new(),
             &host.surface(),
             None,
             Visits::default(),
@@ -125,13 +127,42 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
 #[ignore = "requires a GTK display"]
 fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
     gtk4::init().unwrap();
+    moving_shapes();
     let ground: Ground = glib::Object::new();
     let data = ground.imp();
     let mut frame = crate::Frame::new(3, 2, 0x123456ff);
     for solid in [true, false, true] {
         frame.pixels[5] = if solid { 0xff123456 } else { 0xffef9721 };
         let bytes = background_bytes(&frame, None).unwrap();
-        let node = Ground::background(bytes, (3, 2)).unwrap();
+        #[cfg(feature = "world-trial")]
+        {
+            let overlay = gtk4::Overlay::new();
+            let memory = world::Output::new(&world::Transport::Memory, &overlay);
+            memory.paint(&ground, bytes.clone(), (3, 2)).unwrap();
+            let world::Output::Memory(picture) = memory else {
+                panic!("missing game picture");
+            };
+            let image = picture.paintable().and_downcast::<gdk::Texture>().unwrap();
+            let mut actual = vec![0; bytes.len()];
+            image.download(&mut actual, if solid { 4 } else { 12 });
+            assert_eq!(actual, bytes);
+
+            let output = world::Output::new(&world::Transport::Cairo, &overlay);
+            output.paint(&ground, bytes.clone(), (3, 2)).unwrap();
+            let kind = if solid {
+                gsk::RenderNodeType::ColorNode
+            } else {
+                gsk::RenderNodeType::CairoNode
+            };
+            assert_eq!(data.node.borrow().as_ref().unwrap().node_type(), kind);
+        }
+        let node = Ground::background(bytes, (3, 2));
+        let kind = if solid {
+            gsk::RenderNodeType::ColorNode
+        } else {
+            gsk::RenderNodeType::TextureNode
+        };
+        assert_eq!(node.node_type(), kind);
         data.node.replace(Some(node.clone()));
         for _ in 0..2 {
             data.drawn.set(false);
@@ -279,4 +310,176 @@ fn seeded_busy_frame_allows_a_waiting_resize() {
         .controls
         .iter()
         .any(|c| c.target == target && c.title == "Café 1"));
+}
+
+#[test]
+fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
+    use std::{cell::Cell, rc::Rc};
+    let plan = contract::compile(
+        r##"component App:
+  state t = 0
+  task animate mount:
+    every(8, step)
+  action step:
+    t = t + 1
+  derive data = [3, 7, 11]
+  view:
+    column(width=41, height=34, position="relative", overflow="hidden"):
+      for i in data key=i:
+        box(position="absolute", left=(t == 2 && i == 7 ? 1.5 : i + t * 13), top=i - t * 3, width=i, height=14, background-color="#aa2424")
+"##,
+    )
+    .unwrap();
+    let clock = Rc::new(Cell::new(0.0));
+    let boot = || {
+        let mut host: Host = Host::boot(plan.clone(), "/", (), (), (41, 34)).unwrap();
+        let read = clock.clone();
+        host.lend_clock(Box::new(move || read.get())).unwrap();
+        host
+    };
+    let mut reference = boot();
+    let mut host = boot();
+    host.project_positions().unwrap();
+    for i in 0..=3 {
+        clock.set(i as f64 * 8.);
+        reference.wake(clock.get()).unwrap();
+        host.wake(clock.get()).unwrap();
+        assert_eq!(host.presentation_offsets().is_some(), i < 2);
+        // A synthetic native group makes a visit to the control builder observable.
+        let mut surface = host.surface();
+        let mut companion = surface.view.companion.clone();
+        let root = surface.view.snapshot.roots()[0];
+        let marker = companion.nodes.entry(root).or_default();
+        marker.opacity = 1.;
+        marker.id = Some("probe".into());
+        surface.view.companion = &companion;
+        let mut fills = Vec::new();
+        let (staged, controls, _) = project(
+            &mut fills,
+            &surface,
+            None,
+            Visits::default(),
+            false,
+            &HashMap::new(),
+            Pictures::default(),
+            #[cfg(feature = "world-trial")]
+            &mut Receipt::default(),
+        )
+        .unwrap();
+        assert_eq!(controls.len(), usize::from(i >= 2));
+        assert_eq!(!fills.is_empty(), i == 1);
+        assert_eq!(staged.frame.pixels.is_empty(), i == 1);
+        let mut actual = staged.frame.clone();
+        if !fills.is_empty() {
+            actual = crate::Frame::new(41, 34, paint::GROUND);
+            for fill in fills {
+                fill.rasterize(&mut actual);
+            }
+        }
+        let expected = reference.frame().unwrap();
+        for y in 0..34 {
+            for x in 0..41 {
+                assert_eq!(
+                    actual.pixel(x, y),
+                    expected.pixel(x, y),
+                    "step {i} at {x},{y}"
+                );
+            }
+        }
+        host.present(staged).unwrap();
+    }
+}
+
+fn rounded(x: i32, colour: u32) -> paint::Quad {
+    let rect = Rect {
+        x,
+        y: 1,
+        w: 6,
+        h: 6,
+    };
+    paint::Quad {
+        rect,
+        clip: rect.intersect(Rect {
+            x: 0,
+            y: 0,
+            w: 12,
+            h: 8,
+        }),
+        radius: 3,
+        rgba: colour,
+        glyph: None,
+    }
+}
+
+#[test]
+fn seeded_fill_limits_replay_the_whole_batch() {
+    let q = rounded(0, 0x123456ff);
+    for (n, size, batched) in [(1024, 256, true), (1025, 256, false), (4, 8, false)] {
+        let mut fills = vec![q; n];
+        fills.last_mut().unwrap().rgba = 0xfe3456ff;
+        let mut frame = crate::Frame {
+            width: size,
+            height: size,
+            pixels: Vec::new(),
+        };
+        limit_fills(&mut frame, &mut fills);
+        assert_eq!(!fills.is_empty(), batched);
+        assert_eq!(frame.pixels.is_empty(), batched);
+        if !batched {
+            assert_eq!(frame.pixel(2, 2), Some(0xfffe3456));
+            assert_eq!(frame.pixel(0, 0), Some(0xffffffff));
+        }
+    }
+}
+
+#[test]
+fn seeded_texture_budget_counts_the_unclipped_image() {
+    let mut fill = rounded(0, 0xfe1234ff);
+    fill.rect.h = 1024;
+    let mut frame = crate::Frame {
+        width: 1024,
+        height: 1024,
+        pixels: Vec::new(),
+    };
+    for w in [1024, 1025] {
+        fill.rect.w = w;
+        let mut fills = vec![fill];
+        limit_fills(&mut frame, &mut fills);
+        assert_eq!(fills.is_empty(), w > 1024);
+    }
+    assert_eq!(frame.pixel(2, 3), Some(0xfffe1234));
+    assert_eq!(frame.pixel(7, 3), Some(0xffffffff));
+}
+
+fn moving_shapes() {
+    let ground: Ground = glib::Object::new();
+    let mut retained = None;
+    for x in [-2, 1, 4, 9] {
+        let mut base = rounded(0, 0x112233ff);
+        base.radius = 0;
+        let fills = [base, rounded(x, 0xfe4c39ff), rounded(4, 0x039d45ff)];
+        let mut expected = crate::Frame::new(12, 8, paint::GROUND);
+        for q in fills {
+            q.rasterize(&mut expected);
+        }
+        let node = ground.fills(&fills, (12, 8));
+        let shapes = ground.imp().shapes.borrow();
+        assert_eq!(shapes.len(), 2);
+        let texture = &shapes[&(6, 6, 3, 0xfe4c39ff)];
+        if let Some(old) = retained.replace(texture.clone()) {
+            assert_eq!(&old, texture);
+        }
+        let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 13, 9).unwrap();
+        node.draw(&cairo::Context::new(&image).unwrap());
+        let pixels = image.data().unwrap();
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            assert_eq!(
+                u32::from_ne_bytes(pixel.try_into().unwrap()),
+                expected.pixel(i as i32 % 13, i as i32 / 13).unwrap_or(0),
+                "translation {x}, pixel {i}",
+            );
+        }
+    }
+    let _ = ground.fills(&[rounded(1, 0xff0011ff)], (12, 8));
+    assert_eq!(ground.imp().shapes.borrow().len(), 1);
 }

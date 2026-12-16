@@ -3399,6 +3399,7 @@ grow = [
   [65, "Admit a plan before launch and bind queued input to displayed targets in each app session (LLP 1197 D1)."],
   [18, "Link the same Windows compatibility and DPI manifest into the MSVC apps and reference tests (LLP 1197 D2, D6)."],
   [43, "Draw bitmap labels in the D3D11 batch and load the shared strike on first use (LLP 1197 D4)."],
+  [-42, "Use the shared displacement lookup for the hardware presenter (LLP 1197 D4)."],
 ]
 
 [[piece]]
@@ -3509,6 +3510,9 @@ grow = [
   [123, "Collect clipped glyphs and opaque button faces for the Windows hardware presenter and replay on overflow (LLP 1231 D3, LLP 1197 D4)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [11, "Keep caption style ranges on the displayed text and service a queued input before the next redraw (LLP 1231.000 D3)."],
+  [55, "Share the displacement lookup and paint passive view motion on a changed offset revision (LLP 1231 D3, LLP 1231.000 D3)."],
+  [7, "Hand painted pixels to a GTK texture and bypass native control construction for passive motion (LLP 1231.000 D3)."],
+  [93, "Reuse clipped opaque shapes under bounded passive motion and replay larger scenes into one image (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
