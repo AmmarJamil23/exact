@@ -1,6 +1,7 @@
 //! Immutable direct-install facts for the engine's exactDelivery resource (LLP 1231.000 D30).
 use super::*;
-use exact_core_plan::host_facts::DeliveryFacts;
+use exact_core_plan::host_facts::{self, DeliveryFacts};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub struct Release<'a> {
@@ -77,7 +78,7 @@ pub(super) fn read(
     }))
 }
 
-pub(super) fn validate(p: &Plan, identity: Option<&Identity>) -> Result<(), String> {
+fn validate(p: &Plan, identity: Option<&Identity>) -> Result<(), String> {
     let (version, build) = fields(p);
     let Some(id) = identity else {
         return if version || build {
@@ -113,4 +114,104 @@ impl Identity {
             ..Default::default()
         }
     }
+}
+
+pub fn installed(app: &App) -> Option<&Identity> {
+    match &app.payload {
+        Some(Payload::Facts(id)) => id.as_ref(),
+        #[cfg(feature = "queries")]
+        _ => live::receipt(app).and_then(|r| r.installed.as_ref()),
+        #[cfg(not(feature = "queries"))]
+        _ => None,
+    }
+}
+
+pub(super) fn status(name: &str, clock: bool) -> bool {
+    matches!(name, "exactDelivery" | "exactActivities") || (clock && name == "exactTime")
+}
+
+pub(super) fn unavailable<'p>(
+    p: &'p Plan,
+    identity: Option<&Identity>,
+    clock: bool,
+) -> Result<BTreeSet<&'p str>, String> {
+    validate(p, identity)?;
+    let mut facts = host_facts::HostFacts::default();
+    if let Some(id) = identity {
+        facts.delivery = id.facts();
+    }
+    let mut missing = BTreeSet::new();
+    for row in &p.resources {
+        let name = p.str(row.source);
+        if !status(name, clock) {
+            continue;
+        }
+        let unavailable = name == "exactDelivery"
+            && p.type_(row.ty)
+                .fields
+                .iter()
+                .any(|id| p.str(p.field(id).name) == "compatibilityId");
+        if unavailable || host_facts::project(p, row, &facts).is_none() {
+            missing.insert(name);
+        }
+    }
+    if exact_core_plan::any_command(p, |name, _| {
+        matches!(name, "deliveryActivate" | "deliveryCheck")
+    }) {
+        missing.insert("delivery commands");
+    }
+    Ok(missing)
+}
+
+fn requested(p: &Plan) -> bool {
+    p.resources.iter().any(|r| status(p.str(r.source), false))
+}
+
+pub fn product(
+    root: &Path,
+    p: &Plan,
+    dev: bool,
+    release: Option<Release<'_>>,
+) -> Result<App, String> {
+    if !requested(p) {
+        return super::describe(root, p, dev);
+    }
+    let installed = read(root, p, release)?;
+    describe_inner(root, p, dev, Some(Payload::Facts(installed)))
+}
+
+pub(super) fn standalone(p: &Plan, identity: Option<&Identity>) -> Result<(), String> {
+    let allowed = |name: &str| name == "exactViewport" || status(name, false);
+    if !requested(p)
+        || p.sources.iter().any(|s| !allowed(p.str(s.name)))
+        || p.resources.iter().any(|r| !allowed(p.str(r.source)))
+        || !p.mutations.is_empty()
+        || !p.fetches.is_empty()
+        || exact_core_link::reader::selected(p)
+    {
+        return Err("Linux embedded status requires an app without other services".into());
+    }
+    let missing = unavailable(p, identity, false)?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "unsupported Linux embedded status: {}",
+            missing.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(())
+}
+
+pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
+    let (mut header, body) = unpack(bytes)?;
+    if header.protocol != Provider::Facts.protocol() {
+        return Err("expected Linux facts presenter".into());
+    }
+    let split = body
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or("missing embedded status plan")?;
+    let installed = serde_json::from_slice(&body[..split]).map_err(|e| e.to_string())?;
+    let plan = Plan::decode(&body[split + 1..]).map_err(|e| format!("{e:?}"))?;
+    header.app.payload = Some(Payload::Facts(installed));
+    Ok((validate_header::<false, true>(header, &plan)?, plan))
 }

@@ -1219,3 +1219,48 @@ fn seeded_linux_activity_queries_require_both_services_without_running_cargo() {
         assert_ne!(run(command, &files).0.exit_code, 0);
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn seeded_linux_embedded_release_needs_no_worker() {
+    let source = br#"type Release = { version: string, buildNumber: string }
+component App:
+  resource release = exactDelivery() as shape Release
+  view:
+    text `${release.version} ${release.buildNumber}`
+"#;
+    let files: Files = &[
+        ("app.contract", source),
+        (
+            "app.json",
+            br#"{"app":{"name":"Version","id":"org.example.version","buildNumber":"007"}}"#,
+        ),
+    ];
+    let plan = "exact build linux --release --plan";
+    for (flags, version, number) in [
+        ("", env!("CARGO_PKG_VERSION"), "007"),
+        ("--version 2.3 --build-number 009", "2.3", "009"),
+    ] {
+        let (result, dir) = run(&format!("{plan} {flags}"), files);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let host = &result.result["host"];
+        assert_eq!(host["runner"], "exact-linux-facts");
+        assert_eq!(host["delivery"]["version"], version);
+        assert_eq!(host["delivery"]["buildNumber"], number);
+        assert!(!dir.0.join("target").exists());
+    }
+    let missing: Files = &[
+        files[0],
+        (
+            "app.json",
+            br#"{"app":{"name":"Version","id":"org.example.version"}}"#,
+        ),
+    ];
+    assert_ne!(run(plan, missing).0.exit_code, 0);
+    assert_eq!(
+        run(&format!("{plan} --build-number 0"), missing)
+            .0
+            .exit_code,
+        0
+    );
+}

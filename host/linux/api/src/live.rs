@@ -1,7 +1,6 @@
 //! A query worker travels beside one plan. Its digest detects mixed products (LLP 1231.000 D28).
 use super::*;
-use exact_core_plan::host_facts;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub const FILE: &str = "app.queries";
 
@@ -58,37 +57,18 @@ pub(super) fn services(
     activities: bool,
     identity: Option<&delivery::Identity>,
 ) -> Result<(), String> {
-    delivery::validate(p, identity)?;
-    let mut facts = host_facts::HostFacts::default();
-    if let Some(id) = identity {
-        facts.delivery = id.facts();
-    }
-    let mut missing = BTreeSet::new();
-    let status = |name: &str| {
-        matches!(name, "exactDelivery" | "exactActivities")
-            || (cfg!(feature = "query-clock") && name == "exactTime")
-    };
+    let clock = cfg!(feature = "query-clock");
+    let mut missing = delivery::unavailable(p, identity, clock)?;
     for row in &p.sources {
         let name = p.str(row.name);
         #[cfg(feature = "activity-queries")]
         if activities && activity::is_send(name) {
             continue;
         }
-        if exact_plan::host_owned_source(name) && name != "exactViewport" && !status(name) {
-            missing.insert(name);
-        }
-    }
-    for row in &p.resources {
-        let name = p.str(row.source);
-        if !status(name) {
-            continue;
-        }
-        let unavailable = name == "exactDelivery"
-            && p.type_(row.ty)
-                .fields
-                .iter()
-                .any(|id| p.str(p.field(id).name) == "compatibilityId");
-        if unavailable || host_facts::project(p, row, &facts).is_none() {
+        if exact_plan::host_owned_source(name)
+            && name != "exactViewport"
+            && !delivery::status(name, clock)
+        {
             missing.insert(name);
         }
     }
@@ -112,11 +92,6 @@ pub(super) fn services(
     }
     if !p.modules.is_empty() {
         missing.insert("module calls");
-    }
-    if exact_core_plan::any_command(p, |name, _| {
-        matches!(name, "deliveryActivate" | "deliveryCheck")
-    }) {
-        missing.insert("delivery commands");
     }
     if !activities && !p.mutations.is_empty() {
         missing.insert("mutations");
@@ -151,10 +126,6 @@ pub(super) fn validate(app: &App, p: &Plan, r: &Receipt) -> Result<(), String> {
 
 pub fn describe(root: &Path, p: &Plan, dev: bool, package: &str) -> Result<App, String> {
     product(root, p, dev, package, None)
-}
-
-pub fn installed(app: &App) -> Option<&delivery::Identity> {
-    receipt(app).and_then(|r| r.installed.as_ref())
 }
 
 pub fn product(

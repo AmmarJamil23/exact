@@ -377,3 +377,86 @@ fn seeded_live_page_requires_a_bundle_and_all_drawers() {
         .unwrap_err()
         .contains("delivery commands"));
 }
+
+#[test]
+fn seeded_embedded_facts_are_bound_to_the_presenter_and_declared_fields() {
+    use exact_linux_api::delivery;
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("app.json"),
+        r#"{"app":{"name":"Status","id":"org.example.status","buildNumber":"008"}}"#,
+    )
+    .unwrap();
+    let compile = |source: &str| {
+        let path = root.path().join("app.contract");
+        std::fs::write(&path, source).unwrap();
+        contract::compile_path(&path).unwrap()
+    };
+    let source = r#"type Release = { buildNumber: string, staged: bool }
+type Activities = { linked: bool }
+component App:
+  resource release = exactDelivery() as shape Release
+  resource status = exactActivities() as shape Activities
+  view:
+    text `${release.staged} ${status.linked}`
+"#;
+    let plan = compile(source);
+    let product = |p: &exact_plan::Plan| delivery::product(root.path(), p, false, None);
+    let app = product(&plan).unwrap();
+    assert_eq!(app.provider(&plan), Provider::Facts);
+    let bytes = encode(&app, &plan).unwrap();
+    assert!(decode(&bytes).is_err());
+    let (app, _) = delivery::decode(&bytes).unwrap();
+    assert!(live::receipt(&app).is_none());
+    assert_eq!(
+        delivery::installed(&app).unwrap().build_number(),
+        Some("008")
+    );
+    let mut parts = bytes[32..].splitn(3, |&b| b == b'\n');
+    let header = parts.next().unwrap();
+    assert_eq!(parts.next().unwrap(), br#"{"buildNumber":"008"}"#);
+    let body = parts.next().unwrap();
+    for bad in [
+        "null",
+        r#"{"buildNumber":"1..2"}"#,
+        r#"{"version":"1"}"#,
+        r#"{"buildNumber":"2","version":"1"}"#,
+        r#"{"buildNumber":"2","signed":true}"#,
+    ] {
+        let payload = [header, b"\n", bad.as_bytes(), b"\n", body].concat();
+        let mut mixed = Sha256::digest(&payload).to_vec();
+        mixed.extend(payload);
+        assert!(delivery::decode(&mixed).is_err(), "{bad}");
+    }
+    let status = compile(&source.replace("buildNumber: string, ", ""));
+    let status_app = product(&status).unwrap();
+    assert!(delivery::installed(&status_app).is_none());
+    delivery::decode(&encode(&status_app, &status).unwrap()).unwrap();
+    assert!(delivery::decode(&encode(&app, &status).unwrap()).is_err());
+    assert!(delivery::decode(&encode(&status_app, &plan).unwrap()).is_err());
+    let plain = compile("component App:\n  view:\n    text \"Ready\"\n");
+    assert_eq!(product(&plain).unwrap().provider(&plain), Provider::Plain);
+    assert!(delivery::decode(&encode(&status_app, &plain).unwrap()).is_err());
+    assert!(delivery::decode(&encode(&product(&plain).unwrap(), &plain).unwrap()).is_err());
+    for bad in [
+        source.replace("linked: bool", "linked: string"),
+        source.replace("buildNumber: string", "compatibilityId: string"),
+        source.replace(
+            "  view:",
+            "  resource val = twice(1) as shape number\n  view:",
+        ),
+        source.replace("  view:", "  action check:\n    deliveryCheck()\n  view:"),
+        source.replace(
+            "  view:",
+            "  action update:\n    deliveryActivate()\n  view:",
+        ),
+    ] {
+        let mixed = compile(&bad);
+        assert!(product(&mixed).is_err(), "{bad}");
+        assert!(
+            delivery::decode(&encode(&app, &mixed).unwrap()).is_err(),
+            "{bad}"
+        );
+    }
+}

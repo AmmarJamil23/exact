@@ -483,6 +483,7 @@ grow = [
   [26, "Select the local activity presenter, disclose its lifetime and verify the package before returning it (LLP 1231.000 D30)."],
   [3, "Plan, verify and install a Linux app with both a query worker and activity windows (LLP 1231.000 D30)."],
   [21, "Pass the Linux package version and requested build number to the query presenter (LLP 1231.000 D30)."],
+  [5, "Select and verify the GTK presenter for installed status (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3536,6 +3537,7 @@ grow = [
   [20, "Resolve the desktop font while GTK opens a window for text or input (LLP 1231.000 D3)."],
   [17, "Check current GTK label attributes and child translations before invalidating retained controls (LLP 1231.000 D3)."],
   [16, "Seed each Linux query session from the verified release before its first route (LLP 1231.000 D30)."],
+  [37, "Present installed status in Linux apps without a query worker (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3560,6 +3562,7 @@ grow = [
   [125, "Check both services and bind the worker to the app and its named activity placement (LLP 1231.000 D30)."],
   [121, "Bind multiple named placements and their typed activity sends in the Linux compiler and presenter (LLP 1231.000 D30)."],
   [185, "Bind the requested version and build number to a Linux query receipt (LLP 1231.000 D30)."],
+  [95, "Check the installed status record and share projection checks with query apps (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

@@ -140,10 +140,13 @@ pub(super) fn ordinary(
                 e.detail
             )
         })?;
-        return Ok((api::describe(root, &folded, dev)?, Some(folded)));
+        return Ok((
+            api::delivery::product(root, &folded, dev, release)?,
+            Some(folded),
+        ));
     }
     if !root.join("app.ts").is_file() {
-        return Ok((api::describe(root, plan, dev)?, None));
+        return Ok((api::delivery::product(root, plan, dev, release)?, None));
     }
     let store = api::documents::read(root, plan)?;
     let native = store.as_ref().map_or(&[][..], |s| s.sources.as_slice());
@@ -233,6 +236,7 @@ fn stamp(
                 | api::Provider::Providers
                 | api::Provider::Script
                 | api::Provider::Documents
+                | api::Provider::Facts
                 | api::Provider::Queries
                 | api::Provider::Activities
                 | api::Provider::ActivityQueries
@@ -399,7 +403,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             build_number,
         }),
     )?;
-    let installed = api::live::installed(&app);
+    let installed = api::delivery::installed(&app);
     if build_number.is_some() && (!release || installed.and_then(|id| id.build_number()).is_none())
     {
         return Err(
@@ -562,6 +566,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
             api::Provider::World(_)
                 | api::Provider::Regions
                 | api::Provider::Script
+                | api::Provider::Facts
                 | api::Provider::Queries
                 | api::Provider::Activities
                 | api::Provider::ActivityQueries
