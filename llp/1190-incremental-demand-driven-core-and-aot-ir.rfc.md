@@ -791,6 +791,24 @@ at commit. A refused turn keeps the previous group. Compare replayed
 pixels with ordinary layout across clipping and a fractional move
 (`seeded_contract_motion_tracks_layout_and_reverts_whole_groups`).
 
+At projection setup, prepare a numeric binding once if it reads one
+slot first and then only numbers and fields of the current item.
+Require the selected steps to match ordinary lowering, including
+operands and jump targets. Every forward join must agree on stack
+depth, local count and the types of all values. Bindings of 16 to 512
+steps can use up to 32 number or boolean registers. A smaller body
+keeps ordinary dispatch and the upper bounds limit preparation work.
+A nonnumeric input or a missing field resumes the selected steps
+immediately after the slot read with its original value. Keep the
+read, trap site, evaluation order and numeric results of the ordinary
+binding. Discard the prepared bindings with the projection.
+
+The core unit compares numeric results at signed zero, nonfinite values
+and finite extremes. It rejects a substituted handler, an altered
+operand and conflicting stack types at a join. A projection test
+compares a fractional change and the following turn against ordinary
+layout (`seeded_projection_prepares_only_pure_arithmetic_and_drops_it_on_relayout`).
+
 Stage one number per dynamic binding in row order. Keep an independent
 read set for a row only if its subscriptions change. An empty set may
 reuse storage across rows, never a previous read. Materialize fields
