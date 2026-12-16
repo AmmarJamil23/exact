@@ -1962,6 +1962,7 @@ grow = [
   [39, "Publish host canvas arguments with the display when a material changes without a draw or scene edit (LLP 1231.000 D30)."],
   [12, "Identify default route and scroll backgrounds on split primaries (LLP 1263.001 D1)."],
   [49, "Read the mounted link offer during authored assertions (LLP 1263.003 D1)."],
+  [6, "Check each expansion of a bundled iframe against the same literal entry (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3505,6 +3506,7 @@ grow = [
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
   [20, "Check the reported Pango width against line breaks for text with positive letter spacing (LLP 1231.000 D3)."],
+  [5, "Map shared page bytes to each checked iframe declaration (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3522,6 +3524,7 @@ grow = [
   [16, "Bind a query plan and worker to the presenter that provides its clock (LLP 1231.000 D30)."],
   [8, "Validate every surface name and argument count against the linked trial drawers without admitting surfaces in query products (LLP 1231.000 D30)."],
   [5, "Require one provider per canvas name when GTK combines drawers with projected controls (LLP 1231.000 D30)."],
+  [3, "Check a drawing roster with a bundled page while keeping query products closed to embedded documents (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

@@ -169,7 +169,10 @@ fn seeded_canvas_motion_follows_a_mount_and_rejects_a_bad_tick() {
 }
 
 fn drawing(source: &str) -> CoreDrawing {
-    let plan = contract::compile(source).unwrap();
+    drawing_plan(contract::compile(source).unwrap())
+}
+
+fn drawing_plan(plan: exact_plan::Plan) -> CoreDrawing {
     let inputs = HostInputs {
         viewport: viewport((400, 500)),
         platform: Box::new(crate::font::Measurer),
@@ -230,15 +233,32 @@ component App:
             Verdict::Accepted
         );
         if let Some(id) = press {
-            let (&node, _) = display
-                .nodes
-                .iter()
-                .find(|(_, m)| m.id.as_deref() == Some(id))
-                .unwrap();
+            let node = named(&display, id);
             assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
             assert_eq!(engine.run(), Verdict::Accepted);
         }
     }
+}
+
+fn publish(
+    engine: &mut CoreDrawing,
+    display: &mut TerminalCompanion,
+    scene: &mut exact_scene::Snapshot,
+) {
+    let frame = engine.take_canvas_with_display(display).unwrap().unwrap();
+    scene.apply(&frame.scene).unwrap();
+    assert_eq!(
+        engine.acknowledge_canvas(&frame.acknowledgement),
+        Verdict::Accepted
+    );
+}
+
+fn named(display: &TerminalCompanion, id: &str) -> u32 {
+    display
+        .nodes
+        .iter()
+        .find_map(|(&node, meta)| (meta.id.as_deref() == Some(id)).then_some(node))
+        .unwrap()
 }
 
 #[test]
@@ -260,23 +280,9 @@ fn seeded_canvas_field_events_follow_the_current_edit() {
     );
     let mut scene = exact_scene::Snapshot::default();
     let mut display = TerminalCompanion::default();
-    let publish = |engine: &mut CoreDrawing,
-                   display: &mut TerminalCompanion,
-                   scene: &mut exact_scene::Snapshot| {
-        let frame = engine.take_canvas_with_display(display).unwrap().unwrap();
-        scene.apply(&frame.scene).unwrap();
-        assert_eq!(
-            engine.acknowledge_canvas(&frame.acknowledgement),
-            Verdict::Accepted
-        );
-    };
     publish(&mut engine, &mut display, &mut scene);
     let target = |id: &str| {
-        let (&node, _) = display
-            .nodes
-            .iter()
-            .find(|(_, m)| m.id.as_deref() == Some(id))
-            .unwrap();
+        let node = named(&display, id);
         Target {
             visit: 1,
             node,
@@ -324,4 +330,64 @@ fn seeded_canvas_names_editing_keys_and_leaves_shortcuts_to_gtk() {
     ] {
         assert_eq!(field_key(key, mods).as_deref(), name);
     }
+}
+
+#[cfg(feature = "guest-trial")]
+#[test]
+fn seeded_canvas_delivers_only_the_mounted_page_after_a_scheme_change() {
+    let source = r#"component App:
+  state dark = false
+  state trace = ""
+  action receive(payload):
+    trace = trace + payload
+  action toggle:
+    dark = !dark
+  view:
+    column:
+      button "Switch" press=toggle id="switch"
+      text trace id="trace"
+      canvas surface=chart(1) width=160 height=90
+      Scheme(dark=dark):
+        iframe id="page" src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+
+component Scheme:
+  props:
+    dark: bool
+  slot
+  view:
+    if dark:
+      view color-scheme="dark":
+        children
+    else:
+      children
+"#;
+    let plan = contract::compile(source).unwrap();
+    let (sites, entry) = exact_core_link::reader::bundled_entry(&plan).unwrap();
+    assert_eq!(sites.len(), 2);
+    let entry = entry.to_owned();
+    let mut engine = drawing_plan(plan);
+    let mut scene = exact_scene::Snapshot::default();
+    let mut display = TerminalCompanion::default();
+    publish(&mut engine, &mut display, &mut scene);
+    let switch = named(&display, "switch");
+    let (old, first, _) = engine.webview_grant(named(&display, "page")).unwrap();
+    assert_eq!(engine.post(Event::Press { node: switch }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    publish(&mut engine, &mut display, &mut scene);
+    let (now, second, _) = engine.webview_grant(named(&display, "page")).unwrap();
+    assert_ne!(first, second);
+    for site in [first, second] {
+        assert!(sites.contains(&(site as usize)));
+    }
+    engine
+        .webview_message(1, old, first, &entry, "late")
+        .unwrap();
+    engine
+        .webview_message(1, now, second, &entry, "ready")
+        .unwrap();
+    publish(&mut engine, &mut display, &mut scene);
+    assert_eq!(
+        crate::paint::label(&scene, named(&display, "trace")),
+        "ready"
+    );
 }

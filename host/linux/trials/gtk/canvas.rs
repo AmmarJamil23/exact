@@ -27,7 +27,8 @@ use std::{
 /// the entire backing as straight RGBA pixels.
 pub type Render = Box<dyn FnMut(&CanvasDrawing) -> Result<api::Raster, String>>;
 
-struct Session<P> {
+struct Session<P, H> {
+    pages: H,
     engine: CoreDrawing,
     projector: Option<Box<dyn Projector<P>>>,
     providers: BTreeSet<String>,
@@ -79,6 +80,60 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
 ) -> Result<(), String> {
+    launch(
+        name,
+        plan,
+        file,
+        data,
+        scale,
+        painter,
+        projector,
+        |plan, roster, _| api::live::drawing_services(plan, roster),
+    )
+}
+
+/// Resolve the page and its named siblings beside the query executable.
+#[cfg(feature = "guest-trial")]
+pub fn run_with_bundle<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    name: String,
+    plan: exact_plan::Plan,
+    file: PathBuf,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+    names: &[&str],
+) -> Result<(), String> {
+    launch(
+        name,
+        plan,
+        file,
+        data,
+        scale,
+        painter,
+        projector,
+        |plan, roster, file| {
+            api::live::drawing_bundle(plan, roster)?;
+            let root = file.parent().ok_or("missing query directory")?;
+            reader::Documents::bundled(plan, root, names)
+        },
+    )
+}
+
+fn launch<
+    D: DrawingSource + Send + 'static,
+    P: Into<Motion> + 'static,
+    H: Http + Send + 'static,
+>(
+    name: String,
+    plan: exact_plan::Plan,
+    file: PathBuf,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+    admit: impl FnOnce(&exact_plan::Plan, &[(String, usize)], &std::path::Path) -> Result<H, String>,
+) -> Result<(), String> {
     let mut roster = data.canvas_surfaces();
     let drawers = roster.len();
     let mut providers = BTreeSet::new();
@@ -87,7 +142,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
         roster.push((name.to_owned(), arity));
         providers.insert(name.to_owned());
     }
-    api::live::drawing_services(&plan, &roster)?;
+    let pages = admit(&plan, &roster, &file)?;
     let (queries, supervisor) = crate::live::Queries::start(file)?;
     let options = Options {
         canvas_fields: true,
@@ -142,6 +197,7 @@ pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + '
             wake(),
         )?;
         let mut session = Session {
+            pages,
             engine,
             projector,
             providers,
@@ -221,7 +277,7 @@ fn update(
 #[path = "../../tests/desktop/canvas.rs"]
 mod tests;
 
-impl<P: Into<Motion> + 'static> Session<P> {
+impl<P: Into<Motion> + 'static, H> Session<P, H> {
     fn post(&mut self, target: Target, event: Event) {
         let identity = self.engine.shown_identity();
         self.engine
@@ -342,7 +398,7 @@ fn projection_canvas<'a>(
     Ok((!nav.covered(scene, binding.node)).then_some(canvas))
 }
 
-impl<P: Into<Motion> + 'static> Backend for Session<P> {
+impl<P: Into<Motion> + 'static, H: Http> Backend for Session<P, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: View {
@@ -363,7 +419,7 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
         }
     }
     fn provider(&self) -> &impl Http {
-        &()
+        &self.pages
     }
     fn projections(&self, controls: &[Control]) -> Result<Vec<Layer>, String> {
         let Some(projector) = &self.projector else {
@@ -462,6 +518,12 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
                 }
                 self.dirty = true;
             }
+            #[cfg(feature = "guest-trial")]
+            Action::Measured(value) => {
+                value.apply(&mut self.engine)?;
+            }
+            #[cfg(feature = "guest-trial")]
+            Action::Message(value) => value.apply(&mut self.engine)?,
             Action::Press(t) => {
                 self.post(t, Event::Press { node: t.node });
             }
