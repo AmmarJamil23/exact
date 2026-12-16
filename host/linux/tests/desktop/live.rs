@@ -25,6 +25,18 @@ fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
         std::fs::write(&path, src).unwrap();
         contract::compile_path(&path).unwrap()
     };
+    let plain = compile(SOURCE);
+    let app = live::describe(root.path(), &plain, false, "sample").unwrap();
+    assert_eq!(app.provider(&plain), Provider::Queries);
+    let time = r#"time datetime=1700000300000 format="countdown""#;
+    let countdown =
+        compile(&SOURCE.replace("      button", &format!("      {time}\n      button")));
+    let app = live::describe(root.path(), &countdown, false, "sample").unwrap();
+    assert_eq!(app.provider(&countdown), Provider::TimedQueries);
+    let untimed = compile(&format!("component App:\n  view:\n    {time}\n"));
+    assert!(describe(root.path(), &untimed, false)
+        .unwrap_err()
+        .contains("Datetime"));
     let timed = format!(
         "type Clock = {{ epochAtZero: number }}\n{}",
         SOURCE.replace(

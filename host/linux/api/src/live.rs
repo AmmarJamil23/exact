@@ -12,9 +12,18 @@ pub struct Receipt {
     digest: Option<[u8; 32]>,
 }
 
+#[cfg(feature = "query-clock")]
+pub fn needs_clock(plan: &Plan) -> bool {
+    exact_origin_state::time::reads_wall_clock(plan)
+        || plan
+            .bindings
+            .iter()
+            .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Datetime as u16)
+}
+
 pub(super) fn provider(_plan: &Plan) -> Provider {
     #[cfg(feature = "query-clock")]
-    if exact_origin_state::time::reads_wall_clock(_plan) {
+    if needs_clock(_plan) {
         return Provider::TimedQueries;
     }
     Provider::Queries

@@ -3516,6 +3516,7 @@ grow = [
   [4, "Dispatch a queued GTK input before repeated provider updates request another frame (LLP 1231.000 D3)."],
   [5, "Check GTK reader ownership across pending layout, a new visit and source replacement (LLP 1231.000 D20 and D30)."],
   [-3, "Use the shared GTK worker scheduling rule for both reader wakes and passive motion (LLP 1231.000 D3)."],
+  [91, "Route local activity sends, window receipts and placement deadlines through their Linux session (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3534,6 +3535,7 @@ grow = [
   [8, "Validate every surface name and argument count against the linked trial drawers without admitting surfaces in query products (LLP 1231.000 D30)."],
   [5, "Require one provider per canvas name when GTK combines drawers with projected controls (LLP 1231.000 D30)."],
   [3, "Check a drawing roster with a bundled page while keeping query products closed to embedded documents (LLP 1231.000 D30)."],
+  [15, "Select the timed Linux query presenter for a live date without an explicit clock resource (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

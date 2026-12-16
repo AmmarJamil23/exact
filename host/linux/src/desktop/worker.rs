@@ -29,6 +29,8 @@ impl Receipt {
 }
 
 pub(super) enum Action {
+    #[cfg(feature = "activity-trial")]
+    Activity(activity::Event),
     #[cfg(feature = "providers")]
     Child(Target, views::Message),
     #[cfg(feature = "drag-trial")]
@@ -839,11 +841,34 @@ pub(super) struct Interactions {
 pub(super) fn work<const MOTION: bool, H: Http>(
     plan: exact_plan::Plan,
     reorder: bool,
+    services: (impl crate::Calls, H),
+    catalogue: vector::Catalogue,
+    images: api::Images,
+    font: text::Font,
+    channels: Channels,
+) -> Result<(), String> {
+    work_session::<MOTION, H>(
+        plan,
+        reorder,
+        services,
+        catalogue,
+        images,
+        font,
+        channels,
+        #[cfg(feature = "activity-trial")]
+        None,
+    )
+}
+
+pub(super) fn work_session<const MOTION: bool, H: Http>(
+    plan: exact_plan::Plan,
+    reorder: bool,
     (calls, http): (impl crate::Calls, H),
     catalogue: vector::Catalogue,
     images: api::Images,
     font: text::Font,
     channels: Channels,
+    #[cfg(feature = "activity-trial")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
     let mut focused = channels.port.as_ref().is_none_or(|p| !p.page);
@@ -874,6 +899,10 @@ pub(super) fn work<const MOTION: bool, H: Http>(
             if let Some(clock) = &wall {
                 clock.boot(engine);
             }
+            #[cfg(feature = "activity-trial")]
+            if activities.is_some() {
+                engine.set_activities(true, None);
+            }
         },
     );
     let routed = plan.router.is_some();
@@ -891,6 +920,10 @@ pub(super) fn work<const MOTION: bool, H: Http>(
         links,
         Box::new(font.measurer()),
     )?;
+    #[cfg(feature = "activity-trial")]
+    {
+        host.activities = activities;
+    }
     host.settle()?;
     #[cfg(feature = "commands")]
     for url in early {
@@ -905,6 +938,10 @@ pub(super) fn work<const MOTION: bool, H: Http>(
     };
     #[cfg(not(feature = "query-clock"))]
     let origin = Instant::now();
+    #[cfg(feature = "activity-trial")]
+    if let Some(service) = host.activities.as_mut() {
+        service.origin = origin;
+    }
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     host.lend_clock(Box::new(clock))?;
     host.take_native_aim();
@@ -1196,6 +1233,11 @@ pub(super) fn drive<const MOTION: bool>(
                 // still checking each against the displayed and mounted controls.
                 Action::End if host.durable() && !queued.is_empty() => {
                     draining = true;
+                    continue;
+                }
+                #[cfg(feature = "activity-trial")]
+                Action::Activity(_) => {
+                    host.input(action)?;
                     continue;
                 }
                 Action::End => {

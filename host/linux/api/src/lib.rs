@@ -1051,6 +1051,12 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     }
                     continue;
                 }
+                #[cfg(feature = "query-clock")]
+                if matches!(prop, Datetime | TimeFormat)
+                    && matches!(app.payload, Some(Payload::Queries(_)))
+                {
+                    continue;
+                }
                 if linked && matches!(prop, NativeViewModuleName | NativeViewProps) {
                     continue;
                 }
