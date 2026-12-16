@@ -1,5 +1,5 @@
 //! Local activity programs and their Linux package section (LLP 1231.000 D30).
-use super::{App, Payload, Provider};
+use super::{Payload, Provider};
 use exact_core_plan::{host_facts, vocab::NodeType};
 use exact_plan::{bytecode::Instruction, Opcode, Plan, SlotsId, StrId, TypeKind, TypesId, Value};
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ pub fn requested(plan: &Plan) -> bool {
 }
 
 #[cfg(feature = "activity-compiler")]
-pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<App, String> {
+pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<super::App, String> {
     use contract::snapshot::{self, Declaration};
     let items = contract::Manifest::read(root)?.live_activities()?;
     if items.iter().any(|item| item.push || item.frequent) {
@@ -117,6 +117,10 @@ pub(super) fn encode(out: &mut Vec<u8>, entry: &Placement, owner: &Plan) -> Resu
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Local, String> {
+    decode_package(bytes).map_err(|reason| format!("Rebuild the Linux activity package. {reason}"))
+}
+
+fn decode_package(bytes: &[u8]) -> Result<Local, String> {
     let (mut header, body) = super::unpack(bytes)?;
     if header.protocol != Provider::Activities.protocol() || header.schema.is_some() {
         return Err("wrong Linux activity presenter".into());
@@ -133,8 +137,9 @@ pub fn decode(bytes: &[u8]) -> Result<Local, String> {
     let (entry, owner) = body[split + 1..]
         .split_at_checked(description.bytes)
         .ok_or("truncated activity section")?;
-    let plan = Plan::decode(owner).map_err(|e| format!("{e:?}"))?;
-    let activity = Plan::decode_snapshot(entry, &description.kind).map_err(|e| format!("{e:?}"))?;
+    let plan = Plan::decode(owner).map_err(|_| "The app plan is unreadable.")?;
+    let activity = Plan::decode_snapshot(entry, &description.kind)
+        .map_err(|_| "The snapshot is unreadable or belongs to another activity kind.")?;
     let placement = Placement::new(description.kind, description.title, activity, &plan)?;
     header.app.payload = Some(Payload::Activities(Box::new(placement)));
     let mut app = super::validate_header::<false, true>(header, &plan)?;

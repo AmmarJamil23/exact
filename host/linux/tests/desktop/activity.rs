@@ -311,7 +311,13 @@ fn seeded_activity_loader_rechecks_the_plans_and_policy_after_a_valid_checksum()
         let body = [header, b"\n", section, b"\n", plans].concat();
         let mut stamped = Sha256::digest(&body).to_vec();
         stamped.extend(body);
-        assert!(api::activity::decode(&stamped).is_err());
+        let reason = api::activity::decode(&stamped)
+            .err()
+            .expect("invalid package accepted");
+        assert!(
+            reason.contains("Rebuild the Linux activity package"),
+            "{reason}"
+        );
     };
     refuse(
         &replace(header, "local-activities-v1", "plain-v2"),
