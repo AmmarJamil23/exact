@@ -3537,6 +3537,7 @@ grow = [
   [17, "Check current GTK label attributes and child translations before invalidating retained controls (LLP 1231.000 D3)."],
   [16, "Seed each Linux query session from the verified release before its first route (LLP 1231.000 D30)."],
   [37, "Present installed status in Linux apps without a query worker (LLP 1231.000 D30)."],
+  [96, "Route bounded opaque fills through the optional Vulkan desktop trial and retire to the shared painter on failure (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

@@ -1,4 +1,7 @@
 //! The worker is the sole owner of the app. An input names the visit the user saw.
+use super::ground::{background, MAX_MOVING};
+#[cfg(test)]
+use super::ground::{background_bytes, limit_fills};
 use super::*;
 use crate::{paint, Host, Rect};
 use backend::{Backend, Surface};
@@ -48,6 +51,8 @@ pub(super) enum Action {
     #[cfg(feature = "commands")]
     Open(String),
     Presented(u64),
+    #[cfg(feature = "batch-trial")]
+    DisableBatch,
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
@@ -150,20 +155,11 @@ pub(super) struct Modal {
     pub alert: bool,
 }
 
-fn background_bytes(frame: &crate::Frame, shown: Option<&crate::Frame>) -> Option<Vec<u8>> {
-    if shown == Some(frame) {
-        return None;
-    }
-    let pixels = &frame.pixels;
-    if pixels.len() > 1 && pixels[1..] == pixels[..pixels.len() - 1] {
-        return Some(pixels[0].to_ne_bytes().to_vec());
-    }
-    Some(pixels.iter().flat_map(|p| p.to_ne_bytes()).collect())
-}
-
 pub(super) enum Background {
     Pixels(Vec<u8>),
     Fills(Vec<paint::Quad>),
+    #[cfg(feature = "batch-trial")]
+    Batch(Vec<paint::Quad>),
 }
 
 #[derive(Default)]
@@ -252,6 +248,8 @@ pub(super) fn dimensions(w: i32, h: i32) -> Result<(u32, u32), String> {
 
 #[cfg_attr(test, derive(Default))]
 struct Pictures<'a> {
+    #[cfg(feature = "batch-trial")]
+    accelerate: bool,
     #[cfg(feature = "commands")]
     panes: &'a [String],
     #[cfg(feature = "reader-trial")]
@@ -289,25 +287,6 @@ impl Visits {
 #[path = "../../tests/desktop/projection.rs"]
 mod tests;
 
-// Large sets cost more to composite than one painted viewport.
-const MAX_MOVING: usize = 512;
-
-fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
-    // Charge the full rounded image even when most of it is clipped.
-    let pixels = fills
-        .iter()
-        .filter(|q| q.radius != 0)
-        .map(|q| q.rect.w as u64 * q.rect.h as u64)
-        .sum::<u64>();
-    let viewport = u64::from(frame.width) * u64::from(frame.height);
-    if fills.len() > 2 * MAX_MOVING || pixels > (2 * viewport).min(1 << 20) {
-        *frame = crate::Frame::new(frame.width, frame.height, paint::GROUND);
-        for fill in fills.drain(..) {
-            fill.rasterize(frame);
-        }
-    }
-}
-
 fn project(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
@@ -316,6 +295,8 @@ fn project(
     routed: bool,
     parts: &HashMap<u32, exact_core_engine::ReorderPart>,
     Pictures {
+        #[cfg(feature = "batch-trial")]
+        accelerate,
         #[cfg(feature = "commands")]
         panes,
         #[cfg(feature = "reader-trial")]
@@ -772,8 +753,11 @@ fn project(
     let positions = host.engine.presentation_offsets();
     let rows = positions.map_or(&[][..], |(_, rows)| rows);
     let effects = paint::Effects::rows(rows, &mut scratch);
-    let batch = !rows.is_empty() && rows.len() <= MAX_MOVING && ground.is_none();
-    let mut staged = paint::paint_with::<true>(
+    let limit = MAX_MOVING;
+    #[cfg(feature = "batch-trial")]
+    let limit = if accelerate { batch::MAX_ITEMS } else { limit };
+    let batch = !rows.is_empty() && rows.len() <= limit && ground.is_none();
+    let staged = paint::paint_with::<true>(
         &host.view,
         host.nav,
         Some(ground.unwrap_or_else(|| crate::Frame {
@@ -787,9 +771,6 @@ fn project(
         &|id| effects.get(id),
         None,
     );
-    if !fills.is_empty() {
-        limit_fills(&mut staged.frame, fills);
-    }
     if canvas.is_some() {
         return Err("world requires one full-window canvas".into());
     }
@@ -989,6 +970,8 @@ pub(super) fn drive<const MOTION: bool>(
         mut port,
     }: Channels,
 ) -> Result<(), String> {
+    #[cfg(feature = "batch-trial")]
+    let mut accelerate = true;
     let mut live = LiveRegions::default();
     let symbols = vector::symbols(&images)?;
     let mut cache = raster::Cache::new(images, input);
@@ -1141,7 +1124,7 @@ pub(super) fn drive<const MOTION: bool>(
                     }
                 }
                 let mut fills = Vec::new();
-                let (staged, controls, dialog) = project(
+                let (mut staged, controls, dialog) = project(
                     &mut fills,
                     &surface,
                     ground,
@@ -1149,6 +1132,8 @@ pub(super) fn drive<const MOTION: bool>(
                     routed,
                     &parts,
                     Pictures {
+                        #[cfg(feature = "batch-trial")]
+                        accelerate,
                         #[cfg(feature = "commands")]
                         panes: port
                             .as_ref()
@@ -1184,12 +1169,13 @@ pub(super) fn drive<const MOTION: bool>(
                     title: surface.title(),
                     live: live.changes(&controls),
                     layers: layers::Stack::read(&surface, active),
-                    background: if fills.is_empty() {
-                        background_bytes(&staged.frame, surface.presented.map(|p| &p.frame))
-                            .map(Background::Pixels)
-                    } else {
-                        Some(Background::Fills(fills))
-                    },
+                    background: background(
+                        &mut staged.frame,
+                        fills,
+                        surface.presented.map(|p| &p.frame),
+                        #[cfg(feature = "batch-trial")]
+                        accelerate,
+                    ),
                     size: surface.view.size,
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     projections: host.projections(&controls)?,
@@ -1276,6 +1262,11 @@ pub(super) fn drive<const MOTION: bool>(
                     {
                         changed |= host.provider().regions().is_some();
                     }
+                    continue;
+                }
+                #[cfg(feature = "batch-trial")]
+                Action::DisableBatch => {
+                    accelerate = false;
                     continue;
                 }
                 Action::Presented(id) => {

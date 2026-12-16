@@ -7,6 +7,20 @@ use std::fmt::Write;
 const FONT: &str = "fonts/born2bsportyv2-16.bdf";
 
 fn main() {
+    #[cfg(feature = "batch-trial")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        for stage in ["vert", "frag"] {
+            let input = format!("trials/gtk/batch/quad.{stage}");
+            println!("cargo:rerun-if-changed={input}");
+            let status = std::process::Command::new("glslangValidator")
+                .args(["-V", &input, "-o"])
+                .arg(dir.join(format!("{stage}.spv")))
+                .status()
+                .expect("the Vulkan fill trial requires glslangValidator");
+            assert!(status.success(), "failed to compile {input}");
+        }
+    }
     println!("cargo:rerun-if-changed={FONT}");
     let text = std::fs::read_to_string(FONT).expect("read the BDF font");
     let (mut ascent, mut descent) = (0i32, 0i32);
