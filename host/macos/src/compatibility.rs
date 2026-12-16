@@ -48,7 +48,7 @@ pub(super) fn requirements(
     )
 }
 
-pub(super) fn manifest(inputs: &str, archive: &Path, report: &Value) -> Result<Value, String> {
+pub(super) fn manifest(inputs: &str, report: &Value) -> Result<Value, String> {
     let builder = std::env::current_exe().map_err(|e| e.to_string())?;
     let version = |args: &[&str]| {
         super::sdk_tool("xcrun", &super::strings(args))
@@ -59,7 +59,7 @@ pub(super) fn manifest(inputs: &str, archive: &Path, report: &Value) -> Result<V
     let clang = version(&["--sdk", "macosx", "clang", "--version"])?;
     Ok(json!({
         "sdk": sdk, "swift": swift, "clang": clang,
-        "builder": prebuilt::digest(&builder)?, "archive": prebuilt::digest(archive)?,
+        "builder": prebuilt::digest(&builder)?,
         "inputs": inputs, "provided": report["provided"], "plan_format": report["plan_format"],
         "target": report["target"], "minimum_os": report["minimum_os"],
     }))

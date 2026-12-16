@@ -158,7 +158,19 @@ fn source_apps_share_the_dynamic_template_only_when_writable() {
     fs::create_dir_all(ws.join("loop/tables")).unwrap();
     fs::write(ws.join("loop/tables/units.toml"), "").unwrap();
     assert_eq!(template(local), shared);
-    for path in ["target/dev-macos/apps-copy", "external/custom"] {
+    let sibling = "linked/target/dev-macos/apps/group/alerts/host";
+    assert_eq!(template(sibling), ws.join(sibling));
+    for marker in ["loop/tables/units.toml", "cli/tables/operations.toml"] {
+        let file = ws.join("linked").join(marker);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    assert_eq!(template(sibling), shared);
+    for path in [
+        "target/dev-macos/apps-copy",
+        "external/custom",
+        "linked/target/dev-macos/apps/group/custom",
+    ] {
         assert_eq!(template(path), ws.join(path));
     }
     fs::remove_dir_all(&shared).unwrap();
@@ -225,4 +237,22 @@ fn only_an_intact_template_with_the_same_native_inputs_is_reusable() {
     assert!(mismatch(dir, &exe, &key).is_some());
     fs::write(dir.join(".host-key"), b"legacy").unwrap();
     assert!(mismatch(dir, &exe, &key).is_some());
+}
+
+use crate::select::dynamic_dev_selection;
+
+#[test]
+fn missing_native_features_prevent_reuse() {
+    let host = dynamic_dev_selection("14.0");
+    let mut app = host.clone();
+    app.dialog_commands = false;
+    assert!(app.capabilities().is_subset(&host.capabilities()));
+    app.prepare_editor = true;
+    app.archive_plan.clipboard_writer = true;
+    let missing = app
+        .capabilities()
+        .difference(&host.capabilities())
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(missing, ["core.clipboard_writer", "prepare_editor"]);
 }

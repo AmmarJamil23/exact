@@ -865,24 +865,3 @@ pub(crate) fn select_with_modules(
         tier2,
     }
 }
-
-#[cfg(test)]
-mod capability_tests {
-    use super::*;
-
-    #[test]
-    fn missing_native_features_prevent_reuse() {
-        let host = dynamic_dev_selection("14.0");
-        let mut app = host.clone();
-        app.dialog_commands = false;
-        assert!(app.capabilities().is_subset(&host.capabilities()));
-        app.prepare_editor = true;
-        app.archive_plan.clipboard_writer = true;
-        let missing = app
-            .capabilities()
-            .difference(&host.capabilities())
-            .copied()
-            .collect::<Vec<_>>();
-        assert_eq!(missing, ["core.clipboard_writer", "prepare_editor"]);
-    }
-}

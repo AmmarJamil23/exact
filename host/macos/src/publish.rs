@@ -19,8 +19,18 @@ pub(super) fn template_workspace(
         Ok((root, work, lock))
     };
     let dev = workspace.join("target/dev-macos");
-    let source_app =
-        output.ends_with(".exact/dev-macos") && workspace.join("loop/tables/units.toml").is_file();
+    // The CLI can serve an app in a different checkout. Keep its bundle
+    // there, but validate and lock the template beside the CLI's sources.
+    let checkout_app = output.ends_with("host")
+        && output.ancestors().any(|dir| {
+            dir.ends_with("target/dev-macos/apps")
+                && dir.ancestors().nth(3).is_some_and(|root| {
+                    root.join("loop/tables/units.toml").is_file()
+                        && root.join("cli/tables/operations.toml").is_file()
+                })
+        });
+    let source_app = (output.ends_with(".exact/dev-macos") || checkout_app)
+        && workspace.join("loop/tables/units.toml").is_file();
     if output.starts_with(dev.join("apps")) || source_app {
         // A source installation may be read-only to the app's developer.
         if let Ok(shared) = open(dev.join("dynamic")) {

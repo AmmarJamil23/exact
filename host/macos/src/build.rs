@@ -1171,13 +1171,20 @@ pub fn build_dev_generation_observing(
     let current = templates.join(".dynamic-template");
     let template_bundle = current.join("ExactDevHost.template.app");
     let template_exec = template_bundle.join("Contents/MacOS/ExactDevHost");
-    let archive = build_target_dynamic_core_archive(
-        &work_dir,
-        macos_target_triple(),
-        Some(&config.minimum_os),
-    )
-    .map_err(|e| format!("build dynamic macOS core archive: {e:?}"))?;
-    let manifest = compatibility::manifest(&host_key, &archive, &report)?;
+    let (archive, manifest) = std::thread::scope(|scope| {
+        let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
+        let archive = build_target_dynamic_core_archive(
+            &work_dir,
+            macos_target_triple(),
+            Some(&config.minimum_os),
+        )
+        .map_err(|e| format!("build dynamic macOS core archive: {e:?}"))?;
+        let mut manifest = native
+            .join()
+            .map_err(|_| "macOS toolchain check panicked")??;
+        manifest["archive"] = prebuilt::digest(&archive)?.into();
+        Ok::<_, String>((archive, manifest))
+    })?;
     let mismatch = compatibility::mismatch(&current, &template_exec, &manifest);
     if let Some(reason) = mismatch {
         report["reason"] = reason.into();
