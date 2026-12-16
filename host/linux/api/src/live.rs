@@ -20,6 +20,9 @@ pub struct Receipt {
     digest: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) installed: Option<delivery::Identity>,
+    #[cfg(feature = "drawing-activities")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) drawing: Option<Box<activity::Drawing>>,
 }
 
 pub(super) fn provider(_plan: &Plan) -> Provider {
@@ -147,6 +150,12 @@ fn fingerprint(
             serde_json::to_vec(identity).map_err(|e| e.to_string())?,
         ));
     }
+    #[cfg(feature = "drawing-activities")]
+    if let Some(drawing) = &receipt.drawing {
+        hash.update(Sha256::digest(
+            serde_json::to_vec(drawing).map_err(|e| e.to_string())?,
+        ));
+    }
     hash.update(Sha256::digest(body));
     let n = std::io::copy(&mut worker, &mut hash).map_err(|e| e.to_string())?;
     if n == 0 {
@@ -161,6 +170,8 @@ impl Receipt {
             package: package.to_owned(),
             digest: None,
             installed,
+            #[cfg(feature = "drawing-activities")]
+            drawing: None,
         }
     }
 
@@ -181,6 +192,10 @@ impl Receipt {
             .position(|&b| b == b'\n')
             .ok_or("missing query plan")?;
         let r: Self = serde_json::from_slice(&bytes[..split]).map_err(|e| e.to_string())?;
+        #[cfg(feature = "drawing-activities")]
+        if r.drawing.is_some() != (presenter == Provider::DrawingActivities) {
+            return Err("drawing roster does not match the Linux presenter".into());
+        }
         let body = &bytes[split + 1..];
         if r.package.is_empty() || r.digest != Some(fingerprint(file, presenter, body, &r)?) {
             return Err("Linux query worker and plan do not match".into());

@@ -396,18 +396,27 @@ pub fn installed() -> Result<(), String> {
 }
 
 #[cfg(feature = "activity-queries")]
-pub fn installed_queries() -> Result<(), String> {
-    use std::os::fd::AsRawFd;
+pub(super) fn pin(path: &std::path::Path) -> Result<(std::fs::File, std::path::PathBuf), String> {
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    let worker = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", api::live::FILE))?;
+    let info = worker.metadata().map_err(|e| e.to_string())?;
+    if !info.is_file() || info.permissions().mode() & 0o111 == 0 {
+        return Err("the Linux query worker must be executable".into());
+    }
+    // An upgrade can replace the sibling between worker generations or sessions.
+    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", worker.as_raw_fd()));
+    Ok((worker, pinned))
+}
 
+#[cfg(feature = "activity-queries")]
+pub fn installed_queries() -> Result<(), String> {
     let Some((bytes, dev)) = super::package(api::Provider::ActivityQueries)? else {
         return Ok(());
     };
     let path = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(api::live::FILE);
-    let worker = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", api::live::FILE))?;
-    // An upgrade can replace the sibling between worker generations.
-    let pinned = std::path::PathBuf::from(format!("/proc/self/fd/{}", worker.as_raw_fd()));
+    let (worker, pinned) = pin(&path)?;
     let local = api::activity::decode_queries(&bytes, &pinned)?;
     let (calls, supervisor) = crate::live::Queries::start(pinned)?;
     let result = show(local, dev, calls);

@@ -88,6 +88,7 @@ serde_json = "1"
 [features]
 activities = ["query-clock", "dep:serde_json", "exact-linux-api/activities"]
 activity-queries = ["activities", "exact-linux-api/activity-queries"]
+drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
 activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]

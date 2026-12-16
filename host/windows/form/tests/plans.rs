@@ -694,3 +694,37 @@ fn seeded_conditional_deep_link_visits_the_reminder_once() {
     form.press(detail.buttons[0].id, detail.revision).unwrap();
     assert_eq!(form.stage().unwrap().buttons[0].caption, "Show reminder");
 }
+
+#[cfg(feature = "apps")]
+#[test]
+fn seeded_inactive_input_rejects_line_breaks_before_the_first_edit() {
+    let src = include_str!("../packing.contract");
+    let open = |source: &str| {
+        let plan = contract::compile(source).unwrap();
+        let AppPlan::Form(plan) = AppPlan::decode(&plan.encode(), "/")? else {
+            panic!("expected fields")
+        };
+        plan.open((420, 446))
+    };
+    for bad in [
+        src.replace("Bring water", r"Bring\nwater"),
+        src.replace(r#""Bring water""#, r#""Bring" + "\nwater""#),
+        src.replace(
+            "value=reminder input=edit submit=hide",
+            r#"readonly=true value="Bring\u{000d}water""#,
+        ),
+    ] {
+        assert!(open(&bad).is_err_and(|e| e.contains("single-line")));
+    }
+    let valid = src
+        .replace(r#""Bring water""#, r#""Bring " + "water""#)
+        .replace(r#"notes = """#, r#"notes = "Tea\nCoffee""#);
+    let mut form = open(&valid).unwrap();
+    let page = form.stage().unwrap();
+    assert_eq!(&*page.fields[1].initial, "Tea\nCoffee");
+    let show = page.buttons[0].id;
+    let shown = page.revision;
+    form.present(page.painted).unwrap();
+    form.press(show, shown).unwrap();
+    assert_eq!(&*form.stage().unwrap().fields[1].initial, "Bring water");
+}

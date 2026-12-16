@@ -87,6 +87,7 @@ pub struct FormPlan {
     pub(super) plan: Plan,
     pub(super) fields: usize,
     pub(super) buttons: usize,
+    pub(super) computed_inputs: Vec<String>,
 }
 
 impl FormPlan {
@@ -148,6 +149,7 @@ impl FormPlan {
         let mut fields = 0;
         let mut buttons = 0;
         let mut captions = BTreeSet::new();
+        let mut computed_inputs = Vec::new();
         for node in plan.nodes.iter() {
             if node.node_type == NodeType::TextInput as u8 {
                 fields += 1;
@@ -162,7 +164,9 @@ impl FormPlan {
             } else if node.node_type == NodeType::Control as u8 && !embedded {
                 actions.insert(button_action(&plan, node)?);
                 buttons += 1;
-            } else if let Some(slot) = field_slot(&plan, node, embedded, &mut actions)? {
+            } else if let Some(slot) =
+                field_slot(&plan, node, embedded, &mut actions, &mut computed_inputs)?
+            {
                 if !slots.insert(slot) {
                     return Err("use a distinct state slot for each field".into());
                 }
@@ -190,6 +194,7 @@ impl FormPlan {
             plan,
             fields,
             buttons,
+            computed_inputs,
         })
     }
 }
@@ -245,11 +250,19 @@ fn button_action(plan: &Plan, node: NodesRow) -> Result<exact_plan::ActionsId, S
     Ok(handler.action)
 }
 
+pub(super) fn check_input(text: &str) -> Result<(), String> {
+    if text.contains(['\r', '\n']) {
+        return Err("remove line breaks from the initial value of a single-line input".into());
+    }
+    Ok(())
+}
+
 fn field_slot(
     plan: &Plan,
     node: NodesRow,
     embedded: bool,
     actions: &mut BTreeSet<exact_plan::ActionsId>,
+    computed_inputs: &mut Vec<String>,
 ) -> Result<Option<SlotsId>, String> {
     let field = match NodeType::from_wire(node.node_type) {
         Some(NodeType::View | NodeType::Text) if node.handlers.is_empty() => false,
@@ -258,6 +271,7 @@ fn field_slot(
     };
     let mut value = None;
     let mut read_only = None;
+    let mut multiline = false;
     for id in node.bindings.iter() {
         let b = plan.binding(id);
         let code = plan.code(b.expr);
@@ -298,6 +312,10 @@ fn field_slot(
                     _ => return Err("use plain text fields in a supplied plan".into()),
                 }
             }
+            Some(SemanticTag) if field => {
+                let id = direct(code, Opcode::Str).ok_or("use a constant field tag")?;
+                multiline = plan.str(exact_plan::StrId(id)) == "textarea";
+            }
             Some(AccessibilityLabel | TestId | Id | SemanticTag | Maxlength)
                 if exact_plan::is_literal(plan, code) => {}
             Some(prop) => {
@@ -318,15 +336,26 @@ fn field_slot(
         if !node.handlers.is_empty() {
             return Err("omit input and submit actions on a read-only field".into());
         }
-        if direct(value, Opcode::Str).is_some() {
+        if let Some(id) = direct(value, Opcode::Str) {
+            if !multiline {
+                check_input(plan.str(exact_plan::StrId(id)))?;
+            }
             return Ok(None);
         }
     }
     let slot = SlotsId(
         direct(value, Opcode::LoadSlot).ok_or("bind the field value directly to a state slot")?,
     );
-    if plan.type_(plan.slot(slot).ty).kind != TypeKind::String {
+    let state = plan.slot(slot);
+    if plan.type_(state.ty).kind != TypeKind::String {
         return Err("bind the field to a string".into());
+    }
+    if !multiline {
+        if let Some(id) = direct(plan.code(state.init), Opcode::Str) {
+            check_input(plan.str(exact_plan::StrId(id)))?;
+        } else {
+            computed_inputs.push(plan.str(state.name).to_owned());
+        }
     }
     if read_only {
         return Ok(Some(slot));

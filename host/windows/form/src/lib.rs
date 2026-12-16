@@ -87,6 +87,10 @@ impl FormPlan {
         let url = self.url.as_deref().unwrap_or("/");
         let conditional = !self.plan.regions.is_empty();
         let host = FormHost::boot_product(self.plan, url, (), (), size, admit::LINKS)?;
+        // The engine has evaluated every root slot, even for fields in hidden branches.
+        for name in self.computed_inputs {
+            admit::check_input(host.root_string(&name).ok_or("expected a string state")?)?;
+        }
         let mut form = Form {
             host,
             fields: Vec::new(),
@@ -164,9 +168,11 @@ impl Form {
             let value = host.field_text(node);
             if row.flags & (flag::EDITABLE | flag::DISABLED) != flag::EDITABLE
                 || (secure && (read_only || !value.is_empty() || multiline))
-                || (!multiline && value.contains(['\r', '\n']))
             {
                 return Err("use enabled fields with valid initial text".into());
+            }
+            if !multiline {
+                admit::check_input(value)?;
             }
             fields.push(Mount {
                 cursor: (0, 0),
