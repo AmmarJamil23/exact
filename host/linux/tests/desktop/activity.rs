@@ -881,3 +881,87 @@ fn seeded_activity_pending_draw_cannot_complete_a_replacement_session() {
     assert_eq!(host.unanswered(), 0);
     assert_eq!(host.text("receipt").as_deref(), Some("Tracking confirmed"));
 }
+
+#[cfg(feature = "drawing-activities")]
+#[test]
+fn seeded_activity_installed_drawing_binds_roles_and_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action restart:\n    reload()\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            "      button \"Reload\" aria-keyshortcuts=\"Escape\" press=restart\n      canvas surface=chart(train) width=120 height=40\n      canvas surface=cards(train) width=120 height=40",
+        );
+    let compile = |src: &str| {
+        std::fs::write(&file, src).unwrap();
+        compile_plan(root).unwrap()
+    };
+    let plan = compile(&source);
+    assert_eq!(plan.surfaces.len(), 2);
+    assert!(api::activity::compile_for(root, &plan, false, Some("schedule")).is_err());
+    let chart = ("chart".to_owned(), 1);
+    let cards = ("cards".to_owned(), 1);
+    let linked = api::activity::Drawing {
+        drawers: vec![chart.clone()],
+        projector: Some(cards.clone()),
+    };
+    let worker = root.join(api::live::FILE);
+    std::fs::write(&worker, b"app worker").unwrap();
+    let mut app = linked.product(root, &plan, "schedule", None).unwrap();
+    assert_eq!(app.provider(&plan), api::Provider::DrawingActivities);
+    assert!(api::encode(&app, &plan).is_err());
+    let seal = |app: &mut api::App, p: &exact_plan::Plan| {
+        api::live::seal(app, p, &worker).unwrap();
+        api::encode(app, p).unwrap()
+    };
+    let checksum = |bytes: &[u8]| -> [u8; 32] { bytes[..32].try_into().unwrap() };
+    let bytes = seal(&mut app, &plan);
+    let pin = checksum(&bytes);
+    let local = linked.decode(&bytes, &pin, &worker).unwrap();
+    assert_eq!(local.placements[0].kind, "departure");
+    assert!(api::activity::decode_queries(&bytes, &worker).is_err());
+    let swapped = api::activity::Drawing {
+        drawers: vec![cards],
+        projector: Some(chart),
+    };
+    assert!(swapped.decode(&bytes, &pin, &worker).is_err());
+    let mut next = app.clone();
+    next.name.push_str(" 2");
+    let renamed = seal(&mut next, &plan);
+    assert!(linked.decode(&renamed, &pin, &worker).is_err());
+    assert!(linked
+        .decode(&renamed, &checksum(&renamed), &worker)
+        .is_ok());
+    // Even a new pin and a fresh receipt cannot authorize a different command.
+    let blocked = compile(&source.replace("reload()", "deliveryActivate()"));
+    assert!(linked.product(root, &blocked, "schedule", None).is_err());
+    let changed = seal(&mut app, &blocked);
+    assert!(linked
+        .decode(&changed, &checksum(&changed), &worker)
+        .is_err());
+    std::fs::write(&worker, b"changed worker").unwrap();
+    assert!(linked.decode(&bytes, &pin, &worker).is_err());
+}
+
+#[test]
+fn seeded_activity_reload_pins_the_original_worker_across_an_upgrade() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(api::live::FILE);
+    std::fs::write(&path, b"first").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(pin(&path).is_err());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (_file, original) = pin(&path).unwrap();
+    let next = dir.path().join("replacement");
+    std::fs::write(&next, b"second").unwrap();
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(next, &path).unwrap();
+    let (_replacement, installed) = pin(&path).unwrap();
+    assert_eq!(std::fs::read(original).unwrap(), b"first");
+    assert_eq!(std::fs::read(installed).unwrap(), b"second");
+}

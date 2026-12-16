@@ -191,6 +191,32 @@ extension FoldHostProbeMain {
     strip.contentSize.width = width + 40
     apply()
     checkTravel(40)
+    // A split can withdraw its side bands before the new window width arrives.
+    func crossWindow(_ move: CGFloat? = nil, resize: Bool = false) {
+      let credit = host.sideCredit
+      host.sideCredit = nil
+      apply()
+      strip.frame.size.width = strip.contentSize.width - 1
+      apply()
+      check(strip.contentOffset.x == 1, "the interim width did not clamp the reader")
+      strip.frame = group.bounds
+      if resize { strip.contentSize.width += 8 }
+      if let move { strip.contentOffset.x = move }
+      host.sideCredit = credit
+      apply()
+    }
+    crossWindow()
+    check(strip.contentOffset.x == 21 - left, "the interim strip width became the reading position")
+    crossWindow(12)
+    check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
+    strip.contentOffset.x = 40 - left
+    crossWindow()
+    check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
+    strip.contentOffset.x = 21 - left
+    crossWindow(resize: true)
+    check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
+    strip.contentSize.width = width + 40
+    strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()
     check(strip.frame == group.bounds && strip.contentOffset.x == 21, "a group clip was ignored")

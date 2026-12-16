@@ -1276,6 +1276,7 @@ grow = [
   [2, "Resolve UIKit drop points in the viewport that supplies card frames (LLP 1263.003 D1)."],
   [25, "Keep UIKit outer shadows at the box opacity and share the current fade through cancellation (LLP 1258.003 D2)."],
   [6, "Use the document width to choose the reporting axis for extended UIKit strips (LLP 1245.000 S3)."],
+  [48, "Keep an idle UIKit strip reader across an interim width clamp during a split change (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -3383,6 +3384,7 @@ grow = [
   [59, "Admit stable read-only Windows fields, restrict editing commands and expose their policy to UI Automation (LLP 1197 D2)."],
   [63, "Open routed forms at a deep link and queue Back alongside native edits without replacing field mounts (LLP 1197 D2)."],
   [171, "Reconcile conditional Windows fields and buttons, discard retired input and disconnect old providers (LLP 1197 D2)."],
+  [33, "Check initial text in hidden single-line inputs before a Windows draft can be edited (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3573,6 +3575,9 @@ grow = [
   [8, "Launch a GTK app with a desktop clock and no worker (LLP 1231.000 D30)."],
   [17, "Share activity replies and deadlines with the drawing trial (LLP 1231.000 D30)."],
   [3, "Expose the live mount generation to Windows while an earlier scene awaits presentation (LLP 1197 D2)."],
+  [9, "Pin one executable worker across session reloads and upgrades (LLP 1231.000 D30)."],
+  [3, "Read computed root strings at startup to validate hidden Windows inputs (LLP 1197 D2)."],
+  [-1, "Run the Markdown and snapshot tests on the same GTK thread."],
   [96, "Route bounded opaque fills through the optional Vulkan desktop trial and retire to the shared painter on failure (LLP 1231.000 D3)."],
 ]
 
@@ -3602,6 +3607,7 @@ grow = [
   [69, "Match the GTK resource presenter to reads, sends and countdowns (LLP 1231.000 D30)."],
   [24, "Refuse a missing timed query presenter and exercise both builds (LLP 1231.000 D30)."],
   [11, "Match local activities to the drawing plan before launch (LLP 1231.000 D30)."],
+  [136, "Bind drawer and projector roles to the installed activity and query package (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

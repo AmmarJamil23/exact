@@ -1051,7 +1051,11 @@ dismissal against the picker window itself.
   W3 still needs retained editing surfaces with shared clipping and stacking.
   - Use one admission path for embedded and supplied plans. Before creating
     a window, check the plan against the linked engine. Allow views,
-    labels, plain fields and buttons in every branch. Only the combined
+    labels, plain fields and buttons in every branch. Reject a single-line
+    input that starts with a carriage return or line feed anywhere in
+    its value, including an [inactive input](../host/windows/form/tests/plans.rs).
+    Check literals during admission and computed string state at engine
+    startup, before publishing the first page. Only the combined
     runner admits conditional regions. Each editable field
     owns a distinct state slot. Its input action assigns the incoming text
     directly to that slot. A supplied single-line input or button may

@@ -101,8 +101,28 @@ pub fn drawing(
         exact_core_link::reader::bundled_entry(owner)?;
     }
     let (mut entries, push) = placements(root, owner)?;
-    let services = live::services(owner, providers, bundled_page, true, None);
-    validate(&mut entries, owner, push.as_deref(), Some(services))?;
+    admit_drawing(
+        owner,
+        &mut entries,
+        providers,
+        bundled_page,
+        push.as_deref(),
+        None,
+    )?;
+    Ok(entries)
+}
+
+#[cfg(any(feature = "activity-compiler", feature = "drawing-activities"))]
+fn admit_drawing(
+    owner: &Plan,
+    entries: &mut [Placement],
+    providers: &[(String, usize)],
+    bundled_page: bool,
+    push: Option<&str>,
+    installed: Option<&delivery::Identity>,
+) -> Result<(), String> {
+    let services = live::services(owner, providers, bundled_page, true, installed);
+    validate(entries, owner, push, Some(services))?;
     if providers.is_empty()
         || providers
             .iter()
@@ -116,7 +136,67 @@ pub fn drawing(
     if exact_core_plan::any_command(owner, |name, args| name != "reload" || args != 0) {
         return Err("the GTK drawing session supports only reload()".into());
     }
-    Ok(entries)
+    Ok(())
+}
+
+/// A linked RGBA painter consumes drawer output. A projector places native children.
+#[cfg(feature = "drawing-activities")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawing {
+    pub drawers: Vec<(String, usize)>,
+    pub projector: Option<(String, usize)>,
+}
+
+#[cfg(feature = "drawing-activities")]
+impl Drawing {
+    fn admit(
+        &self,
+        owner: &Plan,
+        entries: &mut [Placement],
+        push: Option<&str>,
+        installed: Option<&delivery::Identity>,
+    ) -> Result<(), String> {
+        if self.drawers.is_empty() {
+            return Err("the drawing presenter needs a Canvas 2D source".into());
+        }
+        let roster = self
+            .drawers
+            .iter()
+            .chain(&self.projector)
+            .cloned()
+            .collect::<Vec<_>>();
+        admit_drawing(owner, entries, &roster, false, push, installed)
+    }
+
+    #[cfg(feature = "activity-compiler")]
+    pub fn product(
+        &self,
+        root: &std::path::Path,
+        owner: &Plan,
+        package: &str,
+        release: Option<delivery::Release<'_>>,
+    ) -> Result<App, String> {
+        let installed = delivery::read(root, owner, release)?;
+        let (mut entries, push) = placements(root, owner)?;
+        self.admit(owner, &mut entries, push.as_deref(), installed.as_ref())?;
+        let mut receipt = live::Receipt::new(package, installed);
+        receipt.drawing = Some(Box::new(self.clone()));
+        super::describe_inner(root, owner, false, Some(bundle(entries, Some(receipt))))
+    }
+
+    /// The build links the package checksum into its presenter. Unpack recomputes it.
+    pub fn decode(
+        &self,
+        bytes: &[u8],
+        checksum: &[u8; 32],
+        file: &std::path::Path,
+    ) -> Result<Local, String> {
+        if !bytes.starts_with(checksum) {
+            return Err("this Linux drawing presenter belongs to another release".into());
+        }
+        decode_package(bytes, Package::Drawing(file, self)).map_err(remedy)
+    }
 }
 
 #[cfg(feature = "activity-compiler")]
@@ -213,24 +293,33 @@ pub(super) fn present(app: &App) -> bool {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Local, String> {
-    decode_package(bytes, None).map_err(remedy)
+    decode_package(bytes, Package::Ordinary(None)).map_err(remedy)
 }
 
 #[cfg(feature = "activity-queries")]
 pub fn decode_queries(bytes: &[u8], file: &std::path::Path) -> Result<Local, String> {
-    decode_package(bytes, Some(file)).map_err(remedy)
+    decode_package(bytes, Package::Ordinary(Some(file))).map_err(remedy)
 }
 
 fn remedy(reason: String) -> String {
     format!("Rebuild the Linux activity package. {reason}")
 }
 
-fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local, String> {
+#[derive(Clone, Copy)]
+enum Package<'a> {
+    Ordinary(Option<&'a std::path::Path>),
+    #[cfg(feature = "drawing-activities")]
+    Drawing(&'a std::path::Path, &'a Drawing),
+}
+
+fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
     let (mut header, body) = super::unpack(bytes)?;
-    let presenter = match file {
+    let (presenter, file) = match package {
+        #[cfg(feature = "drawing-activities")]
+        Package::Drawing(path, _) => (Provider::DrawingActivities, Some(path)),
         #[cfg(feature = "activity-queries")]
-        Some(_) => Provider::ActivityQueries,
-        _ => Provider::Activities,
+        Package::Ordinary(Some(path)) => (Provider::ActivityQueries, Some(path)),
+        Package::Ordinary(path) => (Provider::Activities, path),
     };
     if header.protocol != presenter.protocol() || header.schema.is_some() {
         return Err("wrong Linux activity presenter".into());
@@ -286,13 +375,23 @@ fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local,
     let installed = receipt.as_ref().and_then(|r| r.installed.clone());
     #[cfg(not(feature = "activity-queries"))]
     let installed = None;
-    admit(
-        &mut placements,
-        &plan,
-        file.is_some(),
-        installed.as_ref(),
-        None,
-    )?;
+    match package {
+        #[cfg(feature = "drawing-activities")]
+        Package::Drawing(_, actual) => {
+            if header.app.dev || receipt.as_ref().and_then(|r| r.drawing.as_deref()) != Some(actual)
+            {
+                return Err("drawing providers do not match the installed application".into());
+            }
+            actual.admit(&plan, &mut placements, None, installed.as_ref())?;
+        }
+        Package::Ordinary(_) => admit(
+            &mut placements,
+            &plan,
+            file.is_some(),
+            installed.as_ref(),
+            None,
+        )?,
+    }
     #[cfg(feature = "activity-queries")]
     let payload = bundle(placements, receipt);
     #[cfg(not(feature = "activity-queries"))]

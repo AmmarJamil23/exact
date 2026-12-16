@@ -174,10 +174,9 @@ fn retained_label_and_position() {
     );
 }
 
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
-    gtk4::init().unwrap();
     moving_shapes();
     retained_label_and_position();
     let ground: Ground = glib::Object::new();
@@ -615,10 +614,9 @@ fn seeded_instanced_fills_limit_overdraw_and_storage() {
 }
 
 #[cfg(feature = "batch-trial")]
-#[test]
+#[gtk4::test]
 #[ignore = "requires Wayland with graphics offload, scale 1 and Vulkan 1.3"]
 fn seeded_instanced_pixels_follow_the_clip_and_paint_order() {
-    gtk4::init().unwrap();
     let ground: Ground = glib::Object::new();
     let fixed = Fixed::new();
     ground.set_size_request(240, 180);
