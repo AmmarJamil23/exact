@@ -31,6 +31,8 @@ pub enum TestValue {
     None,
     EmptyList,
     NonemptyList,
+    /// The path is valid but its value is absent, for example an item in an empty list.
+    Unavailable(String),
 }
 
 /// A drag assertion reads data or an export name. File bytes stay with the host.
@@ -216,6 +218,8 @@ pub enum Until {
         names: Vec<String>,
         read: exact_session_host::StateRead,
     },
+    /// Compare a committed leaf in an authored hostless test.
+    TestState { path: String, expected: TestValue },
     /// The last produced revision at admission, or a named revision.
     Presented(Option<u64>),
     /// A text node or field under the first node with this test id shows exactly `text`.

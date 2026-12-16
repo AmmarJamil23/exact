@@ -6,6 +6,8 @@ use exact_engine_api::{FailureKind, Reply};
 mod clock_budget_tests;
 #[path = "test_driver_tests/clock_real_tests.rs"]
 mod clock_real_tests;
+#[path = "test_driver_tests/clock_until_tests.rs"]
+mod clock_until_tests;
 #[path = "test_driver_tests/controls_tests.rs"]
 mod controls_tests;
 #[path = "test_driver_tests/menu_tests.rs"]
@@ -73,6 +75,15 @@ fn verification_replay_opens_the_origin_notes_collection() {
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
     ));
+    let wait = Step::Clock {
+        arg: "until state draft == null within 1".into(),
+        span: Default::default(),
+    };
+    let error = run_step(&client, &wait).unwrap_err();
+    assert!(
+        error.contains("requires an authored test session"),
+        "{error}"
+    );
     assert!(matches!(
         call(&client, Op::DragOffer("add".into())).unwrap(),
         Answer::DragOffer(Err(_))
@@ -958,6 +969,7 @@ fn committed_state_assertions_read_the_collection_engine() {
         app.join("app.test.contract"),
         r#"test "draft"
   type "draft" "Hill"
+  clock until state draft == "Hill" within 1
   expect state draft == "Hill"
 "#,
     )

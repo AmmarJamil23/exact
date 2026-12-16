@@ -1362,6 +1362,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     /// Whether a wait's condition holds: what satisfied it, or the last value seen.
     pub fn holds(&mut self, until: &Until) -> Result<String, String> {
         let seen = match until {
+            Until::TestState { path, expected } => return self.test_state_holds(path, expected),
             Until::State { read, .. } => {
                 return crate::condition::evaluate(until, self.read_state(read));
             }

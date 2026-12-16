@@ -1323,6 +1323,7 @@ grow = [
   [18, "Carry a context gesture through the authored test and its replay record (LLP 1172.025.000 §1.5)."],
   [17, "Record and replay keyboard height and release in authored tests (LLP 1172.025.000 §1.6)."],
   [130, "Check drag formats and bundled file metadata in authored sessions (LLP 1172.025.000 §1.7)."],
+  [109, "Check authored state paths on committed turns without advancing the app clock (LLP 1172.025.000)."],
 ]
 
 [[piece]]

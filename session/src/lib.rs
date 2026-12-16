@@ -951,6 +951,10 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let unheld = match host.as_deref() {
                     Some(name) => hosts.admit_wait(name, &mut until).err(),
                     None => match &until {
+                        api::Until::TestState { path, .. } => state
+                            .observe_test_value(path)
+                            .err()
+                            .map(|e| Refused::new(Code::Malformed, e)),
                         api::Until::State { read, .. } => state
                             .check_state_schema(read)
                             .err()
