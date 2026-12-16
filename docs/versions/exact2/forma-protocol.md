@@ -305,8 +305,8 @@ statuses:
 - **The token** is random, minted in memory when the server starts, and never written to disk.
   Each run of the server has its own.
 - **`GET /__forma/token`** answers `{"token": "…"}` only to a request the development gate calls
-  local: loopback peer, loopback host, no forwarding header (`access.local`,
-  `scripts/install-page.mjs`). Any other request gets the install endpoint's not-found.
+  local (the `local` flag on `access` in `scripts/install-page.mjs`). It requires a loopback peer,
+  a loopback host and no forwarding header. Other requests get the install endpoint's not-found.
 - **Every POST** carries the token as `x-exact-forma-token`, never in a URL. Reads need it too,
   since a design may be unreleased.
 - **A client follows no redirects** when fetching the token.
@@ -324,9 +324,9 @@ statuses:
   - It serves `/__forma`, `/__forma/subscribe`, `/__forma/events`, `/__forma/pair`, and the
     design tool's own static files under `/__forma/tool/` (no token: they hold no secret). Every
     other path, `/__forma/token` and the app's pages included, is not found.
-  - A request there is never `access.local`: it is `{remote: true, tunnel: false, peer}`, the peer
-    its socket's (no forwarding header is read). Its `Cookie` header is removed before the wire
-    sees it, and a request whose `Origin` is not the listener's own is refused (403).
+  - The listener marks each request `{remote: true, tunnel: false, peer}`. It reads the peer
+    from the socket, ignores forwarding headers, strips `Cookie` and rejects any request
+    whose `Origin` differs from its own (403).
   - Its answers send no referrer (`referrer-policy: no-referrer`), but for the design tool's own
     files, which send their origin only (`strict-origin`).
 - **A trusted tunnel** (ssh -L, a VPN's forward; stage 10 B2) arrives on loopback looking local, so
@@ -356,7 +356,7 @@ statuses:
   `--relay-acme <directory>`): one wildcard for the account's names (`*.<label>.<relay>`), by
   DNS-01, its record put up by the relay (which serves only names under the connector's own
   account) and taken down after; its key made here, kept with the ACME account's key and the
-  certificate under `~/.exact/relay/<label>/` (0600 in a 0700 directory), never sent anywhere; got
+  certificate under `$HOME/.exact/relay/<label>/` (0600 in a 0700 directory), never sent anywhere; got
   again 30 days before it ends (checked daily; one process at a time, by a lock file, and a process
   sharing the account adopts one another renewed). Every URL the ACME server gives must be https on
   its directory's origin, with a deadline and a size bound; an authorization must be for a name
@@ -387,7 +387,7 @@ statuses:
   system resolver without DNSSEC validation, and CAA binds the CAs that honour it, which every
   public CA must (RFC 8659, the Baseline Requirements). The relay's own domain keeps its residual:
   its operator controls its CAA. `--relay-cert`/`--relay-key` (PEM files) give
-  one of the developer's own instead. The account's token is `EXACT_RELAY_TOKEN` or `~/.exact/relay/<label>/token` (refused
+  one of the developer's own instead. The account's token is `EXACT_RELAY_TOKEN` or `$HOME/.exact/relay/<label>/token` (refused
   unless only its owner may read it), never logged, never in a URL. A relay whose own certificate
   fails WebPKI is never sent it, and no flag turns that check off. The session's names are the
   relay's (`<id>-tool.<label>.<relay>`, under `<label>.<relay>` whole, `<relay>` being the

@@ -4209,8 +4209,7 @@ undo step ([Markdown](#markdown-markup-format-select)). Linux, Windows and
 Android refuse range replacement in Markdown textareas. The terminal host
 refuses the command for every field.
 
-**Deliberate deviation (Charlie, 2026-10-12):** unlike the DOM method,
-Exact fires one noncancelable `input` after a successful replacement, even
+**After replacement.** Unlike the DOM method, Exact fires one noncancelable `input` after a successful replacement, even
 when the value is unchanged. Wire `input` to update your bound value. Its
 `InputEvent.inputType` is `insertReplacementText`. This type also describes
 hatch replacements and browser spelling corrections; it does not identify
