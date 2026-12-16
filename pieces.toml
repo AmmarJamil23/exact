@@ -3508,6 +3508,7 @@ grow = [
   [55, "Share the displacement lookup and paint passive view motion on a changed offset revision (LLP 1231 D3, LLP 1231.000 D3)."],
   [7, "Hand painted pixels to a GTK texture and bypass native control construction for passive motion (LLP 1231.000 D3)."],
   [93, "Reuse clipped opaque shapes under bounded passive motion and replay larger scenes into one image (LLP 1231.000 D3)."],
+  [75, "Route bounded opaque fills and retire a failed graphics layer within the window session (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

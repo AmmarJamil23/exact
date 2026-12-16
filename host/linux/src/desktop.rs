@@ -10,6 +10,9 @@ pub use documents::run as run_documents;
 #[cfg(feature = "script")]
 pub use script::run as run_script;
 mod backend;
+#[cfg(feature = "batch-trial")]
+#[path = "../trials/gtk/batch.rs"]
+mod batch;
 #[cfg(feature = "camera")]
 pub mod camera;
 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
@@ -107,6 +110,8 @@ type Shape = (i32, i32, u16, u32);
 
 #[derive(Default)]
 struct GroundData {
+    #[cfg(feature = "batch-trial")]
+    layer: RefCell<Option<batch::Layer>>,
     shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
@@ -121,10 +126,29 @@ impl ObjectSubclass for GroundData {
     type Type = Ground;
     type ParentType = DrawingArea;
 }
-impl ObjectImpl for GroundData {}
+impl ObjectImpl for GroundData {
+    #[cfg(feature = "batch-trial")]
+    fn dispose(&self) {
+        self.layer.take();
+    }
+}
 impl DrawingAreaImpl for GroundData {}
 impl WidgetImpl for GroundData {
+    #[cfg(feature = "batch-trial")]
+    fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+        self.parent_size_allocate(width, height, baseline);
+        if let Some(layer) = self.layer.borrow().as_ref() {
+            layer.allocate(width, height);
+        }
+    }
+
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        #[cfg(feature = "batch-trial")]
+        if let Some(layer) = self.layer.borrow().as_ref() {
+            layer.snapshot(&self.obj(), snapshot);
+            self.drawn.set(true);
+            return;
+        }
         // Reuse the same node so GTK can exclude unchanged pixels from damage.
         if let Some(node) = self.node.borrow().as_ref() {
             snapshot.append_node(node);
@@ -308,10 +332,24 @@ impl WindowState {
         }
         match frame.background {
             Some(Background::Fills(fills)) => {
+                #[cfg(feature = "batch-trial")]
+                ground.layer.take();
                 let node = self.ground.fills(&fills, frame.size);
                 ground.node.replace(Some(node));
             }
+            #[cfg(feature = "batch-trial")]
+            Some(Background::Batch(fills)) => {
+                ground.shapes.borrow_mut().clear();
+                ground.node.take();
+                ground
+                    .layer
+                    .borrow_mut()
+                    .get_or_insert_with(|| batch::Layer::new(&self.ground, &self.input))
+                    .update(fills, frame.size);
+            }
             Some(Background::Pixels(pixels)) => {
+                #[cfg(feature = "batch-trial")]
+                ground.layer.take();
                 ground.shapes.borrow_mut().clear();
                 self.set_background(pixels, frame.size)?;
             }

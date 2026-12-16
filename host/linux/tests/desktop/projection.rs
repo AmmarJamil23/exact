@@ -483,3 +483,148 @@ fn moving_shapes() {
     let _ = ground.fills(&[rounded(1, 0xff0011ff)], (12, 8));
     assert_eq!(ground.imp().shapes.borrow().len(), 1);
 }
+
+#[cfg(feature = "batch-trial")]
+#[test]
+fn seeded_instanced_fills_limit_overdraw_and_storage() {
+    let mut q = rounded(-2, 0x654321ff);
+    let view = (64, 64);
+    assert_eq!(q.clip.w, 4);
+    for (n, fits) in [(127, false), (128, true), (5461, true), (5462, false)] {
+        assert_eq!(
+            batch::eligible(&vec![q; n], view),
+            fits,
+            "{n} clipped fills"
+        );
+    }
+    assert!(!batch::eligible(&vec![q; 128], (8193, 128)));
+    let mut frame = crate::Frame {
+        width: 64,
+        height: 64,
+        pixels: Vec::new(),
+    };
+    for active in [true, false] {
+        let Some(result) = background(&mut frame, vec![q; 1025], None, active) else {
+            panic!("missing output")
+        };
+        assert_eq!(matches!(result, Background::Batch(_)), active);
+        assert_eq!(matches!(result, Background::Pixels(_)), !active);
+    }
+    assert_eq!(frame.pixel(0, 3), Some(0xff654321));
+    q.clip.w = 1;
+    for (n, fits) in [(8192, true), (8193, false)] {
+        assert_eq!(batch::eligible(&vec![q; n], view), fits, "{n} narrow fills");
+    }
+    q.rect = Rect {
+        x: 0,
+        y: 0,
+        w: 512,
+        h: 256,
+    };
+    q.clip = q.rect;
+    q.radius = 0;
+    let mut fills = vec![q; 128];
+    assert!(batch::eligible(&fills, (1024, 1024)));
+    fills.push(q);
+    assert!(!batch::eligible(&fills, (1024, 1024)));
+    fills.pop();
+    fills[0].glyph = Some(1);
+    assert!(!batch::eligible(&fills, (1024, 1024)));
+    fills[0].glyph = None;
+    fills[0].rgba &= !1;
+    assert!(!batch::eligible(&fills, (1024, 1024)));
+}
+
+#[cfg(feature = "batch-trial")]
+#[test]
+#[ignore = "requires Wayland with graphics offload, scale 1 and GL 3.3"]
+fn seeded_instanced_pixels_follow_the_clip_and_paint_order() {
+    gtk4::init().unwrap();
+    let ground: Ground = glib::Object::new();
+    let fixed = Fixed::new();
+    ground.set_size_request(240, 180);
+    fixed.put(&ground, 0., 0.);
+    let window = Window::builder()
+        .child(&fixed)
+        .default_width(240)
+        .default_height(180)
+        .build();
+    let data = ground.imp();
+    let paint = || {
+        let expired = Rc::new(Cell::new(false));
+        let flag = expired.clone();
+        let deadline =
+            glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || flag.set(true));
+        data.drawn.set(false);
+        ground.queue_draw();
+        while !data.drawn.get() {
+            glib::MainContext::default().iteration(true);
+            assert!(!expired.get(), "no GTK snapshot");
+        }
+        deadline.remove();
+    };
+    window.present();
+    paint();
+    let (tx, rx) = mpsc::channel();
+    let size = (ground.width() as u32, ground.height() as u32);
+    let (w, h) = size;
+    assert!(w >= 120 && h >= 100);
+    for dx in [0, 7, -3] {
+        let mut expected = crate::Frame::new(w, h, paint::GROUND);
+        let mut fills = Vec::new();
+        for i in 0..168 {
+            let mut fill = rounded(0, 0x2f642dff);
+            fill.rgba = ((i as u32 * 99173) << 8) | 255;
+            fill.rect = Rect {
+                x: (i % 17) * 7 + dx - 5,
+                y: (i / 17) * 9 - 2,
+                w: 13 + i % 5,
+                h: 12 + i % 3,
+            };
+            fill.radius = (i % 7) as u16;
+            fill.clip = fill.rect.intersect(Rect {
+                x: 0,
+                y: 0,
+                w: 120,
+                h: 100,
+            });
+            if !fill.clip.is_empty() {
+                fill.rasterize(&mut expected);
+                fills.push(fill);
+            }
+        }
+        let mut frame = crate::Frame {
+            width: w,
+            height: h,
+            pixels: Vec::new(),
+        };
+        let Some(Background::Batch(fills)) = background(&mut frame, fills, None, true) else {
+            panic!("batch refused")
+        };
+        data.layer
+            .borrow_mut()
+            .get_or_insert_with(|| batch::Layer::new(&ground, &tx))
+            .update(fills, size);
+        paint();
+        assert_eq!((ground.width() as u32, ground.height() as u32), size);
+        assert!(rx.try_recv().is_err(), "batch fell back to CPU");
+        let node = data.layer.borrow().as_ref().unwrap().image();
+        let viewport = graphene::Rect::new(0., 0., w as f32, h as f32);
+        let image = window
+            .renderer()
+            .unwrap()
+            .render_texture(&node, Some(&viewport));
+        let mut bytes = vec![0; expected.pixels.len() * 4];
+        image.download(&mut bytes, w as usize * 4);
+        for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+            assert_eq!(
+                u32::from_ne_bytes(pixel.try_into().unwrap()),
+                expected.pixels[i],
+                "offset {dx} at {i}"
+            );
+        }
+    }
+    data.layer.take();
+    assert!(ground.first_child().is_none());
+    window.close();
+}
