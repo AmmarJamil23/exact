@@ -2455,6 +2455,7 @@ dependencies = [
 name = "exact-linux-api"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-auth-oauth",
  "exact-core-link",
  "exact-core-plan",
@@ -2463,6 +2464,7 @@ dependencies = [
  "exact-motion",
  "exact-origin-state",
  "exact-plan",
+ "exact-plan-analysis",
  "exact-scene",
  "exact-schema",
  "exact-svg-file",

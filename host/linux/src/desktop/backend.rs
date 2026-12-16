@@ -164,7 +164,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
-            #[cfg(feature = "activity-trial")]
+            #[cfg(feature = "activities")]
             Action::Activity(event) => {
                 if let Some(service) = self.activities.as_mut() {
                     service.event(event, &mut self.engine)?;
@@ -250,7 +250,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     fn deadline(&mut self) -> Option<f64> {
         let due = self.deadline();
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activities")]
         let due = match self
             .activities
             .as_mut()
@@ -272,7 +272,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()?;
             }
         }
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activities")]
         if let Some(service) = self.activities.as_mut() {
             service.advance(now)?;
             self.settle()?;

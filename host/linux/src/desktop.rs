@@ -9,8 +9,7 @@ mod script;
 pub use documents::run as run_documents;
 #[cfg(feature = "script")]
 pub use script::run as run_script;
-#[cfg(feature = "activity-trial")]
-#[path = "../trials/gtk/activity.rs"]
+#[cfg(feature = "activities")]
 pub mod activity;
 mod backend;
 #[cfg(feature = "camera")]
@@ -649,6 +648,11 @@ fn package(provider: api::Provider) -> Result<Option<(Vec<u8>, bool)>, String> {
         .map_err(|e| e.to_string())?
         .with_file_name("app.exact");
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(feature = "activities")]
+    if provider == api::Provider::Activities && args.len() == 1 && args[0] == "--verify" {
+        api::activity::decode(&bytes)?;
+        return Ok(None);
+    }
     #[cfg(feature = "queries")]
     let queries = match provider {
         api::Provider::Queries => true,
@@ -978,7 +982,7 @@ fn show<const MOTION: bool, H: Http + 'static>(
 struct Options {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     canvas_exit: Option<Rc<Cell<canvas::Exit>>>,
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activities")]
     activities: Option<activity::Display>,
     #[cfg(feature = "providers")]
     views: views::Registry,
@@ -1024,7 +1028,7 @@ async fn session(
     Options {
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         canvas_exit,
-        #[cfg(feature = "activity-trial")]
+        #[cfg(feature = "activities")]
         activities,
         #[cfg(feature = "providers")]
         views,
@@ -1212,7 +1216,7 @@ async fn session(
             .unwrap_or_default()
             .to_string(),
     };
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activities")]
     let companion =
         activities.map(|display| glib::spawn_future_local(display.serve(input.clone())));
     let (send, mut frames) = unbounded();
@@ -1388,7 +1392,7 @@ async fn session(
             }
         }
     }
-    #[cfg(feature = "activity-trial")]
+    #[cfg(feature = "activities")]
     if let Some(task) = companion {
         task.abort();
     }

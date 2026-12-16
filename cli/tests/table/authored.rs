@@ -1091,3 +1091,40 @@ fn apple_missing_view_sources_locate_each_used_tag_once() {
         }
     }
 }
+
+#[test]
+fn seeded_linux_local_activity_planning_checks_the_entire_declaration() {
+    let app = include_bytes!("../../../host/linux/trials/gtk/departure/app.contract");
+    let placement = include_bytes!("../../../host/linux/trials/gtk/departure/activities.contract");
+    let json = include_str!("../../../host/linux/trials/gtk/departure/app.json");
+    let push = json.replace("\"title\":", "\"push\": true, \"title\":");
+    for command in ["exact check linux", "exact build linux --plan"] {
+        if command.contains("build") && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            continue;
+        }
+        let mut files: Vec<(&str, &[u8])> = vec![
+            ("app.contract", app),
+            ("activities.contract", placement),
+            ("app.json", json.as_bytes()),
+        ];
+        let (out, dir) = run(command, &files);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.result["activities"]["lifetime"], "session");
+        assert!(!dir.0.join("target").exists());
+        if command.contains("build") {
+            assert_eq!(out.result["host"]["runner"], "exact-linux-activities");
+        }
+        files[2].1 = push.as_bytes();
+        let (out, _) = run(command, &files);
+        assert_ne!(out.exit_code, 0);
+        assert!(
+            out.findings.iter().any(|f| f.message.contains("push")),
+            "{:?}",
+            out.findings
+        );
+        files[2].1 = json.as_bytes();
+        files.push(("app.ts", b"export function unused() {}"));
+        let (out, _) = run(command, &files);
+        assert_ne!(out.exit_code, 0);
+    }
+}

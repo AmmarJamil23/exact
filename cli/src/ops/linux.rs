@@ -98,6 +98,12 @@ pub(super) fn ordinary(
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
+    if api::activity::requested(plan) {
+        if package.is_some() {
+            return Err("Linux cannot combine activities with Rust queries. Use one local kind without push or a query worker.".into());
+        }
+        return Ok((api::activity::compile(root, plan, dev)?, None));
+    }
     if exact_core_plan::clipboard_writer_required(plan)
         || plan
             .modules
@@ -219,6 +225,7 @@ fn stamp(
                 | api::Provider::Script
                 | api::Provider::Documents
                 | api::Provider::Queries
+                | api::Provider::Activities
                 | api::Provider::TimedQueries
         )
     {
@@ -402,6 +409,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             "requires": "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts."
         });
     }
+    if provider == api::Provider::Activities {
+        result["activities"] = api::activity::report();
+    }
     let account = result["account"]["requires"].as_str().map(str::to_owned);
     let trial = "Linux game trial. Full HD missed frame and input budgets. Physical displays and a second GPU remain unqualified.";
     if let Some(world) = app.world {
@@ -415,6 +425,8 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             result,
             if let Some(message) = account.as_deref() {
                 message
+            } else if provider == api::Provider::Activities {
+                api::activity::LIFETIME
             } else if let Some(profile) = app.regions {
                 profile.summary()
             } else if app.world.is_some() {
@@ -442,6 +454,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     }
     if let Some(message) = account {
         text.push_str(&format!("\n{message}"));
+    }
+    if product.provider == api::Provider::Activities {
+        text.push_str(&format!("\n{}", api::activity::LIFETIME));
     }
     if matches!(product.provider, api::Provider::World(_)) {
         text.push_str(&format!("\n{trial}"));
@@ -525,6 +540,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 | api::Provider::Regions
                 | api::Provider::Script
                 | api::Provider::Queries
+                | api::Provider::Activities
                 | api::Provider::TimedQueries
         ) {
             match launch(&next) {

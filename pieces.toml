@@ -480,6 +480,7 @@ grow = [
   [27, "Refuse unsupported Android element reveals and file inputs at their source sites (LLP 1209.002.000)."],
   [8, "Select the Linux clipboard provider and its SDK lockfile only for a callable writer (LLP 1231.000 D29)."],
   [2, "Verify and reload Linux query apps that read the clock (LLP 1231.000 D30)."],
+  [26, "Select the local activity presenter, disclose its lifetime and verify the package before returning it (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -2156,6 +2157,7 @@ grow = [
   [1350, "Relocate zero-kernel viewport and viewport_reads static analysis modules from runner/src/ into plan/analysis (LLP 1230 Wave 2C)."],
   [-120, "Re-export the shared page model from the plan crate (LLP 1253.000 D3)."],
   [5, "Mark row reads of independent page status as opaque (LLP 1262)."],
+  [70, "Share the compiler’s live activity envelope limit with installed presenters (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3517,6 +3519,7 @@ grow = [
   [5, "Check GTK reader ownership across pending layout, a new visit and source replacement (LLP 1231.000 D20 and D30)."],
   [-3, "Use the shared GTK worker scheduling rule for both reader wakes and passive motion (LLP 1231.000 D3)."],
   [91, "Route local activity sends, window receipts and placement deadlines through their Linux session (LLP 1231.000 D30)."],
+  [568, "Move the GTK companion and activity lifecycle out of the trial and load it from a verified package (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3536,6 +3539,7 @@ grow = [
   [5, "Require one provider per canvas name when GTK combines drawers with projected controls (LLP 1231.000 D30)."],
   [3, "Check a drawing roster with a bundled page while keeping query products closed to embedded documents (LLP 1231.000 D30)."],
   [15, "Select the timed Linux query presenter for a live date without an explicit clock resource (LLP 1231.000 D30)."],
+  [388, "Share activity plan admission and state validation between the Linux compiler and the package reader (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

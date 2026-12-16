@@ -88,7 +88,16 @@ impl Companion {
         layout.set_margin_end(16);
         layout.set_margin_bottom(16);
         let window = Window::builder().title(title).child(&layout).build();
-        window.set_titlebar(Some(&gtk4::HeaderBar::new()));
+        let bar = gtk4::HeaderBar::new();
+        let heading = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let label = Label::new(Some(title));
+        label.add_css_class("title");
+        heading.append(&label);
+        let lifetime = Label::new(Some("Closes when the app session ends"));
+        lifetime.add_css_class("subtitle");
+        heading.append(&lifetime);
+        bar.set_title_widget(Some(&heading));
+        window.set_titlebar(Some(&bar));
         let dismissed = Rc::new(Cell::new(false));
         let closed = dismissed.clone();
         let close = tx.clone();

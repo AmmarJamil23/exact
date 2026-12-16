@@ -52,7 +52,7 @@ fn seeded_activity_uses_sent_state_and_only_the_named_placement() {
         Value::Number(300_000.),
         Value::str("Boarding"),
     ]);
-    let render = entry.render(&state, None).unwrap();
+    let render = Render::new(&entry, &state, None).unwrap();
     let labels = render
         .rows()
         .unwrap()
@@ -63,7 +63,7 @@ fn seeded_activity_uses_sent_state_and_only_the_named_placement() {
         labels,
         ["Palo Alto to San Jose", "Train 55 · Boarding", "05:00"]
     );
-    assert!(entry.render(&Value::Unit, None).is_err());
+    assert!(Render::new(&entry, &Value::Unit, None).is_err());
 }
 
 struct NoQueries;
@@ -207,7 +207,7 @@ fn seeded_activity_refuses_foreign_or_retired_ids_and_oversized_states() {
         .render
         .host
         .engine
-        .slot_by_name(snapshot::STATE_SLOT)
+        .slot_by_name(contract::snapshot::STATE_SLOT)
         .unwrap()
         .clone();
     let descriptor = Value::str(&service(&mut first).entry.signatures["updateActivity"]);
@@ -283,4 +283,92 @@ fn seeded_activity_static_text_needs_no_periodic_wake() {
     service(&mut host).advance(due + 1.).unwrap();
     assert_eq!(shown(&mut inbox, "On time").0, id);
     assert!(service(&mut host).deadline().is_none());
+}
+
+#[test]
+fn seeded_activity_loader_rechecks_the_plans_and_policy_after_a_valid_checksum() {
+    use sha2::{Digest, Sha256};
+
+    let Local { plan, .. } = load(fixture()).unwrap();
+    let app = api::activity::compile(fixture(), &plan, false).unwrap();
+    assert_eq!(app.provider(&plan), api::Provider::Activities);
+    let bytes = api::encode(&app, &plan).unwrap();
+    assert!(api::decode(&bytes).is_err());
+    let loaded = api::activity::decode(&bytes).unwrap();
+    assert_eq!(loaded.placement.kind, "departure");
+    assert_eq!(loaded.placement.plan.app_id, plan.app_id);
+
+    let mut parts = bytes[32..].splitn(3, |b| *b == b'\n');
+    let header = parts.next().unwrap();
+    let section = parts.next().unwrap();
+    let programs = parts.next().unwrap();
+    let replace = |input: &[u8], from: &str, to: &str| {
+        let text = std::str::from_utf8(input).unwrap();
+        assert!(text.contains(from));
+        text.replace(from, to).into_bytes()
+    };
+    let refuse = |header: &[u8], section: &[u8], plans: &[u8]| {
+        let body = [header, b"\n", section, b"\n", plans].concat();
+        let mut stamped = Sha256::digest(&body).to_vec();
+        stamped.extend(body);
+        assert!(api::activity::decode(&stamped).is_err());
+    };
+    refuse(
+        &replace(header, "local-activities-v1", "plain-v2"),
+        section,
+        programs,
+    );
+    refuse(
+        &replace(header, &plan.app_id, "org.other.board"),
+        section,
+        programs,
+    );
+    refuse(
+        header,
+        &replace(section, "\"push\":false", "\"push\":true"),
+        programs,
+    );
+    refuse(
+        header,
+        &replace(section, "\"departure\"", "\"another\""),
+        programs,
+    );
+    refuse(header, section, &programs[1..]);
+    let mut other = app.clone();
+    let Some(api::Payload::Activities(entry)) = &mut other.payload else {
+        panic!()
+    };
+    entry.plan.app_id = "org.other.board".into();
+    let wrong = api::encode(&other, &plan).unwrap();
+    assert!(api::activity::decode(&wrong).is_err());
+    let mut unbound = programs.to_vec();
+    let start = b"startActivity";
+    let index = unbound
+        .windows(start.len())
+        .position(|s| s == start)
+        .unwrap();
+    unbound[index..index + start.len()].copy_from_slice(b"otherActivity");
+    refuse(header, section, &unbound);
+}
+
+#[test]
+fn seeded_activity_enforces_the_compiler_payload_limit_at_runtime() {
+    let entry = load(fixture()).unwrap().placement;
+    let digest = contract::snapshot::shape_digest(&entry.plan);
+    let state = serde_json::json!({
+        "station":"A/B","destination":"San Jose","train":55.0,"at":300000.0,"status":""
+    });
+    let bytes =
+        contract::snapshot::payload_bytes(&entry.kind, &"0".repeat(64), &digest, &state).unwrap();
+    let value = |length: usize| {
+        Value::record(vec![
+            Value::str("A/B"),
+            Value::str("San Jose"),
+            Value::Number(55.),
+            Value::Number(300000.),
+            Value::str(&"x".repeat(length)),
+        ])
+    };
+    entry.encode(&value(4096 - bytes)).unwrap();
+    assert!(entry.encode(&value(4097 - bytes)).is_err());
 }
