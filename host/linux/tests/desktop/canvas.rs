@@ -475,10 +475,14 @@ fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
 "#,
     );
     let (queries, thread) = crate::live::Queries::start(PathBuf::new()).unwrap();
-    let mut app: Session<Motion, _> = Session {
+    let mut app: Session<Motion> = Session {
         engine,
         queries,
-        pages: reader::Documents::default(),
+        pages: Pages {
+            documents: Some(reader::Documents::default()),
+        },
+        #[cfg(feature = "activity-trial")]
+        activities: None,
         projector: None,
         providers: Default::default(),
         bindings: Vec::new(),
@@ -516,7 +520,12 @@ fn seeded_canvas_keeps_the_document_when_a_message_follows_a_timer() {
         .unwrap();
     app.settle().unwrap();
     app.picture(at).unwrap();
-    assert!(app.pages.packet(&app.surface(), 1, page, 300).is_some());
+    assert!(app
+        .pages
+        .documents()
+        .unwrap()
+        .packet(&app.surface(), 1, page, 300)
+        .is_some());
     assert_eq!(
         crate::paint::label(&app.scene, named(&app.display, "status")),
         "1 ready"

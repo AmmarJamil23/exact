@@ -781,3 +781,103 @@ fn seeded_activity_kinds_explain_the_remaining_timetable_services() {
         assert!(error.contains(missing), "missing {missing} in {error}");
     }
 }
+
+#[test]
+fn seeded_activity_drawing_requires_every_service_before_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    combined(root);
+    let file = root.join("app.contract");
+    let source = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("  view:", "  action restart:\n    reload()\n  view:")
+        .replace(
+            "      text \"Mountain View\"",
+            "      button \"Reload\" press=restart\n      canvas surface=chart(train) width=120 height=40",
+        );
+    let compile = |body: &str| {
+        std::fs::write(&file, body).unwrap();
+        compile_plan(root).unwrap()
+    };
+    let plan = compile(&source);
+    assert!(!plan.surfaces.is_empty());
+    let chart = ("chart".to_owned(), 1);
+    let roster = [chart.clone()];
+    assert!(api::activity::compile_for(root, &plan, false, Some("schedule")).is_err());
+    assert!(api::live::drawing_services(&plan, &roster).is_err());
+    let prepare = |p: &exact_plan::Plan, drawers: &[(String, usize)]| {
+        api::activity::drawing(root, p, drawers, false)
+    };
+    let entries = prepare(&plan, &roster).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].kind, "departure");
+    assert!(api::activity::drawing(root, &plan, &roster, true).is_err());
+    for bad in [
+        vec![],
+        vec![("chart".into(), 2)],
+        vec![chart.clone(), chart.clone()],
+        vec![chart, ("extra".into(), 1)],
+    ] {
+        assert!(prepare(&plan, &bad).is_err());
+    }
+    let page = source
+        .replace("  action restart:", "  action receive(payload):\n    n = 2\n  action restart:")
+        .replace("      canvas", r#"      iframe id="preview" src="/deck/index.html" sandbox="allow-scripts allow-same-origin" message=receive
+      canvas"#);
+    let bundled = |plan: &exact_plan::Plan| api::activity::drawing(root, plan, &roster, true);
+    let with_page = compile(&page);
+    assert!(prepare(&with_page, &roster).is_err());
+    bundled(&with_page).unwrap();
+    for change in [
+        "deliveryActivate()",
+        "reload(\"preview\")",
+        "send reply = unsupported(1)",
+    ] {
+        let blocked = compile(&page.replace("reload()", change));
+        assert!(bundled(&blocked).is_err());
+    }
+    let malformed = compile(&source.replace("token: string?", "token: number"));
+    assert!(prepare(&malformed, &roster).is_err());
+    let plan = compile(&source);
+    let manifest = root.join("app.json");
+    let contents = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        contents.replace("\"title\":", "\"push\": true, \"title\":"),
+    )
+    .unwrap();
+    assert!(prepare(&plan, &roster).unwrap_err().contains("push"));
+}
+
+#[test]
+fn seeded_activity_pending_draw_cannot_complete_a_replacement_session() {
+    let (mut prior, mut old_display) = session();
+    press(&mut prior, "follow");
+    let (old, revision) = shown(&mut old_display, "On time");
+    assert_eq!(prior.unanswered(), 1);
+    drop(prior);
+    assert!(matches!(
+        old_display.try_recv(),
+        Err(futures_channel::mpsc::TryRecvError::Closed)
+    ));
+
+    let (mut host, mut inbox) = session();
+    press(&mut host, "follow");
+    let (id, next) = shown(&mut inbox, "On time");
+    assert_eq!(next, revision);
+    let deadline = next_deadline(Some(service(&mut host)), None).unwrap();
+    for due in [deadline - 1., deadline + 1.] {
+        assert_eq!(
+            next_deadline(Some(service(&mut host)), Some(due)),
+            Some(due.min(deadline))
+        );
+    }
+    deliver(&mut host, Event::Drawn(old.clone(), revision));
+    deliver(&mut host, Event::Closed(old));
+    assert_eq!(host.unanswered(), 1);
+    assert!(host.find("active").is_none());
+    deliver(&mut host, Event::Drawn(id.clone(), next));
+    deliver(&mut host, Event::Drawn(id, next));
+    assert_eq!(host.unanswered(), 0);
+    assert_eq!(host.text("receipt").as_deref(), Some("Tracking confirmed"));
+}
