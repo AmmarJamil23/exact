@@ -3391,6 +3391,7 @@ grow = [
   [2, "Use verified static input rows in the Windows hardware trial (LLP 1197 D4)."],
   [65, "Admit a plan before launch and bind queued input to displayed targets in each app session (LLP 1197 D1)."],
   [18, "Link the same Windows compatibility and DPI manifest into the MSVC apps and reference tests (LLP 1197 D2, D6)."],
+  [43, "Draw bitmap labels in the D3D11 batch and load the shared strike on first use (LLP 1197 D4)."],
 ]
 
 [[piece]]
@@ -3498,6 +3499,7 @@ grow = [
   [326, "Serve named first-party files in WebKitGTK and bind the limited message queue to a live page (LLP 1231.000 D30)."],
   [44, "Advance a pending display cycle for a validated native activation after its reply reaches the window (LLP 1231.000 D3)."],
   [23, "Carry projected buttons with their GTK frame and refuse renderers without perspective support (LLP 1231.000 D30)."],
+  [123, "Collect clipped glyphs and opaque button faces for the Windows hardware presenter and replay on overflow (LLP 1231 D3, LLP 1197 D4)."],
   [5, "Bind projected motion and display errors to the GTK window lifetime (LLP 1231.000 D30)."],
   [10, "Route native field key observations to the GTK canvas session that requested them (LLP 1231.000 D30)."],
 ]
