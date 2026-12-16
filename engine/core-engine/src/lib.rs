@@ -136,8 +136,10 @@ mod publisher;
 mod refusal;
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod reorder;
-#[cfg(any(exact_native, all(not(exact_core_no_std), feature = "typed-drag")))]
+#[cfg(any(exact_native, not(exact_core_no_std)))]
 mod transfer;
+#[cfg(all(feature = "development", not(exact_core_no_std)))]
+pub use carried::Offered;
 #[cfg(not(exact_core_no_std))]
 pub use reorder::ReorderPart;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
