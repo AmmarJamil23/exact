@@ -143,16 +143,26 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
 }
 
 #[test]
-fn only_checkout_apps_share_the_dynamic_template() {
-    let workspace = std::path::Path::new("/checkout");
-    let template = |path: &str| super::publish::template_root(workspace, &workspace.join(path));
+fn source_apps_share_the_dynamic_template_only_when_writable() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path();
+    let template = |path: &str| {
+        super::publish::template_workspace(ws, &ws.join(path))
+            .unwrap()
+            .0
+    };
     let shared = template("target/dev-macos/apps/hello/host");
     assert_eq!(shared, template("target/dev-macos/apps/group/alerts/host"));
-    for path in [
-        "target/dev-macos/apps-copy",
-        "apps/hello/.exact/dev-macos",
-        "external",
-    ] {
-        assert_eq!(template(path), workspace.join(path));
+    let local = "external/.exact/dev-macos";
+    assert_eq!(template(local), ws.join(local));
+    fs::create_dir_all(ws.join("loop/tables")).unwrap();
+    fs::write(ws.join("loop/tables/units.toml"), "").unwrap();
+    assert_eq!(template(local), shared);
+    for path in ["target/dev-macos/apps-copy", "external/custom"] {
+        assert_eq!(template(path), ws.join(path));
     }
+    fs::remove_dir_all(&shared).unwrap();
+    fs::write(&shared, "occupied").unwrap();
+    assert_eq!(template(local), ws.join(local));
+    assert_eq!(fs::read_to_string(shared).unwrap(), "occupied");
 }

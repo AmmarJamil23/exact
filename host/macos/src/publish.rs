@@ -4,13 +4,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn template_root(workspace: &Path, output: &Path) -> PathBuf {
+pub(super) fn template_workspace(
+    workspace: &Path,
+    output: &Path,
+) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    let open = |root: PathBuf| -> Result<_, String> {
+        let work = super::compiler_work_dir(&root)?;
+        let lock = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(work.join(".mac-build.lock"))
+            .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
+        lock.lock().map_err(|e| e.to_string())?;
+        Ok((root, work, lock))
+    };
     let dev = workspace.join("target/dev-macos");
-    if output.starts_with(dev.join("apps")) {
-        dev.join("dynamic")
-    } else {
-        output.to_owned()
+    let source_app =
+        output.ends_with(".exact/dev-macos") && workspace.join("loop/tables/units.toml").is_file();
+    if output.starts_with(dev.join("apps")) || source_app {
+        // A source installation may be read-only to the app's developer.
+        if let Ok(shared) = open(dev.join("dynamic")) {
+            return Ok(shared);
+        }
     }
+    open(output.to_owned())
 }
 
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {

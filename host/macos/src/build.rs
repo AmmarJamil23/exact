@@ -1178,10 +1178,7 @@ pub fn build_dev_generation_observing(
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let ws = root();
     let swift_dir = ws.join("host/macos/swift");
-    let templates = publish::template_root(&ws, cache_dir);
-    let work_dir = compiler_work_dir(&templates)?;
-    let lock = fs::File::create(work_dir.join(".mac-build.lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let (templates, work_dir, lock) = publish::template_workspace(&ws, cache_dir)?;
     let host_key = dev_host_cache_key(&config.minimum_os, &swift_dir)?;
     let current = templates.join(".dynamic-template");
     let template_bundle = current.join("ExactDevHost.template.app");
