@@ -679,7 +679,17 @@ impl GestureRuntime {
                 program,
                 active,
             } => apply_transform_event(
-                *id, *pan_id, *pinch_id, *rotate_id, program, active, ev, now_s, engine, out,
+                *id,
+                *pan_id,
+                *pinch_id,
+                *rotate_id,
+                program,
+                active,
+                ev,
+                now_s,
+                &self.arena,
+                engine,
+                out,
             ),
             RegisteredProgram::Recognizer {
                 id, node, active, ..
@@ -1003,6 +1013,7 @@ fn apply_transform_event(
     active: &mut Option<ActiveTransform>,
     ev: GestureEvent,
     now_s: f64,
+    arena: &GestureArena,
     engine: &mut Engine,
     out: &mut Vec<GestureProgramEvent>,
 ) -> Result<(), GestureError> {
@@ -1047,7 +1058,10 @@ fn apply_transform_event(
                 let s = if rotate_id.is_some() { s.max(1e-4) } else { s };
                 let focal = match ev.payload {
                     GesturePayload::Pan { x, y, .. } => [x, y],
-                    GesturePayload::Pinch { focal, .. } => focal,
+                    // The first move past slop already changes both span and midpoint.
+                    GesturePayload::Pinch { focal, .. } => {
+                        arena.pinch_anchor(pinch_id).unwrap_or(focal)
+                    }
                     GesturePayload::Rotate { focal, .. } => focal,
                     _ => program.center,
                 };

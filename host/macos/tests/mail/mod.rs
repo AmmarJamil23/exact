@@ -1042,7 +1042,7 @@ component Cards:
           button "Cover" width="100%" height="100%" press=toggle testId="tile" background-color="orange"
       button "Toggle" press=toggle width="100%" max-width=320 aspect-ratio=1 background-color="red" testId="second"
       button "Reverse" press=reverse width="100%" max-width=320 aspect-ratio=1 background-color="green" testId="third"
-      view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
+      view width=(wide ? 240 : 120) height=100 background-color="blue" testId="pivot" box-shadow="0 2px 6px rgba(0, 0, 0, 0.12), 0 1px 3px black" scale=(step == 1 ? 1 : 0.5) opacity=(step == 1 ? 1 : 0.25) transform-origin="100% 100%" transition=(still ? "none" : "scale 350ms ease, opacity 350ms ease")
       view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
       view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
       view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
@@ -1117,6 +1117,63 @@ fn exercise_list_share(worker: bool) {
         "Share",
         include_str!("share.contract"),
         include_str!("ShareWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "holds the first local store answer across native window keystrokes"]
+fn opening_keys_wait_for_local_rows() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.json"),
+        r#"{
+        "app":{"name":"Opening","id":"org.example.opening"},
+        "host":{"macos":{"store":true,"workerEngine":true}}
+    }"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        r#"component App:
+  state log = ""
+  resource row = firstRow() as shape string else empty()
+  action record(k: string):
+    log = log + row + k
+  view:
+    column keydown=record:
+      text row testId="row"
+      text log testId="log"
+      list virtualized=true width=320 height=180:
+        for i in range(80) key=`r${i}`:
+          row height=40:
+            text `${row} ${i}`
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("store.rs"),
+        r#"pub struct Store;
+impl Store {
+    pub fn open(_: std::path::PathBuf) -> Result<Self, String> { Ok(Self) }
+    pub fn call(&mut self, _: &str, _: &[u8]) -> exact_engine_api::Reply {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new("release-row").is_file() {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let row = exact_plan::Value::str("row");
+        exact_engine_api::Reply::Called(Ok(row.to_bytes()))
+    }
+}"#,
+    )
+    .unwrap();
+    exercise_window(
+        dir,
+        &workspace_root().join("target/macos-opening"),
+        "Opening",
+        include_str!("OpeningWindow.swift"),
+        false,
     );
 }
 

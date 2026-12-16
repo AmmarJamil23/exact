@@ -91,6 +91,7 @@
     const anchor = event.target.closest?.('[aria-controls],[aria-describedby]');
     if (!anchor || keyboard && !anchor.matches(':focus-visible')) return;
     if (current?.anchor === anchor && current.keyboard === keyboard) return;
+    if (!keyboard && !current && event.relatedTarget?.closest?.('[aria-controls],[aria-describedby]') === anchor) return;
     dismiss();
     const tip = tooltipFor(anchor);
     if (!tip || typeof tip.showPopover !== 'function') return;
@@ -118,7 +119,17 @@
     if (current?.keyboard === keyboard && current.anchor.contains(event.target) &&
         !current.anchor.contains(event.relatedTarget instanceof Node ? event.relatedTarget : null)) dismiss();
   }
-  root.addEventListener('pointerover', event => { if (event.pointerType !== 'touch') arm(event, false); });
+  let pointerX, pointerY;
+  function hover(event) {
+    if (event.pointerType === 'touch') return;
+    const moved = event.clientX !== pointerX || event.clientY !== pointerY;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    // Layout can fire pointerover under a still pointer. After dismissal, wait for a new entry.
+    if (current?.keyboard ? moved && !event.buttons : event.type === 'pointerover') arm(event, false);
+  }
+  root.addEventListener('pointerover', hover);
+  root.addEventListener('pointermove', hover);
   root.addEventListener('pointerout', event => leave(event, false));
   root.addEventListener('focusin', event => arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));

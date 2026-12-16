@@ -517,6 +517,7 @@ extension SessionView {
       applyPanelChrome(nav, modalGroup.entries, s, group: modalGroup.group)
     }
     if let (nav, entry) = inspectorChrome(self) {
+      refreshInspectorPaint(self, nav, entry)
       applyPanelChrome(nav, [entry], s)
     }
     scheduleModalBoundsSyncHook(self)
@@ -624,3 +625,6 @@ private func deferPendingNavigationBarHidden<T: UIView>(_: T, outlet: UInt32, hi
 private func deferPendingModalBarHidden<T: UIView>(_: T, group: UInt32, hidden: Bool) -> Bool {
   false
 }
+@inline(__always)
+private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _: ExactSceneEntry?)
+{}

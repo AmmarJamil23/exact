@@ -260,7 +260,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
         let out = temp.path().join("hello");
-        let result = crate::build(&crate::Build {
+        let result = crate::build_unmeasured(&crate::Build {
             app,
             out: out.clone(),
             development: false,
@@ -283,7 +283,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/apple-gestures");
         let out = temp.path().join("gestures");
-        let result = crate::build(&crate::Build {
+        let result = crate::build_unmeasured(&crate::Build {
             app,
             out: out.clone(),
             development: false,

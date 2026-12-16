@@ -2,6 +2,39 @@
 // The first source includes the fragment, the second omits or replaces it.
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
+        "row-length",
+        r#"component App:
+  state amount = 100
+  action change:
+    amount = amount + 1
+  view:
+    column:
+      button "Go" press=change
+      for i in range(4) key=i:
+        view width=`${amount}px` height=6
+"#,
+        "`${amount}px`",
+        "amount",
+    ),
+    (
+        "fractional-percent",
+        r#"component App:
+  state amount = 100
+  state count = 0
+  action change:
+    amount = 73.4 / 74.1 * 100
+    count = 4
+  view:
+    column width=300:
+      view width=`${amount}%` height=6 testId="bar"
+      button "Go" press=change testId="go"
+      for i in range(count) key=i:
+        view width=`${amount}%` height=6 testId=`row-${i}`
+"#,
+        "width=`${amount}%` height=6 testId=`row-",
+        "width=\"100%\" height=6 testId=`row-",
+    ),
+    (
         "notice-inset",
         r#"fn phone(gap: number) -> string = `calc(env(safe-area-inset-top) + ${gap}px)`
 fn tablet(gap: number) -> string = `max(${gap}px, env(safe-area-inset-top))`

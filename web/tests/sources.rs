@@ -74,7 +74,7 @@ fn build_mode(source: &str, development: bool) -> String {
     .unwrap();
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
     let out = temp.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: temp.path().into(),
         out: out.clone(),
         development,

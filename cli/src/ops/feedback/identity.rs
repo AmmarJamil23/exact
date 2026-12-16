@@ -13,9 +13,10 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConsentMode {
-    #[default]
     Ask,
     Local,
+    /// The default: running `exact feedback send` is the request to send.
+    #[default]
     Always,
     Never,
 }
@@ -116,21 +117,22 @@ pub fn is_ephemeral_env() -> bool {
         "GITLAB_CI",
         "EXACT3_SANDBOX",
     ];
-    for k in MARKERS {
-        if let Ok(v) = env::var(k) {
-            if !v.trim().is_empty() && v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false") {
-                return true;
-            }
-        }
-    }
-    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
+    MARKERS.iter().any(|k| is_marked(k))
+        || Path::new("/.dockerenv").exists()
+        || Path::new("/run/.containerenv").exists()
 }
 
+/// Whether the environment asks for sends to be held. CI and containers alone do not: an agent
+/// often works in one, and `is_ephemeral_env` labels its diary.
 pub fn is_agent_sandbox_env() -> bool {
-    is_ephemeral_env()
-        || env::var("EXACT3_AGENT_SANDBOX")
-            .map(|v| !v.is_empty() && v != "0")
-            .unwrap_or(false)
+    is_marked("EXACT3_SANDBOX") || is_marked("EXACT3_AGENT_SANDBOX")
+}
+
+fn is_marked(key: &str) -> bool {
+    env::var(key).is_ok_and(|v| {
+        let v = v.trim();
+        !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
+    })
 }
 
 pub fn git_common_dir(project_dir: &Path) -> Option<PathBuf> {
@@ -270,13 +272,8 @@ pub fn effective_consent(project_dir: &Path) -> ProjectConsent {
         return pc.clone();
     }
     if let Some(wild) = cfg.projects.get("*") {
-        let mode = match wild.mode {
-            ConsentMode::Never => ConsentMode::Never,
-            ConsentMode::Local => ConsentMode::Local,
-            ConsentMode::Always | ConsentMode::Ask => ConsentMode::Ask,
-        };
         return ProjectConsent {
-            mode,
+            mode: wild.mode.clone(),
             include_surface: false,
             cohort_project_id: None,
         };

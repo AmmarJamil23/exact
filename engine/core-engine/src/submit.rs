@@ -313,7 +313,7 @@ where
     }
 
     /// Live node slot for native callback dispatch after target validation (or in legacy mode).
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, feature = "typed-drag", feature = "form-controls"))]
     pub(super) fn live_native_slot(
         &self,
         target: Target,

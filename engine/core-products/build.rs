@@ -5,6 +5,49 @@ mod selection_cases;
 
 fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let source = r##"component App:
+  view:
+    column flex=1:
+      list listStyle="inset-grouped" height=220 testId="form":
+        section:
+          row testId="item":
+            text "Name"
+        section background-color="transparent":
+          row testId="bare":
+            text "Profile"
+      list listStyle="inset-grouped" height=220 background-color="light-dark(#f2f2f7, #000000)" testId="custom":
+        section:
+          row:
+            text "Setting"
+      view background-color="light-dark(#ffffff, #1c1c1e)" border-radius=26 width=80 height=40 testId="authored"
+"##;
+    let form = contract::compile(source).unwrap();
+    let theme = r##"theme:
+  grouped-background = "#abcdee"
+  secondary-grouped-background = "#c8102e"
+
+"##;
+    let themed = contract::compile(&format!("{theme}{source}")).unwrap();
+    fs::write(output.join("apple-themed.plan"), themed.encode()).unwrap();
+    fs::write(output.join("apple-form.plan"), form.encode()).unwrap();
+    for (name, links) in [
+        (
+            "themed",
+            exact_core_link::emit_appkit(&themed, false, false, false, false),
+        ),
+        (
+            "mac",
+            exact_core_link::emit_appkit(&form, false, false, false, false),
+        ),
+        (
+            "ios",
+            exact_core_link::emit_uikit(&form, false, false, false, false),
+        ),
+    ] {
+        let links = links.unwrap();
+        fs::write(output.join(format!("apple-form-{name}.rs")), links).unwrap();
+    }
+
     let hello_source = "../../apps/hello/app.contract";
     println!("cargo:rerun-if-changed={hello_source}");
     let plan = contract::compile(include_str!("../../apps/hello/app.contract")).unwrap();
@@ -18,6 +61,10 @@ fn main() {
         (
             "opacity-only",
             "../core-engine/tests/fixtures/opacity-only.contract",
+        ),
+        (
+            "line-clamp",
+            "../core-link/tests/fixtures/line-clamp.contract",
         ),
         ("colour", "../core-link/tests/fixtures/colour.contract"),
         ("list", "fixtures/list-product.contract"),
@@ -34,7 +81,12 @@ fn main() {
         println!("cargo:rerun-if-changed={source}");
         let plan = contract::compile(&fs::read_to_string(source).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let links = exact_core_link::emit(&plan).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let links = if name == "line-clamp" {
+            exact_core_link::emit_uikit(&plan, false, false, true, false)
+        } else {
+            exact_core_link::emit(&plan)
+        }
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();
     }

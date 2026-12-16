@@ -689,7 +689,7 @@ fn mounted_page(source: &str, manifest: &str, development: bool) -> Value {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(temp.path().join("app.contract"), source).unwrap();
     std::fs::write(temp.path().join("app.json"), manifest).unwrap();
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app: temp.path().into(),
         out: temp.path().join("site"),
         development,
@@ -861,7 +861,7 @@ fn site_digest(source: &str, manifest: &str, development: bool) -> String {
     std::fs::write(app.join("app.contract"), source).unwrap();
     std::fs::write(app.join("app.json"), manifest).unwrap();
     let site = temp.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app,
         out: site.clone(),
         development,

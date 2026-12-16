@@ -1415,6 +1415,9 @@ fn build_window_fixture(
             compile.arg(host.join(format!("{file}.swift")));
         }
     }
+    if selected.box_shadow && selected.native_hints {
+        compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
+    }
     if selected.tier2 {
         compile.arg(work.join("ExglWire.swift"));
     }

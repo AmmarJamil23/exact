@@ -1147,15 +1147,23 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
+        self.set_and_retain_style(id, style).map(drop)
+    }
+
+    fn set_and_retain_style(
+        &mut self,
+        id: SlotId,
+        style: &ComputedStyle,
+    ) -> Result<Option<Rc<ComputedStyle>>, CoreFault> {
         unmounted!(self, "set_style");
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
-            return Ok(());
+            return Ok(None);
         };
         if meta.is_caption {
             self.mark_button_dirty(id);
             self.save_meta(id);
             self.nodes.find_mut(&slot_key(id)).unwrap().style = Rc::new(style.clone());
-            return Ok(());
+            return Ok(None);
         }
         let key = meta.key.ok_or(CoreFault::StaleSlot)?;
         let kind = meta.kind;
@@ -1173,7 +1181,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 });
         self.save_meta(id);
         let (shared, box_style) = self.styled_for(id, kind, style)?;
-        self.nodes.find_mut(&slot_key(id)).unwrap().style = shared;
+        self.nodes.find_mut(&slot_key(id)).unwrap().style = shared.clone();
         self.update_button_registration(key, kind, &box_style);
         let display = self.job.tree().style(key).display;
         let redisplayed = display != box_style.display;
@@ -1204,7 +1212,7 @@ impl LayoutDriver for CoreLayoutDriver {
             self.mark_button_dirty(id);
         }
         self.table_on_style(id, kind);
-        Ok(())
+        Ok(Some(shared))
     }
 
     #[cfg(exact_button_metrics)]

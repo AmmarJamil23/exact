@@ -59,6 +59,7 @@ mod sdui;
 mod world;
 mod world_target;
 pub use canvas::typecheck_caltrain_canvas_inputs;
+pub use world::link_swift_product;
 pub use world_target::{build_target_world_archive, build_target_world_archive_with_options};
 pub(crate) mod button_metrics;
 mod captured_inputs;

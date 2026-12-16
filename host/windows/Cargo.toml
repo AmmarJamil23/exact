@@ -25,6 +25,9 @@ display = { package = "exact-linux", path = "../linux" }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }
 
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", optional = true, features = [
     "Win32_Foundation",

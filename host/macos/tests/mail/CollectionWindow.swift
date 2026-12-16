@@ -323,8 +323,16 @@ extension ExactMacAppDelegate {
       let keys = [
         key, "exact.transform.scale.y", "exact.position.x", "exact.position.y", "exact.opacity",
       ]
+      let pivotId = host.testIds.first { $0.value == "pivot" }!.key
+      let shadows = appOuterShadowCarriers(host, pivotId)
+      precondition(
+        shadows.count == 2 && shadows.allSatisfy { $0.alphaValue == 0.25 },
+        "outer shadows must start at the box opacity")
       func idle() -> Bool {
-        keys.allSatisfy { cover.animation(forKey: $0) == nil && pivot.animation(forKey: $0) == nil }
+        shadows.allSatisfy { $0.layer?.animation(forKey: "exact.opacity") == nil }
+          && keys.allSatisfy {
+            cover.animation(forKey: $0) == nil && pivot.animation(forKey: $0) == nil
+          }
       }
       let id = host.testIds.first { $0.value == "cover" }!.key
       let background = "exact.backgroundColor"
@@ -332,6 +340,7 @@ extension ExactMacAppDelegate {
       precondition(idle() && color.layer?.animation(forKey: background) == nil)
       precondition(host.performAccessiblePress(toggle.key))
       wait("expanded model") { abs(pivot.affineTransform().a - 1) < 0.01 }
+      precondition(shadows.allSatisfy { $0.alphaValue == 1 })
       precondition(reader.string == "Two lakes" && reader.selectedRange().length == 0)
       checkGradient(false)
       paragraph.displayIfNeeded()
@@ -382,6 +391,10 @@ extension ExactMacAppDelegate {
           precondition(abs(face.position.x + 120 * s - pivot.position.x - 120) < 1)
           precondition(abs(face.position.y + 100 * s - pivot.position.y - 100) < 1)
           precondition(face.opacity > 0.25 && face.opacity < 1)
+          for shadow in shadows {
+            guard let live = shadow.layer?.presentation(), abs(live.opacity - face.opacity) < 0.01
+            else { fatalError("outer shadow left the box fade") }
+          }
           guard let moving = slide.presentation() else { return false }
           let matrix = moving.affineTransform()
           let translated = moving.position.x + 40 * matrix.a + matrix.tx - slide.position.x - 40
@@ -434,6 +447,15 @@ extension ExactMacAppDelegate {
       checkGradient(true)
       if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
         color.displayIfNeeded()
+        let opacity = "exact.opacity"
+        guard let fade = pivot.animation(forKey: opacity) as? CABasicAnimation,
+          let start = fade.fromValue as? NSNumber, start.doubleValue > 0.25, start.doubleValue < 1
+        else { fatalError("missing opacity reversal") }
+        for shadow in shadows {
+          guard let live = shadow.layer?.animation(forKey: opacity) as? CABasicAnimation,
+            live.beginTime == fade.beginTime, live.fromValue as? NSNumber == start
+          else { fatalError("shadow restarted on reversal") }
+        }
         guard let reverseColor = color.layer?.animation(forKey: background) as? CABasicAnimation,
           let start = NSColor(cgColor: reverseColor.fromValue as! CGColor)?.usingColorSpace(.sRGB),
           start.redComponent > 0.01, start.blueComponent > 0.01

@@ -2840,6 +2840,12 @@
           "u32"
         ],
         [
+          "implicit_backgrounds",
+          "u32",
+          [0, 3],
+          "LLP 1263.001 D1. The route (bit 0) and its named scroll (bit 1) use default backgrounds that can yield to the inspector column."
+        ],
+        [
           "title",
           "str"
         ]

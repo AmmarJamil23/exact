@@ -1026,55 +1026,29 @@ fn act_send(cwd: &Path, request: &Request) -> Outcome {
     };
 
     let token = ingest_token();
-    let auto_send = env::var("EXACT3_FEEDBACK_AUTO_SEND")
-        .ok()
-        .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let auto_send = token.is_some()
+        && env::var("EXACT3_FEEDBACK_AUTO_SEND")
+            .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"));
     let in_sandbox = is_agent_sandbox_env();
-    let has_scan_hit = staged.secret_matches > 0 || staged.high_entropy_hits > 0;
+    let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let wants_tier2 = staged.payload["tier"].as_u64().unwrap_or(1) >= 2;
 
-    let mut should_prompt = false;
-    let stage_reason: Option<&str> = if auto_send {
-        if token.is_none() {
-            Some("EXACT3_FEEDBACK_AUTO_SEND=1 requires EXACT3_FEEDBACK_TOKEN — staged locally")
-        } else if has_scan_hit {
-            Some("unattended send failed closed on secret/high-entropy hit — staged locally")
-        } else {
-            None
-        }
+    let hold_reason = if staged.secret_matches > 0 || staged.high_entropy_hits > 0 {
+        Some("the secret scan flagged this diary")
+    } else if auto_send {
+        None
     } else if in_sandbox {
-        Some("agent/sandbox marker detected without token-bound AUTO_SEND — staged locally")
+        Some("EXACT3_SANDBOX or EXACT3_AGENT_SANDBOX is set")
+    } else if consent.mode == ConsentMode::Ask {
+        Some("this project is set to `ask`")
+    } else if wants_tier2 && !consent.include_surface {
+        Some("`--surface` needs `exact feedback always --include-surface`")
     } else {
-        match consent.mode {
-            ConsentMode::Ask => {
-                if is_tty {
-                    should_prompt = true;
-                    None
-                } else {
-                    Some("project consent is `ask` on non-TTY — staged locally")
-                }
-            }
-            ConsentMode::Always => {
-                if (wants_tier2 && !consent.include_surface) || has_scan_hit {
-                    if is_tty {
-                        should_prompt = true;
-                        None
-                    } else {
-                        Some(
-                            "unattended `always` failed closed or lacked `--include-surface` — staged locally",
-                        )
-                    }
-                } else {
-                    None
-                }
-            }
-            ConsentMode::Local | ConsentMode::Never => unreachable!(),
-        }
+        None
     };
+    let can_prompt = is_tty && !auto_send && !in_sandbox;
 
-    if let Some(reason) = stage_reason {
+    if let Some(reason) = hold_reason.filter(|_| !can_prompt) {
         let p = match write_staged_in(cwd, "staged", &staged) {
             Ok(p) => p,
             Err(e) => return malformed(e),
@@ -1084,12 +1058,14 @@ fn act_send(cwd: &Path, request: &Request) -> Outcome {
         }
         return Outcome::new(
             json!({ "action": "send", "ok": true, "data": { "staged": true, "path": p.display().to_string(), "reason": reason } }),
-            format!("{reason}.\nStaged at {}", p.display()),
+            format!("Not sent: {reason}.\nStaged at {}", p.display()),
         );
     }
 
-    if should_prompt {
-        match prompt_dev_tty("Send this exact3 feedback payload to collector? [y/N] ") {
+    if let Some(reason) = hold_reason {
+        match prompt_dev_tty(&format!(
+            "Confirming because {reason}. Send this exact3 feedback payload to collector? [y/N] "
+        )) {
             Ok(true) => {}
             Ok(false) => {
                 let p = match write_staged_in(cwd, "staged", &staged) {

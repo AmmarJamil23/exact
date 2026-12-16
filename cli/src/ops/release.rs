@@ -90,6 +90,7 @@ pub fn setup(request: &Request) -> Outcome {
         ("web", ReleasePlatform::Web),
         ("ios", ReleasePlatform::Ios),
         ("macos", ReleasePlatform::Macos),
+        ("linux", ReleasePlatform::Linux),
         ("android", ReleasePlatform::Android),
     ] {
         let row = match plan_host_target(host, platform, detect_host_env(platform)) {
@@ -105,6 +106,21 @@ pub fn setup(request: &Request) -> Outcome {
                 lines.push(format!("  {name} unavailable — {}", refusal.reason));
                 json!({ "ready": false, "mode": null, "remedy": refusal.reason })
             }
+        };
+        let row = if name == "linux" && row["ready"] == true {
+            use exact_linux_api::Provider::*;
+            if let Err(message) = [Plain, Local, Reads]
+                .into_iter()
+                .try_for_each(|kind| super::linux::probe(kind).map(drop))
+            {
+                lines.pop();
+                lines.push(format!("  linux unavailable — {message}"));
+                json!({"ready":false,"mode":null,"remedy":message})
+            } else {
+                row
+            }
+        } else {
+            row
         };
         targets.insert(name.to_owned(), row);
     }
@@ -539,6 +555,7 @@ pub fn build(request: &Request) -> Outcome {
         "android" => ReleasePlatform::Android,
         "macos" => ReleasePlatform::Macos,
         "windows" => ReleasePlatform::Windows,
+        "linux" => return super::linux::build(request),
         other => {
             return Outcome::refused(vec![Diagnostic::new(
                 ids::CLI_HOST_UNSUPPORTED,

@@ -509,6 +509,7 @@ component App:
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
+        AdmissionHost::Gtk,
         AdmissionHost::AndroidCanvas,
         AdmissionHost::Portable,
     ] {
@@ -595,15 +596,16 @@ component App:
         assert_eq!(
             classified.missing.keys().cloned().collect::<BTreeSet<_>>(),
             keys.difference(&expected).cloned().collect(),
-            "appkit={}, uikit={}",
+            "appkit={}, uikit={}, gtk={}",
             host == AdmissionHost::AppKit,
-            host == AdmissionHost::UIKit
+            host == AdmissionHost::UIKit,
+            host == AdmissionHost::Gtk
         );
     }
 }
 
 #[test]
-fn apple_hosts_admit_error_only_on_images() {
+fn desktop_and_apple_hosts_admit_error_only_on_images() {
     let source = r#"component App:
   state result = ""
   action failed(message: string):
@@ -616,7 +618,11 @@ fn apple_hosts_admit_error_only_on_images() {
     let image = contract::compile(source).unwrap();
     let inspect = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap();
     let iframe = contract::compile(&source.replace("image \"", "iframe src=\"")).unwrap();
-    for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::Gtk,
+    ] {
         let accepted = inspect(host, &image);
         assert_eq!(accepted.used.get("handlers.event.error"), Some(&1));
         assert!(!accepted.missing.contains_key("handlers.event.error"));

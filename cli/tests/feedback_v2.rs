@@ -253,21 +253,6 @@ fn exact_feedback_lifecycle_redaction_and_identifier_free_surface() {
     assert_eq!(data["surfaceSummary"]["kind"], "exact3-structural-v1");
     assert_eq!(data["surfaceSummary"]["screenCount"], 1);
     assert_eq!(data["surfaceSummary"]["stateCount"], 1);
-
-    // Non-TTY send under default `ask` MUST stage locally (spawned with null stdin = non-TTY)
-    let send_out = Command::new(env!("CARGO_BIN_EXE_exact"))
-        .args(["feedback", "send", "--yes", "--json"])
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    assert!(
-        send_out.status.success(),
-        "send failed: {}",
-        String::from_utf8_lossy(&send_out.stderr)
-    );
-    let send_json: serde_json::Value = serde_json::from_slice(&send_out.stdout).unwrap();
-    assert_eq!(send_json["result"]["data"]["staged"], true);
 }
 
 #[test]
@@ -793,17 +778,13 @@ fn git_status_parser_counts_one_char_unstaged_same_suffix_staged_and_renamed_pat
     assert_eq!(diff_count(dir), Some(5));
 }
 
-/// A recording `curl` on PATH stands in for the network, so the built-in collector is never contacted.
+/// Puts a `curl` on the returned PATH that records each URL in `$CURL_URLS` and accepts the diary,
+/// so the built-in collector is never contacted.
 #[cfg(unix)]
-#[test]
-fn feedback_send_needs_no_endpoint_and_honors_overrides() {
+fn recording_curl(dir: &Path) -> String {
     use std::os::unix::fs::PermissionsExt;
 
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    let cfg = dir.join("cfg");
     let bin = dir.join("bin");
-    let urls = dir.join("urls");
     fs::create_dir(&bin).unwrap();
     let curl = bin.join("curl");
     fs::write(
@@ -813,8 +794,68 @@ fn feedback_send_needs_no_endpoint_and_honors_overrides() {
     )
     .unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn feedback_send_asks_nothing_unless_held() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cfg = dir.join("cfg");
+    let urls = dir.join("urls");
+    let path = recording_curl(dir);
     write_staged_fixture(dir, "ready");
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let flagged = write_staged_fixture(dir, "flagged");
+    let mut diary: Value = serde_json::from_slice(&fs::read(&flagged).unwrap()).unwrap();
+    diary["highEntropyHits"] = json!(1);
+    fs::write(&flagged, diary.to_string()).unwrap();
+
+    let token = ("EXACT3_FEEDBACK_TOKEN", "tok");
+    let auto = ("EXACT3_FEEDBACK_AUTO_SEND", "1");
+    let sandbox = ("EXACT3_AGENT_SANDBOX", "1");
+    // Saved mode, diary, environment, and whether the diary is sent.
+    let cases = [
+        (None, "ready", vec![], true),
+        (None, "ready", vec![("CI", "true")], true),
+        (None, "ready", vec![auto], true),
+        (None, "ready", vec![sandbox], false),
+        (None, "ready", vec![sandbox, auto], false),
+        (None, "ready", vec![sandbox, auto, token], true),
+        (None, "flagged", vec![], false),
+        (None, "flagged", vec![auto, token], false),
+        (Some("ask"), "ready", vec![], false),
+        (Some("local"), "ready", vec![], false),
+        (Some("never"), "ready", vec![], false),
+        (Some("always"), "ready", vec![], true),
+    ];
+    for (mode, diary, mut envs, sends) in cases {
+        let case = format!("{mode:?} {diary} {envs:?}");
+        if let Some(mode) = mode {
+            let set = run_bin(dir, &cfg, &["feedback", mode], &[]);
+            assert!(set.status.success(), "{case}");
+        }
+        let _ = fs::remove_file(&urls);
+        envs.extend([("PATH", &*path), ("CURL_URLS", urls.to_str().unwrap())]);
+        let args = ["feedback", "send", "--staged", diary, "--json"];
+        let out = run_bin(dir, &cfg, &args, &envs);
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(urls.exists(), sends, "{case}: {result}");
+        assert_eq!(result["result"]["data"]["sent"] == true, sends, "{case}");
+        let refused = matches!(mode, Some("local" | "never"));
+        assert_eq!(out.status.success(), !refused, "{case}: {result}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn feedback_send_needs_no_endpoint_and_honors_overrides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cfg = dir.join("cfg");
+    let urls = dir.join("urls");
+    let path = recording_curl(dir);
+    write_staged_fixture(dir, "ready");
 
     let variable = ("EXACT3_FEEDBACK_ENDPOINT", "https://variable.example");
     let flag = ["--endpoint", "https://flag.example"];

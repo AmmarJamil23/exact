@@ -1446,6 +1446,8 @@ mod bodies;
 mod edges;
 #[path = "product_native/filters.rs"]
 mod filters;
+#[path = "product_native/line_clamp.rs"]
+mod line_clamp;
 
 #[test]
 fn linear_background_needs_a_native_box_and_its_paint_table() {

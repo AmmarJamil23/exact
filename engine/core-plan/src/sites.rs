@@ -279,6 +279,26 @@ impl Site {
         }
     }
 
+    /// Only a compiler default can yield to a native inspector's material.
+    #[cfg(exact_native)]
+    pub fn implicit_background(&self, p: &Plan) -> bool {
+        if p.route_inspectors.is_empty() || self.declaration == crate::lists::VIEW {
+            return false;
+        }
+        let mut found = false;
+        for id in p.node(NodesId(self.declaration)).bindings.iter() {
+            let b = p.binding(id);
+            if b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::BackgroundColor as u16
+            {
+                if b.written {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     /// The literal control type, read from the plan the site was made from.
     pub fn control<'p>(&self, p: &'p Plan) -> Option<&'p str> {
         self.control.map(|id| p.str(id))

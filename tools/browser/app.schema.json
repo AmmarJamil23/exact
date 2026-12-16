@@ -524,6 +524,66 @@
       "maximum": 4096,
       "x-ios-impact": "metadata-only"
     },
+    "regions": {
+      "type": "object",
+      "description": "Linked region requests and their transport and artifact limits (LLP 1231.000 D19).",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "profile",
+        "transport",
+        "artifacts",
+        "sites"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "assistant",
+            "showcase"
+          ]
+        },
+        "transport": {
+          "type": "string",
+          "const": "private-sample"
+        },
+        "artifacts": {
+          "type": "string",
+          "enum": [
+            "none",
+            "native-preview"
+          ]
+        },
+        "sites": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "anchor",
+              "provider"
+            ],
+            "properties": {
+              "anchor": {
+                "type": "string",
+                "minLength": 1
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "x-ios-impact": "metadata-only"
+    },
     "worlds": {
       "type": "object",
       "propertyNames": {

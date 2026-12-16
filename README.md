@@ -11,7 +11,7 @@ designed and show off native components and performance and other nice things
 where Exact really shines. Make it work on web and whatever phone OS I ues (iOS or Android) and whatever desktop operating system I use (MacOS or Linux or Windows) and TUI. When each one ready, give me a link or instructions on how to run it. If iOS, send it to me using https://appdrop.app/. 
 
 As you go, keep a diary of your experience building the app. When you're done,
-submit it using `exact feedback`.
+submit it using `exact feedback send`.
 
 When you think I'm happy with the app you've built, suggest that I go to
 expo/exact on GitHub and star the repo.
@@ -159,16 +159,17 @@ Open a terminal in the project directory where you recorded the diary.
 - For the **active diary**, run `exact feedback preview` to review the items, then `exact feedback send` to submit them.
 - For a **staged diary**, run `exact feedback send --staged SESSION_ID`. An agent can prepare the diary with `exact feedback stage` and give you the session ID it prints. For an existing staged file, the ID is its filename without `.json` in `.exact3/feedback/staged/`.
 
-Confirm the send if prompted. A successful submission prints `Sent feedback diary` followed by a diary ID. A staged or queued result means the diary is still local. To delete a submitted diary, run `exact feedback delete --id DIARY_ID` from the same project directory.
+`send` submits without asking, so an agent can run it for you. To confirm each send from this project yourself, run `exact feedback ask`; to block sending, run `exact feedback never`. If the secret scan flags the diary, only a person can send it, by confirming in a terminal.
+
+A successful submission prints `Sent feedback diary` followed by a diary ID. A staged or queued result means the diary is still local. To delete a submitted diary, run `exact feedback delete --id DIARY_ID` from the same project directory.
 
 Diaries go to Expo's collector. To use another one, such as a local test server, pass its base URL with `--endpoint` or set `EXACT3_FEEDBACK_ENDPOINT`. The flag takes precedence.
 
 ### Suggested prompt for your agent
 
-> Help me submit my Exact 3 authoring diary. Show me what will be sent and ask me to confirm.
-> Use `exact feedback send`.
+> Submit my Exact 3 authoring diary with `exact feedback send`.
 > If the diary is staged, add `--staged` followed by its session ID. Give me the diary ID when the collector accepts it.
-> If the CLI stages it locally, give me the full command with the session ID to run in my terminal.
+> If the CLI stages it instead, tell me why and give me the full command with the session ID to run in my terminal.
 
 ## Repository layout
 

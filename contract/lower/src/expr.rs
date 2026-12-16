@@ -150,6 +150,20 @@ pub(crate) fn compile_value(
     locals: &mut u16,
     motion: bool,
 ) -> Result<Ty, LowerError> {
+    if let Some(ty) = prepare_value(l, asm, e, scope)? {
+        return Ok(ty);
+    }
+    emit(l, asm, e, scope, locals, motion)
+}
+
+// Charge every expression, including an argument that can reuse a local.
+// A shared read already leaves its value on the operand stack.
+fn prepare_value(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    e: &Expr,
+    scope: &Scope,
+) -> Result<Option<Ty>, LowerError> {
     if l.fn_budget.depth > 0 {
         if l.fn_budget.steps >= MAX_FN_STEPS {
             return err(
@@ -165,10 +179,10 @@ pub(crate) fn compile_value(
     if !scope.in_action() {
         if let Some((row, ty)) = l.shared_expression(e, scope)? {
             asm.load_derive(row);
-            return Ok(ty);
+            return Ok(Some(ty));
         }
     }
-    emit(l, asm, e, scope, locals, motion)
+    Ok(None)
 }
 
 /// Bounds inline `fn` expansion: its depth, and the calls expanded and
@@ -492,6 +506,34 @@ fn compile_template(
     Ok(Ty::String)
 }
 
+fn argument_local(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    arg: &Expr,
+    want: &Ty,
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<Ref, LowerError> {
+    let have = if let Some(ty) = prepare_value(l, asm, arg, scope)? {
+        ty
+    } else {
+        // A caller's immutable local stays live throughout the expansion.
+        // Reading a slot or changing an ID carrier still needs a binding.
+        if let Expr::Ident(name, _) = arg {
+            if let Some((local @ Ref::Local(i), ty)) = scope.lookup(name) {
+                if i < u32::from(*locals) && ty == want {
+                    return Ok(local);
+                }
+            }
+        }
+        emit(l, asm, arg, scope, locals, false)?
+    };
+    crate::tagged_enums::coerce_id(asm, &have, want);
+    asm.bind_local();
+    let i = crate::next_local(locals, arg.span())?;
+    Ok(Ref::Local(u32::from(i)))
+}
+
 // Calls keep their argument and diagnostic temporaries off other expression frames.
 #[inline(never)]
 fn compile_call(
@@ -615,10 +657,7 @@ fn compile_call(
         return record(l, asm, name, args, scope, locals);
     }
     if let Some((f, shared)) = l.fns.get(name).copied() {
-        // A `fn` (LLP 1017 P5), expanded here: each argument bound
-        // as a local, the body compiled in a scope of the parameters
-        // only, the locals dropped after — no new opcode, no table,
-        // and (the type pass having refused a cycle) no recursion.
+        // Expand in a scope containing only the parameters (LLP 1017 P5).
         if l.fn_budget.depth > MAX_FN_DEPTH {
             return err(
                 "lower-fn-depth",
@@ -628,11 +667,10 @@ fn compile_call(
         }
         let base = *locals;
         let param_tys = l.types.shapes.fns[name].0.clone();
-        for (a, want) in args.iter().zip(&param_tys) {
-            let have = compile(l, asm, a, scope, locals)?;
-            crate::tagged_enums::coerce_id(asm, &have, want);
-            asm.bind_local();
-            crate::next_local(locals, a.span())?;
+        let mut params = Vec::with_capacity(f.params.len());
+        for ((param, arg), want) in f.params.iter().zip(args).zip(param_tys) {
+            let local = argument_local(l, asm, arg, &want, scope, locals)?;
+            params.push((param.name.clone(), local, want));
         }
         if l.fn_budget.depth == 0 {
             l.fn_budget.expansions = 0;
@@ -649,24 +687,12 @@ fn compile_call(
         }
         l.fn_budget.expansions += 1;
         let mut inner = Scope::default();
-        inner.push(
-            f.params
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    (
-                        p.name.clone(),
-                        Ref::Local(u32::from(base) + i as u32),
-                        param_tys[i].clone(),
-                    )
-                })
-                .collect(),
-        );
+        inner.push(params);
         l.fn_budget.depth += 1;
         let body = compile_value(l, asm, shared, &inner, locals, motion);
         l.fn_budget.depth -= 1;
         body?;
-        for _ in &f.params {
+        while *locals > base {
             *locals -= 1;
             asm.drop_local();
         }

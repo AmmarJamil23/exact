@@ -94,6 +94,28 @@ extension ExactMacAppDelegate {
     window.layoutIfNeeded()
     precondition(clip.contentInsets.top == 13)
     check("first", clip.bounds.minY + 13)
+    let group = UInt32(snapshot.parent(header("first")))
+    guard let cardID = snapshot.children(group).last,
+      let card = host.views[cardID] as? SceneBoxView, let layer = card.layer
+    else { fatalError("missing grouped card") }
+    let frame = card.frame
+    let appearance = window.appearance
+    for (mode, rgba) in [(NSAppearance.Name.aqua, UInt32(0x0000_0008)), (.darkAqua, 0xffff_ff08)] {
+      window.appearance = NSAppearance(named: mode)
+      host.refreshAllAppearances()
+      card.displayIfNeeded()
+      let surfaces = [layer] + (layer.sublayers ?? [])
+      guard
+        surfaces.contains(where: {
+          $0.cornerRadius == 10 && $0.backgroundColor == packedNSColor(rgba).cgColor
+        })
+      else { fatalError("grouped card lost the window tint in \(mode)") }
+      precondition(card.frame == frame)
+      check("first", clip.bounds.minY + 13)
+      expectFront("first", 0xe4ec_f8ff)
+    }
+    window.appearance = appearance
+    host.refreshAllAppearances()
     let end = snapshot.node(snapshot.parent(header("first")))!.frame.maxY
     move(end - 5)
     check("first", end - first.height)

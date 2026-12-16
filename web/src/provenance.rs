@@ -331,14 +331,15 @@ pub(crate) fn input<'a>(app: &Path, path: &'a Path) -> Result<&'a Path, Box<Diag
     })
 }
 
-/// Required inputs come from the source list. A consulted package design may be absent.
+/// Required inputs come from the source list. Absent watch paths in `consulted`
+/// (such as missing package designs or uninstalled dependency manifests) supplied
+/// no bytes to the build.
 pub(crate) fn consulted_input<'a>(
     app: &Path,
     path: &'a Path,
 ) -> Result<Option<&'a Path>, Box<Diagnostic>> {
     let name = input(app, path)?;
-    if name.extension().is_some_and(|ext| ext == "forma") && matches!(path.try_exists(), Ok(false))
-    {
+    if matches!(path.try_exists(), Ok(false)) {
         return Ok(None);
     }
     Ok(Some(name))

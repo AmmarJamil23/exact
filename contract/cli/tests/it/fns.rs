@@ -254,3 +254,75 @@ component App:
     let direct = contract::compile(&literal).unwrap();
     assert_eq!(path.code, direct.code);
 }
+
+fn run_forwarded(source: &str, bindings: usize) -> Runner<NoData> {
+    use exact_plan::Opcode;
+    let plan = contract::compile(source).unwrap();
+    let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
+    let ops: Vec<_> = crate::exact_runner::vm::instructions(plan.code(plan.actions[0].body))
+        .map(|i| i.unwrap().op)
+        .collect();
+    let count = |op| ops.iter().filter(|&&o| o == op).count();
+    assert_eq!(count(Opcode::BindLocal), bindings, "{ops:?}");
+    assert_eq!(count(Opcode::DropLocal), bindings);
+
+    let mut runner = Runner::boot(
+        plan,
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    runner.act("run", vec![]).unwrap();
+    runner
+}
+
+#[test]
+fn forwarded_arguments_share_only_live_unconverted_locals() {
+    let source = r#"fn mix(x: number, y: number, z: number) -> number = x * 100 + y * 10 + z
+fn outer(x: number, y: number) -> number = mix(y, x + 1, y) + x
+component App:
+  state a = 2
+  state b = 7
+  state result = 0
+  action run:
+    result = outer(a, b)
+  view:
+    text `${result}`
+"#;
+    let runner = run_forwarded(source, 3);
+    assert_eq!(runner.slot("result"), Some(&Value::Number(739.0)));
+}
+
+#[test]
+fn forwarded_callback_arguments_keep_their_index_and_value() {
+    let source = r#"fn tag(value: number, pos: number) -> string = `${pos}-${value}`
+component App:
+  state values = [42, 21, 13]
+  state label = ""
+  action run:
+    label = values.map((value, i) => tag(value, i)).join(",")
+  view:
+    text label
+"#;
+    let runner = run_forwarded(source, 0);
+    assert_eq!(runner.slot("label"), Some(&Value::str("0-42,1-21,2-13")));
+}
+
+#[test]
+fn forwarded_ids_still_convert_at_the_parameter_boundary() {
+    let source = r#"type Item = { id: Id<Item, number> }
+fn print(id: Id<Item, string>) -> string = formatId(id)
+fn forward(id: Id<Item, number>) -> string = print(id)
+component App:
+  state key: Id<Item, number> = parseId<Item, number>(41)
+  state label = ""
+  action run:
+    label = forward(key)
+  view:
+    text label
+"#;
+    let runner = run_forwarded(source, 2);
+    assert_eq!(runner.slot("label"), Some(&Value::str("41")));
+}

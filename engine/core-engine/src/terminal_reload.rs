@@ -144,6 +144,10 @@ where
         #[cfg(any(exact_wakelock, feature = "development"))]
         self.wake.open();
         self.session = Some(session);
+        #[cfg(all(not(exact_core_no_std), feature = "typed-drag"))]
+        {
+            self.drag_owner = Some(drag::Owner::default());
+        }
         self.url = canonical.clone();
         self.view.status.changed(false);
         self.record(Cause::Open(canonical), Verdict::Accepted, writes);

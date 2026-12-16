@@ -61,3 +61,61 @@ fn offset_edits_keep_the_solver_style_and_rollback() {
         assert_eq!(driver.state_text(), before);
     }
 }
+
+#[test]
+fn a_changed_box_keeps_one_computed_style_across_rollback() {
+    use exact_core::{
+        layout_seam::Constraints,
+        style_ir::{StyleOperand, StyleSite},
+        CoreFault, CoreSession, CoreVerdict, RefusalCause,
+    };
+
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(crate::driver_all_without_inline()));
+    let length = |n| Some(StyleOperand::Value(StyleValue::Length(n * 64)));
+    let id = session
+        .turn(|turn| {
+            let id = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                StyleSite::default(),
+            )?;
+            turn.set_style_value(id, StylePropId::HEIGHT, length(29))?;
+            Ok(id)
+        })
+        .unwrap();
+    let retained = |s: &CoreSession| {
+        let any = s.layout_driver().unwrap() as &dyn core::any::Any;
+        let driver = any.downcast_ref::<CoreLayoutDriver>().unwrap();
+        let style = &driver.nodes.find(&crate::slot_key(id)).unwrap().style;
+        assert!(core::ptr::eq(
+            &*s.computed_style(id).unwrap(),
+            style.as_ref()
+        ));
+        style.clone()
+    };
+    let original = retained(&session);
+    session.limits().committed_effects = 0;
+    let refused = session.turn(|turn| {
+        turn.propose_effect(99)?;
+        turn.set_style_value(id, StylePropId::HEIGHT, length(47))?;
+        turn.into_view(|q| {
+            assert_eq!(q.computed_style(id)?.height, StyleValue::Length(47 * 64));
+            Ok(())
+        })
+    });
+    assert_eq!(
+        refused,
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::AllocationRefused
+        )))
+    );
+    assert!(Rc::ptr_eq(&original, &retained(&session)));
+    session
+        .turn(|turn| turn.set_style_value(id, StylePropId::HEIGHT, length(53)))
+        .unwrap();
+    assert_eq!(original.height, StyleValue::Length(29 * 64));
+    assert_eq!(retained(&session).height, StyleValue::Length(53 * 64));
+}

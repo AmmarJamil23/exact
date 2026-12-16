@@ -182,6 +182,8 @@ where
                     mask: self.is_secure_slot(session, id, site).then_some(MASKED),
                 }),
                 Some((Kind::Progress, _)) => Some(TextQuery::Field { mask: None }),
+                #[cfg(any(not(exact_core_product), exact_date_input))]
+                Some((Kind::Date | Kind::Time, _)) => Some(TextQuery::Field { mask: None }),
                 _ => None,
             })
             .map_err(|_| Verdict::AppRefused)
@@ -318,6 +320,19 @@ where
                     }
                 }
                 let (kind, payload) = if let Event::Text { text, .. } = event {
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    let date_or_time = self
+                        .view
+                        .sites
+                        .site(session.core(), id)
+                        .map(|(k, _)| k)
+                        .filter(|k| matches!(k, Kind::Date | Kind::Time));
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    if let Some(node_kind) = date_or_time {
+                        return self.dispatch_date_or_time_text(id, node_kind, text, writes);
+                    }
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    let session = self.session.as_ref().expect("mounted target");
                     let has_input = session.handler(id, Input).is_some();
                     let has_change = session.handler(id, exact_plan::EventKind::Change).is_some();
                     let kind = if !has_input && has_change {
@@ -343,6 +358,15 @@ where
                     };
                     (kind, Some(value))
                 } else {
+                    #[cfg(all(
+                        feature = "development",
+                        not(exact_core_no_std),
+                        not(exact_core_product)
+                    ))]
+                    let session = match self.authored_menu_press(id, writes) {
+                        Some(verdict) => return verdict,
+                        None => self.session.as_ref().expect("mounted target"),
+                    };
                     if session.handler(id, Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {
                             let target = carried::target_prop(&row.properties)?;
@@ -377,8 +401,10 @@ where
                 self.deliver_action(id, kind, payload, writes)
             }
             Event::Back if self.plan.router.is_none() => Verdict::Accepted,
-            #[cfg(all(exact_native, not(exact_core_no_std)))]
-            Event::Back if self.view.sites.back_guards => self.dispatch_dialog_back(writes),
+            #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
+            Event::Back if back_guard::enabled(self.view.sites.back_guards, &self.plan) => {
+                self.dispatch_back_guard(writes)
+            }
             Event::Back => self.back(writes),
             Event::DismissModal { .. } if self.plan.router.is_none() => Verdict::Accepted,
             Event::DismissModal { modal_root_visit } => {
@@ -647,29 +673,17 @@ where
                 } else {
                     exact_plan::EventKind::Change
                 };
-                let (has_handler, payload, raw_str) = {
-                    let session = self.session.as_ref().expect("displayed document");
-                    let has = session.handler(id, event_kind).is_some();
-                    if !has {
-                        (false, Value::Option(None), String::new())
-                    } else {
-                        let node_kind = self.view.sites.site(session.core(), id).map(|(k, _)| k);
-                        let Some((payload, raw_str)) = controls::payload(node_kind, value, || {
-                            session.reader().get(id).map(|row| row.properties)
-                        }) else {
-                            return Verdict::CommitRefused;
-                        };
-                        (true, payload, raw_str)
-                    }
-                };
-                if !has_handler {
+                if self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.handler(id, event_kind))
+                    .is_none()
+                {
                     return Verdict::Accepted;
                 }
-                let input_record = Value::record(vec![
-                    Value::str(&raw_str),
-                    Value::str(""),
-                    Value::Bool(false),
-                ]);
+                let Some((payload, input_record)) = self.control_value(id, value) else {
+                    return Verdict::CommitRefused;
+                };
                 self.deliver_control_event(id, event_kind, payload, input_record, writes)
             }
             #[cfg(exact_native)]
@@ -785,7 +799,7 @@ where
         self.timing.clock.as_mut().map(|clock| clock())
     }
 
-    #[cfg(exact_native)]
+    #[cfg(any(exact_native, not(exact_core_product), exact_date_input))]
     fn deliver_control_event(
         &mut self,
         id: exact_core::SlotId,
@@ -1474,5 +1488,13 @@ pub(crate) mod input_scroll;
 #[path = "gesture_commit.rs"]
 mod gesture_commit;
 
-#[cfg(exact_native)]
-mod controls;
+#[cfg(any(
+    exact_native,
+    not(exact_core_product),
+    exact_date_input,
+    all(feature = "form-controls", not(exact_core_no_std))
+))]
+pub(super) mod controls;
+
+#[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
+mod back_guard;

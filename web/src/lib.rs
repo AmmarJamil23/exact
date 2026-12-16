@@ -17,7 +17,7 @@ pub use route_embed::EmbedBuild;
 mod app_data;
 mod baked_arms;
 #[doc(hidden)]
-pub use app_data::rust_plan::{Entry as RustBakeEntry, Refusal as RustBakeRefusal};
+pub use app_data::{rust_snapshot, RustBakeEntry, RustBakeRefusal};
 pub(crate) mod assets;
 pub(crate) mod binding_elide;
 pub(crate) mod bindings;

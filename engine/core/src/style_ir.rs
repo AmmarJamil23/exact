@@ -887,10 +887,10 @@ impl TextPresentation {
         let stopped = |p: StylePropId| control && written & bit(p) == 0;
         let unauthored =
             |p: StylePropId, bounded: bool| implied & bit(p) != 0 || (bounded && stopped(p));
-        if unauthored(P::COLOR, true) {
-            self.presence &= !2;
-        }
+        // A label paints the resolved colour, including a grouped header's
+        // default. Only a native control needs to supply its own ink.
         if stopped(P::COLOR) {
+            self.presence &= !2;
             *inherits &= !1;
         }
         if unauthored(P::FONT_SIZE, true) {

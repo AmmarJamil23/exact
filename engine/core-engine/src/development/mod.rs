@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod menus;
+
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Detail {
@@ -172,6 +174,8 @@ impl Compiled {
 }
 
 pub(super) struct DevState {
+    authored: bool,
+    pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
     locations: Rc<Locations>,
     declarations: Declarations,
@@ -183,8 +187,10 @@ pub(super) struct DevState {
 }
 
 impl DevState {
-    fn from_compiled(app: &Compiled, viewport: Viewport) -> Self {
+    fn from_compiled(app: &Compiled, viewport: Viewport, authored: bool) -> Self {
         Self {
+            authored,
+            open_menu: None,
             directory: app.directory.clone(),
             locations: app.locations.clone(),
             declarations: app.declarations.clone(),
@@ -198,6 +204,8 @@ impl DevState {
 
     fn from_table(table: DevelopmentTable, viewport: Viewport) -> Self {
         Self {
+            authored: false,
+            open_menu: None,
             directory: PathBuf::from("."),
             locations: Rc::new(Locations { table, uses: None }),
             declarations: BTreeMap::new(),
@@ -334,7 +342,8 @@ impl CoreEngine {
             }
             (result, _) => result?,
         };
-        engine.inspect.dev = Some(Box::new(DevState::from_compiled(app, DEFAULT_VIEWPORT)));
+        let dev = DevState::from_compiled(app, DEFAULT_VIEWPORT, test);
+        engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
     }
 }
@@ -509,7 +518,17 @@ where
                             .handlers
                             .iter()
                             .map(|h| plan.handler(h))
-                            .find(|h| h.event == kind)?;
+                            .find(|h| h.event == kind)
+                            .or_else(|| {
+                                matches!(event, Event::Text { .. })
+                                    .then(|| {
+                                        row.handlers
+                                            .iter()
+                                            .map(|h| plan.handler(h))
+                                            .find(|h| h.event == EventKind::Change)
+                                    })
+                                    .flatten()
+                            })?;
                         Some(plan.str(plan.action(h.action).name).to_string())
                     });
                 (target, handler)

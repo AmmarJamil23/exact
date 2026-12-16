@@ -3,7 +3,7 @@
 
 mod server;
 mod terminal;
-mod watch;
+pub(super) mod watch;
 
 use exact_apple_tool::{
     build::resident::{Publication, Resident},
@@ -46,6 +46,9 @@ pub fn run(request: &Request) -> Outcome {
     }
 
     let host = request.host;
+    if host == Some("linux") {
+        return super::linux::dev(request);
+    }
     let pick = request.flag("pick");
     let no_interactive = request.flag("no-interactive");
     let once = request.flag("once");
@@ -78,7 +81,7 @@ pub fn run(request: &Request) -> Outcome {
     // A save during startup must still be visible to the first poll.
     let mut inputs = InputWatch::new(&app);
     if host == Some("macos") {
-        inputs.watch_macos();
+        inputs.watch_typescript();
     }
     let mut last_poll = Instant::now();
 
@@ -177,7 +180,7 @@ pub fn run(request: &Request) -> Outcome {
                     }
                     b'r' => manual = true,
                     b'm' => {
-                        inputs.watch_macos();
+                        inputs.watch_typescript();
                         if let Err(err) = macos.launch(&mut inputs) {
                             eprintln!("exact dev (macOS): {err}");
                         }

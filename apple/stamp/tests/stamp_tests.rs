@@ -923,7 +923,9 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
     assert!(res.bundle_path.join("assets/readme.txt").is_file());
     assert!(res.bundle_path.join("PrivacyInfo.xcprivacy").is_file());
     assert!(res.bundle_path.join("exact-cohort.json").is_file());
-    assert!(res.entitlements_path.is_file());
+    assert!(fs::read_to_string(&res.entitlements_path)
+        .unwrap()
+        .contains("<key>get-task-allow</key>"));
     assert!(res.product_path.is_file());
     assert!(res.build_record_path.is_file());
 
@@ -1010,6 +1012,9 @@ fn checkout_free_unsigned_stamp_emits_bundle_receipts_and_live_step_events() {
         fs::read(sim_res.bundle_path.join("vectors.bin")).unwrap(),
         0u32.to_le_bytes()
     );
+    assert!(!fs::read_to_string(&sim_res.entitlements_path)
+        .unwrap()
+        .contains("get-task-allow"));
 }
 
 #[test]

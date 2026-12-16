@@ -1084,12 +1084,12 @@ component App:
 #[test]
 fn inspector_adds_a_split_container_and_owner_sampling_only_when_requested() {
     for (attr, selected) in [("", false), ("navigationInspector=true", true)] {
-        let plan = contract::compile(&format!(
+        let source = format!(
             r#"
 routes nav:
   home "/":
     detail "/detail"
-    info "/info"
+    info "/info" detents="large"
 component App:
   view:
     main navigationBack="back" navigationKey=`${{top(nav).id}}`:
@@ -1101,8 +1101,21 @@ component App:
           column navigationKey=`${{e.id}}` navigationPresentation="modal" {attr}:
             text "Info"
 "#
-        ))
-        .unwrap();
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(
+            super::window_hooks::route_detent_specs(&plan),
+            [(3, vec!["large".to_string()])]
+        );
+        assert_eq!(plan.route_inspectors.len(), usize::from(selected));
+        if selected {
+            assert_eq!(plan.route_inspectors[0].route.0, 2);
+        }
+        let invalid = source.replace(r#"detents="large""#, r#"detents="bogus""#);
+        assert_eq!(contract::compile(&invalid).unwrap_err().id, "route-detents");
+        let implicit = source.replace(r#" detents="large""#, "");
+        let default_plan = contract::compile(&implicit).unwrap();
+        assert!(super::window_hooks::route_detent_specs(&default_plan).is_empty());
         let mut hooks = SwiftHooks {
             owner: super::owner_policy(&plan),
             window_host: true,
@@ -1115,6 +1128,15 @@ component App:
             selected
         );
         assert_eq!(hooks.owner.enabled && hooks.owner.owner_keyboard, selected);
+        for (chrome, appearance) in [(true, true), (true, false), (false, true)] {
+            let mut sources = Vec::new();
+            hooks.appearance = appearance;
+            hooks.select_chrome_badges(chrome, &mut sources);
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with("InspectorPaint.swift")),
+                selected && chrome && appearance
+            );
+        }
     }
 }
 

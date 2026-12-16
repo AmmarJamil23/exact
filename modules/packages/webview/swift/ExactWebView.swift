@@ -164,7 +164,7 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
     probe &+= 1
   }
 
-  func measure(_ webView: WKWebView) {
+  func measure(_ webView: WKWebView, attempt: Int = 0) {
     invalidateMeasurement()
     let stamp = probe
     guard finished, !detached, onContentHeight != nil else { return }
@@ -174,6 +174,7 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       local
       ? """
       (() => {
+        if (Math.abs(innerWidth - \(webView.bounds.width)) >= 1) return null;
         const body = document.body;
         if (!body) return 0;
         const html = document.documentElement;
@@ -198,8 +199,19 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       })()
       """
       : "Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0)"
-    webView.evaluateJavaScript(expression, in: nil, in: world) { [weak self] result in
-      guard case .success(let value) = result, let num = value as? NSNumber else { return }
+    webView.evaluateJavaScript(expression, in: nil, in: world) { [weak self, weak webView] result in
+      guard case .success(let value) = result else { return }
+      // WebKit can run the script before applying the new viewport. A hidden
+      // window may not deliver a resize event. Retry only the current width.
+      if value is NSNull, attempt < 8 {
+        Task { @MainActor [weak self, weak webView] in
+          try? await Task.sleep(nanoseconds: 1_000_000 << attempt)
+          guard let self, let webView, self.probe == stamp, !self.detached else { return }
+          self.measure(webView, attempt: attempt + 1)
+        }
+        return
+      }
+      guard let num = value as? NSNumber else { return }
       let height = num.doubleValue
       guard height.isFinite, height > 0 else { return }
       Task { @MainActor [weak self] in

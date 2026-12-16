@@ -279,6 +279,16 @@ pub trait LayoutDriver: core::any::Any {
     ) -> Result<(), CoreFault>;
 
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault>;
+    /// Apply the same update as `set_style` and optionally lend the retained
+    /// value to the session. Never allocate a copy just to return it here.
+    fn set_and_retain_style(
+        &mut self,
+        id: SlotId,
+        style: &ComputedStyle,
+    ) -> Result<Option<alloc::rc::Rc<ComputedStyle>>, CoreFault> {
+        self.set_style(id, style)?;
+        Ok(None)
+    }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
     /// Attach or clear multi-run styled spans on a Tier-1 text leaf (LLP 1186.005 D1).

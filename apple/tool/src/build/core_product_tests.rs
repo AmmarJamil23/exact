@@ -335,6 +335,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_bound_path",
         "exact_file_input",
         "exact_date_input",
+        "exact_wall_clock",
     ] {
         assert_eq!(flags.matches(&format!("'{cfg}'")).count(), 1, "{flags}");
         assert!(flags.contains(&format!("'--cfg','{cfg}'")), "{flags}");
@@ -909,6 +910,68 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
             args.iter().any(|arg| arg.contains("exact_date_input")),
             expected
         );
+    }
+}
+
+#[test]
+fn standalone_wall_clock_is_selected_by_exact_time_alone() {
+    let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
+    let viewport = contract::compile(
+        r#"type Size = { width: number }
+component App:
+  resource size = exactViewport() as shape Size
+  view:
+    text size.width
+"#,
+    )
+    .unwrap();
+    let wall = contract::compile(
+        r#"component App:
+  resource wall = exactTime()
+  view:
+    text wall.epochAtZero
+"#,
+    )
+    .unwrap();
+    let place = contract::compile(
+        r#"type Place = { timeZone: string, formatLocale: string }
+component App:
+  resource place = exactTime() as shape Place
+  view:
+    text place.timeZone
+"#,
+    )
+    .unwrap();
+    for (app, selected) in [
+        (&hello, false),
+        (&viewport, false),
+        (&wall, true),
+        (&place, true),
+    ] {
+        let ordinary = SessionArchive::for_plan(app, false);
+        assert_eq!(ordinary.is_some(), selected);
+        assert_eq!(ordinary.is_some_and(|archive| archive.wall_clock), selected);
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.register(
+            app,
+            None,
+            false,
+            false,
+            false,
+            false,
+            &mut String::new(),
+            &mut String::new(),
+        )
+        .unwrap();
+        for piece in ["session", "inputs"] {
+            let plan = own.ios_plan(false, ("rust", "aarch64-apple-ios", piece), false);
+            let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_wall_clock")),
+                selected
+            );
+            assert_eq!(plan.uses_no_std(), piece == "session");
+        }
     }
 }
 

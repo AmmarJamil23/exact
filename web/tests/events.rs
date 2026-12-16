@@ -185,7 +185,8 @@ fn build_source(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     )
     .unwrap();
     std::fs::write(app.join("app.contract"), source).unwrap();
-    let result = exact_static_web::build(&exact_static_web::Build {
+    // check_mechanism_costs measures the published bytes against their own limits.
+    let result = exact_static_web::build_unmeasured(&exact_static_web::Build {
         app,
         out: temp.path().join("site"),
         development: false,

@@ -2,6 +2,35 @@ use super::*;
 use crate::{demand::ViewQuery, journal::Write, CoreSession, Turn};
 use alloc::{boxed::Box, collections::LinkedList, rc::Rc};
 
+/// Each pool entry owns a fallibly allocated value or shares the driver's immutable
+/// copy. The driver can omit paint fields, so compare the entire style first.
+pub(super) enum StoredStyle {
+    Local(Vec<ComputedStyle>),
+    Driver(Rc<ComputedStyle>),
+}
+
+impl StoredStyle {
+    pub(super) fn new(
+        style: ComputedStyle,
+        retained: Option<Rc<ComputedStyle>>,
+    ) -> Result<Self, CoreFault> {
+        if let Some(copy) = retained.filter(|copy| **copy == style) {
+            return Ok(Self::Driver(copy));
+        }
+        let mut local = Vec::new();
+        local.try_reserve_exact(1)?;
+        local.push(style);
+        Ok(Self::Local(local))
+    }
+
+    pub(super) fn get(&self) -> &ComputedStyle {
+        match self {
+            Self::Local(value) => &value[0],
+            Self::Driver(value) => value,
+        }
+    }
+}
+
 /// Only replacing a winning inline pixel length by another preserves
 /// the cascade, including its authored bits and inheritance subscriptions.
 #[derive(Clone, Copy)]
@@ -53,11 +82,12 @@ impl LayoutSeam {
         // These four lengths neither inherit nor feed another property.
         // Store the new style on the box and leave its subscribers alone.
         self.clear_mount_memo();
-        let ready = Shared(self.pool.put(Alone::new(style)?)?);
+        let retained = match driver.as_mut() {
+            Some(d) => d.set_and_retain_style(id, &style)?,
+            None => None,
+        };
+        let ready = Shared(self.pool.put(StoredStyle::new(style, retained)?)?);
         self.edit(id, journal)?.style = ready;
-        if let Some(driver) = driver.as_mut() {
-            driver.set_style(id, &self.row(id)?.style.get())?;
-        }
         self.needs_flush = true;
         self.sync_paragraph_runs(id, None, driver)
     }
@@ -546,6 +576,28 @@ impl CoreSession {
     }
 }
 impl Turn<'_> {
+    /// Lay out a transient height without changing the cascade. The driver
+    /// journals the box like any other style update. Clearing the sample
+    /// uses the current application style, including edits during a drag.
+    pub fn present_height(&mut self, id: SlotId, height: Option<f32>) -> Result<(), CoreFault> {
+        self.stage(|s| {
+            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy()?;
+            if let Some(h) = height {
+                if !h.is_finite() || h < 0. || !style.border_box {
+                    return Err(CoreFault::InvalidPlan);
+                }
+                style.height = StyleValue::Points(h.to_bits());
+            }
+            s.layout_links
+                .driver
+                .as_mut()
+                .ok_or(CoreFault::InvalidPlan)?
+                .set_style(id, &style)?;
+            s.layout.needs_flush = true;
+            Ok(())
+        })
+    }
+
     /// A missing text binding contributes no run. An authored empty run still has metrics.
     pub fn text_present(&mut self, id: SlotId, present: bool) -> Result<(), CoreFault> {
         self.change_kind(id, LayoutKind::AbsentText, LayoutKind::Text, present)

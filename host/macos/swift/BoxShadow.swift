@@ -127,6 +127,7 @@ final class MacBoxShadowHost {
       let frame = view.frame
       for (idx, spec) in outerSpecs.reversed().enumerated() {
         let carrier = entry.outer[idx]
+        if carrier.alphaValue != view.alphaValue { carrier.alphaValue = view.alphaValue }
         let spread = CGFloat(spec.spread)
         let blur = CGFloat(max(0, spec.blur))
         let ox = CGFloat(spec.offsetX)
@@ -155,6 +156,10 @@ final class MacBoxShadowHost {
         carrier.needsDisplay = true
         if carrier.superview !== parentView {
           parentView.addSubview(carrier, positioned: .below, relativeTo: view)
+          // A shadow can join a fade already in flight.
+          if let fade = targetLayer.animation(forKey: "exact.opacity") {
+            carrier.layer?.add(fade, forKey: "exact.opacity")
+          }
         } else if let targetIdx = parentView.subviews.firstIndex(where: { $0 === view }),
           let curIdx = parentView.subviews.firstIndex(where: { $0 === carrier }),
           curIdx > targetIdx

@@ -406,7 +406,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             if field.name == "detents" {
                 let is_modal = matches!(
                     row.presentation.as_deref(),
-                    Some("modal" | "modal-on-compact")
+                    Some("modal" | "modal-on-compact" | "inspector")
                 );
                 if row.notfound || row.split || !is_modal {
                     return err(

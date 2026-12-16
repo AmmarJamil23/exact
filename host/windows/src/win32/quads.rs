@@ -3,13 +3,11 @@ use super::Quad;
 use display::Rect;
 use std::mem::{offset_of, size_of};
 use windows::{
-    core::{s, Error, Result, PCSTR},
+    core::{s, Error, Result},
     Win32::{
         Foundation::E_POINTER,
         Graphics::{
-            Direct3D::{Fxc::D3DCompile, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
-            Direct3D11::*,
-            Dxgi::Common::*,
+            Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, Direct3D11::*, Dxgi::Common::*,
         },
     },
 };
@@ -33,30 +31,10 @@ fn required<T>(value: Option<T>) -> Result<T> {
     value.ok_or_else(|| Error::from(E_POINTER))
 }
 
-fn shader(entry: PCSTR, profile: PCSTR) -> Result<Vec<u8>> {
-    const SOURCE: &[u8] = include_bytes!("quads.hlsl");
-    let mut code = None;
-    unsafe {
-        D3DCompile(
-            SOURCE.as_ptr().cast(),
-            SOURCE.len(),
-            None,
-            None,
-            None,
-            entry,
-            profile,
-            0,
-            0,
-            &mut code,
-            None,
-        )?;
-        let blob = required(code)?;
-        Ok(
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
-                .to_vec(),
-        )
-    }
-}
+// Cross-builds from other hosts have no Windows shader compiler.
+#[cfg(not(exact_baked_quads))]
+#[path = "compiler.rs"]
+mod compiler;
 
 pub(super) struct Pipeline {
     layout: ID3D11InputLayout,
@@ -68,8 +46,13 @@ pub(super) struct Pipeline {
 
 impl Pipeline {
     fn create(device: &ID3D11Device) -> Result<Self> {
-        let vertex = shader(s!("vertex"), s!("vs_5_0"))?;
-        let pixel = shader(s!("pixel"), s!("ps_5_0"))?;
+        #[cfg(exact_baked_quads)]
+        let (vertex, pixel) = (
+            include_bytes!(concat!(env!("OUT_DIR"), "/vertex.dxbc")).as_slice(),
+            include_bytes!(concat!(env!("OUT_DIR"), "/pixel.dxbc")).as_slice(),
+        );
+        #[cfg(not(exact_baked_quads))]
+        let (vertex, pixel) = compiler::programs()?;
         let field = |name, format, offset| D3D11_INPUT_ELEMENT_DESC {
             SemanticName: name,
             Format: format,
@@ -103,9 +86,9 @@ impl Pipeline {
         ];
         let (mut layout, mut vs, mut ps) = (None, None, None);
         unsafe {
-            device.CreateInputLayout(&fields, &vertex, Some(&mut layout))?;
-            device.CreateVertexShader(&vertex, None, Some(&mut vs))?;
-            device.CreatePixelShader(&pixel, None, Some(&mut ps))?;
+            device.CreateInputLayout(&fields, vertex.as_ref(), Some(&mut layout))?;
+            device.CreateVertexShader(vertex.as_ref(), None, Some(&mut vs))?;
+            device.CreatePixelShader(pixel.as_ref(), None, Some(&mut ps))?;
         }
         Ok(Self {
             layout: required(layout)?,

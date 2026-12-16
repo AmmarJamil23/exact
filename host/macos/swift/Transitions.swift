@@ -137,12 +137,23 @@
     let time = CACurrentMediaTime()
     for (id, old) in prior {
       let view = old.view
+      // Outer shadows are siblings. Reuse the box's presentation sample and clock.
+      func fadeShadows(_ fade: CAAnimation?) {
+        for shadow in appOuterShadowCarriers(host, id) {
+          if let fade {
+            shadow.layer?.add(fade, forKey: "exact.opacity")
+          } else {
+            shadow.layer?.removeAnimation(forKey: "exact.opacity")
+          }
+        }
+      }
       guard !reduced, host.views[id] === view, let layer = view.layer,
         snapshot.node(id)?.generation == old.generation,
         let row: ExactSceneTransform = snapshot.row(id, .transform),
         row.transitions == old.row.transitions, row.scale > 0, old.row.scale > 0
       else {
         Self.reset(view)
+        if old.row.transitions & 2 != 0 { fadeShadows(nil) }
         continue
       }
       let now = layer.convertTime(time, from: nil)
@@ -153,6 +164,7 @@
         let name = (layout ? "exact.layout." : "exact.") + key
         if timing.duration + timing.delay <= 0 {
           layer.removeAnimation(forKey: name)
+          if key == "opacity" { fadeShadows(nil) }
           return
         }
         guard from != to else { return }
@@ -170,6 +182,7 @@
         let animation = timing.animation(key, from: start, to: to, now: now)
         animation.isAdditive = base != nil
         layer.add(animation, forKey: name)
+        if key == "opacity" { fadeShadows(animation) }
       }
       if row.transitions & 2 != 0 {
         update("opacity", old.opacity, view.alphaValue, row.opacity_timing)

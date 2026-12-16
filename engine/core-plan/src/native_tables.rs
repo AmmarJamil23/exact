@@ -171,6 +171,13 @@ pub struct NativeTables {
 }
 
 impl NativeTables {
+    /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
+    pub const GTK: Self = Self {
+        #[cfg(not(exact_native))]
+        host: crate::AdmissionHost::Gtk,
+        ..Self::select::<{ u8::MAX }>()
+    };
+
     /// The test runner can admit a native scene without installing a presenter.
     #[cfg(not(exact_native))]
     pub const UIKIT_TEST: Self = Self {

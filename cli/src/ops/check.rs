@@ -144,7 +144,7 @@ pub(super) fn check_source(
     let mut target_findings = Vec::new();
     let preview = request.host.is_none() && request.flag("strict");
     let admission_plan = match request.host.or(preview.then_some("preview")) {
-        Some(host @ ("ios" | "macos" | "android" | "preview")) if report.ok => {
+        Some(host @ ("ios" | "macos" | "android" | "linux" | "preview")) if report.ok => {
             let mut session = contract::CompileSession::new();
             session.set_contract_overlay(&path, report.files[&report.file].as_str());
             let platform = (host != "preview").then_some(host);
@@ -161,8 +161,21 @@ pub(super) fn check_source(
                             }
                         }
                     }
-                    contract::PortCompiled::Collection(coll) if host == "macos" => {
-                        match exact_macos::admit::admit_collection(&coll) {
+                    contract::PortCompiled::Collection(coll)
+                        if matches!(host, "macos" | "linux") =>
+                    {
+                        let admission = if host == "linux" {
+                            super::linux::collection(
+                                coll.map.compiled_app_root(),
+                                coll.envelope,
+                                coll.plan.account_partition().is_some(),
+                                false,
+                            )
+                            .map(|_| ())
+                        } else {
+                            exact_macos::admit::admit_collection(&coll)
+                        };
+                        match admission {
                             Ok(()) => Some((host, coll.plan.into_plan(), coll.map, true)),
                             Err(message) => {
                                 let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
@@ -200,6 +213,7 @@ pub(super) fn check_source(
     let mut holes = Vec::new();
     let mut text_lines = Vec::with_capacity(report.diagnostics.len());
     let mut overall_ok = report.ok;
+    let mut regions = None;
 
     for item in &report.diagnostics {
         let err = &item.error;
@@ -287,7 +301,7 @@ pub(super) fn check_source(
             target,
             host,
         };
-        if preview || !is_origin {
+        if host != "linux" && (preview || !is_origin) {
             let mut admission_sites = admit::Sites::new();
             let column = if host == "ios" {
                 exact_core_plan::StyleColumn::Ios
@@ -358,7 +372,14 @@ pub(super) fn check_source(
                 &mut text_lines,
             ));
         };
-        if host == "android" {
+        if host == "linux" {
+            if !is_origin {
+                match super::linux::ordinary(app_dir, &plan, false, false) {
+                    Ok((app, _)) => regions = app.regions,
+                    Err(message) => refuse(message, None, None, Default::default()),
+                }
+            }
+        } else if host == "android" {
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
             {
@@ -390,7 +411,7 @@ pub(super) fn check_source(
         overall_ok = error_count == 0;
     }
 
-    let text = if overall_ok && findings.is_empty() {
+    let mut text = if overall_ok && findings.is_empty() {
         match request.host.as_deref() {
             Some(host) => format!("{target} ({host}): ok"),
             None => format!("{target}: ok"),
@@ -398,10 +419,16 @@ pub(super) fn check_source(
     } else {
         text_lines.join("\n")
     };
+    if let Some(profile) = regions {
+        text.push_str(&format!("\n{}", profile.summary()));
+    }
     let mut out = Outcome::new(
         json!({ "file": target, "ok": overall_ok, "errors": error_count, "holes": holes, "grammar": null }),
         text,
     );
+    if let Some(profile) = regions {
+        out.result["regions"] = profile.report();
+    }
     out.findings = findings;
     out
 }

@@ -190,11 +190,8 @@ impl Game for ArenaShooter {
             }
             for &actor in &choices.all {
                 let intent = if w.get::<Brain>(actor.e).is_none() {
-                    Intent::player(
-                        input.player(Player(actor.f.slot - 1)),
-                        w.dt(),
-                        actor.c.weapon,
-                    )
+                    let player = input.player(Player(actor.f.slot - 1));
+                    Intent::player(player, w.dt(), actor.c.weapon)
                 } else {
                     bots::think(w, actor, &choices.all, &choices.spots)
                 };

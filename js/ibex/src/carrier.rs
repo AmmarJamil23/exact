@@ -95,8 +95,22 @@ impl IbexAppCarrier {
     /// Verify bytecode structure, plan source shapes, and that `ibc_bytes` exports every
     /// callable app-source symbol required by `plan`.
     pub fn verify_plan_exports(plan: &Plan, ibc_bytes: &[u8]) -> Result<(), String> {
+        Self::verify_partition(plan, ibc_bytes, &[])
+    }
+
+    /// Native calls have a separate owner. Verify all remaining exports.
+    pub fn verify_partition(
+        plan: &Plan,
+        ibc_bytes: &[u8],
+        native: &[String],
+    ) -> Result<(), String> {
         let mut carrier =
             Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
+        for name in native {
+            if carrier.sources.remove(name).is_none() {
+                return Err(format!("Unknown or repeated native source {name}"));
+            }
+        }
         let names: Vec<String> = carrier.sources.keys().cloned().collect();
         carrier
             .engine
