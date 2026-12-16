@@ -363,6 +363,7 @@ grow = [
   [165, "Publish independent viewport size choices as media rules and keep mixed reads in one turn (LLP 1172.011 E3)."],
   [42, "Select the app-owned file picker independently of resources and deliver file changes to the surviving input after the module loads."],
   [7, "Pass the measured DOM box to the spring rest calculation for percentage translations (LLP 1172.012)."],
+  [53, "Share the enclosing row cache across nested scalar text and check the scope of its reads (LLP 1172.011 E4)."],
 ]
 
 [[piece]]
