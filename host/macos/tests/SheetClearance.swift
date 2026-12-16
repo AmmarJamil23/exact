@@ -275,3 +275,44 @@ MainActor.assumeIsolated {
     precondition(clip.scrollPosition == distance)
   }
 }
+
+// The cards and the pane grow together. Compare the mounted clip with
+// the same AppKit document at its new size before the pane widens.
+MainActor.assumeIsolated {
+  let frame = NSRect(x: 0, y: 0, width: 580, height: 140)
+  let original = CGSize(width: 868, height: 140)
+  for width: CGFloat in [830, 930] {
+    for extent: CGFloat in [868, 986, 1159] {
+      let owner = SessionView()
+      let strip = SceneScrollView(nodeId: 33, frame: frame)
+      owner.views[33] = strip
+      strip.host = owner
+      strip.updateExtent(original)
+      let native = NSScrollView(frame: frame)
+      native.documentView = NSView(frame: NSRect(origin: .zero, size: original))
+      for view in [native, strip] {
+        view.contentView.scroll(to: CGPoint(x: 91, y: 0))
+        view.reflectScrolledClipView(view.contentView)
+      }
+      owner.flushMacScrollReports()
+      owner.ends.removeAll()
+      let count = owner.scrollReports.postedCount
+      let pane = CGSize(width: width, height: 192)
+      let document = CGSize(width: extent, height: 192)
+      native.documentView?.frame.size = document
+      native.frame.size = pane
+      updateAppScrollExtent(strip, document, width: width) { strip.frame.size = pane }
+      let expected = native.contentView.bounds.minX
+      precondition(expected == min(91, max(0, extent - width)))
+      precondition(
+        strip.contentView.bounds.minX == expected,
+        "strip moved to \(strip.contentView.bounds.minX) instead of \(expected)")
+      strip.layoutSubtreeIfNeeded()
+      owner.flushMacScrollReports()
+      precondition(owner.scrollReports.postedCount == count + 1 && owner.ends.isEmpty)
+      precondition(owner.lastStrip?.0 == expected && owner.lastStrip?.1 == max(0, extent - width))
+      updateAppScrollExtent(strip, original, width: frame.width) { strip.frame = frame }
+      precondition(strip.contentView.bounds.minX == expected, "restored a discarded offset")
+    }
+  }
+}

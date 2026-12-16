@@ -409,7 +409,7 @@ redraws and one edit separately. Keep full context until D3 proves safe cuts.
 
 While measuring a plain interactive paragraph, preserve the full source,
 offsets and [variable axis requests](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nn-dwrite_3-idwritefontfallback1).
-Apply two [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
+Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
 
 - From 512 UTF-16 units, reuse up to 1,024 whole sources of 1–16 units
   at offset zero. Match text, locale, direction, number substitution,
@@ -424,6 +424,15 @@ Apply two [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until 
   the label and evict the oldest of 16 entries if full. Require at
   least floor(length / 32) hits. Discard this sample before measurement.
   Only a matching whole request can supply a font.
+- On a worker, also reuse whole requests for recurring pairs of short
+  runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
+  on entry to and exit from U+0590–06FF. Match the run inside that
+  range with the entire run immediately before it. Require an ASCII
+  letter in the preceding run and at most 16 units in each. Apply the
+  same 16-entry rule and hit threshold to the pair. This leaves distinct
+  numbered prefixes on system fallback. Check for cancellation at each
+  lookup, including a cache hit. The sample determines only when to
+  install the callback. DirectWrite still receives the whole paragraph.
 - For dense text avoid repeated scans to the end. Try ending a contiguous
   [MapCharacters](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters) request between Han characters or before a new [pictograph](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules).
   Try 32–64, 128–160 and 512–544 units in order while the run approaches
@@ -576,6 +585,22 @@ paragraphs on system fallback. A callback added only for cancellation
 increased the median time to measure 65,536 units of mixed Latin,
 Hebrew and Arabic from 88.37 to 108.24 ms on Windows 11 x64. Alternate
 both paths in one process at 406 DIPs over eight warm pairs.
+
+On Windows 11 x64, compare four pairs of optimized builds at 96 and
+192 DPI. Run the new build first in pairs one and four.
+[Type W and X](../host/windows/tests/multiline/reflow/dense.rs)
+after 4,096 copies of `Latin עברית كتب `. Submit W for layout and
+request an 8 or 21 ms delay before X. Time from W through local
+`GdiFlush` after X, including the delay. At 8 ms the median fell from
+185.63 to 128.21 ms. At 21 ms it fell from 181.38 to 128.10 ms.
+Repeat with 4,200 copies of `Transit رحلات ` and 5,200 copies of
+`Lakes אגם `. All 48 delayed pairs improved. When both keys arrived
+before submission, the median paired cost rose by 0.75 ms across
+24 pairs. Check caret, text service hit, selection pixels and undo
+against fresh layout. This reduces the cost of a superseded request.
+A movement that needs the old rows can still require two full layouts.
+After Up and Home, queued Ctrl+Backspace took a median of 189.46 ms
+before the change and 189.21 ms after it across four pairs.
 
 Cancellation can arrive after the final check. Discard the
 entire reply even if measurement succeeded or Undo restored the text.

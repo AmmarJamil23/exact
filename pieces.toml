@@ -1277,6 +1277,7 @@ grow = [
   [25, "Keep UIKit outer shadows at the box opacity and share the current fade through cancellation (LLP 1258.003 D2)."],
   [6, "Use the document width to choose the reporting axis for extended UIKit strips (LLP 1245.000 S3)."],
   [48, "Keep an idle UIKit strip reader across an interim width clamp during a split change (LLP 1245.000 S3)."],
+  [52, "Respect sheet insets and restore unguarded Back with a hidden bar (LLP 1263.001 D1 and D2)."],
 ]
 
 [[piece]]
@@ -1983,6 +1984,7 @@ grow = [
   [96, "Keep sheet and scroll geometry local, dispatch Back to actionable controls and carry keyed rotation and field styles."],
   [9, "Resolve keyboard policy once per published plan and check the number of scans (LLP 1263.002 D2)."],
   [2, "Read current card frames before dispatching a companion action (LLPs 1211 D3 and 1263.003 D1)."],
+  [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
   [142, "Check root style values and subscriptions before rebuilding fixed keyed rows with leaf children (LLP 1190 C9.2)."],
   [66, "Stage whole-pixel displacements directly for a group of fully prepared position bindings (LLP 1190 C9.2)."],
 ]
@@ -3926,6 +3928,7 @@ grow = [
   [112, "Draw the visible separators in one card shape and omit the presenter when unused (LLP 1263.004 D4)."],
   [2, "Preserve the reading position when a primary AppKit scroll moves between windows (LLP 1252 D3)."],
   [44, "Route local and text drops through the active AppKit window and its field editor (LLPs 1252 D3 and 1263.003 D2)."],
+  [23, "Size growing AppKit strips before widening their clip so only the final range limits the reader (LLP 1252 D3)."],
 ]
 
 [[piece]]

@@ -2109,6 +2109,13 @@ dependencies = [
 [[package]]
 name = "exact-js-admit"
 version = "0.1.0"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+]
 
 [[package]]
 name = "exact-js-api"
@@ -2123,6 +2130,7 @@ dependencies = [
 name = "exact-js-ibex"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "exact-data-crypto",
  "exact-engine-api",
  "exact-grants",
