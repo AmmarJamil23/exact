@@ -1,11 +1,52 @@
 use exact_windows_editor::Document;
-use exact_windows_form::{Form, FormPlan, Keyboard};
+use exact_windows_form::{AppPlan, Form, FormPlan, Keyboard};
 
 const LETTER: &str = include_str!("../letter.contract");
 
 fn load(src: &str) -> Result<Form, String> {
     let bytes = contract::compile(src).unwrap().encode();
     FormPlan::decode(&bytes)?.open((640, 480))
+}
+
+#[test]
+fn seeded_read_only_fields_keep_their_value_without_an_input_action() {
+    let src = LETTER.replace("input=rename", "readonly=true").replace(
+        "value=body input=edit",
+        r#"readonly=true value="Take 🦊 home""#,
+    );
+    let mut form = load(&src).unwrap();
+    let page = form.stage().unwrap();
+    let [title, body] = &page.fields[..] else {
+        panic!("both fields must be mounted");
+    };
+    assert_eq!(&*title.initial, "Weekend plans");
+    assert_eq!(&*body.initial, "Take 🦊 home");
+    assert!(title.read_only && body.read_only);
+    form.present(page.painted).unwrap();
+    for face in [title, body] {
+        let mut draft = Document::new(face.field, page.revision, &face.initial).unwrap();
+        let edit = draft.replace(0..1, "X").unwrap().unwrap();
+        assert!(form.edit(edit).is_err_and(|e| e.contains("read-only")));
+    }
+    let plan = contract::compile(include_str!("../pickup.contract")).unwrap();
+    let mut mixed = FormPlan::decode(&plan.encode())
+        .unwrap()
+        .open((420, 446))
+        .unwrap();
+    let page = mixed.stage().unwrap();
+    let [code, directions, note] = &page.fields[..] else {
+        panic!("missing pickup fields");
+    };
+    assert!(code.read_only && directions.read_only && !note.read_only);
+    assert_eq!(&*code.initial, "FERN-204");
+    let mut draft = Document::new(note.field, page.revision, "").unwrap();
+    mixed.present(page.painted).unwrap();
+    mixed
+        .edit(draft.replace(0..0, &code.initial).unwrap().unwrap())
+        .unwrap();
+    assert_eq!(&*mixed.stage().unwrap().fields[0].initial, "FERN-204");
+    let editable = LETTER.replace("input value=", "input readonly=false value=");
+    assert!(!load(&editable).unwrap().stage().unwrap().fields[0].read_only);
 }
 
 #[test]
@@ -79,7 +120,11 @@ fn keyboard_hints_apply_only_to_the_named_field() {
 
 #[test]
 fn seeded_compiled_form_mounts_its_own_fields_and_initial_text() {
-    let mut form = load(LETTER).unwrap();
+    let bytes = contract::compile(LETTER).unwrap().encode();
+    let AppPlan::Form(plan) = AppPlan::decode(&bytes, "/").unwrap() else {
+        panic!("expected native editing");
+    };
+    let mut form = plan.open((640, 480)).unwrap();
     let page = form.stage().unwrap();
     let [title, body] = &page.fields[..] else {
         panic!("the supplied plan has two fields");
@@ -168,7 +213,23 @@ fn seeded_plans_that_can_diverge_from_a_live_control_are_refused() {
             "input type=\"password\" value=",
             "plain text",
         ),
-        ("input value=", "input readonly=true value=", "Editable"),
+        ("input value=", "input readonly=true value=", "read-only"),
+        (
+            "input=rename",
+            r#"readonly=(body == "")"#,
+            "constant readonly",
+        ),
+        (
+            "value=subject input=rename",
+            "readonly=true value=body",
+            "distinct",
+        ),
+        (
+            "value=subject input=rename",
+            r#"readonly=true value=(body + "!")"#,
+            "state slot",
+        ),
+        ("value=subject", r#"value="literal""#, "state slot"),
         ("input value=", "input disabled=true value=", "Disabled"),
         (
             "textarea value",
@@ -201,6 +262,10 @@ fn seeded_plans_that_can_diverge_from_a_live_control_are_refused() {
 fn seeded_submit_cannot_overwrite_an_editor_even_on_a_later_field() {
     let source = include_str!("../contact.contract");
     load(source).expect("a review can read the draft");
+    let readonly = source.replace("input=address", "readonly=true");
+    load(&readonly).unwrap();
+    let changed = readonly.replace("reviewed = guests", "email = guests");
+    assert!(load(&changed).is_err_and(|err| err.contains("submit")));
     for write in ["guests = \"\"", "amount = guests", "email = guests"] {
         let bad = source.replace(
             "reviewed = guests",
@@ -338,4 +403,45 @@ fn seeded_same_caption_buttons_before_and_after_fields_keep_distinct_actions() {
         "amount = \"\"\n  action review"
     ))
     .is_err_and(|err| err.contains("live field")));
+}
+
+#[test]
+fn seeded_one_runner_checks_every_plan_before_launch() {
+    use exact_windows::{Display, Input};
+
+    let compile = |s: &str| contract::compile(s).unwrap().encode();
+    let reading = compile(include_str!("../../tests/reading-list.contract"));
+    let AppPlan::Display(plan) = AppPlan::decode(&reading, "/read/navigation").unwrap() else {
+        panic!("expected the routed display")
+    };
+    let mut display = Display::open(&plan, (640, 480), 96, || {}).unwrap();
+    display.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+    assert_eq!(
+        display.host.text("heading").as_deref(),
+        Some("Navigate by keyboard")
+    );
+
+    let letter = compile(LETTER);
+    assert!(AppPlan::decode(&letter, "/read/navigation").is_err());
+    assert!(AppPlan::decode(&letter[..letter.len() / 2], "/").is_err());
+    let profile = compile(include_str!("../app.contract"));
+    assert!(AppPlan::decode(&profile, "/").is_err_and(|e| e.contains("plain text")));
+    let image = compile("component Cover:\n  view:\n    image \"book.png\" aria-label=\"Book\"\n");
+    assert!(AppPlan::decode(&image, "/").is_err_and(|e| e.contains("Image")));
+    let inactive = compile(
+        r#"routes nav:
+  home "/":
+    edit "/edit"
+component Draft:
+  state name = ""
+  action rename(v: string):
+    name = v
+  view:
+    column:
+      text "Home"
+      if top(nav).name == "edit":
+        input value=name input=rename aria-label="Name"
+"#,
+    );
+    assert!(AppPlan::decode(&inactive, "/").is_err_and(|e| e.contains("fixed form")));
 }

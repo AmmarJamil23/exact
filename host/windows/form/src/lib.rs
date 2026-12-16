@@ -4,7 +4,7 @@ mod admit;
 #[cfg(test)]
 #[path = "../tests/edits/mod.rs"]
 mod edits;
-pub use admit::{FormPlan, Keyboard};
+pub use admit::{AppPlan, FormPlan, Keyboard};
 use display::{Host, Painted, Rect};
 use exact_scene::{flag, Font, Kind, Text, TextColour};
 use exact_windows_editor::{Edit, Field};
@@ -16,6 +16,7 @@ pub struct Face {
     pub area: Rect,
     pub label: String,
     pub placeholder: Option<(String, u32)>,
+    pub read_only: bool,
     pub secure: bool,
     pub multiline: bool,
     pub submit: bool,
@@ -61,6 +62,7 @@ struct Mount {
     #[cfg(test)]
     visited: std::cell::Cell<usize>,
     accepted: u64,
+    read_only: bool,
     secure: bool,
     multiline: bool,
     keyboard: Option<Keyboard>,
@@ -99,6 +101,7 @@ impl FormPlan {
             }
             let meta = &host.companion().nodes[&node];
             let secure = meta.secure;
+            let read_only = meta.preferences.as_ref().is_some_and(|p| p.read_only);
             let keyboard = meta
                 .preferences
                 .as_ref()
@@ -114,10 +117,10 @@ impl FormPlan {
             let multiline = row.flags & flag::FIELDMULTILINE != 0;
             let value = host.field_text(node);
             if row.flags & (flag::EDITABLE | flag::DISABLED) != flag::EDITABLE
-                || (secure && (!value.is_empty() || multiline))
+                || (secure && (read_only || !value.is_empty() || multiline))
                 || (!multiline && value.contains(['\r', '\n']))
             {
-                return Err("use editable fields with valid initial text".into());
+                return Err("use enabled fields with valid initial text".into());
             }
             fields.push(Mount {
                 cursor: (0, 0),
@@ -129,6 +132,7 @@ impl FormPlan {
                     node,
                 },
                 accepted: 0,
+                read_only,
                 secure,
                 multiline,
                 keyboard,
@@ -200,6 +204,9 @@ impl Form {
             .iter_mut()
             .find(|m| m.field == edit.field)
             .ok_or("wrong field mount")?;
+        if mount.read_only {
+            return Err("cannot edit a read-only field".into());
+        }
         if edit.revision != mount.accepted + 1 {
             return Err("out of order field edit".into());
         }
@@ -290,6 +297,7 @@ impl Form {
                                     .map_or(0x58697aff, |pair| pair[0]);
                                 (hint.clone(), color)
                             }),
+                        read_only: meta.preferences.as_ref().is_some_and(|p| p.read_only),
                         secure: meta.secure,
                         submit: meta.has_submit,
                         max_length: meta.preferences.as_ref().and_then(|prefs| prefs.max_length),
@@ -322,7 +330,10 @@ impl Form {
         });
         if fields.len() != self.fields.len()
             || fields.iter().zip(&self.fields).any(|(f, m)| {
-                f.field != m.field || f.secure != m.secure || f.multiline != m.multiline
+                f.field != m.field
+                    || f.secure != m.secure
+                    || f.read_only != m.read_only
+                    || f.multiline != m.multiline
             })
         {
             return Err("the form changed its field mounts".into());

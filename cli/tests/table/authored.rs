@@ -1167,6 +1167,15 @@ fn seeded_linux_local_activity_planning_checks_the_entire_declaration() {
         if command.contains("build") {
             assert_eq!(out.result["host"]["runner"], "exact-linux-activities");
         }
+        let timed = std::str::from_utf8(app).unwrap().replace(
+            "      text \"Mountain View\"",
+            "      time datetime=departure.at format=\"countdown\"",
+        );
+        assert_ne!(timed.as_bytes(), app);
+        let mut countdown = files.clone();
+        countdown[0].1 = timed.as_bytes();
+        let (out, _) = run(command, &countdown);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
         files[2].1 = push.as_bytes();
         let (out, _) = run(command, &files);
         assert_ne!(out.exit_code, 0);
@@ -1263,4 +1272,36 @@ component App:
             .exit_code,
         0
     );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn seeded_linux_desktop_clock_selects_time_without_queries() {
+    let app = br#"{"app":{"id":"org.example.clock","name":"Clock"}}"#;
+    let clock = r#"type Clock = { timeZone: string }
+component App:
+  resource clock = exactTime() as shape Clock
+  view:
+    text clock.timeZone
+"#;
+    let countdown = r#"component App:
+  view:
+    time datetime=1700000300000 format="countdown"
+"#;
+    for source in [clock, countdown] {
+        let files: Files = &[("app.contract", source.as_bytes()), ("app.json", app)];
+        let (check, _) = run("exact check linux", files);
+        assert_eq!(check.exit_code, 0, "{:?}", check.findings);
+        let (plan, dir) = run("exact build linux --release --plan", files);
+        assert_eq!(plan.exit_code, 0, "{:?}", plan.findings);
+        let host = &plan.result["host"];
+        assert_eq!(host["runner"], "exact-linux-timed-facts");
+        assert!(host.get("delivery").is_none());
+        assert!(!dir.0.join("target").exists());
+    }
+    let bad = clock.replace("timeZone: string", "timeZone: number");
+    let files: Files = &[("app.contract", bad.as_bytes()), ("app.json", app)];
+    for cmd in ["exact check linux", "exact build linux --plan"] {
+        assert_ne!(run(cmd, files).0.exit_code, 0);
+    }
 }

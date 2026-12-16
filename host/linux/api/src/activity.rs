@@ -44,22 +44,7 @@ struct Description {
     bytes: usize,
 }
 
-pub fn is_send(name: &str) -> bool {
-    matches!(name, "startActivity" | "updateActivity" | "endActivity")
-}
-
-#[cfg(feature = "activity-compiler")]
-pub fn requested(plan: &Plan) -> bool {
-    let mut found = false;
-    if !plan.mutations.is_empty() {
-        plan.each_code(&mut |code| {
-            found |= exact_plan::bytecode::instructions(plan.code(code))
-                .flatten()
-                .any(|i| i.op == Opcode::Send && is_send(plan.str(StrId(i.args[1] as u32))));
-        });
-    }
-    found
-}
+pub use super::services::is_send;
 
 #[cfg(feature = "activity-compiler")]
 pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<App, String> {

@@ -190,6 +190,8 @@ import UIKit
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
         var ancestor = parent
         while let view = ancestor, view !== self {
+          // A result controller keeps its source route when it moves over another page.
+          if let route = searchScrollRoute(view) { return route }
           if let content = view as? SceneContent {
             return UInt32(exactly: content.tag)
           }
@@ -373,10 +375,23 @@ import UIKit
         let searchY =
           terms.keyboard.bottom > 0 && content.bottom > old.content.bottom
           ? takeSearchOrigin(self, id, scroll) ?? floatingY : nil
-        restoreScrollOrigin(
-          scroll, position, rebase: rebase,
-          shift: CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top),
-          searchY: searchY)
+        var shift = CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top)
+        // UIKit may have moved the reader with a bar since the extent was sampled.
+        // An owner's positive remainder can briefly replace the missing native
+        // band during a move. Only a padding or bar credit changes which
+        // surface pays for the leading edge.
+        func followsNative(_ prior: CGFloat, _ next: CGFloat, _ paid: CGFloat) -> Bool {
+          prior == next || (paid == 0 && prior >= 0 && next >= 0)
+        }
+        if !rebase {
+          if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
+            shift.x = position.leading.x - before.left
+          }
+          if shift.y == 0 && followsNative(old.content.top, content.top, padding.top) {
+            shift.y = position.leading.y - before.top
+          }
+        }
+        restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
       }
       if owner == nil { scrollInsets.mounted.removeAll(keepingCapacity: true) }
     }
@@ -625,3 +640,5 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func scrollPaddingHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
 ) -> ExactScrollClearance? { nil }
+
+@inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }

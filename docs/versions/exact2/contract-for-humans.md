@@ -1058,7 +1058,7 @@ covers placement on a worker, live replacement, and the platform limits.
 ## Styling and layout
 
 Use CSS names and values: `font-size`, `background-color`, `object-fit`,
-`text-overflow`, and `line-clamp`. There are no React Native aliases such as
+`text-overflow`, and `line-clamp`. There are no alternate spellings such as
 `fontSize`, `resizeMode`, or `numberOfLines`. A style attribute is `name=value`,
 not a JavaScript style object.
 

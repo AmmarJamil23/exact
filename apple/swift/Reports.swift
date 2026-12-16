@@ -67,6 +67,7 @@ struct ScrollOrigins {
   }
 }
 
+@preconcurrency @MainActor
 func mainAxis(_ s: UIScrollView) -> (
   offset: Double, maximum: Double, across: Bool, inset: Double, origins: ScrollOrigins, valid: Bool
 ) {
@@ -74,7 +75,7 @@ func mainAxis(_ s: UIScrollView) -> (
   let size = s.contentSize
   let port = s.bounds.size
   let raw = s.contentOffset
-  let across = size.width > port.width && size.height <= port.height
+  let across = size.height <= port.height && size.width > stripClipWidth(s as UIView, port.width)
   let x = raw.x + i.left
   let y = raw.y + i.top
   let w = size.width + i.left + i.right - port.width
@@ -90,6 +91,11 @@ func mainAxis(_ s: UIScrollView) -> (
     x.isFinite && y.isFinite && w.isFinite && h.isFinite
   )
 }
+
+@inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
+  width
+}
+
 extension SessionView: UIScrollViewDelegate {
   // Invert firstVisibleOffset on the reporting axis of the innermost list.
   func restoreRowOffset(_ scroll: UIScrollView, _ rect: CGRect, _ kind: UInt32) {

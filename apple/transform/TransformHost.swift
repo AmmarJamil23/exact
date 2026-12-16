@@ -1,6 +1,9 @@
 import ObjectiveC
 import UIKit
 
+@inline(__always)
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
+
 @MainActor private final class TransformHostAssocKey {
   static let token = TransformHostAssocKey()
 }
@@ -313,6 +316,7 @@ private final class PresentationPolicy {
   var background: BackgroundTransition?
   private var previous: [ObjectIdentifier: [String: CGFloat]] = [:]
   private var layers: [CALayer] = []
+  private var fadingShadows: [CALayer] = []
   private let keys = [
     "transform.scale.x", "transform.scale.y", "opacity", "transform.translation.x",
     "transform.translation.y", "bounds.size.height", "position.y", "bounds.size.width",
@@ -337,6 +341,8 @@ private final class PresentationPolicy {
       if row.continuous != 0 { layer.cornerCurve = .circular }
       for key in keys { layer.removeAnimation(forKey: "exact." + key) }
     }
+    for layer in fadingShadows { layer.removeAnimation(forKey: "exact.opacity") }
+    fadingShadows.removeAll()
     layers.removeAll()
     previous.removeAll()
   }
@@ -383,6 +389,9 @@ private final class PresentationPolicy {
       background.painted(target, reduced: UIAccessibility.isReduceMotionEnabled)
     }
     if row.transitions == 64 && row.continuous == 0 { return }
+    if !transformsOnly && row.transitions & 2 != 0 {
+      fadingShadows = outerShadowLayers(host, row.node)
+    }
     for layer in layers {
       if row.continuous != 0 { layer.cornerCurve = .continuous }
       guard row.transitions != 0 else { continue }
@@ -392,8 +401,11 @@ private final class PresentationPolicy {
       func update(_ key: String, _ value: CGFloat, _ timing: ExactSceneTransitionTiming) {
         let old = values.updateValue(value, forKey: key)
         let name = "exact." + key
+        // Only the face owns the fade, including its starting point on reversal.
+        let mirrors = key == "opacity" && layer === layers.last ? fadingShadows : []
         if UIAccessibility.isReduceMotionEnabled || timing.duration + timing.delay <= 0 {
           layer.removeAnimation(forKey: name)
+          for shadow in mirrors { shadow.removeAnimation(forKey: name) }
           return
         }
         guard let old, old != value else { return }
@@ -404,6 +416,7 @@ private final class PresentationPolicy {
           ? old : (layer.presentation()?.value(forKeyPath: key) ?? old)
         let animation = timing.animation(key, from: from, to: value, now: now)
         layer.add(animation, forKey: name)
+        for shadow in mirrors { shadow.add(animation, forKey: name) }
       }
       if transformsOnly {
         if row.transitions & 32 != 0 {

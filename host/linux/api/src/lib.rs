@@ -10,6 +10,8 @@ pub mod delivery;
 pub mod documents;
 mod images;
 mod metadata;
+#[cfg(feature = "wall-clock")]
+pub mod services;
 pub use metadata::check_dataset;
 #[cfg(feature = "queries")]
 pub mod live;
@@ -95,6 +97,8 @@ pub enum Provider {
     Activities,
     #[cfg(feature = "activity-queries")]
     ActivityQueries,
+    #[cfg(feature = "wall-clock")]
+    TimedFacts,
     #[cfg(feature = "facts")]
     Facts,
     #[cfg(feature = "queries")]
@@ -179,6 +183,8 @@ impl App {
             Some(Payload::Activities(_)) => return Provider::Activities,
             #[cfg(feature = "activity-queries")]
             Some(Payload::ActivityQueries(..)) => return Provider::ActivityQueries,
+            #[cfg(feature = "wall-clock")]
+            Some(Payload::Facts(_)) if services::needs_clock(plan) => return Provider::TimedFacts,
             #[cfg(feature = "facts")]
             Some(Payload::Facts(_)) => return Provider::Facts,
             #[cfg(feature = "queries")]
@@ -218,6 +224,16 @@ impl App {
 }
 
 impl Provider {
+    #[cfg(feature = "facts")]
+    pub fn is_facts(self) -> bool {
+        match self {
+            Self::Facts => true,
+            #[cfg(feature = "wall-clock")]
+            Self::TimedFacts => true,
+            _ => false,
+        }
+    }
+
     #[cfg(feature = "activity-queries")]
     pub fn has_activities(self) -> bool {
         matches!(self, Self::Activities | Self::ActivityQueries)
@@ -231,6 +247,8 @@ impl Provider {
             Self::Activities => "local-activities-v1",
             #[cfg(feature = "activity-queries")]
             Self::ActivityQueries => "activity-queries-v1",
+            #[cfg(feature = "wall-clock")]
+            Self::TimedFacts => "timed-facts-v1",
             #[cfg(feature = "facts")]
             Self::Facts => "embedded-facts-v1",
             #[cfg(feature = "queries")]
@@ -269,6 +287,8 @@ impl Provider {
             Self::Activities => "exact-linux-activities",
             #[cfg(feature = "activity-queries")]
             Self::ActivityQueries => "exact-linux-activity-queries",
+            #[cfg(feature = "wall-clock")]
+            Self::TimedFacts => "exact-linux-timed-facts",
             #[cfg(feature = "facts")]
             Self::Facts => "exact-linux-facts",
             #[cfg(feature = "queries")]
@@ -751,6 +771,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     {
         return Err("Linux alpha supports static controls without tools, embedded surfaces, sounds or animations".into());
     }
+    #[cfg(feature = "wall-clock")]
+    let timed = services::check(app, p)?;
     let mut roots = 0;
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
@@ -1096,8 +1118,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     }
                     continue;
                 }
-                #[cfg(feature = "query-clock")]
-                if matches!(prop, Datetime | TimeFormat) && live::receipt(app).is_some() {
+                #[cfg(feature = "wall-clock")]
+                if timed && matches!(prop, Datetime | TimeFormat) {
                     continue;
                 }
                 if linked && matches!(prop, NativeViewModuleName | NativeViewProps) {
@@ -1239,10 +1261,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     }
     #[cfg(feature = "facts")]
     if let Some(Payload::Facts(installed)) = &app.payload {
-        if !DATA || app.provider(p) != Provider::Facts {
+        let presenter = app.provider(p);
+        if !DATA || !presenter.is_facts() {
             return Err("wrong Linux facts presenter".into());
         }
-        return delivery::standalone(p, installed.as_ref());
+        return delivery::standalone(p, installed.as_ref(), presenter != Provider::Facts);
     }
     #[cfg(feature = "queries")]
     if let Some(Payload::Queries(receipt)) = &app.payload {

@@ -295,6 +295,7 @@ unsafe fn check_resize(
 enum Trial<'a> {
     Services(&'a [InputScope]),
     Submit,
+    ReadOnly,
     Reflow,
 }
 
@@ -316,7 +317,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::Services(_) => {
             let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         }
-        Trial::Reflow => {
+        Trial::Reflow | Trial::ReadOnly => {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         Trial::Submit => (),
@@ -341,6 +342,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     show(&mut form, page, view, false);
     let scopes = match trial {
         Trial::Submit => return actions::check_submit(&window, &mut form, &events),
+        Trial::ReadOnly => return reflow::check_read_only(&window, &events),
         Trial::Reflow => return reflow::check(&window, &mut form, &events),
         Trial::Services(scopes) => scopes,
     };

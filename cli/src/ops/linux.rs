@@ -98,7 +98,7 @@ pub(super) fn ordinary(
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
     use exact_static_web::rust_snapshot;
     let package = rust_snapshot::package(root).map_err(|e| e.detail)?;
-    if api::activity::requested(plan) {
+    if api::services::sends(plan) {
         if let Some(name) = &package {
             live::selection(root, name)?;
         }
@@ -237,6 +237,7 @@ fn stamp(
                 | api::Provider::Script
                 | api::Provider::Documents
                 | api::Provider::Facts
+                | api::Provider::TimedFacts
                 | api::Provider::Queries
                 | api::Provider::Activities
                 | api::Provider::ActivityQueries
@@ -567,6 +568,7 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
                 | api::Provider::Regions
                 | api::Provider::Script
                 | api::Provider::Facts
+                | api::Provider::TimedFacts
                 | api::Provider::Queries
                 | api::Provider::Activities
                 | api::Provider::ActivityQueries

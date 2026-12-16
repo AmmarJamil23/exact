@@ -319,17 +319,24 @@ where
         }
     }
 
+    /// The plan fixes the keyboard policy. Each owner supplies its own geometry.
     pub fn keyboard_policy(&self) -> Option<KeyboardPolicy> {
-        let binding = self.plan.bindings.iter().find(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
-        })?;
-        match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
-            "resizes-content" => Some(KeyboardPolicy::ResizeContent),
-            "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
-            "overlays-content" => Some(KeyboardPolicy::Overlay),
-            _ => None,
-        }
+        *self.view.sites.keyboard_policy.get_or_init(|| {
+            #[cfg(test)]
+            self.tests
+                .policy_scans
+                .set(self.tests.policy_scans.get() + 1);
+            let binding = self.plan.bindings.iter().find(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_core_plan::vocab::PropId::InteractiveWidget as u16
+            })?;
+            match exact_core_plan::literal_value(&self.plan, &binding)?.as_str()? {
+                "resizes-content" => Some(KeyboardPolicy::ResizeContent),
+                "resizes-visual" => Some(KeyboardPolicy::ResizeVisual),
+                "overlays-content" => Some(KeyboardPolicy::Overlay),
+                _ => None,
+            }
+        })
     }
 
     fn published_scroll(&self, revision: u64, node: u32) -> Option<exact_core::SlotId> {

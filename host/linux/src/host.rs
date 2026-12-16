@@ -184,7 +184,7 @@ pub struct Host<
     const SELECT: u32 = { u32::MAX },
 > {
     pub(crate) engine: CoreEngine<DATA, EDITS, ROUTES, SELECT>,
-    #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
@@ -358,7 +358,7 @@ where
         engine.open(url).map_err(|refusal| format!("{refusal:?}"))?;
         Ok(Self {
             engine,
-            #[cfg(all(target_os = "linux", feature = "desktop", feature = "query-clock"))]
+            #[cfg(all(target_os = "linux", feature = "desktop", feature = "wall-clock"))]
             wall: None,
             #[cfg(all(target_os = "linux", feature = "activities"))]
             activities: None,

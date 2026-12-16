@@ -259,14 +259,14 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             Some(next) => Some(due.map_or(next, |at| at.min(next))),
             None => due,
         };
-        #[cfg(feature = "query-clock")]
+        #[cfg(feature = "wall-clock")]
         if let Some(clock) = &self.wall {
             return Some(due.map_or(clock.next, |at| at.min(clock.next)));
         }
         due
     }
     fn wake(&mut self, now: f64) -> Result<(), String> {
-        #[cfg(feature = "query-clock")]
+        #[cfg(feature = "wall-clock")]
         if let Some(clock) = &mut self.wall {
             if clock.refresh(now, &mut self.engine)? {
                 self.settle()?;
