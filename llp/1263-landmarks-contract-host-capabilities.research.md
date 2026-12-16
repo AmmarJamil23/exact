@@ -65,9 +65,9 @@ Thirteen original hostless scenarios reached the migrated app’s data module. T
 
 Remove the earned badge from the first landmark in a copy of the data. Opening the badge list must fail the check for `badge-1001`. Restore the data and run the same check again. This distinguishes live fixture data from a constant answer. It does not measure home indicator clearance on a device.
 
-Running the 31 original tests individually on the migrated app gives fourteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
+Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
 
-The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. Five tests require a named host. Twelve require transfer operations. The complete file stops at the first `expect drag` assertion.
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. All thirteen remaining tests name hosts. Five parse and require a host to run. Eight stop earlier at a transfer action or a state read during a drag. The complete file stops at the first `dragenter` action.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -190,6 +190,28 @@ The first card in the Asia strip measured 196 by 140 points. Its control had a m
 On the open Duo simulator the vertical list occupied 951 points. It reserved 320 on the left and 84 on the right. The Asia strip’s 658 points of content travelled 111 points inside a 547 point reading area in both builds. The port stopped drawing at x = 867. The reference showed the next photograph to the screen edge.
 
 A wider native viewport alone lost the start of the strip. UIKit supplied both insets for a wide scrollable child placed directly in the list. A plain group filling only the safe width yielded zero on both sides. The list’s own measured padding credit distinguishes that group from a fixed gutter. Reuse the scroll adjustment in LLP 1245.000 S3 for any remainder. The first card still starts at x = 348 and the last ends at x = 853 after a swipe. The accessible width stays 547. No card needs a new layout.
+
+### R28. A button can lose its foreground without losing its tint
+
+On a folded Duo simulator the prominent glass button over the photograph had black text on all five launches. It turned white after opening the device. A UIKit button in the same parent had white text, the same indigo tint and no explicit foreground. Clearing the configured label’s attributed text in a plain title update reproduced the loss. Leave the label to the configuration under LLP 1258.003 D1. All five launches then showed white text, as did four launches of the reference. The test on iOS 26.5 also checks that recycling releases the configuration.
+
+### R29. A compact card can cover the native sidebar
+
+The Duo simulator on iOS 27.1 placed the first row at (20, 82) in a 320-point primary column. The reference and the port agreed on the 280 by 52 point hit area. The port retained a grouped card, separators and three disclosure symbols over the column material. Clearing only the generated fills and the content backing exposed UIKit’s material without changing the scroll’s 82-point top and bottom insets.
+
+With LLP 1263.001 D1, a fresh expanded root had no selection. The selected trait followed Landmarks, a nested landmark, Collections, Map and Landmarks again. All three link frames stayed fixed. Hiding and showing the sidebar preserved the search field and the detail strip’s position in both builds. Folding the home page brought back the card, separators and arrows. The probe checks duplicate links, a full-width visit key and a change of background ownership while attached. The check covers a grouped list in the shared native split. It leaves other split presentations and desktop sidebars open.
+
+### R30. A gradient with the right stops can still draw nothing
+
+On the Duo simulator with iOS 27.1 the first three photo overlays measured 196 by 140 points. Their gradient layers measured zero by zero. The UIKit style pass saw the view’s previous bounds. The route and sheet probe on iOS 26.5 reproduced the failure on first display and resize. Sharing the clip’s published size fixed both. Giving the probe a stale initial frame still fails the first check.
+
+Compare the central 496 pixels of each of the first two Asia cards in the expanded view. Across the lower 210 rows the mean absolute channel difference from the reference fell from 28.76 to 2.56 on a scale of 0 to 255. Across the upper 210 rows it stayed at 1.33. The measurement includes the captions and does not establish exact text or image sampling parity. See LLP 1263.001 D2.
+
+### R31. An inline photo and a promised file serve different receivers
+
+Four unchanged scenarios read the migrated app’s drag offers. A card and a tile each provide a name and literal HTML containing a photo. Neither offers a standalone JPEG. A collection with landmarks offers JPEG files and an empty collection offers nothing. The card also supplies its ID under the app’s own type. All four passed in the authored runner and count toward the eighteen in R7.
+
+Read the mounted source through LLP 1263.003 D1. This checks the formats before a lift. A receiver still needs a host test to prove the promised data arrives or a drop changes the collection.
 
 ## Confidence and exit criteria
 

@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex, OnceLock, Weak,
+    },
 };
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_core::{implement, ComObject, Interface, OutRef, Ref, Result, PCWSTR};
@@ -26,6 +29,7 @@ struct Mapping {
 
 #[derive(Default)]
 struct Table {
+    stop: Option<Arc<AtomicBool>>,
     reuse: bool,
     dense: bool,
     options: OnceLock<Options>,
@@ -88,11 +92,13 @@ fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
 }
 
 impl Table {
-    fn for_text(text: &[u16]) -> Option<Arc<Self>> {
+    fn for_text(text: &[u16], stop: Option<&Arc<AtomicBool>>) -> Option<Arc<Self>> {
         let reuse = frequent(text);
         let dense = dense_fallback(text.len(), text.iter().copied());
+        // Installing a fallback just to cancel slows down ordinary mixed text.
         (reuse || dense).then(|| {
             Arc::new(Self {
+                stop: stop.cloned(),
                 reuse,
                 dense,
                 ..Default::default()
@@ -241,6 +247,16 @@ struct Local {
 }
 
 impl Local {
+    fn active(&self) -> Result<Option<Arc<Table>>> {
+        let table = self.table.upgrade();
+        if let Some(stop) = table.as_ref().and_then(|t| t.stop.as_ref()) {
+            if stop.load(Relaxed) {
+                return Err(windows::Win32::Foundation::E_ABORT.into());
+            }
+        }
+        Ok(table)
+    }
+
     unsafe fn new(factory: &IDWriteFactory, table: &Arc<Table>) -> Option<ComObject<Self>> {
         let system = factory
             .cast::<IDWriteFactory2>()
@@ -274,7 +290,7 @@ impl IDWriteFontFallback_Impl for Local_Impl {
         unsafe {
             let source = source.ok()?;
             let collection = collection.as_ref();
-            let table = self.table.upgrade();
+            let table = self.active()?;
             let key = table
                 .as_ref()
                 .filter(|t| t.reuse && start == 0)
@@ -358,6 +374,7 @@ impl IDWriteFontFallback1_Impl for Local_Impl {
         font: OutRef<IDWriteFontFace5>,
     ) -> Result<()> {
         unsafe {
+            self.active()?;
             let mut mapped = None;
             let values = if n == 0 {
                 &[]
@@ -430,15 +447,19 @@ pub(super) fn measure(
     factory: &IDWriteFactory,
     layout: &IDWriteTextLayout,
     text: &[u16],
+    stop: Option<&Arc<AtomicBool>>,
 ) -> Result<DWRITE_TEXT_METRICS> {
     unsafe {
         // The layout can outlive measurement. Give the callback only a
         // weak reference so text and font objects expire on every exit.
-        let table = Table::for_text(text);
+        let table = Table::for_text(text, stop);
         if let Some(local) = table.as_ref().and_then(|t| Local::new(factory, t)) {
             if let Ok(v) = layout.cast::<IDWriteTextLayout2>() {
                 v.SetFontFallback(&local.to_interface::<IDWriteFontFallback1>())?;
             }
+        }
+        if stop.is_some_and(|flag| flag.load(Relaxed)) {
+            return Err(windows::Win32::Foundation::E_ABORT.into());
         }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         layout.GetMetrics(&mut metrics)?;

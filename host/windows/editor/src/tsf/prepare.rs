@@ -1,10 +1,13 @@
-//! Plain fields can defer whole paragraphs. The worker
-//! owns no store, TSF object, drawing target or window-thread brush.
-use super::require;
+// Plain fields can defer whole paragraphs. The worker
+// owns no store, TSF object, drawing target or window-thread brush.
 use ropey::Rope;
 use std::{
     cell::{Cell, RefCell},
-    sync::mpsc::{channel, Receiver, Sender, TryRecvError},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{channel, Receiver, Sender, TryRecvError},
+        Arc,
+    },
     thread::{self, JoinHandle},
 };
 use windows::Win32::{
@@ -26,6 +29,7 @@ pub(super) struct Key {
     pub wrap_width: Option<f32>,
 }
 
+#[derive(Clone)]
 struct Request {
     key: Key,
     number: usize,
@@ -34,37 +38,45 @@ struct Request {
 }
 
 impl Request {
-    fn shape(&self, factory: &IDWriteFactory) -> Result<Shape> {
+    fn shape(&self, factory: &IDWriteFactory, stop: Option<&Arc<AtomicBool>>) -> Result<Shape> {
+        let mut text = Vec::with_capacity(self.text.len_utf16_cu());
+        for chunk in self.text.chunks() {
+            if stop.is_some_and(|flag| flag.load(Relaxed)) {
+                return Err(E_ABORT.into());
+            }
+            text.extend(chunk.encode_utf16());
+        }
         unsafe {
             let width = self.key.wrap_width.unwrap_or(f32::MAX);
-            let mut text = Vec::with_capacity(self.text.len_utf16_cu());
-            text.extend(self.text.chunks().flat_map(str::encode_utf16));
             let layout = factory.CreateTextLayout(&text, &self.format, width, f32::MAX)?;
-            let metrics = super::fallback::measure(factory, &layout, &text)?;
-            require(metrics.height > 0.)?;
-            Ok((layout, metrics.height))
+            let metrics = super::fallback::measure(factory, &layout, &text, stop)?;
+            (metrics.height > 0.)
+                .then_some((layout, metrics.height))
+                .ok_or_else(|| E_INVALIDARG.into())
         }
     }
 }
 
+type Work = (Request, Arc<AtomicBool>);
+
 struct Worker {
-    request: Sender<Request>,
-    replies: Receiver<(Request, Result<Shape>)>,
+    request: Sender<Work>,
+    replies: Receiver<Result<Shape>>,
     thread: JoinHandle<()>,
-    busy: bool,
+    busy: Option<Work>,
     ready: Vec<(Request, Shape)>,
 }
 
 impl Worker {
     fn start(hwnd: HWND, factory: IDWriteFactory) -> Result<Self> {
-        let (request, jobs) = channel::<Request>();
+        let (request, jobs) = channel::<Work>();
         let (reply, replies) = channel();
         let window = hwnd.0 as usize;
         let thread = thread::Builder::new()
             .spawn(move || {
-                for job in jobs {
-                    let result = job.shape(&factory);
-                    if reply.send((job, result)).is_err() {
+                for (job, stop) in jobs {
+                    let result = job.shape(&factory, Some(&stop));
+                    if reply.send(result).is_err() {
                         break;
                     }
                     unsafe {
@@ -77,14 +89,14 @@ impl Worker {
             request,
             replies,
             thread,
-            busy: false,
+            busy: None,
             ready: Vec::new(),
         })
     }
 
     fn collect(&mut self, current: Option<(Key, usize, &Rope)>) -> Result<()> {
         let mut spare = false;
-        let mut keep = |job: &mut Request, complete: bool| {
+        let mut keep = |job: &mut Request, can_spare: bool| {
             let Some((key, number, text)) = current else {
                 return false;
             };
@@ -105,7 +117,7 @@ impl Worker {
             }
             // We visit the caret first. The paragraph number can suggest
             // a neighbor to keep, but only identical text can use it.
-            if complete && !spare && job.number != number && job.text.len_utf16_cu() <= SAVED_UNITS
+            if can_spare && !spare && job.number != number && job.text.len_utf16_cu() <= SAVED_UNITS
             {
                 spare = true;
                 return true;
@@ -113,15 +125,20 @@ impl Worker {
             false
         };
         self.ready.retain_mut(|(job, _)| keep(job, true));
-        if self.busy {
+        if let Some((mut job, stop)) = self.busy.take() {
             match self.replies.try_recv() {
-                Ok((mut job, result)) => {
-                    self.busy = false;
-                    if keep(&mut job, result.is_ok()) {
+                Ok(result) => {
+                    // Undo can restore the text after we asked DirectWrite to stop.
+                    if !stop.load(Relaxed) && keep(&mut job, result.is_ok()) {
                         self.ready.push((job, result?));
                     }
                 }
-                Err(TryRecvError::Empty) => (),
+                Err(TryRecvError::Empty) => {
+                    if !stop.load(Relaxed) && !keep(&mut job, true) {
+                        stop.store(true, Relaxed);
+                    }
+                    self.busy = Some((job, stop));
+                }
                 Err(TryRecvError::Disconnected) => return Err(E_FAIL.into()),
             }
         }
@@ -139,6 +156,9 @@ impl Drop for Preparation {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
             // Stop notifications before the field's HWND can be recycled.
+            if let Some((_, stop)) = worker.busy {
+                stop.store(true, Relaxed);
+            }
             drop(worker.request);
             let _ = worker.thread.join();
         }
@@ -183,7 +203,7 @@ impl Preparation {
         };
         // The store already holds the latest edit. Re-read it at the
         // next paint instead of queuing obsolete copies during typing.
-        if defer && worker.busy {
+        if defer && worker.busy.is_some() {
             return Err(TS_E_NOLAYOUT.into());
         }
         let job = Request {
@@ -194,10 +214,11 @@ impl Preparation {
         };
         if !defer {
             drop(slot);
-            return job.shape(factory);
+            return job.shape(factory, None);
         }
-        worker.request.send(job).map_err(|_| E_FAIL)?;
-        worker.busy = true;
+        let work = (job, Arc::new(AtomicBool::new(false)));
+        worker.request.send(work.clone()).map_err(|_| E_FAIL)?;
+        worker.busy = Some(work);
         Err(TS_E_NOLAYOUT.into())
     }
 

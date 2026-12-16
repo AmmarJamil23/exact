@@ -48,6 +48,10 @@ pub(super) trait Backend {
     }
     #[cfg(feature = "canvas-trial")]
     fn canvases(&self, _: &mut HashMap<u32, raster::Photo>) {}
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    fn projections(&self, _: &[Control]) -> Result<Vec<canvas::Layer>, String> {
+        Ok(Vec::new())
+    }
     fn durable(&self) -> bool {
         false
     }

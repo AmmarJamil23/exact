@@ -153,3 +153,73 @@ fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
         }
     }
 }
+
+#[test]
+fn seeded_activation_only_marks_the_reply_to_an_accepted_press() {
+    let plan = contract::compile(
+        r#"component App:
+  state n = 0
+  action advance:
+    n = n + 1
+  view:
+    button(testId="go", press=advance):
+      text(`Next ${n}`)
+"#,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (240, 96)).unwrap();
+    let node = host.find("go").unwrap();
+    let target = Target {
+        visit: 1,
+        node,
+        generation: host
+            .surface()
+            .view
+            .snapshot
+            .item(node)
+            .unwrap()
+            .node
+            .generation,
+    };
+    let (input, events) = mpsc::channel();
+    let (frames, mut sent) = unbounded();
+    for action in [
+        Action::Presented(1),
+        Action::Press(Target { visit: 0, ..target }),
+        Action::Size(260, 96),
+        Action::Presented(2),
+        Action::Press(target),
+        Action::Presented(3),
+        Action::Size(280, 96),
+        Action::End,
+    ] {
+        input.send(action).unwrap();
+    }
+    drive::<false>(
+        host,
+        Interactions::default(),
+        HashMap::new(),
+        api::Images::default(),
+        16.,
+        Instant::now(),
+        Channels {
+            #[cfg(feature = "commands")]
+            commands: false,
+            #[cfg(feature = "commands")]
+            port: None,
+            input,
+            events,
+            frames,
+        },
+    )
+    .unwrap();
+    let mut turns = Vec::new();
+    while let Ok(frame) = sent.try_recv() {
+        let frame = frame.unwrap();
+        turns.push((frame.size.0, frame.activation));
+    }
+    assert_eq!(
+        turns,
+        [(240, false), (260, false), (260, true), (280, false)]
+    );
+}

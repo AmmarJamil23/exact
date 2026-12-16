@@ -9,21 +9,29 @@ use crate::{
 };
 use backend::{Backend, Surface};
 use exact_core_engine::{
-    CoreDrawing, CoreEngine, DrawingCapability, HostInputs, TerminalCompanion,
+    CanvasBinding, CoreDrawing, CoreEngine, DrawingCapability, HostInputs, TerminalCompanion,
 };
 use exact_engine_api::{
     Calls as _, CanvasAcknowledgement, CanvasDrawing, Deadlines, DrawSession, Draws, Engine, Event,
     Reply, ScrollMotion, ShownInputs, Verdict,
 };
 use exact_engine_carrier::{DrawCarrier, DrawWork, DrawingSource};
-use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// One recorder's painter. Each call applies the next lists and returns
 /// the entire backing as straight RGBA pixels.
 pub type Render = Box<dyn FnMut(&CanvasDrawing) -> Result<api::Raster, String>>;
 
-struct Session {
+struct Session<P> {
     engine: CoreDrawing,
+    projector: Option<Box<dyn Projector<P>>>,
+    providers: BTreeSet<String>,
+    bindings: Vec<CanvasBinding>,
     clock: Option<Box<wall::Clock>>,
     size: (u32, u32),
     queries: crate::live::Queries,
@@ -57,7 +65,27 @@ pub fn run<D: DrawingSource + Send + 'static>(
     scale: f64,
     painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
 ) -> Result<(), String> {
-    let roster = data.canvas_surfaces();
+    run_with_projector::<_, Motion>(name, plan, file, data, scale, painter, None)
+}
+
+/// Combine Canvas 2D drawers and one app-supplied native projection.
+pub fn run_with_projector<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    name: String,
+    plan: exact_plan::Plan,
+    file: PathBuf,
+    data: D,
+    scale: f64,
+    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    projector: Option<Box<dyn Projector<P>>>,
+) -> Result<(), String> {
+    let mut roster = data.canvas_surfaces();
+    let drawers = roster.len();
+    let mut providers = BTreeSet::new();
+    if let Some(p) = &projector {
+        let (name, arity) = p.surface();
+        roster.push((name.to_owned(), arity));
+        providers.insert(name.to_owned());
+    }
     api::live::drawing_services(&plan, &roster)?;
     let (queries, supervisor) = crate::live::Queries::start(file)?;
     let result = window(name, Options::default(), move |font, channels| {
@@ -77,7 +105,10 @@ pub fn run<D: DrawingSource + Send + 'static>(
         if let Some(c) = clock.as_ref() {
             c.boot(&mut core);
         }
-        let drawers = roster.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>();
+        let drawers = roster[..drawers]
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>();
         let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &drawers, scale)?;
         engine.open("/").map_err(|e| format!("{e:?}"))?;
         if engine.live_clock(Box::new(move || origin.elapsed().as_secs_f64() * 1000.))
@@ -107,6 +138,9 @@ pub fn run<D: DrawingSource + Send + 'static>(
         )?;
         let mut session = Session {
             engine,
+            projector,
+            providers,
+            bindings: Vec::new(),
             queries,
             clock,
             size,
@@ -181,7 +215,7 @@ fn update(
 #[path = "../../tests/desktop/canvas.rs"]
 mod tests;
 
-impl Session {
+impl<P: Into<Motion> + 'static> Session<P> {
     fn post(&mut self, target: Target, event: Event) {
         let identity = self.engine.shown_identity();
         self.engine
@@ -247,7 +281,16 @@ impl Session {
         if self.held || self.ack.is_some() {
             return Ok(());
         }
-        let Some(frame) = self.engine.take_canvas_with_display(&mut self.display)? else {
+        let frame = if self.projector.is_some() {
+            self.engine.take_canvas_with_bindings(
+                &mut self.display,
+                &self.providers,
+                &mut self.bindings,
+            )?
+        } else {
+            self.engine.take_canvas_with_display(&mut self.display)?
+        };
+        let Some(frame) = frame else {
             return Ok(());
         };
         self.scene.apply(&frame.scene)?;
@@ -279,7 +322,21 @@ impl Session {
     }
 }
 
-impl Backend for Session {
+fn projection_canvas<'a>(
+    scene: &'a exact_scene::Snapshot,
+    nav: &Navigation,
+    binding: &CanvasBinding,
+) -> Result<Option<&'a exact_scene::Item>, String> {
+    let canvas = scene.item(binding.node).ok_or("missing canvas node")?;
+    if canvas.node.generation != binding.generation
+        || Kind::of(canvas.node.kind) != Some(Kind::Canvas)
+    {
+        return Err("stale canvas binding".into());
+    }
+    Ok((!nav.covered(scene, binding.node)).then_some(canvas))
+}
+
+impl<P: Into<Motion> + 'static> Backend for Session<P> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: View {
@@ -302,6 +359,47 @@ impl Backend for Session {
     fn provider(&self) -> &impl Http {
         &()
     }
+    fn projections(&self, controls: &[Control]) -> Result<Vec<Layer>, String> {
+        let Some(projector) = &self.projector else {
+            return Ok(vec![]);
+        };
+        if self.bindings.is_empty() {
+            return Ok(vec![]);
+        }
+        let mounted: HashMap<_, _> = controls.iter().map(|c| (c.target.node, c)).collect();
+        let mut layers = Vec::with_capacity(self.bindings.len());
+        for binding in &self.bindings {
+            let Some(canvas) = projection_canvas(&self.scene, &self.nav, binding)? else {
+                continue;
+            };
+            let owner = mounted.get(&binding.node).ok_or("missing host canvas")?;
+            if owner.kind != Kind::Canvas || owner.target.generation != binding.generation {
+                return Err("stale host canvas".into());
+            }
+            let mut children = Vec::with_capacity(canvas.children.len());
+            let mut targets = Vec::with_capacity(canvas.children.len());
+            for &id in &canvas.children {
+                let child = self.scene.item(id).ok_or("missing canvas child")?;
+                let c = mounted.get(&id).ok_or("missing canvas control")?;
+                if c.parent != Some(owner.target)
+                    || c.target.generation != child.node.generation
+                    || !matches!(c.kind, Kind::Button | Kind::Pressable)
+                    || c.meta.has_gesture
+                {
+                    return Err("expected direct native buttons on the host canvas".into());
+                }
+                children.push(child);
+                targets.push((c.target, [child.node.width, child.node.height]));
+            }
+            let rows = projector.project(binding, canvas, &children)?;
+            layers.push(Layer {
+                parent: owner.target,
+                children: targets,
+                motions: rows.into_iter().map(Into::into).collect(),
+            });
+        }
+        Ok(layers)
+    }
     fn canvases(&self, photos: &mut HashMap<u32, raster::Photo>) {
         for node in self.scene.paint_order() {
             if let Some(item) = self
@@ -309,6 +407,13 @@ impl Backend for Session {
                 .item(node)
                 .filter(|i| Kind::of(i.node.kind) == Some(Kind::Canvas))
             {
+                // Leave an unresolved canvas to the ordinary unsupported-node check.
+                if self.projector.is_some()
+                    && !self.bindings.iter().any(|b| b.node == node)
+                    && self.engine.draw_surface(node).is_none()
+                {
+                    continue;
+                }
                 let bitmap = self
                     .backings
                     .get(&(node, item.node.generation))
@@ -390,5 +495,275 @@ impl Backend for Session {
             self.engine.post_deadline(arm, now);
         }
         self.settle()
+    }
+}
+
+/// Map a child's local points into its canvas. The row-major matrix acts on
+/// (x, y, 1). Divide the first two coordinates by the third.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub homography: [f32; 9],
+    pub depth: f32,
+    pub opacity: f32,
+}
+
+type Size = [f32; 2];
+
+fn ordered(
+    children: &[(Target, Size)],
+    placements: Vec<Option<Placement>>,
+) -> Result<Vec<(Target, Option<Placement>)>, String> {
+    if children.len() != placements.len() {
+        return Err("expected one placement per canvas child".into());
+    }
+    let mut result = Vec::with_capacity(children.len());
+    for (&(target, [w, h]), placement) in children.iter().zip(placements) {
+        if let Some(p) = placement {
+            let [a, b, c, d, e, f, g, j, k] = p.homography;
+            let determinant = a * (e * k - f * j) - b * (d * k - f * g) + c * (d * j - e * g);
+            // The perspective divisor is linear, so check its extrema at the four corners.
+            let corners = [k, g * w + k, j * h + k, g * w + j * h + k];
+            if !p.depth.is_finite()
+                || !(p.opacity > 0. && p.opacity <= 1.)
+                || !determinant.is_finite()
+                || determinant == 0.
+                || corners.iter().any(|&z| !z.is_finite() || z <= 0.)
+            {
+                return Err("invalid canvas child projection".into());
+            }
+        }
+        result.push((target, placement));
+    }
+    result.sort_by(|(_, a), (_, b)| {
+        let depth = |p: &Option<Placement>| p.map_or(f32::NEG_INFINITY, |p| p.depth);
+        depth(a).partial_cmp(&depth(b)).expect("validated depth")
+    });
+    Ok(result)
+}
+
+/// A host surface that arranges native buttons. Return one placement per child
+/// in scene order. Use None for a hidden child and opacity in (0, 1] for a
+/// visible one. Larger depths paint nearer the viewer. Equal depths preserve
+/// scene order. The worker calls project with no access to GTK widgets.
+/// Implement `Projector<Motion>` for animated placements.
+pub trait Projector<P = Option<Placement>>: Send + 'static {
+    fn surface(&self) -> (&str, usize);
+    fn project(
+        &self,
+        binding: &CanvasBinding,
+        canvas: &exact_scene::Item,
+        children: &[&exact_scene::Item],
+    ) -> Result<Vec<P>, String>;
+}
+
+type State = Box<dyn std::any::Any + Send>;
+type Sample = (Option<Placement>, bool);
+
+/// An app sampler for one native button. GTK retains its state for the
+/// lifetime of the mount and replaces the sampler on each publication.
+pub struct Motion {
+    state: State,
+    sample: Box<dyn FnMut(&mut State, Option<Duration>) -> Sample + Send>,
+}
+
+impl Motion {
+    /// The frame interval is zero on publication. On a request to reduce
+    /// motion it is None. In that case return the final placement at once.
+    /// Return true to request another display frame.
+    pub fn new<S: Default + Send + 'static>(
+        mut sample: impl FnMut(&mut S, Option<Duration>) -> Sample + Send + 'static,
+    ) -> Self {
+        Self {
+            state: Box::new(()),
+            sample: Box::new(move |state, dt| {
+                if !state.is::<S>() {
+                    *state = Box::<S>::default();
+                }
+                sample(state.downcast_mut::<S>().unwrap(), dt)
+            }),
+        }
+    }
+}
+
+impl From<Option<Placement>> for Motion {
+    fn from(p: Option<Placement>) -> Self {
+        Self::new(move |_: &mut (), _| (p, false))
+    }
+}
+
+pub(super) struct Layer {
+    parent: Target,
+    children: Vec<(Target, Size)>,
+    motions: Vec<Motion>,
+}
+
+type Positions = Vec<(Target, Option<Placement>)>;
+
+impl Layer {
+    fn inherit(&mut self, old: Layer) {
+        // A keyed child can move to a different slot without remounting.
+        let mut states: HashMap<_, _> = old
+            .children
+            .into_iter()
+            .zip(old.motions)
+            .map(|((target, _), m)| (target, m.state))
+            .collect();
+        for ((target, _), motion) in self.children.iter().zip(&mut self.motions) {
+            if let Some(state) = states.remove(target) {
+                motion.state = state;
+            }
+        }
+    }
+
+    fn sample(&mut self, elapsed: Option<Duration>) -> Result<(Positions, bool), String> {
+        let mut moving = false;
+        let placements = self
+            .motions
+            .iter_mut()
+            .map(|m| {
+                let (p, more) = (m.sample)(&mut m.state, elapsed);
+                moving |= more;
+                p
+            })
+            .collect();
+        Ok((
+            ordered(&self.children, placements)?,
+            moving && elapsed.is_some(),
+        ))
+    }
+}
+
+struct Mounted {
+    layer: Layer,
+    parent: Fixed,
+    buttons: HashMap<Target, (Widget, f64)>,
+}
+
+impl Mounted {
+    fn apply(&mut self, elapsed: Option<Duration>) -> Result<bool, String> {
+        let (positions, moving) = self.layer.sample(elapsed)?;
+        let parent = &self.parent;
+        let mut previous: Option<&Widget> = None;
+        for (target, placement) in positions {
+            let (widget, opacity) = &self.buttons[&target];
+            widget.set_visible(placement.is_some());
+            let Some(p) = placement else {
+                continue;
+            };
+            if widget.prev_sibling().as_ref() != previous {
+                widget.insert_after(parent, previous);
+            }
+            previous = Some(widget);
+            widget.set_opacity(*opacity * f64::from(p.opacity));
+            let [a, b, c, d, e, f, g, h, i] = p.homography;
+            let matrix = graphene::Matrix::from_float([
+                a, d, 0., g, b, e, 0., h, 0., 0., 1., 0., c, f, 0., i,
+            ]);
+            parent.set_child_transform(widget, Some(&gsk::Transform::new().matrix(&matrix)));
+        }
+        Ok(moving)
+    }
+}
+
+#[derive(Default)]
+struct Playback {
+    mounted: HashMap<Target, Mounted>,
+    last: i64,
+    tick: Option<gtk4::TickCallbackId>,
+}
+
+impl Playback {
+    fn advance(&mut self, window: &Window, dt: Duration) -> Result<bool, String> {
+        let elapsed = window.settings().is_gtk_enable_animations().then_some(dt);
+        let mut more = false;
+        for layer in self.mounted.values_mut() {
+            more |= layer.apply(elapsed)?;
+        }
+        Ok(more)
+    }
+}
+
+pub(super) struct Display {
+    playback: Rc<RefCell<Playback>>,
+    close: UnboundedSender<Result<(), String>>,
+}
+
+impl Display {
+    pub(super) fn new(close: UnboundedSender<Result<(), String>>) -> Self {
+        Self {
+            playback: Rc::default(),
+            close,
+        }
+    }
+
+    pub(super) fn present(
+        &self,
+        window: &Window,
+        layers: Vec<Layer>,
+        widgets: &HashMap<Target, Native>,
+    ) -> Result<(), String> {
+        let mut playback = self.playback.borrow_mut();
+        if layers.is_empty() && playback.mounted.is_empty() {
+            return Ok(());
+        }
+        let mut previous = std::mem::take(&mut playback.mounted);
+        for mut layer in layers {
+            if let Some(old) = previous.remove(&layer.parent) {
+                layer.inherit(old.layer);
+            }
+            let parent = widgets
+                .get(&layer.parent)
+                .ok_or("missing projected canvas")?
+                .container()
+                .clone();
+            let mut buttons = HashMap::new();
+            for (target, _) in &layer.children {
+                let widget = &widgets
+                    .get(target)
+                    .ok_or("missing projected button")?
+                    .widget;
+                // Native has just restored the authored opacity for this publication.
+                buttons.insert(*target, (widget.clone(), widget.opacity()));
+            }
+            playback.mounted.insert(
+                layer.parent,
+                Mounted {
+                    layer,
+                    parent,
+                    buttons,
+                },
+            );
+        }
+        if !playback.advance(window, Duration::ZERO)? {
+            if let Some(tick) = playback.tick.take() {
+                tick.remove();
+            }
+        } else if playback.tick.is_none() {
+            let weak = Rc::downgrade(&self.playback);
+            let close = self.close.clone();
+            playback.last = window
+                .frame_clock()
+                .ok_or("missing display clock")?
+                .frame_time();
+            playback.tick = Some(window.add_tick_callback(move |window, clock| {
+                let Some(state) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let mut play = state.borrow_mut();
+                let now = clock.frame_time();
+                let dt = Duration::from_micros(now.saturating_sub(play.last).max(0) as u64);
+                play.last = now;
+                match play.advance(window, dt) {
+                    Ok(true) => return glib::ControlFlow::Continue,
+                    Ok(false) => (),
+                    Err(e) => {
+                        let _ = close.unbounded_send(Err(e));
+                    }
+                }
+                play.tick.take();
+                glib::ControlFlow::Break
+            }));
+        }
+        Ok(())
     }
 }

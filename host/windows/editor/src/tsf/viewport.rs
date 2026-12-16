@@ -311,7 +311,7 @@ impl Builder<'_> {
             } else {
                 &[]
             };
-            let metrics = super::fallback::measure(&self.renderer.factory, &layout, plain)?;
+            let metrics = super::fallback::measure(&self.renderer.factory, &layout, plain, None)?;
             require(metrics.height > 0.)?;
             Ok((layout, metrics.height))
         }

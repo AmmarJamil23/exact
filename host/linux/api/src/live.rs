@@ -1,7 +1,7 @@
 //! A query worker travels beside one plan. Its digest detects mixed products (LLP 1231.000 D28).
 use super::*;
 use exact_core_plan::host_facts;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const FILE: &str = "app.queries";
 
@@ -20,14 +20,18 @@ pub(super) fn provider(_plan: &Plan) -> Provider {
     Provider::Queries
 }
 
-/// Check the services for a live query session with locally linked drawers.
-/// Installed query products always have an empty drawer roster.
-pub fn drawing_services(p: &Plan, drawers: &[(String, usize)]) -> Result<(), String> {
-    let complete = p.surfaces.iter().all(|row| {
-        drawers
-            .iter()
-            .any(|(name, arity)| name == p.str(row.name) && *arity == row.args.len as usize)
-    });
+/// Each surface has one locally linked provider. Installed query products have none.
+pub fn drawing_services(p: &Plan, providers: &[(String, usize)]) -> Result<(), String> {
+    let mut arities = BTreeMap::new();
+    for (name, arity) in providers {
+        if arities.insert(name.as_str(), *arity).is_some() {
+            return Err(format!("duplicate provider for canvas surface {name}"));
+        }
+    }
+    let complete = p
+        .surfaces
+        .iter()
+        .all(|row| arities.get(p.str(row.name)) == Some(&(row.args.len as usize)));
     services(p, complete)
 }
 

@@ -6,6 +6,47 @@ use gtk4::{
     ProgressBar, ScrolledWindow, Spinner, TextView,
 };
 
+// An empty GTK cycle can finish between native activation and the reply.
+// Advance only the pending clock source. GTK still runs layout and paint.
+pub(super) fn draw_activation(window: &Window) {
+    use glib::translate::{from_glib_none, ToGlibPtr};
+    let context = glib::MainContext::default();
+    let Some(clock) = window.frame_clock().filter(|_| context.is_owner()) else {
+        return;
+    };
+    // SAFETY: GTK owns the clock and its sources on this thread. Keep the
+    // clock live and take a source reference before returning to the loop.
+    let source: Option<glib::Source> = unsafe {
+        from_glib_none(glib::ffi::g_main_context_find_source_by_user_data(
+            context.to_glib_none().0,
+            clock.as_ptr().cast(),
+        ))
+    };
+    if let Some(source) = source {
+        let now = glib::monotonic_time();
+        advance_frame(&source, now, clock.refresh_info(now).0);
+    }
+}
+
+fn advance_frame(source: &glib::Source, now: i64, interval: i64) {
+    let remaining = source.ready_time().saturating_sub(now);
+    if !(1..=interval.saturating_mul(2)).contains(&remaining) {
+        return;
+    }
+    // Source names are implementation details. Leave unknown schedulers alone.
+    let expected = match source.name().as_deref() {
+        Some("[gtk] gdk_frame_clock_flush_idle") => glib::ffi::G_PRIORITY_DEFAULT + 1,
+        Some("[gtk] gdk_frame_clock_paint_idle") => gdk::PRIORITY_REDRAW as i32,
+        _ => return,
+    };
+    if source.priority() == expected {
+        use glib::translate::ToGlibPtr;
+        // SAFETY: the reference keeps the source alive. Zero makes it ready
+        // for normal dispatch without calling GTK reentrantly.
+        unsafe { glib::ffi::g_source_set_ready_time(source.to_glib_none().0, 0) };
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Background(Option<(gtk4::CssProvider, String)>);
 
