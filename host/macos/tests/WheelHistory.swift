@@ -184,6 +184,18 @@ final class Snapshot {
     event.phase = phase
     precondition(!input.route(ticks, event, window))
   }
+  let mouse = SessionView()
+  event.hasPreciseScrollingDeltas = false
+  event.phase = []
+  for tick in 1...256 {
+    event.scrollingDeltaY = CGFloat(tick)
+    precondition(!input.route(mouse, event, window))
+  }
+  precondition(mouse.wheel.isEmpty)
+  event.phase = .mayBegin
+  precondition(!input.route(mouse, event, window))
+  event.phase = []
+  precondition(!input.route(mouse, event, window))
   DispatchQueue.main.async {
     precondition(
       a.wheel.prefix(6).map { $0.split(separator: ",").suffix(2).joined(separator: ",") }
@@ -199,6 +211,11 @@ final class Snapshot {
     precondition(ticks.runs.count == 8)
     precondition(ticks.runs[0] == ticks.runs[1])
     precondition(Set(ticks.runs.dropFirst()).count == 7)
+    precondition(mouse.runs.count == 257 && Set(mouse.runs.prefix(256)).count == 1)
+    precondition(mouse.runs.last != mouse.runs.first)
+    for (index, value) in mouse.wheel.prefix(256).enumerated() {
+      precondition(value.hasSuffix(",-\(index + 1).0,1,5,none,0"))
+    }
     exit(0)
   }
 }

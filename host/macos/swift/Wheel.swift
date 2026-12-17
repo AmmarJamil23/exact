@@ -9,6 +9,7 @@ struct MacWheelSample {
     momentum = !momentumPhase.isEmpty
     discrete = phase.isEmpty && !momentum
     switch momentum ? momentumPhase : phase {
+    case []: self.phase = "none"
     case .began: self.phase = "began"
     case .ended: self.phase = "ended"
     case .cancelled: self.phase = "cancelled"
@@ -61,27 +62,27 @@ struct MacWheelRoute {
   private var routing = MacWheelRoute()
   private let history = MacHistoryInput()
   private var wheelRun: UInt64 = 0
-  private var wasChanging = false
+  private var runPhase: String?
 
   func cancel() {
     history.cancel()
-    wasChanging = false
+    runPhase = nil
     routing = MacWheelRoute()
   }
 
   func route(_ host: SessionView, _ event: NSEvent, _ window: NSWindow?) -> Bool {
     guard let window, event.belongs(to: window) else { return false }
-    // A phase-less mouse turn also reports "changed". Only consecutive AppKit
-    // changes share a request number, even when mayBegin posts no observation.
-    let changing =
+    let sample = MacWheelSample(event.phase, event.momentumPhase)
+    // Even an unposted mayBegin ends the previous run.
+    let repeatable =
       (event.phase == .changed && event.momentumPhase.isEmpty)
       || (event.phase.isEmpty && event.momentumPhase == .changed)
-    if !changing || !wasChanging { wheelRun &+= 1 }
-    wasChanging = changing
+      || (sample.discrete && !event.hasPreciseScrollingDeltas)
+    if !repeatable || runPhase != sample.phase { wheelRun &+= 1 }
+    runPhase = repeatable ? sample.phase : nil
     guard let root = host.activePointerRoot(in: window), event.phase != .mayBegin else {
       return false
     }
-    let sample = MacWheelSample(event.phase, event.momentumPhase)
     if !sample.momentum && (sample.phase == "began" || sample.phase == "cancelled") {
       history.cancel()
     }

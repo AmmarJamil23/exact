@@ -66,7 +66,10 @@ impl<'a> WheelPayload<'a> {
                 _ => return None,
             },
             flags: fields.next()?.parse::<u8>().ok().filter(|n| *n < 16)?,
-            phase: phase(fields.next()?)?,
+            phase: match fields.next()? {
+                "none" => "none",
+                field => phase(field)?,
+            },
             momentum: match fields.next()? {
                 "0" => false,
                 "1" => true,
@@ -82,8 +85,9 @@ pub fn accumulate_wheel(previous: &str, incoming: &mut String) -> bool {
     let (Some(a), Some(b)) = (WheelPayload::parse(previous), WheelPayload::parse(incoming)) else {
         return false;
     };
-    if a.phase != "changed"
-        || b.phase != "changed"
+    let discrete = b.phase == "none" && b.mode == 1 && !b.momentum;
+    if (b.phase != "changed" && !discrete)
+        || a.phase != b.phase
         || a.mode != b.mode
         || a.flags != b.flags
         || a.momentum != b.momentum
@@ -96,11 +100,12 @@ pub fn accumulate_wheel(previous: &str, incoming: &mut String) -> bool {
     }
     // Debug formatting round-trips binary64 and bounds the length of tiny fractions.
     *incoming = format!(
-        "{:?},{:?},{dx:?},{dy:?},{},{},changed,{}",
+        "{:?},{:?},{dx:?},{dy:?},{},{},{},{}",
         b.x,
         b.y,
         b.mode,
         b.flags,
+        b.phase,
         u8::from(b.momentum)
     );
     true
