@@ -87,6 +87,38 @@ fn field() -> Document {
 }
 
 #[test]
+fn seeded_only_changes_to_the_composition_reach_text_edit() -> Result<()> {
+    use exact_windows_editor::tsf::CompositionEvent::*;
+    for (selection, replacement, event) in [
+        (0..1, "外", None),
+        (1..2, "🦊", None),
+        (4..5, "外", None),
+        (5..6, "外", None),
+        (1..5, "x東京y", None),
+        (1..5, "x大阪y", Some("大阪")),
+        (1..5, "🎨駅y", Some("駅")),
+        (1..5, "x東🎨", Some("")),
+        (1..5, "x", Some("")),
+        (2..4, "西京", Some("西")),
+        (2..4, "", Some("")),
+        (4..4, "駅", Some("駅")),
+    ] {
+        let mut doc = field().projection("ab東京cd").unwrap();
+        doc.mark(Some(2..4)).unwrap();
+        doc.select(selection.clone()).unwrap();
+        let store = Store::new(HWND::default(), doc);
+        store.observe_compositions();
+        store.insert(replacement)?;
+        let events = store.take_composition_events();
+        match event {
+            Some(expected) => assert!(matches!(events.as_slice(), [Changed(s)] if s == expected)),
+            None => assert!(events.is_empty(), "{selection:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn seeded_value_replacement_preserves_a_refused_selection() -> Result<()> {
     let mut doc = field().with_limit(2);
     doc.select(0..1).unwrap();

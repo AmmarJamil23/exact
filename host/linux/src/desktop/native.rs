@@ -413,6 +413,29 @@ fn field_hints(meta: &exact_core_engine::TerminalNodeMeta) -> (InputPurpose, Inp
     (purpose, hints)
 }
 
+// Input methods can use the surface's unmap notification to dismiss their
+// popups. Keep the editor realized until those handlers have returned.
+pub(super) async fn destroy(window: &Window) {
+    if let Some(surface) = window.surface() {
+        let (send, unmapped) = futures_channel::oneshot::channel();
+        let send = Cell::new(Some(send));
+        let handler = surface.connect_mapped_notify(move |surface| {
+            if !surface.is_mapped() {
+                if let Some(send) = send.take() {
+                    let _ = send.send(());
+                }
+            }
+        });
+        // Closing before the first map can cancel both notifications.
+        let limit = if surface.is_mapped() { 250 } else { 0 };
+        window.set_visible(false);
+        let timeout = glib::timeout_future(std::time::Duration::from_millis(limit));
+        let _ = select(unmapped, timeout).await;
+        surface.disconnect(handler);
+    }
+    window.destroy();
+}
+
 pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
