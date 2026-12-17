@@ -345,6 +345,7 @@ export type ExceptionReport = MessageReport & Description & {
   causes: ReportCause[]; request: ReportRequest | null;
 };
 type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
+type EventProcessor = Filter<MessageReport | ExceptionReport>;
 type History = Scoped & BreadcrumbPolicy & { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
 type Exceptions = History & {
   captureException(input: ExceptionReport): Promise<string>;
@@ -389,6 +390,7 @@ export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs' | 'user'>
 type Attributes = Record<string, string | boolean | number>;
 type Scoped = { scope?: ReturnType<typeof createScope> };
 type ScopeData = {
+  processors: EventProcessor[];
   user: Partial<ReportUser> | null;
   level: string | null;
   fingerprint: string[];
@@ -406,10 +408,12 @@ function copyUser(user: Partial<ReportUser> | null) {
 // an action owns its scope. no ambient user is installed on the native sdk or the page.
 function createScope(parent?: ScopeData) {
   const data: ScopeData = parent ?? {
-    user: null, level: null, fingerprint: [],
+    processors: [], user: null, level: null, fingerprint: [],
     tags: new Map(), flags: new Map(), contexts: new Map(), extras: new Map(), attributes: new Map(),
   };
   return {
+    addEventProcessor(processor: EventProcessor) { data.processors.push(processor); },
+    processors() { return data.processors.slice(); },
     setUser(user: Partial<ReportUser> | null) { data.user = copyUser(user); },
     setLevel(level: string | null) { data.level = level; },
     setFingerprint(parts: string[]) { data.fingerprint = [...parts]; },
@@ -433,6 +437,7 @@ function createScope(parent?: ScopeData) {
     },
     snapshot(): ScopeData {
       return {
+        processors: data.processors.slice(),
         user: copyUser(data.user), level: data.level, fingerprint: [...data.fingerprint],
         tags: new Map(data.tags), flags: new Map(data.flags),
         contexts: new Map(data.contexts), extras: new Map(data.extras), attributes: new Map(data.attributes),
@@ -532,7 +537,8 @@ function applyScope(scope: ScopeData, event: ReportDetails): ReportDetails {
 }
 
 function context(recorder: Scoped & { beforeSend?: unknown }, supplied: ReportDetails = {}): ReportContext {
-  const details = recorder.scope ? applyScope(recorder.scope.snapshot(), supplied) : supplied;
+  const scope = recorder.scope?.snapshot();
+  const details = scope ? applyScope(scope, supplied) : supplied;
   const user = copyUser(details.user ?? null);
   const breadcrumbs = (details.breadcrumbs ?? []).slice(-100).map(reportBreadcrumb);
   const result: ReportContext = {
@@ -540,7 +546,7 @@ function context(recorder: Scoped & { beforeSend?: unknown }, supplied: ReportDe
     fingerprint: [], trace: null, ...details, breadcrumbs,
     user: user ? { id: null, username: null, email: null, ipAddress: null, ...user } : null,
   };
-  if (!recorder.beforeSend) return result;
+  if (!recorder.beforeSend && !scope?.processors.length) return result;
   // a filter can edit nested fields in place. never hand it the caller's buffers or a live trace.
   const { layout } = result;
   return {
@@ -573,10 +579,23 @@ async function includeHistory(recorder: History, details: ReportContext) {
   details.breadcrumbs = [...recent, ...details.breadcrumbs].slice(-100);
 }
 
+async function processEvent(recorder: History, event: MessageReport | ExceptionReport, original?: unknown) {
+  // freeze the chain before the first await. registration during a capture affects later calls.
+  const processors = recorder.scope?.processors() ?? [];
+  await includeHistory(recorder, event.details);
+  for (const processor of processors) {
+    const next = await processor(event, original);
+    if (!next) throw new Error('Report filtered');
+    event = next;
+  }
+  return event;
+}
+
 // keep the original thrown value inside the app. only the approved report crosses the module boundary.
 async function captureFailure(recorder: Exceptions, event: ExceptionReport, original?: unknown): Promise<string> {
-  await includeHistory(recorder, event.details);
-  const approved = recorder.beforeSend ? await recorder.beforeSend(event, original) : event;
+  const prepared = await processEvent(recorder, event, original);
+  if (!('name' in prepared)) throw new Error('Expected an exception');
+  const approved = recorder.beforeSend ? await recorder.beforeSend(prepared, original) : prepared;
   if (!approved) throw new Error('Report filtered');
   return recorder.captureException(approved);
 }
@@ -618,8 +637,9 @@ export async function reportContractFailure(
 }
 
 async function captureNote(recorder: Messages, event: MessageReport): Promise<string> {
-  await includeHistory(recorder, event.details);
-  const approved = recorder.beforeSend ? await recorder.beforeSend(event, undefined) : event;
+  const prepared = await processEvent(recorder, event);
+  if ('name' in prepared) throw new Error('Expected a message');
+  const approved = recorder.beforeSend ? await recorder.beforeSend(prepared, undefined) : prepared;
   if (!approved) throw new Error('Report filtered');
   return recorder.captureMessage(approved);
 }

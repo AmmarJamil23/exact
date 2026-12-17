@@ -148,3 +148,68 @@ test('edits to an event and its attachments leave reusable input and active span
   expect(unrelated).toMatchObject({ user: { data: { plan: 'paid' } }, contexts: { cart: { total: 35 } } });
   expect(items.filter(([header]) => header.type === 'attachment').map(([, bytes]) => bytes[0])).toEqual([66, 65]);
 });
+
+test('processors inherit the current chain and see history before the final filter', async () => {
+  const { reporter, items } = await readyReceiver();
+  const thrown = new Error('private');
+  const originals = [];
+  const recorder = {
+    ...reporter,
+    async beforeSend(event, original) {
+      originals.push(original);
+      return { ...event, message: event.message + ' final' };
+    },
+  };
+  await reporter.addBreadcrumb({ item: { category: 'checkout', message: 'Paid' } });
+  await withScope(recorder, async parent => {
+    parent.scope.addEventProcessor(async (event, original) => {
+      await Promise.resolve();
+      expect(original).toBe('name' in event ? thrown : undefined);
+      expect(event.details.breadcrumbs[0].message).toBe('Paid');
+      return { ...event, message: event.message + ' parent' };
+    });
+    const first = reportMessage(parent, 'First');
+    parent.scope.addEventProcessor(event => ({ ...event, message: event.message + ' later' }));
+    await first;
+    await withScope(parent, async child => {
+      child.scope.addEventProcessor(event => {
+        event.details.user = null;
+        event.message += ' child';
+        return event;
+      });
+      await reportException(child, thrown, { details: { user: { id: 'private' } } });
+    });
+    await reportMessage(parent, 'Last');
+  });
+  await reportMessage(reporter, 'Unrelated');
+  await reporter.destroy();
+  const [first, exception, last, unrelated] = events(items);
+  expect(first.message).toBe('First parent final');
+  expect(exception.exception.values.at(-1).value).toBe('Handled application error parent later child final');
+  expect(exception.user?.id).toBeUndefined();
+  expect(last.message).toBe('Last parent later final');
+  expect(unrelated.message).toBe('Unrelated');
+  expect(originals).toEqual([undefined, thrown, undefined]);
+  expect(JSON.stringify(items)).not.toContain('private');
+});
+
+test('a rejected, dropped or misclassified event never reaches the final filter or recovery callback', async () => {
+  const { reporter, items } = await readyReceiver();
+  const thrown = new Error('private');
+  const calls = [];
+  const source = { ...reporter, beforeSend: event => { calls.push('final'); return event; } };
+  for (const processor of [
+    () => null, async () => { throw new Error('failed'); },
+    ({ name, ...event }) => name ? event : { ...event, name: 'Unexpected' },
+  ]) {
+    await withScope(source, async scoped => {
+      scoped.scope.addEventProcessor(processor);
+      await expect(reportMessage(scoped, 'private')).rejects.toThrow();
+      await expect(reportAction(scoped, { name: 'Cart', operation: 'ui.action' }, () => { throw thrown; },
+        () => calls.push('recover'))).rejects.toBe(thrown);
+    });
+  }
+  await reporter.destroy();
+  expect(calls).toEqual([]);
+  expect(events(items)).toEqual([]);
+});

@@ -431,6 +431,10 @@ export async function checkCart(): Promise<string> {
   return withScope({ captureMessage }, async scoped => {
     scoped.scope.setTag('screen', 'checkout');
     scoped.scope.setContext('cart', { items: 2 });
+    scoped.scope.addEventProcessor(event => {
+      event.details.user = null;
+      return event;
+    });
     await reportMessage(scoped, 'Checkout opened');
     return reportMessage(scoped, 'Cart ready');
   });
@@ -443,6 +447,15 @@ or clear it with `setUser(null)`. Other setters include `setTags`,
 `setExtra`, `setExtras`, `setLevel`, `setFeatureFlag` and `setFingerprint`.
 Event details override the scope by key or context name. A nested
 callback can remove a context with `setContext(name, null)`.
+
+Use [event processors](https://docs.sentry.io/platforms/react-native/enriching-events/event-processors/)
+to apply multiple rules to messages and exceptions. The helper takes a
+snapshot of the rules when capture begins. After loading breadcrumbs,
+it awaits each rule in registration order and passes the result to the
+next. A child inherits its parent's rules. The recorder's `beforeSend`
+runs last. Each rule gets the report and the original thrown value, if
+any. Keep the original private. Return the same kind of report or
+`null` to drop it. A rule that throws also stops capture.
 
 Only reports made through that recorder inherit these values. Pass
 it as `captureFailures` for HTTP errors. The original recorder, SDK
