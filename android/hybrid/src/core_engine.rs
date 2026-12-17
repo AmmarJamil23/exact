@@ -138,6 +138,8 @@ fn from_plan(
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);
         CoreEngine::selected(plan.clone(), session_id, host, links)?
     };
+    #[cfg(exact_wall_clock)]
+    engine.set_wall_clock(crate::deadlines::wall_clock);
     engine.set_native_button_sizing(true);
     engine.set_portable_symbols(true);
     engine.set_back_to_first_tab(cfg!(feature = "back-to-first-tab"));

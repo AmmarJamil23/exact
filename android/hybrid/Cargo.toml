@@ -37,6 +37,9 @@ exact-scene = { path = "../../scene" }
 [target.'cfg(not(exact_core_product))'.dependencies]
 exact-core-link = { path = "../../engine/core-link" }
 
+[target.'cfg(exact_wall_clock)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
 [target.'cfg(any(exact_canvas_images, exact_dynamic_colours))'.dependencies]
 exact-schema = { path = "../../kernel/schema" }
 
@@ -61,6 +64,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_core_product)',
   'cfg(exact_tier2_text)',
   'cfg(exact_clock)',
+  'cfg(exact_wall_clock)',
   'cfg(exact_wakelock)',
   'cfg(exact_video)',
   'cfg(exact_dialogs)',

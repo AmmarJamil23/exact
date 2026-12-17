@@ -13,6 +13,26 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
+#[cfg(exact_wall_clock)]
+pub(crate) fn wall_clock(
+    _: &mut exact_core_plan::host_facts::HostFacts,
+) -> Result<(f64, f64), &'static str> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "the device clock is before the unix epoch")?;
+    let seconds = libc::time_t::try_from(now.as_secs()).map_err(|_| "invalid device time")?;
+    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // safety: localtime_r initializes the caller's record on success.
+    let local = unsafe {
+        if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
+            return Err("the local utc offset is unavailable");
+        }
+        local.assume_init()
+    };
+    Ok((now.as_secs_f64() * 1000., local.tm_gmtoff as f64 / 60.))
+}
+
 /// Session-scoped monotonic clock that freezes cleanly across Activity pause/resume (`P12`).
 ///
 /// Supports both real monotonic `Instant::now()` (production) and explicit hostless test
@@ -25,16 +45,18 @@ pub(crate) struct PauseableClock {
     manual_ms: Cell<Option<f64>>,
 }
 
-impl PauseableClock {
-    pub(crate) fn new() -> Rc<Self> {
-        Rc::new(Self {
+impl Default for PauseableClock {
+    fn default() -> Self {
+        Self {
             origin: Instant::now(),
             paused_at: Cell::new(None),
             paused_ms: Cell::new(0.0),
             manual_ms: Cell::new(None),
-        })
+        }
     }
+}
 
+impl PauseableClock {
     pub(crate) fn now_ms(&self) -> f64 {
         if let Some(manual) = self.manual_ms.get() {
             return manual;
@@ -45,10 +67,7 @@ impl PauseableClock {
     }
 
     pub(crate) fn pause(&self) {
-        if self.manual_ms.get().is_some() {
-            return;
-        }
-        if self.paused_at.get().is_none() {
+        if self.manual_ms.get().is_none() && self.paused_at.get().is_none() {
             self.paused_at.set(Some(Instant::now()));
         }
     }
@@ -58,30 +77,18 @@ impl PauseableClock {
             return;
         }
         if let Some(start) = self.paused_at.take() {
-            let delta = Instant::now()
-                .saturating_duration_since(start)
-                .as_secs_f64()
-                * 1000.0;
+            let delta = start.elapsed().as_secs_f64() * 1000.0;
             self.paused_ms.set(self.paused_ms.get() + delta);
         }
     }
 }
 
 /// Per-session deadline state owned by [`Session`] (`P12`).
+#[derive(Default)]
 pub(crate) struct DeadlineState {
     pub(crate) clock: Rc<PauseableClock>,
     pub(crate) arm: Option<ArmedDeadline>,
     pub(crate) live_installed: bool,
-}
-
-impl Default for DeadlineState {
-    fn default() -> Self {
-        Self {
-            clock: PauseableClock::new(),
-            arm: None,
-            live_installed: false,
-        }
-    }
 }
 
 /// Snapshot returned to the host after arming a deadline.
@@ -158,6 +165,24 @@ impl Session {
         })
     }
 
+    // stop at the first refusal, even if a later queued input would succeed.
+    fn drain_for_wake(&mut self, phase: &str) -> bool {
+        loop {
+            match self.engine.run() {
+                Verdict::Idle => return true,
+                Verdict::Accepted
+                | Verdict::Dropped
+                | Verdict::WrongSession
+                | Verdict::StaleGeneration
+                | Verdict::OwnerGone => {}
+                other => {
+                    self.error = format!("{phase} refused: {other:?}");
+                    return false;
+                }
+            }
+        }
+    }
+
     /// Fire the currently armed deadline, advancing the live session clock and pumping the loader.
     ///
     /// Tracks recorded engine turns independently of the final verdict so partial commits
@@ -172,23 +197,7 @@ impl Session {
             return WakeOutcome::Ignored;
         }
         let before_turns = self.engine.next_turn_index();
-        let mut refused = false;
-        // Drain any pre-existing queued inputs first (matching Apple's `exact_canvas_wake`).
-        loop {
-            match self.engine.run() {
-                Verdict::Idle => break,
-                Verdict::Accepted
-                | Verdict::Dropped
-                | Verdict::WrongSession
-                | Verdict::StaleGeneration
-                | Verdict::OwnerGone => {}
-                other => {
-                    self.error = format!("pre-wake turn refused: {other:?}");
-                    refused = true;
-                    break;
-                }
-            }
-        }
+        let mut refused = !self.drain_for_wake("pre-wake turn");
         let current_now = self.engine.deadline().map_or(arm.time.now_ms, |d| d.now_ms);
         let sample_ms = if self.deadline.live_installed {
             self.deadline.clock.now_ms()
@@ -213,21 +222,7 @@ impl Session {
         if !refused {
             let verdict = self.engine.post_deadline(arm, target_ms);
             match verdict {
-                Verdict::Queued => loop {
-                    match self.engine.run() {
-                        Verdict::Idle => break,
-                        Verdict::Accepted
-                        | Verdict::Dropped
-                        | Verdict::WrongSession
-                        | Verdict::StaleGeneration
-                        | Verdict::OwnerGone => {}
-                        other => {
-                            self.error = format!("deadline wake refused: {other:?}");
-                            refused = true;
-                            break;
-                        }
-                    }
-                },
+                Verdict::Queued => refused = !self.drain_for_wake("deadline wake"),
                 Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone => {}
                 other => {
                     self.error = format!("deadline post refused: {other:?}");

@@ -6,6 +6,20 @@ use exact_macos::{
 use std::path::Path;
 
 #[test]
+fn wall_time_is_selected_independently_of_timers() {
+    let wall = contract::compile(
+        "type Clock = { epochAtZero: number }\ncomponent App:\n  resource clock = exactTime() as shape Clock\n  view:\n    text clock.epochAtZero.toString()\n",
+    ).unwrap();
+    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let config = MacosAppConfig::defaults_for("Clock");
+    for release in [false, true] {
+        let select = |plan| select_for_plan(plan, &config, release).archive_plan;
+        assert!(select(&wall).wall_clock);
+        assert!(!select(&plain).wall_clock);
+    }
+}
+
+#[test]
 fn seeded_popup_is_linked_only_for_a_plan_with_choices() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/select");
     let (plan, _) = compile_app_plan(&app).unwrap();

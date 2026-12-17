@@ -988,6 +988,7 @@ dependencies = [
  "exact-svg-parse",
  "exact-text-android",
  "exact-vector",
+ "libc",
  "serde_json",
 ]
 

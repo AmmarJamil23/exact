@@ -89,6 +89,68 @@ component App
       text first testId="first"
 "##;
 
+#[cfg(exact_wall_clock)]
+#[test]
+fn wall_time_is_available_on_the_first_frame_without_a_wake() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let plan = compile_plan(
+        r#"type Clock = { epochAtZero: number, utcOffset: number }
+component App:
+  resource clock = exactTime() as shape Clock
+  view:
+    column:
+      text clock.epochAtZero.toString() testId="epoch"
+      text clock.utcOffset.toString() testId="offset"
+"#,
+    );
+    let epoch = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            * 1000.
+    };
+    let before = epoch();
+
+    let app = exact_android::window::AndroidApp::from_bytes(&plan).unwrap();
+    let standalone = Session::boot(
+        &plan,
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let activity = Session::new_in_app(
+        &app,
+        2,
+        true,
+        false,
+        "/",
+        None,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+        || {},
+    )
+    .unwrap();
+    let after = epoch();
+    for mut session in [standalone, activity] {
+        let mut mirror = Mirror::default();
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let value = |id: &str| {
+            mirror.nodes[&mirror.by_test_id(id).unwrap()]
+                .text
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert!((before - 1.0..=after + 1.0).contains(&value("epoch")));
+        assert!(value("offset").abs() <= 18. * 60.);
+        assert!(session.next_deadline().is_none());
+    }
+}
+
 #[test]
 fn repeating_every_timer_ticks_skips_stalled_beats_cancels_and_resumes_cleanly() {
     let plan = compile_plan(TIMER_APP);

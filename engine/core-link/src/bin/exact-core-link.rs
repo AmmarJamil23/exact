@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wakelock --has-app-sources --has-video --has-transforms --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-app-sources --has-video --has-transforms --has-layout-motion --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-routes --tier2-text --has-paragraphs"
         );
         process::exit(2);
     }
@@ -16,6 +16,7 @@ fn main() {
                 "--has-images" => exact_core_link::plan_uses_images(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),
                 "--has-clock" => !exact_core_plan::never_wakes(&plan),
+                "--has-wall-clock" => exact_plan::reads_wall_clock(&plan),
                 "--has-video" => exact_core_link::plan_uses_video(&plan),
                 "--has-transforms" => exact_core_link::plan_uses_android_transforms(&plan),
                 "--has-layout-motion" => exact_core_plan::presentation::uses_layout_motion(&plan),
@@ -61,10 +62,7 @@ fn main() {
     if args.len() == 4 && args[1] == "--font-stacks" {
         let plan = read_plan(&args[2]);
         if let Some(json) = exact_core_link::serialize_custom_font_stacks(&plan) {
-            fs::write(&args[3], json).unwrap_or_else(|e| {
-                eprintln!("write {}: {e}", args[3]);
-                process::exit(1);
-            });
+            write_output(&args[3], &json);
             println!("1");
         } else {
             println!("0");
@@ -85,17 +83,19 @@ fn main() {
         }
     };
     match emitted {
-        Ok(source) => {
-            fs::write(&args[2], source).unwrap_or_else(|e| {
-                eprintln!("write {}: {e}", args[2]);
-                process::exit(1);
-            });
-        }
+        Ok(source) => write_output(&args[2], source.as_bytes()),
         Err(refusal) => {
             eprintln!("core link refused: {refusal}");
             process::exit(1);
         }
     }
+}
+
+fn write_output(path: &str, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap_or_else(|e| {
+        eprintln!("write {path}: {e}");
+        process::exit(1);
+    });
 }
 
 fn read_plan(input: &str) -> exact_plan::Plan {

@@ -7,7 +7,7 @@ use exact_plan::Value;
 pub const MAX_CLOCK_MS: f64 = 9_007_199_254_740_991.0;
 
 /// Reserved resource source, answered before the app data seam.
-pub const SOURCE: &str = "exactTime";
+pub use exact_plan::{reads_wall_clock, TIME_SOURCE as SOURCE};
 /// Fields an app may declare, filled by name.
 pub const FIELDS: &[&str] = &[
     "epochAtZero",
@@ -310,13 +310,6 @@ impl Place {
             _ => None,
         }
     }
-}
-
-/// Whether a plan's resource table reads the wall clock.
-pub fn reads_wall_clock(plan: &exact_plan::Plan) -> bool {
-    plan.resources
-        .iter()
-        .any(|row| plan.str(row.source) == SOURCE)
 }
 
 /// Add host facts to the current launch without discarding facts already supplied to it.

@@ -558,7 +558,7 @@ pub(crate) fn select_with_modules(
         bound_path: false,
         date_picker: false,
         select_control: false,
-        wall_clock: false,
+        wall_clock: exact_plan::reads_wall_clock(plan),
         button_metrics: false,
         root_settings: plan.root_settings_required(),
         mac_store: config.store.then(|| "store.rs".into()),
