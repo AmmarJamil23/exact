@@ -54,6 +54,27 @@ fn advance_frame(source: &glib::Source, now: i64, interval: i64) {
 }
 
 const BARE_BUTTON: &str = "exact-pressable";
+const BUTTON_BOX: &str = "padding: 0; min-width: 0; min-height: 0; border-width: 0;";
+
+#[derive(Default)]
+pub(super) struct ButtonStyle(std::cell::OnceCell<gtk4::CssProvider>);
+
+impl ButtonStyle {
+    #[allow(deprecated)]
+    fn attach(&self, button: &Button) {
+        let provider = self.0.get_or_init(|| {
+            let provider = gtk4::CssProvider::new();
+            provider.load_from_string(&format!(
+                "* {{{BUTTON_BOX} background: transparent; transition: none; border-radius: 0;}}
+                 *:focus-visible {{ outline: 2px solid alpha(@theme_selected_bg_color, 0.5); outline-offset: -2px; }}"
+            ));
+            provider
+        });
+        button
+            .style_context()
+            .add_provider(provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Background(Option<(gtk4::CssProvider, String)>);
@@ -72,12 +93,7 @@ impl Background {
             (css, String::new())
         });
         if properties != *old {
-            let focus = if w.css_name() == BARE_BUTTON {
-                "*:focus-visible { outline: 2px solid alpha(@theme_selected_bg_color, 0.5); outline-offset: -2px; }"
-            } else {
-                ""
-            };
-            css.load_from_string(&format!("* {{{properties}}}{focus}"));
+            css.load_from_string(&format!("* {{{properties}}}"));
             *old = properties;
         }
     }
@@ -104,6 +120,7 @@ glib::wrapper! {
 
 #[derive(Default)]
 pub(super) struct CaptionData {
+    fill: Cell<Option<u32>>,
     layout: RefCell<Option<pango::Layout>>,
 }
 
@@ -120,8 +137,14 @@ impl ButtonImpl for CaptionData {}
 impl WidgetImpl for CaptionData {
     #[allow(deprecated)]
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
-        self.parent_snapshot(snapshot);
         let widget = self.obj();
+        if let Some(rgba) = self.fill.get() {
+            let [r, g, b, _] = rgba.to_be_bytes();
+            let color = gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.);
+            let bounds = graphene::Rect::new(0., 0., widget.width() as f32, widget.height() as f32);
+            snapshot.append_color(&color, &bounds);
+        }
+        self.parent_snapshot(snapshot);
         let Some(layout) = self.layout.borrow().clone() else {
             return;
         };
@@ -145,6 +168,36 @@ pub(super) fn caption_point(width: i32, height: i32, logical: pango::Rectangle) 
 }
 
 impl Caption {
+    fn fill(&self, c: &Control) -> bool {
+        let color = c
+            .background
+            .filter(|p| {
+                c.material.is_none()
+                    && p.background_light & 255 == 255
+                    && [
+                        p.top,
+                        p.bottom,
+                        p.left,
+                        p.right,
+                        p.top_left_x,
+                        p.top_right_x,
+                        p.bottom_left_x,
+                        p.bottom_right_x,
+                        p.top_left_y,
+                        p.top_right_y,
+                        p.bottom_left_y,
+                        p.bottom_right_y,
+                    ]
+                    .into_iter()
+                    .all(|v| v == 0.)
+            })
+            .map(|p| p.background_light);
+        if self.imp().fill.replace(color) != color {
+            self.queue_draw();
+        }
+        color.is_some()
+    }
+
     fn project(&self, c: &Control) -> bool {
         // Keep a separate label when its text adds to the accessible name.
         if c.symbol.is_some()
@@ -476,6 +529,7 @@ impl Native {
 
     pub fn create(
         c: &Control,
+        face: &ButtonStyle,
         tx: Sender<Action>,
         serial: Rc<Cell<u64>>,
         #[cfg(feature = "providers")] views: &views::Registry,
@@ -597,11 +651,13 @@ impl Native {
             }
             _ => {
                 let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
-                    glib::Object::builder::<Caption>()
+                    let button = glib::Object::builder::<Caption>()
                         .property("has-frame", false)
                         .property("css-name", BARE_BUTTON)
                         .build()
-                        .upcast::<Button>()
+                        .upcast::<Button>();
+                    face.attach(&button);
+                    button
                 } else {
                     Button::builder().has_frame(c.kind == Kind::Button).build()
                 };
@@ -689,10 +745,13 @@ impl Native {
             scroll.apply(port);
         }
         let mut properties = String::new();
+        let caption = w.downcast_ref::<Caption>();
         if w.is::<Button>() {
             w.set_focus_on_click(!c.meta.retain_focus);
             // The allocated box includes the authored padding.
-            properties.push_str("padding: 0; min-width: 0; min-height: 0; border-width: 0;");
+            if caption.is_none() {
+                properties.push_str(BUTTON_BOX);
+            }
         }
         if let Some(icon) = w.downcast_ref::<gtk4::Image>() {
             icon.set_pixel_size(c.rect.w.min(c.rect.h));
@@ -719,7 +778,8 @@ impl Native {
                 "background: #{colour:08x}; box-shadow: inset 0 0 0 1px #18224020, inset 0 1px #ffffffaa;"
             ));
         }
-        if let Some(p) = c.background {
+        let direct = caption.is_some_and(|b| b.fill(c));
+        if let Some(p) = c.background.filter(|_| !direct) {
             use std::fmt::Write;
             if p.background_light & 255 != 0 {
                 push_fill(&mut properties, c.kind, p.background_light);

@@ -146,6 +146,7 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
         c.role = role;
         let mut control = Native::create(
             c,
+            &native::ButtonStyle::default(),
             tx.clone(),
             Rc::new(Cell::new(0)),
             #[cfg(feature = "providers")]
@@ -193,6 +194,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
     let (tx, rx) = mpsc::channel();
     let mut control = Native::create(
         c,
+        &native::ButtonStyle::default(),
         tx,
         Rc::new(Cell::new(0)),
         #[cfg(feature = "providers")]
@@ -365,6 +367,71 @@ fn seeded_ground_keeps_the_snapshot_node_and_paints_only_its_viewport() {
             }
         }
     }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_plain_fill_tracks_the_button_across_style_changes() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    c.kind = Kind::Pressable;
+    c.role = Role::Button;
+    c.group = false;
+    c.title = "Save".into();
+    c.name.clear();
+    let (tx, rx) = mpsc::channel();
+    let mut control = Native::create(
+        c,
+        &native::ButtonStyle::default(),
+        tx,
+        Rc::new(Cell::new(0)),
+        #[cfg(feature = "providers")]
+        &views::Registry::default(),
+    )
+    .unwrap();
+    let button = control.widget.clone().downcast::<Button>().unwrap();
+    let parent = Fixed::new();
+    parent.put(&button, 0., 0.);
+    let window = gtk4::Window::builder().child(&parent).build();
+    window.present();
+    for (rgba, radius) in [
+        (0x125697ff, 0.),
+        (0x804020ff, 0.),
+        (0x183838ff, 6.),
+        (0x36124aff, 0.),
+    ] {
+        c.background = Some(exact_scene::Paint {
+            background_light: rgba,
+            top_left_x: radius,
+            top_left_y: radius,
+            ..Default::default()
+        });
+        assert!(control.reusable(c));
+        control.apply(c, 0);
+        parent.allocate(240, 100, -1, None);
+        let style = gtk4::Snapshot::new();
+        style.render_background(&button.style_context(), 0., 0., 64., 28.);
+        assert_eq!(style.to_node().is_some(), radius != 0.);
+        let snapshot = gtk4::Snapshot::new();
+        parent.snapshot_child(&button, &snapshot);
+        let mut surface =
+            gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 4, 16).unwrap();
+        snapshot
+            .to_node()
+            .unwrap()
+            .draw(&gtk4::cairo::Context::new(&surface).unwrap());
+        let pixel = u32::from_ne_bytes(surface.data().unwrap()[196..200].try_into().unwrap());
+        assert_eq!(pixel, rgba.rotate_right(8));
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
+    }
+    window.destroy();
 }
 
 fn counter() -> (Host<(), impl Http>, Target) {

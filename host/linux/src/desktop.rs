@@ -171,6 +171,7 @@ struct WindowState {
     editors: Rc<native::Editors>,
     body: gtk4::ScrolledWindow,
     card: gtk4::Frame,
+    face: native::ButtonStyle,
     card_background: native::Background,
     popup: Fixed,
     return_to: Option<glib::WeakRef<Widget>>,
@@ -424,6 +425,7 @@ impl WindowState {
             } else {
                 let mut new = Native::create(
                     &c,
+                    &self.face,
                     self.input.clone(),
                     self.serial.clone(),
                     #[cfg(feature = "providers")]
@@ -1289,6 +1291,7 @@ async fn session(
         editors: native::Editors::watch(&window, input.clone()),
         body: scroll,
         card,
+        face: native::ButtonStyle::default(),
         card_background: native::Background::default(),
         popup,
         return_to: None,
