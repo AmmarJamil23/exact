@@ -3653,6 +3653,7 @@ grow = [
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
   [24, "Launch Linux transfer windows with the selected data service (LLP 1231.000 D21)."],
   [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
+  [134, "Soften the opaque section behind a native sticky heading in the Linux GTK trial (LLP 1231.000 D3)."],
   [253, "Observe drag hover, open live Linux links and refresh stationary drops after navigation (LLP 1231.000 D21)."],
   [576, "Deliver HTML and named photos on request and keep completed Linux exports readable after exit (LLP 1231.000 D21)."],
   [84, "Ship the Linux transfer presenter, recheck stationary previews and expire unclaimed releases (LLP 1231.000 D21)."],

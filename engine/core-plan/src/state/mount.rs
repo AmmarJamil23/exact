@@ -191,6 +191,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         DATA && links.data.is_some_and(|d| d.members)
             && used.get("resources.each").is_some_and(|&n| n > 1),
     )?;
+    // Owned slots live in their instances. A settled derive defines one cell
+    // even when it aliases a slot, while an at-read body defines none.
+    let roots = p.slots.iter().filter(|s| s.owner.is_none()).count();
+    let settled = p.derives.iter().filter(|d| !d.unsettled).count();
+    core.reserve_cells(roots + settled + resource_slots + mutations * 2)
+        .map_err(|e| format!("{e:?}"))?;
     #[cfg(exact_localized)]
     let mut host_facts = host_facts;
     let mut state = State {

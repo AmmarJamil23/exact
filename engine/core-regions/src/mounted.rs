@@ -1,17 +1,17 @@
-//! Mounted static sites, in publication order, and their format-6 event targets.
+//! Mounted static sites and their event targets.
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::{collections::BTreeMap, rc::Rc};
 use core::cell::RefCell;
-use exact_core::SlotId;
+use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
 
 #[derive(Default)]
 pub struct Sites {
     pub names: exact_core::scene_names::Names,
-    nodes: BTreeMap<SlotId, (NodesId, Option<StrId>)>,
+    nodes: PagedColumn<(NodesId, Option<StrId>)>,
     arguments: Bodies,
 }
 
@@ -68,12 +68,11 @@ impl Sites {
                 .split_ascii_whitespace()
                 .any(|t| plan.str(*id).eq_ignore_ascii_case(t))
         });
-        self.nodes.insert(id, (row, control));
-        Ok(())
+        self.nodes.insert(id, (row, control))
     }
 
     pub fn node(&self, id: SlotId) -> Option<NodesId> {
-        self.nodes.get(&id).map(|(row, _)| *row)
+        self.nodes.get(id).map(|(row, _)| *row)
     }
     pub fn handler(
         &self,
@@ -83,7 +82,7 @@ impl Sites {
         kind: EventKind,
     ) -> Result<exact_plan::HandlersRow, EventError> {
         let row = occurrence
-            .or_else(|| self.nodes.get(&target).map(|n| n.0))
+            .or_else(|| self.node(target))
             .ok_or(EventError::UnknownTarget(target))?;
         // A virtual list inserts layout wrappers between a link and its
         // navigation handler. These slots have no declaration in the plan.
@@ -108,7 +107,7 @@ impl Sites {
         run: Option<fn(&[Step], &Plan, &mut dyn Scope) -> Result<Value, Trap>>,
     ) -> Result<(ActionsId, Vec<Value>), EventError> {
         let handler = self.handler(p, target, occurrence, kind)?;
-        let control = self.nodes.get(&target).and_then(|n| n.1);
+        let control = self.nodes.get(target).and_then(|n| n.1);
         if let Some(control) = control.filter(|_| payload.is_some()) {
             return Err(EventError::ControlPayload(p.str(control).into()));
         }

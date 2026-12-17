@@ -364,6 +364,11 @@ const node=/*shell-travel{*/routeOpener(document.activeElement,event)/*}else{*/d
         r#"}
 function routeHeading(node=r,within=false){if(/*split-top{*/node.matches('[data-route-top=false]')||/*}else{*//*}split-top*/node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
 function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}private-rows*/()/*continuation{*//*route-scroll{*/,sameVisit/*}else{*//*}route-scroll*//*}else{*//*}continuation*/){let node=routeNode(record.focus/*frame-record{*/,record.focusVisit,record.focusFrame/*}else{*//*}frame-record*/);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
+        if single && task && !keep_rows && !document_window {
+            "if(r.isConnected&&record.scroll?.visit===routeTop()[0])routeScrollRestore(true,true);"
+        } else {
+            ""
+        },
         restore,
         if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
         "}\n",
