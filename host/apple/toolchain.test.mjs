@@ -825,7 +825,7 @@ for (const [name, deviceType, only, failure, expected] of [
           events.push('touch');
         } else {
           events.push('hosted');
-          expect([parallel, named]).toEqual(['YES', deviceType === 'iPhone-Duo' ? [hostedTest] : [hostedTest, hingeTest]]);
+          expect([parallel, named]).toEqual([only?.length === 1 ? 'NO' : 'YES', deviceType === 'iPhone-Duo' ? [hostedTest] : [hostedTest, hingeTest]]);
         }
       } else if (named.includes('ExactKitTests/Canvas2DGpuStressTests')) {
         events.push('gpu');
@@ -1051,8 +1051,8 @@ for (const live of [null, 'udid', 'name', 'twin']) test(`the iOS tests delete th
   const running = { udid: `${xcodebuild(options.udid)} -parallel-testing-enabled YES -parallel-testing-worker-count 2`, name: `timeout 2400 xcodebuild test -destination platform=iOS Simulator,name=Fixture Duo`, twin: xcodebuild(twin.udid) };
   writeFileSync(resolve(root, 'processes'), [...quiet, ...(live ? [running[live]] : [])].join('\n'));
   writeFileSync(events, '');
-  writeFileSync(resolve(root, 'ps'), '#!/bin/sh\ncat "${0%/*}/processes"\n');
-  chmodSync(resolve(root, 'ps'), 0o755);
+  writeFileSync(resolve(root, 'ps'), '#!/bin/sh\ncat "${0%/*}/processes"\n', { mode: 0o755 });
+  if (process.platform === 'linux') writeFileSync(resolve(root, 'simctl'), '#!/bin/sh\nexec "${0%/*}/xcrun" simctl "$@"\n', { mode: 0o755 });
   writeFileSync(resolve(root, 'xcrun'), [
     '#!/bin/sh',
     'fixture=${0%/*}',
