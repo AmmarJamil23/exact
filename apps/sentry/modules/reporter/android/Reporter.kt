@@ -14,6 +14,8 @@ import io.sentry.protocol.Feedback
 import io.sentry.protocol.Message
 import io.sentry.protocol.SentryException
 import io.sentry.protocol.SentryId
+import io.sentry.protocol.SentryStackFrame
+import io.sentry.protocol.SentryStackTrace
 import io.sentry.protocol.User
 
 private fun start(context: ExactModuleContext) {
@@ -79,10 +81,25 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
 }
 
 suspend fun captureException(
-    context: ExactModuleContext, name: String, message: String, code: Long, details: ReportContext
+    context: ExactModuleContext, name: String, message: String, code: Long, details: ReportContext,
+    frames: List<ReportFrame>
 ): String = capture(context, details, SentryEvent().apply {
     level = SentryLevel.ERROR
-    exceptions = listOf(SentryException().also { it.type = name; it.value = message })
+    val exception = SentryException().also { it.type = name; it.value = message }
+    if (frames.isNotEmpty()) {
+        platform = "javascript"
+        exception.stacktrace = SentryStackTrace(frames.map { frame ->
+            SentryStackFrame().apply {
+                platform = "javascript"
+                filename = frame.file
+                function = frame.functionName.ifEmpty { null }
+                lineno = Math.toIntExact(frame.line)
+                colno = Math.toIntExact(frame.column)
+                setInApp(true)
+            }
+        })
+    }
+    exceptions = listOf(exception)
     setExtra("code", code)
 })
 

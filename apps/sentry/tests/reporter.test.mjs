@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
+import { withErrorReporting } from '../report.ts';
 
 function receiver() {
   const items = [];
@@ -27,7 +28,7 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
   };
   const [first, second] = await Promise.all([
-    reporter.captureException({ name: 'CouponError', message: 'Expired', code: 42, details }),
+    reporter.captureException({ name: 'CouponError', message: 'Expired', code: 42, details, frames: [] }),
     reporter.captureMessage({ message: 'Ready', details: anonymous }),
   ]);
   await reporter.destroy();
@@ -41,9 +42,55 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
   expect(error.tags).toMatchObject({ screen: 'cart', 'ota_updates.channel': 'preview' });
   expect(error.breadcrumbs).toMatchObject(details.breadcrumbs);
   expect(message.message).toBe('Ready');
+  expect(message.exception).toBeUndefined();
   expect(message.user?.id).toBeUndefined();
   expect(message.tags?.screen).toBeUndefined();
   expect(message.breadcrumbs ?? []).toHaveLength(0);
+});
+
+test('an application failure keeps its original stack and is rethrown unchanged', async () => {
+  const { reporter, items } = receiver();
+  const problem = new Error('private input');
+  problem.stack = [
+    'Error: private input',
+    '    at rejectCoupon (app.bundle.mjs:69:9)',
+    '    at <async_executor> (app.bundle.mjs)',
+    '    at submit (/private/source/app.ts:14:7)',
+    'start@https://site.invalid/path/cart.js?user=private:3:12',
+  ].join('\n');
+  const attempt = withErrorReporting(
+    async () => { throw problem; },
+    frames => reporter.captureException({
+      name: 'CheckoutError', message: 'Coupon expired', code: 42, details: anonymous, frames,
+    }),
+  );
+  await expect(attempt).rejects.toBe(problem);
+  await reporter.destroy();
+  expect(items).toHaveLength(1);
+  const event = items[0][1];
+  expect(event.exception.values[0].stacktrace.frames).toEqual([
+    { filename: 'cart.js', function: 'start', lineno: 3, colno: 12, in_app: true },
+    { filename: 'app.ts', function: 'submit', lineno: 14, colno: 7, in_app: true },
+    { filename: 'app.bundle.mjs', function: 'rejectCoupon', lineno: 69, colno: 9, in_app: true },
+  ]);
+  expect(JSON.stringify(event)).not.toMatch(/private|site\.invalid/);
+});
+
+test('success, explicit recovery and transport failures preserve application control flow', async () => {
+  const receipt = async () => 'test-id';
+  const fail = () => { throw new Error('expired'); };
+  expect(await withErrorReporting(() => 12, fail)).toBe(12);
+  expect(await withErrorReporting(fail, receipt, id => id)).toBe('test-id');
+  const problem = { code: 'timeout' };
+  await expect(withErrorReporting(() => { throw problem; }, fail)).rejects.toBe(problem);
+  const longStack = new Error();
+  longStack.stack = '    at submit (app.ts:1:1)\n'.repeat(80);
+  let count = 0;
+  await expect(withErrorReporting(() => { throw longStack; }, async frames => {
+    count = frames.length;
+    return 'test-id';
+  })).rejects.toBe(longStack);
+  expect(count).toBe(32);
 });
 
 test('structured logs, counters, gauges and distributions reach their own transport', async () => {

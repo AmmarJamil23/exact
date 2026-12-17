@@ -8,6 +8,13 @@ type ReportBreadcrumb = {
   message: string,
 }
 
+type ReportFrame = {
+  file: string,
+  functionName: string,
+  line: int,
+  column: int,
+}
+
 type ReportContext = {
   tags: ReportTag[],
   breadcrumbs: ReportBreadcrumb[],
@@ -15,7 +22,7 @@ type ReportContext = {
 }
 
 module:
-  async captureException(name: string, message: string, code: int, details: ReportContext) -> string
+  async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[]) -> string
   async captureMessage(message: string, details: ReportContext) -> string
   async log(level: string, message: string, attributes: ReportTag[]) -> unit
   async metric(kind: string, name: string, value: number, attributes: ReportTag[]) -> unit

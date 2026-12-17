@@ -36,15 +36,22 @@ export function createReporter(transport) {
   }
 
   return {
-    async captureException({ name, message, code, details }) {
-      const error = new Error(message);
-      error.name = name;
+    async captureException({ name, message, code, details, frames }) {
       const scope = scopeFor(details);
       scope.setContext('error', { code });
-      return scope.captureException(error);
+      const value = { type: name, value: message };
+      if (frames.length) {
+        value.stacktrace = {
+          frames: frames.map(frame => ({
+            filename: frame.file, function: frame.functionName || undefined,
+            lineno: frame.line, colno: frame.column, in_app: true,
+          })),
+        };
+      }
+      return scope.captureEvent({ level: 'error', exception: { values: [value] } });
     },
     async captureMessage({ message, details }) {
-      return scopeFor(details).captureMessage(message);
+      return scopeFor(details).captureEvent({ message, level: 'info' });
     },
     async log({ level, message, attributes }) {
       if (!['trace', 'debug', 'info', 'warn', 'error', 'fatal'].includes(level)) {

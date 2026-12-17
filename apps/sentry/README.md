@@ -98,7 +98,7 @@ framework slice for each Apple target.
 ```sh
 unzip -q "$work/sentry.zip" -d "$work"
 mkdir -p "$work/sentry"
-cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/app.ts apps/sentry/modules "$work/sentry/"
+cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/app.ts apps/sentry/report.ts apps/sentry/modules "$work/sentry/"
 sdk="$work/Sentry-Dynamic.xcframework"
 reporter="$work/sentry/modules/reporter"
 ditto "$sdk/ios-arm64_x86_64-simulator/Sentry.framework" "$reporter/ios/Frameworks/iphonesimulator/Sentry.framework"
@@ -129,8 +129,8 @@ On a physical phone that address points to the phone itself.
 open "$work/mac/SentrySample.app"
 ```
 
-Press **Send test error** and match the ID as on the web. On Apple the
-terminal shows the error domain `CheckoutError` and numeric code `42`.
+Press **Send test error** and match the ID as on the web. Look for
+`CheckoutError` and the `rejectCoupon` function in the exception frames.
 
 ## Check the related reports
 
@@ -150,7 +150,8 @@ report can still fail in transit.
 
 This optional test deliberately terminates the sample. Use only the
 temporary simulator copy. In `$reporter/apple/Reporter.swift`, insert this
-line immediately before `let error = NSError(`.
+line immediately after `let scope = scope(for: args.details)` in
+`captureException`.
 
 ```swift
 if UserDefaults.standard.bool(forKey: "TriggerTestCrash") { SentrySDK.crash() }
@@ -174,27 +175,42 @@ xcrun simctl launch booted "$id" -TriggerTestCrash NO
 
 ## Use the pattern in an app
 
-Copy `modules/reporter` and list `local/reporter` in the app's `packages`.
+Copy `modules/reporter` and [report.ts](report.ts). List `local/reporter`
+in the app's `packages`.
 The [module declaration](modules/reporter/module.contract) supplies the
 TypeScript argument types. Each call gets a fresh scope. Use a short,
 non-sensitive description and omit user IDs unless you intend to send them.
 
 ```ts
 import { captureException } from 'local/reporter';
+import { withErrorReporting } from './report';
 
-export async function reportTimeout(): Promise<string> {
-  return captureException({
+export async function submit(): Promise<string> {
+  return withErrorReporting(saveOrder, locations => captureException({
     name: 'CheckoutTimeout',
     message: 'Checkout timed out',
     code: 408,
+    frames: locations,
     details: {
       userId: null,
       tags: [{ key: 'screen', value: 'checkout' }],
       breadcrumbs: [{ category: 'ui.action', message: 'Submit order' }],
     },
-  });
+  }));
 }
 ```
+
+Here `saveOrder` is the function that does the work. Exact turns failures
+into mutation or resource results, so a global error handler can miss them.
+Wrap the operation at its entry point. The helper reports both thrown
+errors and rejected promises and rethrows the original failure even if
+the reporter fails. This sample passes a third argument to recover with
+the event ID so you can inspect it on screen.
+
+The helper keeps up to 32 code locations and omits the exception text,
+directories and URL parameters. The app supplies the public description.
+For a handled error without a stack, call `captureException` directly with
+`frames: []`.
 
 Replace the provider's loopback DSN with the client DSN of a Sentry test
 project and rebuild. Keep authentication tokens out of the app. Report

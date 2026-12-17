@@ -76,7 +76,7 @@ def prepare(destination):
     files = {Path(url).name: download(url, sha) for url, sha in LIBRARIES.items()}
     files[CORE] = manual_init(files[CORE])
     destination.mkdir()
-    for name in ("app.contract", "app.json", "app.ts"):
+    for name in ("app.contract", "app.json", "app.ts", "report.ts"):
         shutil.copyfile(source / name, destination / name)
     shutil.copytree(source / "modules", destination / "modules")
     folder = destination / "modules/reporter/android"

@@ -62,6 +62,24 @@ final class ReporterModule: ExactModule {
     -> String
   {
     let scope = scope(for: args.details)
+    if !args.frames.isEmpty {
+      let frames = args.frames.map { item in
+        let frame = Frame()
+        frame.platform = "javascript"
+        frame.fileName = item.file
+        frame.function = item.functionName.isEmpty ? nil : item.functionName
+        frame.lineNumber = NSNumber(value: item.line)
+        frame.columnNumber = NSNumber(value: item.column)
+        frame.inApp = true
+        return frame
+      }
+      let exception = Exception(value: args.message, type: args.name)
+      exception.stacktrace = SentryStacktrace(frames: frames, registers: [:])
+      let event = Event(level: .error)
+      event.exceptions = [exception]
+      event.extra = ["code": args.code]
+      return try eventId(SentrySDK.capture(event: event, scope: scope))
+    }
     let error = NSError(
       domain: args.name, code: Int(args.code),
       userInfo: [NSLocalizedDescriptionKey: args.message])

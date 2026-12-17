@@ -1,4 +1,9 @@
 import { captureException, captureMessage, feedback, log, metric, type ReportContext } from 'local/reporter';
+import { withErrorReporting } from './report';
+
+function rejectCoupon(): never {
+  throw new Error('The coupon has expired.');
+}
 
 export async function applyCoupon(): Promise<string> {
   const details: ReportContext = {
@@ -7,12 +12,13 @@ export async function applyCoupon(): Promise<string> {
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
   };
 
-  const eventId = await captureException({
-    name: 'CheckoutError',
-    code: 42,
-    message: 'The coupon has expired.',
-    details,
-  });
+  const eventId = await withErrorReporting(
+    rejectCoupon,
+    locations => captureException({
+      name: 'CheckoutError', code: 42, message: 'The coupon has expired.', details, frames: locations,
+    }),
+    id => id,
+  );
   const attributes = [{ key: 'reason', value: 'expired' }];
   await log({ level: 'warn', message: 'Coupon rejected', attributes });
   await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes });
