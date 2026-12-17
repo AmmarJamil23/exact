@@ -138,6 +138,97 @@ component App
 }
 
 #[test]
+fn geometry_resource_tracks_adjustment_only_on_the_mounted_scroll() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ScrollFact = { adjustedContentInset: Insets }
+type Box = { scroll: ScrollFact? }
+fn edges(b: Box) -> string = match b.scroll { case some(s) => `${s.adjustedContentInset.top} ${s.adjustedContentInset.right} ${s.adjustedContentInset.bottom} ${s.adjustedContentInset.left}`, case none => "absent" }
+component App
+  state visible = true
+  action toggle
+    visible = !visible
+  resource port = exactGeometry("port") as shape Box
+  resource child = exactGeometry("child") as shape Box
+  view
+    column
+      if visible
+        scroll id="port" testId="port" width=200 height=120
+          column id="child" testId="child" height=400
+      text edges(port) testId="answer"
+      text edges(child) testId="inside"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = mounted(&mut engine, &scene, "port");
+    let child = mounted(&mut engine, &scene, "child");
+    let revision = scene.header.revision;
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
+    let mut cursor = 0;
+    let first = engine.next_scroll_geometry(&mut cursor).unwrap();
+    assert_eq!((first.node, first.generation), (port.node, port.generation));
+    assert!(engine.next_scroll_geometry(&mut cursor).is_none());
+    let edges = Some(SafeAreaInsets {
+        top: 58.5,
+        right: -3.,
+        bottom: 21.,
+        left: 4.25,
+    });
+    let stale = ContentOwnerId {
+        generation: port.generation + 1,
+        ..port
+    };
+    for (rev, target) in [(revision + 1, port), (revision, stale), (revision, child)] {
+        assert_ne!(
+            engine.update_scroll_geometry(rev, target, edges),
+            Verdict::Accepted
+        );
+    }
+    assert_eq!(
+        engine.update_scroll_geometry(revision, port, Some(insets(f32::NAN))),
+        Verdict::AppRefused
+    );
+    assert!(engine.take_revision().unwrap().is_none());
+    for (value, answer) in [
+        (edges, "58.5 -3 21 4.25"),
+        (None, "absent"),
+        (Some(insets(0.)), "0 0 0 0"),
+    ] {
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, port, value),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
+        assert_eq!(node_text(&mut engine, &scene, "inside"), "absent");
+        let pass = engine.viewport_layout_pass();
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, port, value),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+        assert_eq!(engine.viewport_layout_pass(), pass);
+    }
+    for visible in [false, true] {
+        let node = node_id(&mut engine, "toggle");
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
+        assert_eq!(engine.next_scroll_geometry(&mut 0).is_some(), visible);
+        assert_ne!(
+            engine.update_scroll_geometry(scene.header.revision, port, edges),
+            Verdict::Accepted
+        );
+    }
+}
+
+#[test]
 fn geometry_resource_reads_owner_layout_before_scroll_and_transform() {
     let source = r#"
 type Rect = { x: number, y: number, width: number, height: number }

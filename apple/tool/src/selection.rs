@@ -1290,6 +1290,17 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
     })
 }
 
+pub(crate) fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan
+                .type_(row.ty)
+                .fields
+                .iter()
+                .any(|i| plan.str(plan.field(i).name) == "scroll")
+    })
+}
+
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::ViewportFit]) || geometry_observations(plan, false)
 }
