@@ -1130,6 +1130,46 @@ Compare the final caret and pixels after insertion. At 96 DPI try
 moving down into a missing paragraph. Retry at 192 DPI and compare
 with a fresh movement there.
 
+An arrow can also move through a letter when the caret is on its
+[leading or trailing edge](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
+while its paragraph is still wrapping. From its leading edge, move
+forward over the letter. From its trailing edge, move backward.
+Both edges belong to the same letter even where its neighbor wraps.
+Moving away from the letter can enter a different row or run.
+
+Apply this rule in wrapped and single-line fields. Check the shared
+grapheme boundaries on both sides and require one scalar. For Latin,
+Greek, Cyrillic, Han and kana letters of class L, Right enters from
+the leading edge. For Hebrew and Arabic letters of class R or AL,
+Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
+and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
+opposite directions in a field with implicit direction changes.
+Preserve the new edge and the selection anchor. Keep screen geometry
+unavailable until paint.
+
+[Compare both steps](../host/windows/tests/multiline/bidi.rs) with
+painted text at four scales, with and without Shift. Check that a
+step away from an interior edge still waits when the row is unknown.
+In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
+press Ctrl+Left after a paste to reach the last word. Move into the
+first letter, select it with Shift and the opposite arrow, then type
+X. Undo and repeat on painted rows. Require the same edit and caret
+in English, Hebrew and Arabic.
+
+On Windows 11 x64, paste a number and 4,096 copies of
+`Latin עברית كتب ` followed by a word. Press Ctrl+Left. For
+`draft`, press Right. For `كتب`, press Shift+Left. For `שלום`,
+press Left then Shift+Right. Type X and time from paste through
+GDI flush. Use four optimized build pairs, reversing the middle
+two. Discard two of seven cycles per case and build.
+
+The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
+reached the form before a layout reply. With a combining accent on
+the first letter or a directional isolate around the number, all 40
+edits waited. Their median went from 181.3 to 179.1 ms. Every caret
+matched. The interval excludes physical input and display refresh.
+The final layout still exceeds the 16 ms echo target.
+
 During unwrapped layout an arrow can use the shared grapheme stops
 between simple letters of the same strong direction. Follow the
 direction of the run. At a field edge allow movement into a
@@ -1196,12 +1236,37 @@ before waiting for the rows. Keep the same wrap side as a painted
 collapse. Keep geometry unavailable until paint. A break outside the
 selection gives no information about which endpoint is farther right.
 
+On one hard line the leading hit of the first selected scalar and
+the trailing hit of the last can lie on the same row. In a field with
+implicit directions, a visible left-to-right letter at either endpoint
+separates the hits in logical order. The letter stays at level zero
+under [UAX #9 I1](https://www.unicode.org/reports/tr9/#I1), so [L2](https://www.unicode.org/reports/tr9/#L2)
+cannot reverse a run across it. Wrapping can move the second hit to a
+later row. Keep the leading edge for Left and the trailing edge for
+Right, even at a soft wrap.
+
+On painted text, compare horizontal positions first. If the last hit
+is no farther right and its vertical position differs, check whether
+the first selected row ends inside the selection. Fallback fonts can
+put the hits at different heights on one row. For example, Left on
+`𠮷い` must move to the start even if the first glyph sits lower.
+
+Use the same Latin, Greek, Cyrillic, Han and kana letters as for an
+inward arrow. Exclude a selection ending inside CRLF. If neither
+endpoint qualifies, wait for the rows. [Compare both keys](../host/windows/tests/multiline/bidi.rs)
+with painted text at 96, 120, 144 and 192 DPI in wrapped and single-line
+fields. Check the selection, active end, wrap side and withheld
+geometry. Keep both right-to-left endpoints, isolates and overrides
+on the measured path.
+
 [In the mounted form](../host/windows/form/tests/desktop/reflow.rs),
 paste two long paragraphs with mixed directions. Select all with
 Ctrl+A or extend back to the start with Ctrl+Shift+Home. Press Left or
 Right and type X before the first layout reply. Check the edit, Undo
-and the caret against the same keys on painted rows. Select only the
-last paragraph and require the arrow to wait.
+and the caret against the same keys on painted rows. Repeat within
+one paragraph with a left-to-right letter at just one endpoint.
+For a selection starting after a break with neither endpoint known,
+require the arrow to wait.
 
 On Windows 11 x64 run four pairs of optimized builds, reversing the
 middle two. Paste a short line followed by 4,096 copies of
@@ -1213,11 +1278,22 @@ last paragraph already supplied the active row. That case went from
 90.3 to 91.1 ms. These intervals exclude physical input and display
 presentation.
 
+Repeat on a single paragraph of about 65,540 UTF-16 units. Put a
+left-to-right word first, last or at both ends. Type X after Left
+for the first case and Right for the others. Select backward with
+Ctrl+Shift+Home for the second case. Across four pairs of builds,
+discard the first two of seven cycles per case and build. The median
+from paste through GDI flush fell from 176.7 to 89.0 ms across 60
+pairs of edits. All 60 new edits reached the form before the first
+layout reply. With two right-to-left endpoints or an explicit
+override, all 40 waited. Their median went from 181.3 to 181.0 ms.
+Every final caret matched. The 16 ms echo target remains open.
+
 For an arrow moving by one grapheme before layout, exclude U+2028,
 U+2029 and explicit embeddings, overrides and isolates.
 Remember a successful check only for that text revision. Wait on a
-direction change, selection collapse within one paragraph, possible
-soft wrap, open composition or uncertain cluster. Withhold geometry until paint.
+step into an unknown run or row, uncertain selection order,
+open composition or uncertain cluster. Withhold geometry until paint.
 [Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
 with a painted reference.
 
@@ -1985,10 +2061,20 @@ dismissal against the picker window itself.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each empty line outside fenced code. Between restarts, try
-    32-line groups when the block exceeds 64 lines. Split only if every
-    group rules out code, escapes, quotes and tables and the parser
-    pairs every emphasis and strikethrough marker within its group.
+    after each empty line outside fenced code. Record the shared
+    parser's fence lines and the code lines between them, including
+    empty lines. Each fence ends a group. Each code line has a single
+    style and needs no inline parse. On a replacement entirely inside
+    code, check the resulting lines for three consecutive backticks
+    or tildes. If neither occurs, adjust the index for any split or
+    join and keep the surrounding styles. Otherwise recheck from the
+    preceding restart. A deletion alone can create a closing fence.
+  - Between restarts, try 32-line groups when the block exceeds 64
+    lines. Split ordinary text only if every group rules out fences,
+    escapes, quotes and tables and the parser pairs every marker for
+    emphasis, strikethrough or inline code within its group. A code delimiter can include a padding space.
+    Count only the backticks in that case. Two spaces could otherwise
+    hide two unmatched markers and change the style of a later line.
     Each square bracket must belong to a complete link or image. A line
     ending stops a bare URL. Keep embeds with their surrounding text
     because a URL on its own can include different punctuation.
@@ -2006,10 +2092,12 @@ dismissal against the picker window itself.
     UI Automation at each step.
   - On the same desktop, [replace one letter](../host/windows/form/tests/desktop/device.rs)
     in the middle of 1 MiB of emphasized lines with no blank separators.
-    Repeat with a link on the first line. Check that the parse covers
-    at most 64 lines and DirectWrite rebuilds one. Compare restored
-    pixels with a fresh layout. Time 200 edits through the GDI flush
-    after 20 warmups. This excludes display latency.
+    Repeat with a link on the first line, then with inline code there.
+    Enclose the text in a fenced code block for a fourth run. Check
+    the style of the edited line. Its context covers at most 64 lines
+    in ordinary text and one in code. DirectWrite rebuilds one line.
+    Compare restored pixels with a fresh layout. Time 200 edits through
+    the GDI flush after 20 warmups. This excludes display latency.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.

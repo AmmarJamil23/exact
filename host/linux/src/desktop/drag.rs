@@ -1,9 +1,10 @@
 //! Session-local GTK drag and drop (LLP 1231.000 D21).
+mod preview;
 mod provider;
 mod spring;
 use super::*;
 use exact_core_engine::{
-    drag::{DragSource, DropReceiver, LocalDrag, SpringLink},
+    drag::{DragSource, DropReceiver, LiftStyle, LocalDrag, SpringLink},
     CoreEngine,
 };
 use futures_channel::oneshot;
@@ -15,7 +16,7 @@ use std::sync::{
 
 #[derive(Clone)]
 pub(super) struct Site {
-    pub(super) source: Option<DragSource>,
+    pub(super) source: Option<(DragSource, LiftStyle)>,
     receiver: Option<DropReceiver>,
     spring: Option<SpringLink>,
 }
@@ -27,7 +28,9 @@ impl Site {
         ) {
             return None;
         }
-        let source = engine.drag_source(node);
+        let source = engine
+            .drag_source(node)
+            .and_then(|source| engine.lift_style(node).map(|style| (source, style)));
         let receiver = engine.drop_receiver(node);
         let spring = engine.spring_link(node);
         (source.is_some() || receiver.is_some() || spring.is_some()).then(|| {
@@ -93,8 +96,25 @@ pub(super) struct Session {
     held: Option<(u64, LocalDrag)>,
     opened: Option<u64>,
     revoked: bool,
+    lifts: Vec<(u32, LiftStyle)>,
 }
 impl Session {
+    pub fn remember_lifts(&mut self, controls: &[Control]) {
+        self.lifts.clear();
+        self.lifts.extend(controls.iter().filter_map(|c| {
+            let (_, style) = c.transfer.as_ref()?.source.as_ref()?;
+            Some((c.target.node, *style))
+        }));
+    }
+
+    pub fn lifts_changed(&self, engine: &CoreEngine) -> bool {
+        !self.active()
+            && self
+                .lifts
+                .iter()
+                .any(|&(id, style)| engine.lift_style(id) != Some(style))
+    }
+
     pub fn active(&self) -> bool {
         self.held.is_some()
     }
@@ -178,6 +198,7 @@ struct Hit {
     target: Target,
     widget: glib::WeakRef<Widget>,
     site: Site,
+    palette: crate::paint::Palette,
     enabled: bool,
 }
 struct Aim {
@@ -331,32 +352,66 @@ impl Display {
         let controller = gtk4::DragSource::new();
         controller.set_actions(DragAction::COPY);
         controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let source = controller.downgrade();
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(source) = source.upgrade().filter(|source| source.drag().is_some()) {
+                    // Withdraw a COPY already selected by X11 before ending the source.
+                    if let Some((drop, ..)) =
+                        ui.held.borrow().as_ref().and_then(|h| h.hover.as_ref())
+                    {
+                        drop.status(DragAction::empty(), DragAction::empty());
+                    }
+                    source.drag_cancel();
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        if let Some(window) = root.root() {
+            window.add_controller(keys);
+        }
         let ready = Rc::new(RefCell::new(None));
         let ui = self.clone();
         let preparing = ready.clone();
         controller.connect_prepare(move |controller, x, y| {
+            preparing.take();
             if ui.held.borrow().is_some() {
                 return None;
             }
             let sites = ui.sites.borrow();
-            let (i, _) = Self::hits(&sites, &controller.widget()?, x, y)
+            let root = controller.widget()?;
+            let (i, widget) = Self::hits(&sites, &root, x, y)
                 .into_iter()
                 .find(|(i, _)| sites[*i].site.source.is_some())?;
             let hit = &sites[i];
-            if !hit.enabled {
+            let point = Point::new(x as f32, y as f32);
+            let local = root.compute_point(&widget, &point)?;
+            if !hit.enabled
+                || !widget.is_sensitive()
+                || !widget.can_target()
+                || !widget.contains(local.x().into(), local.y().into())
+            {
                 return None;
             }
-            let source = hit.site.source.clone()?;
+            let (source, lift) = hit.site.source.clone()?;
             let public = provider::prepare(source.public(), &ui.photos)?;
-            preparing.replace(Some((ui.frame.get(), hit.target, source)));
+            let icon = preview::capture(&root, &widget, point, lift, hit.palette);
+            preparing.replace(Some((ui.frame.get(), hit.target, source, icon)));
             Some(public)
         });
         let ui = self.clone();
         controller.connect_drag_begin(move |controller, drag| {
-            let Some((frame, target, source)) = ready.take() else {
+            let Some((frame, target, source, icon)) = ready.take() else {
                 controller.drag_cancel();
                 return;
             };
+            if let Some((paintable, x, y)) = icon {
+                gtk4::DragIcon::set_from_paintable(drag, &paintable, x, y);
+            }
             let id = ui.serial.get() + 1;
             ui.serial.set(id);
             ui.held.replace(Some(Held {
@@ -520,6 +575,7 @@ impl Controller {
                 target: c.target,
                 widget: widget.downgrade(),
                 site: site.clone(),
+                palette: c.palette,
                 enabled: c.enabled && !c.hidden,
             });
         }

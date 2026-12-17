@@ -289,6 +289,24 @@ required-features = ["desktop"]
 test = false
 
 [[bin]]
+name = "exact-linux-local-transfer"
+path = "src/local_transfer_main.rs"
+required-features = ["local", "transfers"]
+test = false
+
+[[bin]]
+name = "exact-linux-reads-transfer"
+path = "src/reads_transfer_main.rs"
+required-features = ["reads", "transfers"]
+test = false
+
+[[bin]]
+name = "exact-linux-sends-transfer"
+path = "src/sends_transfer_main.rs"
+required-features = ["sends", "transfers"]
+test = false
+
+[[bin]]
 name = "exact-linux-local-commands"
 path = "src/local_commands_main.rs"
 required-features = ["local", "commands"]

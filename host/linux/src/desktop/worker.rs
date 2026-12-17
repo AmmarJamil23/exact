@@ -1006,6 +1006,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 changed = true;
                 hold = None;
             }
+            #[cfg(feature = "transfers")]
+            if can_stage && !changed && ground.is_none() && !host.stale() {
+                changed = transfers.lifts_changed(surface.engine);
+            }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
             {
@@ -1089,6 +1093,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                #[cfg(feature = "transfers")]
+                transfers.remember_lifts(&controls);
                 if MOTION {
                     receipt.deliveries = host.deliveries();
                 }
@@ -1384,20 +1390,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
                 Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
-                    if surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
-                        .is_some_and(|m| m.popover.is_some())
-                    {
+                    let meta = surface.view.companion.nodes.get(&t.node);
+                    if meta.is_some_and(|m| m.popover.is_some()) {
                         continue;
                     }
-                    let link = surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
+                    let link = meta
                         .filter(|meta| !meta.has_press)
                         .and_then(|meta| meta.href.as_deref())
                         .filter(|url| api::web_link(url));

@@ -468,3 +468,42 @@ component App:
         }
     }
 }
+
+#[test]
+fn seeded_drag_lift_style_changes_without_replacing_the_item() {
+    use exact_core_engine::drag::LiftBackground;
+    let plan = contract::compile(r#"component App:
+  state radius = 15
+  action shrink:
+    radius = -1
+  view:
+    column:
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Book") -exact-lift-shape=`inset(-8px round ${radius}px)` -exact-lift-background="-exact-grouped-background":
+        text "Book"
+      button "Shrink" press=shrink
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Pen") -exact-lift-shape="inset(4px)":
+        text "Pen"
+"#).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let (link, button, plain) = (row.children[0], row.children[1], row.children[2]);
+    let source = engine.drag_source(link).unwrap();
+    let style = engine.lift_style(link).unwrap();
+    assert_eq!(style.shape, Some((-8., 15.)));
+    assert_eq!(style.background, LiftBackground::Grouped);
+    let inset = engine.lift_style(plain).unwrap();
+    assert_eq!(inset.shape, Some((4., 0.)));
+    assert_eq!(inset.background, LiftBackground::Auto);
+    assert_eq!(engine.post(Event::Press { node: button }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert!(engine.take_revision().unwrap().is_none());
+    let next = engine.lift_style(link).unwrap();
+    assert_eq!(next.shape, None);
+    assert_eq!(next.background, style.background);
+    let held = engine.begin_drag(&source).unwrap().expect("same item");
+    engine.end_drag(held).unwrap();
+}

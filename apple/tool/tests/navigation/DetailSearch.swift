@@ -13,7 +13,11 @@ struct ExactContentOwnerId {
   let generation: UInt32
 }
 
-struct ExactSceneChrome { let header: UInt32 = 11 }
+struct ExactSceneChrome {
+  let header: UInt32 = 11
+  let large: UInt32 = 0
+  let scroll: UInt32 = 0
+}
 struct ExactSceneChromeItem {
   let route: UInt32 = 10
   var flags: UInt32 = 4

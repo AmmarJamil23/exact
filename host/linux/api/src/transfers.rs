@@ -20,6 +20,9 @@ pub(super) fn property(prop: PropId) -> bool {
         prop,
         Springload
             | Draggable
+            | LiftInset
+            | LiftRadius
+            | LiftBackground
             | TransferText
             | TransferHtml
             | TransferPictures
@@ -32,6 +35,7 @@ pub(super) fn property(prop: PropId) -> bool {
     )
 }
 
+#[cfg(feature = "transfers")]
 fn local_type(name: &str) -> bool {
     name.strip_prefix("x-exact/").is_some_and(|suffix| {
         !suffix.is_empty()
@@ -41,6 +45,7 @@ fn local_type(name: &str) -> bool {
     })
 }
 
+#[cfg(feature = "transfers")]
 pub(super) fn validate(p: &Plan) -> Result<(), String> {
     use PropId::*;
     let mut offer = false;
@@ -69,6 +74,20 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
             return Err("Linux spring loading needs a link and an app router".into());
         }
         let draggable = prop(Draggable).is_some();
+        let shape = prop(LiftInset).is_some();
+        let background = prop(LiftBackground);
+        if shape != prop(LiftRadius).is_some() || ((shape || background.is_some()) && !draggable) {
+            return Err("Linux lift styles need a draggable link and both shape lengths".into());
+        }
+        if let Some(b) = background {
+            if !exact_core_plan::literal_value(p, &b).is_some_and(|v| {
+                v.as_str()
+                    .and_then(exact_core_plan::native_tables::LiftBackground::parse)
+                    .is_some()
+            }) {
+                return Err("Use a literal lift background role, auto or transparent".into());
+            }
+        }
         let text = prop(TransferText);
         let html = prop(TransferHtml);
         let pictures = prop(TransferPictures).is_some();
