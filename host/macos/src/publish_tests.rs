@@ -58,6 +58,10 @@ fn native_layers_share_compilers_but_never_previous_imports() {
     let (core, swift, lock) = native_workspace(ws, &output, "links").unwrap();
     fs::write(core.join("core-links.rs"), "links").unwrap();
     fs::write(swift.join("swift-cache/job"), "object").unwrap();
+    let data = ws.join("first/rust-mac-data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("library.rlib"), "first").unwrap();
+    std::os::unix::fs::symlink(&data, swift.join("data")).unwrap();
     fs::write(swift.join("Removed.swiftmodule"), "stale").unwrap();
     let (other, imports, _other_guard) =
         native_workspace(ws, &ws.join("parallel/.exact/dev-macos"), "different").unwrap();
@@ -71,6 +75,8 @@ fn native_layers_share_compilers_but_never_previous_imports() {
     assert_eq!(fs::read(other.join("core-links.rs")).unwrap(), b"links");
     assert_eq!(fs::read(next.join("swift-cache/job")).unwrap(), b"object");
     assert!(!next.join("Removed.swiftmodule").exists());
+    assert!(!next.join("data").is_symlink());
+    assert_eq!(fs::read(data.join("library.rlib")).unwrap(), b"first");
 }
 
 #[cfg(unix)]

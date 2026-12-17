@@ -473,7 +473,7 @@ impl Packages {
 
     /// SwiftPM keeps its own checkout and build directory with the app.
     pub fn shares_compiler_work(&self) -> bool {
-        self.can_reuse_host() && !self.graph.has_packages()
+        self.legacy.is_empty() && self.legacy_root.is_none() && !self.graph.has_packages()
     }
 
     pub fn attach_development(

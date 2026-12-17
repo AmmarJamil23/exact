@@ -554,13 +554,15 @@ fn build_compiled(
     }
 
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
-    let reuse_host = !options.release
-        && !selected.origin
-        && !selected.worlds
-        && !config.store
-        && launch_sources.is_empty()
-        && delivery_json.is_none()
-        && packages.can_reuse_host();
+    let local_dev =
+        !options.release && !selected.origin && !selected.worlds && delivery_json.is_none();
+    let reuse_host =
+        local_dev && !config.store && launch_sources.is_empty() && packages.can_reuse_host();
+    let share = local_dev
+        && !use_pack
+        && dev.is_some()
+        && packages.shares_compiler_work()
+        && (reuse_host || ((config.store || !launch_sources.is_empty()) && !packages.selected()));
 
     // Shared Rust and Swift builds have disjoint outputs and can run together.
     enum Archive {
@@ -584,7 +586,7 @@ fn build_compiled(
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         (Archive::Built(arc), Some(rh), Some(rs))
     } else {
-        let emit = if reuse_host {
+        let emit = if reuse_host || share {
             exact_core_link::emit_appkit_development
         } else {
             exact_core_link::emit_appkit
@@ -605,10 +607,13 @@ fn build_compiled(
                 None => format!("exact-core-link did not admit plan whole: {raw}"),
             }
         })?;
-        if reuse_host && !use_pack && packages.shares_compiler_work() && dev.is_some() {
+        if share {
             layers = publish::native_workspace(&root(), &cache_output, &links_source);
         }
         let archive = if let Some((core, _, _)) = &layers {
+            if let Some(package) = &mut selected.archive_plan.mac_store_package {
+                package.local_target(&work_dir);
+            }
             Archive::Shared {
                 core: core.clone(),
                 links: links_source,
