@@ -114,7 +114,7 @@ The [setup script](prepare_android.py) verifies the libraries by SHA-256
 and prepares Sentry Android 8.69.0 for manual startup. It omits the two
 automatic startup providers and moves the SDK's shrinker rules into its
 JAR for R8. The sample uses activity callbacks in place of the AndroidX
-process lifecycle provider. It omits the optional frame metrics and
+process lifecycle provider. It omits the optional AndroidX frame aggregator and
 gesture integrations. It declares Internet access in
 `app.json`. No SDK binaries go in the checkout.
 
@@ -434,6 +434,22 @@ and [macOS](https://docs.sentry.io/platforms/apple/guides/macos/profiling/).
 These profiles show native stacks. They do not attribute samples to
 individual TypeScript functions running in Ibex. Use action traces
 for time spent inside a specific application operation.
+
+### Check rendering during a trace
+
+For a sampled action that animates the screen, look for `frames_total`,
+`frames_slow` and `frames_frozen` on its transaction. iOS uses the
+SDK's built-in frame tracking. On Android,
+[DrawnFrames.kt](modules/reporter/android/DrawnFrames.kt) counts frames
+reported by the SDK's window listener during a live span. It records
+delay in seconds and counts a frozen frame separately from slow frames.
+
+The Android collector skips a span that finishes before a frame arrives.
+Time spent waiting on a static screen would otherwise look like a frozen
+frame. These counts cover completed callbacks, so the last draw can fall
+outside the span. Use the display measurements for screens timed after
+the fact. When upgrading the Android SDK, check the collector APIs and
+compare a sampled animation with Android's `Window.OnFrameMetricsAvailableListener` callbacks.
 
 ### Investigate a frozen screen
 

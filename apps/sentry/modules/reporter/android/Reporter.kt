@@ -177,6 +177,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.logs.isEnabled = true
                 options.metrics.isEnabled = true
                 options.tracesSampleRate = deployment?.tracesSampleRate ?: 1.0
+                if (host is Activity && deployment?.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
                 val profileRate = deployment?.nativeProfileSampleRate ?: 0.0
                 if (profileRate > 0 && deployment?.tracesSampleRate != 0.0) {
                     options.profileSessionSampleRate = profileRate
