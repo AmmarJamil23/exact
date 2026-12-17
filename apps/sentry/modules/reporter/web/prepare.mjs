@@ -17,12 +17,12 @@ const bundle = await build({
     contents: `
       export {
         BrowserClient, Scope, captureFeedback, defaultStackParser, featureFlagsIntegration, logger,
-        makeFetchTransport, metrics, spanToBaggageHeader, spanToTraceHeader,
-        startInactiveSpan, withActiveSpan, withScope,
+        makeFetchTransport, metrics, spanToBaggageHeader, spanToTraceHeader, withActiveSpan, withScope,
       } from '@sentry/browser';
+      // the core span start does not install the sdk's own span streaming. the reporter installs its own.
       export {
-        closeSession, createEnvelope, getRootSpan, isStatusErrorMessageValid, makeOfflineTransport, makeSession,
-        parseEnvelope, serializeEnvelope, updateSession, uuid4,
+        SpanBuffer, captureSpan, closeSession, createEnvelope, getRootSpan, isStatusErrorMessageValid,
+        makeOfflineTransport, makeSession, parseEnvelope, serializeEnvelope, startInactiveSpan, updateSession, uuid4,
       } from '@sentry/core';
       export { NodeType } from '@sentry/rrweb-snapshot';
       export { EventType, IncrementalSource, MouseInteractions } from '@sentry/rrweb-types';

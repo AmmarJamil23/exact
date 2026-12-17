@@ -219,3 +219,34 @@ test('a deployment veto and explicit upstream decisions take precedence over loc
     expect(spans(items)).toHaveLength(tracesSampleRate ? 3 : 0);
   }
 });
+
+const spanEnvelopes = envelopes => envelopes.filter(([, items]) => items.some(([item]) => item.type === 'span'));
+
+test('span envelopes name their trace on every flush path, so a hosted server keeps the spans', async () => {
+  const { reporter, envelopes } = await readyReceiver();
+  const expected = trace => ({
+    trace_id: trace.traceId, public_key: 'public', environment: 'test', transaction: 'Cart', sampled: 'true',
+  });
+  // the sdk's timer sends a finished trace.
+  const timed = await reporter.beginTrace(root);
+  await reporter.finishTrace({ trace: timed, status: 'ok', attributes: null });
+  await new Promise(resolve => setTimeout(resolve, 650));
+  expect(spanEnvelopes(envelopes)).toHaveLength(1);
+  expect(spanEnvelopes(envelopes)[0][0].trace).toMatchObject(expected(timed));
+  // an explicit flush sends a finished child while its root is still open.
+  const open = await reporter.beginTrace(root);
+  const child = await reporter.beginTrace({ name: 'Load prices', operation: 'http.client', parent: open });
+  await reporter.finishTrace({ trace: child, status: 'ok', attributes: null });
+  await reporter.flush({ timeoutMs: 1000 });
+  expect(spanEnvelopes(envelopes)).toHaveLength(2);
+  expect(spanEnvelopes(envelopes)[1][0].trace).toMatchObject(expected(open));
+  // the open root still propagates its trace to a server after that flush.
+  const { baggage } = await reporter.traceHeaders({ trace: open });
+  expect(baggage).toContain('sentry-trace_id=' + open.traceId);
+  expect(baggage).toContain('sentry-public_key=public');
+  // shutdown sends the rest.
+  await reporter.finishTrace({ trace: open, status: 'ok', attributes: null });
+  await reporter.destroy();
+  expect(spanEnvelopes(envelopes)).toHaveLength(3);
+  expect(spanEnvelopes(envelopes)[2][0].trace).toMatchObject(expected(open));
+});

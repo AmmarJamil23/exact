@@ -1,7 +1,7 @@
 import {
-  BrowserClient, Scope, captureFeedback, closeSession, defaultStackParser, featureFlagsIntegration,
-  getRootSpan, isStatusErrorMessageValid, logger, makeFetchTransport, makeSession, metrics, spanToBaggageHeader,
-  spanToTraceHeader, startInactiveSpan, updateSession, withActiveSpan, withScope,
+  BrowserClient, Scope, SpanBuffer, captureFeedback, captureSpan, closeSession, defaultStackParser,
+  featureFlagsIntegration, getRootSpan, isStatusErrorMessageValid, logger, makeFetchTransport, makeSession, metrics,
+  spanToBaggageHeader, spanToTraceHeader, startInactiveSpan, updateSession, withActiveSpan, withScope,
 } from './sdk.generated.mjs';
 import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
@@ -150,6 +150,33 @@ function sameSettings(a, b) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameSettings(a[key], b[key]));
 }
 
+// the sdk sends buffered spans from timers and from a client flush, where this private client is not ambient.
+// without the client the sdk omits the envelope's trace header and empties the root's sampling context:
+// a hosted server then drops the spans, and later requests lose their baggage.
+// so every buffer step runs with the client in scope.
+function spanStreaming() {
+  return {
+    name: 'SpanStreaming',
+    setup(client) {
+      const scope = new Scope();
+      scope.setClient(client);
+      class Buffer extends SpanBuffer {
+        flush(traceId) {
+          withScope(scope, () => super.flush(traceId));
+        }
+      }
+      const buffer = new Buffer(client);
+      client.on('afterSpanEnd', span => {
+        if (span.spanContext().traceFlags === 1) withScope(scope, () => buffer.add(captureSpan(span, client)));
+      });
+      client.on('afterSegmentSpanEnd', span => {
+        const { traceId } = span.spanContext();
+        setTimeout(() => buffer.flush(traceId), 500).unref?.();
+      });
+    },
+  };
+}
+
 export function implementation(context) {
   return createReporter(makeFetchTransport, true, context);
 }
@@ -203,7 +230,7 @@ export function createReporter(transport, retryOffline = false, context) {
       transport: retryOffline ? offlineTransport(transport, deployment, lifetime.signal) : transport,
       transportOptions: { bufferSize: deployment.maxQueueSize ?? undefined },
       stackParser: defaultStackParser,
-      integrations: [],
+      integrations: [spanStreaming()],
       maxBreadcrumbs: deployment.maxBreadcrumbs ?? 100,
       sendClientReports: deployment.sendClientReports ?? true,
       dataCollection: {
