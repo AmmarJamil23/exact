@@ -126,6 +126,10 @@ function validate(deployment) {
   if (deployment.androidAnr) {
     rates.push(deployment.androidAnr.nonFatalSampleRate, deployment.androidAnr.profileSampleRate);
   }
+  const mode = deployment.metricKitHangReportingMode;
+  if (mode != null && !['legacy', 'flamegraphAttachment'].includes(mode)) {
+    throw new Error('Invalid MetricKit hang mode');
+  }
   const quality = deployment.replaysSessionQuality;
   if (quality != null && !['low', 'medium', 'high'].includes(quality)) {
     throw new Error('Invalid replay quality');

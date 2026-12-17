@@ -25,7 +25,9 @@ test('a minimal deployment records errors with fresh metadata and no optional te
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
-    mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
+    mobileViewHierarchy: false, reportAccessibilityIdentifier: false, iosScreenshots: false,
+    appleMetricKit: false, enableMetricKitRawPayload: false, metricKitHangReportingMode: null,
+    enableMemoryIntrospection: false, androidAnr: null,
     attachThreads: false, attachAllThreads: false,
     enableNativeCrashHandling: true, enableTombstone: true, enableHistoricalTombstoneReporting: false,
     enableAppHangTracking: true, appHangTimeoutInterval: null, enableWatchdogTerminationTracking: true,
@@ -512,7 +514,17 @@ test('rejects invalid hang sampling rates before starting the client', async () 
         .rejects.toThrow('Invalid sample rate');
     }
   }
-  await reporter.initialize({ deployment: { ...deployment, androidAnr: rates, appleMetricKit: true } });
+  for (const mode of ['', 'graph', 'LEGACY', 1, true]) {
+    await expect(reporter.initialize({ deployment: { ...deployment, metricKitHangReportingMode: mode } }))
+      .rejects.toThrow('Invalid MetricKit hang mode');
+    expect(await reporter.isEnabled()).toBe(false);
+  }
+  for (const metricKitHangReportingMode of ['legacy', 'flamegraphAttachment']) {
+    await reporter.initialize({ deployment: {
+      ...deployment, androidAnr: rates, appleMetricKit: true, metricKitHangReportingMode, enableMetricKitRawPayload: true,
+    } });
+    await reporter.shutdown();
+  }
   await reporter.destroy();
   expect(items).toHaveLength(0);
 });

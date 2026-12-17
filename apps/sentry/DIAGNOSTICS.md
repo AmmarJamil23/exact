@@ -676,10 +676,18 @@ in Sentry Cocoa 9. The SDK has deprecated it in favor of MetricKit.
 On iOS and macOS, `appleMetricKit: true` switches from the SDK's older
 hang detector to [Apple's hang reports](https://docs.sentry.io/platforms/apple/guides/ios/responsiveness/).
 It requests launch, CPU, disk write and memory diagnostics plus launch,
-hang and animation metrics where available. The regular crash handler
-continues to report crashes. The module excludes MetricKit crash reports
-and raw payload attachments. Apple controls which reports arrive and
+hang and animation metrics where available. The module leaves crashes
+to the regular crash handler. Apple controls which reports arrive and
 when. A successful simulator launch only verifies SDK setup.
+
+Leave `metricKitHangReportingMode` unset or choose `'legacy'` for a
+flattened call stack. Set it to `'flamegraphAttachment'` to attach the
+aggregated call trees for a hang when the SDK can construct a flame
+graph. Check for `metricKitHangFlamegraphAttachment` in `sdk.features`
+on a test error. The SDK falls back to the flattened stack if needed.
+Raw diagnostic attachments require the separate
+`enableMetricKitRawPayload: true` option. Review an example payload
+before enabling this in a release. Both options require `appleMetricKit`.
 
 The extra sampling settings use experimental SDK APIs. Try them on test
 devices before choosing rates and reviewing the resulting error volume.
@@ -741,7 +749,10 @@ For a test app with synthetic data, set `mobileViewHierarchy: true` in
 Look for an attachment named `view-hierarchy.json` with type
 `event.view_hierarchy`. The anonymous message should have none.
 The SDK reports native view types, positions and dimensions. iOS omits
-accessibility identifiers. Android can include resource identifiers.
+accessibility identifiers by default. To include them, also set
+`reportAccessibilityIdentifier: true` after checking that all identifiers
+are free of personal data. Look for `send` and `message` on the sample's
+buttons. Android can include resource identifiers.
 Many controls drawn on one `ExactCanvasView` appear as a single view.
 
 On iOS, `iosScreenshots: true` also enables the SDK's

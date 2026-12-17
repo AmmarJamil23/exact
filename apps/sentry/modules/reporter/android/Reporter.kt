@@ -74,6 +74,7 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     }
     deployment.appHangTimeoutInterval?.let { require(it in 0.1..Int.MAX_VALUE.toDouble()) }
     deployment.replaysSessionQuality?.let { require(it in listOf("low", "medium", "high")) }
+    deployment.metricKitHangReportingMode?.let { require(it in listOf("legacy", "flamegraphAttachment")) }
     for (replay in listOfNotNull(deployment.mobileReplay, deployment.webReplay)) {
         require(replay.sessionSampleRate in 0.0..1.0 && replay.onErrorSampleRate in 0.0..1.0)
     }

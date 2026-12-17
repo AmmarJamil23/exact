@@ -991,6 +991,12 @@ independently. Test on a disposable build with synthetic data. A
 report in flight when the process ends can arrive again on relaunch
 with the same event ID.
 
+On Apple hosts, leave `enableMemoryIntrospection` off unless you need
+the SDK to inspect memory near a native crash. This can help diagnose
+memory corruption. It can also put sensitive strings in a crash report,
+including the issue title. The option requires native crash handling.
+TypeScript filters cannot scrub a native crash.
+
 ### iOS Simulator
 
 This optional test deliberately terminates the sample. Use only the

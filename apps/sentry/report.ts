@@ -7,6 +7,7 @@ import { bundleDebugId } from './build-id';
 export function reportingOptions(
   options: Pick<ReportDeployment, 'dsn' | 'environment'> & Omit<Partial<ReportDeployment>, 'androidAnr'> & {
     replaysSessionQuality?: 'low' | 'medium' | 'high' | null;
+    metricKitHangReportingMode?: 'legacy' | 'flamegraphAttachment' | null;
     androidAnr?: Omit<ReportAnr, 'nonFatalThresholdMs'> & { nonFatalThresholdMs?: number | null } | null;
   },
 ): ReportDeployment {
@@ -17,7 +18,9 @@ export function reportingOptions(
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
-    mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false,
+    mobileViewHierarchy: false, reportAccessibilityIdentifier: false, iosScreenshots: false,
+    appleMetricKit: false, enableMetricKitRawPayload: false, metricKitHangReportingMode: null,
+    enableMemoryIntrospection: false,
     attachThreads: false, attachAllThreads: false,
     enableNativeCrashHandling: true, enableTombstone: true, enableHistoricalTombstoneReporting: false,
     enableAppHangTracking: true, appHangTimeoutInterval: null, enableWatchdogTerminationTracking: true,

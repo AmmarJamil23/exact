@@ -152,6 +152,11 @@ final class ReporterModule: ExactModule {
       throw ReportError.invalidTimeout
     }
     guard (0...100).contains(args.deployment.maxBreadcrumbs) else { throw ReportError.invalidLimit }
+    if let mode = args.deployment.metricKitHangReportingMode,
+      !["legacy", "flamegraphAttachment"].contains(mode)
+    {
+      throw ReportError.invalidHangReportingMode
+    }
     for limit in [args.deployment.maxCacheItems, args.deployment.maxQueueSize].compactMap({ $0 }) {
       guard (1...100).contains(limit) else { throw ReportError.invalidLimit }
     }
@@ -416,6 +421,8 @@ final class ReporterModule: ExactModule {
         options.sessionTrackingIntervalMillis = UInt(interval)
       }
       options.enableCrashHandler = deployment.enableNativeCrashHandling
+      options.enableMemoryIntrospection =
+        deployment.enableNativeCrashHandling && deployment.enableMemoryIntrospection
       options.enableWatchdogTerminationTracking =
         deployment.enableNativeCrashHandling && deployment.enableWatchdogTerminationTracking
       options.enableAppHangTracking = deployment.enableAppHangTracking && !deployment.appleMetricKit
@@ -424,8 +431,11 @@ final class ReporterModule: ExactModule {
       }
       if deployment.appleMetricKit {
         // avoid a second hang or crash from the same incident.
-        options.enableMetricKitRawPayload = false
+        options.enableMetricKitRawPayload = deployment.enableMetricKitRawPayload
         let reports = options.experimental.metrickit
+        reports.hangReportingMode =
+          deployment.metricKitHangReportingMode == "flamegraphAttachment"
+          ? .flamegraphAttachment : .legacy
         reports.enabledDiagnosticReports = [
           .hang, .appLaunch, .cpuException, .diskWriteException, .memoryException,
         ]
@@ -446,7 +456,8 @@ final class ReporterModule: ExactModule {
       options.tracePropagationTargets = []
       #if os(iOS)
         options.attachViewHierarchy = deployment.mobileViewHierarchy
-        options.reportAccessibilityIdentifier = false
+        options.reportAccessibilityIdentifier =
+          deployment.mobileViewHierarchy && deployment.reportAccessibilityIdentifier
         if deployment.iosScreenshots {
           options.attachScreenshot = true
           options.screenshot.maskAllText = true
@@ -915,6 +926,6 @@ final class ReporterModule: ExactModule {
     case inactive, sdkInUse, invalidDestination, invalidLimit
     case invalidTap, invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
       replayRequiresSessions, invalidReplayQuality, invalidTimeout, invalidAttachment,
-      invalidTimestamp
+      invalidTimestamp, invalidHangReportingMode
   }
 }
