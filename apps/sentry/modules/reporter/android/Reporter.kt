@@ -1,6 +1,7 @@
 package exact.local.reporter
 
 import exact.android.ExactModuleContext
+import io.sentry.Attachment
 import io.sentry.Breadcrumb
 import io.sentry.ISpan
 import io.sentry.ITransaction
@@ -251,12 +252,22 @@ suspend fun finishTrace(
 }
 
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
+    require(details.attachments.size <= 4)
+    var remaining = 128 * 1024
+    val attachments = details.attachments.map { file ->
+        require(file.filename.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")))
+        require(file.contentType in listOf("text/plain", "application/json", "application/octet-stream", "image/png", "image/jpeg"))
+        require(file.data.size in 1..remaining)
+        remaining -= file.data.size
+        Attachment(file.data, file.filename, file.contentType)
+    }
     start(context)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()
     val current = details.trace?.let { context.traces().running(it) }
     val id = Sentry.captureEvent(event) { scope ->
+        for (file in attachments) scope.addAttachment(file)
         for (flag in details.featureFlags) {
             scope.addFeatureFlag(flag.key, flag.value)
             current?.span?.addFeatureFlag(flag.key, flag.value)

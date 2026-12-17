@@ -589,6 +589,30 @@ Pass the boolean experiments that affected the action in
 on the action span. The anonymous message has neither. The reporter
 does not store these flags on the installation or infer them at crash time.
 
+### Attach a diagnostic file
+
+Pass bytes you have reviewed in `details.attachments` on the error or
+message. The reporter never opens a file path. This example sends
+`{"ok":1}` with one report.
+
+```ts
+const attachments = [{
+  filename: 'check.json',
+  contentType: 'application/json',
+  data: new Uint8Array([123, 34, 111, 107, 34, 58, 49, 125]),
+}];
+```
+
+Use up to four nonempty files totaling at most 128 KiB. A filename
+starts with an ASCII letter or digit and can include dots, underscores
+and hyphens up to 128 characters. Use `text/plain`, `application/json`,
+`application/octet-stream`, `image/png` or `image/jpeg`. Invalid
+attachments reject the capture. Files can be retried from offline
+storage. Replay masking does not apply to attachments. Never include
+credentials, unscreened logs or private screenshots.
+
+### Connect to a hosted project
+
 Replace the provider's loopback DSN with the client DSN of a Sentry test
 project and rebuild. Keep authentication tokens out of the app. Report
 the error you catch, and check the event in Sentry before sending real

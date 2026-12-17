@@ -115,7 +115,18 @@ export function createReporter(transport, retryOffline = false) {
     }
   }
 
-  function capture(scope, { userId, tags, contexts, featureFlags, fingerprint, breadcrumbs }, event) {
+  function capture(scope, { userId, tags, contexts, featureFlags, attachments, fingerprint, breadcrumbs }, event) {
+    if (attachments.length > 4) throw new Error('Too many attachments');
+    let remaining = 128 * 1024;
+    for (const { filename, contentType, data } of attachments) {
+      if (typeof filename !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(filename) ||
+          !['text/plain', 'application/json', 'application/octet-stream', 'image/png', 'image/jpeg'].includes(contentType) ||
+          !(data instanceof Uint8Array) || !data.length || data.length > remaining) {
+        throw new Error('Invalid attachment');
+      }
+      remaining -= data.length;
+      scope.addAttachment({ filename, contentType, data: new Uint8Array(data) });
+    }
     // setting a scope user would also copy its id to the session.
     if (userId) event.user = { id: userId };
     if (fingerprint.length) event.fingerprint = fingerprint;

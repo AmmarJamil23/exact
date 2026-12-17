@@ -25,6 +25,12 @@ type ReportBreadcrumb = {
   message: string,
 }
 
+type ReportAttachment = {
+  filename: string,
+  contentType: string,
+  data: bytes,
+}
+
 type ReportReplay = {
   sessionSampleRate: number,
   onErrorSampleRate: number,
@@ -75,6 +81,7 @@ type ReportContext = {
   tags: ReportTag[],
   contexts: ReportSection[],
   featureFlags: ReportFlag[],
+  attachments: ReportAttachment[],
   fingerprint: string[],
   breadcrumbs: ReportBreadcrumb[],
   userId: string?,

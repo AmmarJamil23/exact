@@ -55,6 +55,9 @@ export async function sendFeedback(eventId: string, message: string): Promise<st
 export async function sendMessage(): Promise<string> {
   return captureMessage({
     message: 'Checkout opened',
-    details: { userId: null, tags: [], contexts: [], featureFlags: [], fingerprint: [], breadcrumbs: [], trace: null },
+    details: {
+      userId: null, tags: [], contexts: [], featureFlags: [], attachments: [],
+      fingerprint: [], breadcrumbs: [], trace: null,
+    },
   });
 }

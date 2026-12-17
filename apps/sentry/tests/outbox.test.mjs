@@ -4,6 +4,16 @@ import { outbox } from '../modules/reporter/web/outbox.mjs';
 
 const event = id => [{ event_id: id }, [[{ type: 'event' }, { message: id }]]];
 
+test('binary attachments keep their bytes and event identity through a retry', async () => {
+  const store = outbox(new IDBFactory(), 'sample', new AbortController().signal);
+  const envelope = event('checkout');
+  const bytes = new Uint8Array([0, 10, 13, 255, 0]);
+  envelope[1].push([{ type: 'attachment', filename: 'test.bin', length: bytes.length }, bytes]);
+  await store.push(envelope);
+  await store.unshift(await store.shift());
+  expect(await store.shift()).toEqual(envelope);
+});
+
 test('a failed retry keeps the original deadline', async () => {
   const store = outbox(new IDBFactory(), 'sample', new AbortController().signal);
   const start = Date.now();

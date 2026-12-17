@@ -216,6 +216,20 @@ final class ReporterModule: ExactModule {
   private func scope(for details: ReportContext) throws -> Scope {
     start()
     let scope = Scope()
+    guard details.attachments.count <= 4 else { throw ReportError.invalidAttachment }
+    var remaining = 128 * 1024
+    for file in details.attachments {
+      guard
+        file.filename.range(
+          of: #"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil,
+        ["text/plain", "application/json", "application/octet-stream", "image/png", "image/jpeg"]
+          .contains(file.contentType),
+        !file.data.isEmpty, file.data.count <= remaining
+      else { throw ReportError.invalidAttachment }
+      remaining -= file.data.count
+      scope.addAttachment(
+        Attachment(data: Data(file.data), filename: file.filename, contentType: file.contentType))
+    }
     for tag in deployment?.tags ?? [] { scope.setTag(value: tag.value, key: tag.key) }
     applyContexts(deployment?.contexts ?? [], to: scope)
     applyContexts(details.contexts, to: scope)
@@ -349,6 +363,6 @@ final class ReporterModule: ExactModule {
 
   private enum ReportError: Error {
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
-      replayRequiresSessions, invalidTimeout
+      replayRequiresSessions, invalidTimeout, invalidAttachment
   }
 }

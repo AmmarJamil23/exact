@@ -17,7 +17,47 @@ function receiver() {
   return { reporter, items };
 }
 
-const anonymous = { tags: [], contexts: [], featureFlags: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null };
+const anonymous = {
+  tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null,
+};
+
+test('attachments are copied into one event and excluded from the next capture on the same trace', async () => {
+  const { reporter, items } = receiver();
+  const trace = await reporter.beginTrace({ name: 'Submit', operation: 'checkout' });
+  const data = new Uint8Array([10, 0, 255]);
+  const file = { filename: 'details.bin', contentType: 'application/octet-stream', data };
+  const details = { ...anonymous, trace, attachments: [file] };
+  const sent = reporter.captureMessage({ message: 'One', details });
+  data.fill(1);
+  const id = await sent;
+  await reporter.captureMessage({ message: 'Two', details: { ...anonymous, trace } });
+  await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await reporter.destroy();
+  expect(items[0][1].event_id).toBe(id);
+  const files = items.filter(([header]) => header.type === 'attachment');
+  expect(files).toHaveLength(1);
+  expect(files[0][0]).toMatchObject({ filename: file.filename, content_type: file.contentType, length: 3 });
+  expect(files[0][1]).toEqual(new Uint8Array([10, 0, 255]));
+});
+
+test('attachments reject paths, active content, empty files and excess bytes before capture', async () => {
+  const { reporter, items } = receiver();
+  const file = { filename: 'debug.txt', contentType: 'text/plain', data: new Uint8Array([42]) };
+  const send = attachments => reporter.captureMessage({ message: 'Test', details: { ...anonymous, attachments } });
+  for (const change of [
+    { filename: '../log' }, { filename: 'subdir/log' }, { filename: 'notes\n' }, { filename: 'a'.repeat(129) },
+    { contentType: 'text/html' }, { data: new Uint8Array() }, { data: 'not bytes' },
+  ]) {
+    await expect(send([{ ...file, ...change }])).rejects.toThrow(/attachment/);
+  }
+  const limit = { ...file, data: new Uint8Array(128 * 1024) };
+  await expect(send([limit, file])).rejects.toThrow(/attachment/);
+  await expect(send(Array(5).fill(file))).rejects.toThrow(/attachment/);
+  expect(items).toHaveLength(0);
+  await send([limit]);
+  await reporter.destroy();
+  expect(items[1][1].length).toBe(128 * 1024);
+});
 
 test('flushing drains buffered items and leaves the reporter available', async () => {
   const { reporter, items } = receiver();
