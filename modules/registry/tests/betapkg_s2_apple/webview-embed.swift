@@ -133,11 +133,45 @@ struct Probe {
 
     let host = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 600))
     if let view { host.addSubview(view) }
+    if let reader = view as? ExactWebViewReader {
+      checks.that(
+        reader.scrollView.delegate === reader.navigationDelegate,
+        "the reader missed changes to WebKit scroll adjustment")
+      reader.frame = host.bounds
+      let large = UIEdgeInsets(top: 0, left: 0, bottom: 74, right: 84)
+      let small = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
+      reader.scrollView.contentInsetAdjustmentBehavior = .always
+      reader.updateViewport(large)
+      reader.updateViewport(small)
+      checks.that(
+        reader.minimumViewportInset == small && reader.maximumViewportInset == large,
+        "a change at fixed size lost the range of local safe areas")
+      func clears(_ insets: UIEdgeInsets) -> Bool {
+        if #available(iOS 26.0, *) { return reader.obscuredContentInsets == insets }
+        return true
+      }
+      checks.that(clears(small), "fixed content kept a stale inset")
+      reader.frame.size.height -= 10
+      reader.updateViewport(small)
+      checks.that(reader.maximumViewportInset == small, "a resize kept the previous limits")
+      reader.scrollView.contentInsetAdjustmentBehavior = .never
+      reader.updateViewport(large)
+      checks.that(
+        reader.minimumViewportInset == .zero && reader.maximumViewportInset == .zero,
+        "a full-bleed page inherited the inset range")
+      checks.that(clears(.zero), "a full-bleed page lost its edges")
+      reader.scrollView.contentInsetAdjustmentBehavior = .always
+      reader.updateViewport(large)
+      checks.that(
+        reader.minimumViewportInset == large && reader.maximumViewportInset == large,
+        "returning to automatic adjustment retained full-bleed bounds")
+    }
     await instance.destroy(sessionId: 5)
     checks.that(
       refusal { try instance.navigate(to: start) } == nil,
       "a destroy naming another session ended this one")
     await instance.destroy(sessionId: 1)
+    checks.that(view?.scrollView.delegate == nil, "destroy left the scroll delegate attached")
     checks.that(view?.navigationDelegate == nil, "destroy left the navigation gate attached")
     checks.that(view?.superview == nil, "destroy left the view in its hierarchy")
     checks.that(

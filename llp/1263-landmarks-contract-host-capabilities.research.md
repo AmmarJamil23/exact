@@ -398,6 +398,24 @@ In a fixed-size AppKit window, a text label read all four edges through `exactVi
 
 In a release UIKit app, change the session fit from cover to contain and back. The open Duo simulator reported 84 points on the right and 34 at the bottom. The SE simulator reported 20 points at the top. Both cleared every edge on contain and restored the first readings on cover. The app linked the plain inset entry point without fold or keyboard tracking.
 
+### R59. A document edge can move without a change in total clearance
+
+Open a sheet in a visible `WKWebView` and read all four `exactViewport()` edges inside the sheet. The document field selection originally refused the top, right and left edges. With those fields admitted, move 14 points of additional clearance from right to left and then 12 from bottom to top. In a 951 × 669 Duo simulator view the document reported 11, 115, 57, 17 points in top, right, bottom, left order, then 11, 101, 57, 31 and finally 23, 101, 45, 31. The centered sheet kept zero local edges. In a 375 × 667 SE simulator view, the bottom sheet cleared the top band and kept the other three document edges.
+
+On Duo, UIKit reported 2⅔ points at the top of the web view. CSS supplied 2.6666667461395264 pixels. Reading the laid out box returned 2.65625. Using the box to observe changes and reading the CSS input directly preserved the CSS value (LLP 1263.000 D2).
+
+### R60. A local AppKit reader under an obstruction
+
+In a 130-point reader with a 40-point bottom safe area, WebKit reported no obscured content and a fixed footer ended at 130. Passing the reader’s inset to WebKit moved the footer to 90 without changing the frame. Placing the frame ten points above a window edge with 50 points of clearance gave the same result. After a width change, reducing the overlap from 40 to 20 gave a 20-point difference between `100lvh` and `100svh`.
+
+At an outer width of 800, side insets of 40 and 60 reduced the page width to 700. The same document’s media query changed its height from 312 to 145 points and back on withdrawal, in both direct and worker sessions. During a separate refused delivery, a side inset change made a queued height of 75 obsolete. Retrying it before the new 40-point measurement gave two heights for the same outer width. Cancel the stale delivery when the available width changes (LLP 1253.002 D6).
+
+### R61. Fixed content and full bleed on iOS
+
+With the WebView embed adapter mounted in a controller, adding 40 points of bottom clearance changed the scroll view’s adjusted inset. A fixed box still ended at 669 on the Duo simulator and 647 on the SE simulator. Supplying the local obstruction to WebKit gave heights of 635, 595 and 615 on Duo and 647, 607 and 627 on SE for additional insets of 0, 40 and 20. At the last step the large and small viewport heights still differed by 40.
+
+Applying that obstruction to a `viewport-fit=cover` page also shrank its box and erased the CSS safe-area values. Following WebKit’s scroll adjustment restored the whole 951 by 669 viewport on Duo. CSS reported 84 on the right and 74 at the bottom with the extra 40. The scroll delegate matters when navigating at fixed size. Layout alone left the old page’s clearance until the next resize. In-place edits of the viewport declaration did not always change WebKit’s adjustment immediately, even in a plain web view. Follow the native change when it arrives (LLP 1263.000 D2).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

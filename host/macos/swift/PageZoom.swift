@@ -2,13 +2,7 @@ import AppKit
 
 struct MacPageZoom {
   var low: UInt32 = 0
-  private(set) var factor: CGFloat = 1
-
-  mutating func change(to value: CGFloat) -> Bool {
-    guard value != factor else { return false }
-    factor = value
-    return true
-  }
+  var factor: CGFloat = 1
 
   func logical(_ size: CGSize) -> CGSize {
     CGSize(width: size.width / factor, height: size.height / factor)
@@ -37,7 +31,8 @@ struct MacPageZoom {
     host.presentRefusal("Page zoom requires a positive finite factor")
     return
   }
-  guard host.pageZoom.change(to: next) else { return }
+  guard next != host.pageZoom.factor else { return }
+  host.pageZoom.factor = next
   // Keep scroll offsets and native child frames in document coordinates.
   host.setBoundsSize(host.pageZoom.logical(host.frame.size))
   zoomMacPresentations(host)
