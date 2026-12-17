@@ -19,6 +19,9 @@ impl Scroll {
         let content = Fixed::new();
         let document = Overlay::new();
         document.add_overlay(&content);
+        document.connect_get_child_position(|doc, _| {
+            Some(gdk::Rectangle::new(0, 0, doc.width(), doc.height()))
+        });
         let viewport = Viewport::builder()
             .scroll_to_focus(true)
             .child(&document)

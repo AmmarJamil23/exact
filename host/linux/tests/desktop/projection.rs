@@ -71,6 +71,43 @@ fn seeded_background_reuses_only_identical_presented_pixels() {
     assert_eq!(background_bytes(&resized, Some(&frame)).unwrap(), fresh);
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_scroll_content_follows_the_document_allocation() {
+    let (tx, _) = mpsc::channel();
+    let target = Target {
+        visit: 1,
+        node: 2,
+        generation: 1,
+    };
+    let port = scroll::Scroll::new(target, tx);
+    let document = port.content.parent().unwrap();
+    let row = Button::new();
+    row.set_size_request(510, 41);
+    port.content.put(&row, 0., 590.);
+    let window = gtk4::Window::builder().child(&port.window).build();
+    window.present();
+    for (width, height) in [(320, 600), (640, 960), (299, 620)] {
+        port.apply(&Port {
+            extent: (width, height),
+            hide_bars: true,
+            quiet: None,
+            snap: Default::default(),
+        });
+        document.allocate(width, height, -1, None);
+        assert_eq!(
+            (port.content.width(), port.content.height()),
+            (width, height)
+        );
+        let bounds = row.compute_bounds(&document).unwrap();
+        assert_eq!((bounds.x(), bounds.y()), (0., 590.));
+        assert_eq!((bounds.width(), bounds.height()), (510., 41.));
+        let hit = document.pick(40., 597., gtk4::PickFlags::DEFAULT);
+        assert_eq!(hit.as_ref(), Some(row.upcast_ref::<Widget>()));
+    }
+    window.destroy();
+}
+
 #[cfg(feature = "canvas-trial")]
 #[test]
 fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
