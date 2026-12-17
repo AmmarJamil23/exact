@@ -10,6 +10,8 @@ pub mod delivery;
 pub mod documents;
 mod images;
 mod metadata;
+#[cfg(feature = "bundled-page")]
+pub mod page;
 #[cfg(feature = "wall-clock")]
 pub mod services;
 pub use metadata::check_dataset;
@@ -364,7 +366,7 @@ fn describe_inner(
     dev: bool,
     payload: Option<Payload>,
 ) -> Result<App, String> {
-    if exact_core_link::reader::selected(plan) {
+    if exact_core_link::reader::selected(plan) && !metadata::has_page(payload.as_ref()) {
         exact_core_link::reader::documents(plan, root, payload.is_some(), "Linux", false)?;
         return Err(
             "The Linux local HTML reader is unqualified. Use native content for this build.".into(),
@@ -802,7 +804,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
-    let mut vector_bindings = std::collections::BTreeSet::new();
+    let page = metadata::has_page(app.payload.as_ref());
+    let mut checked_bindings = std::collections::BTreeSet::new();
     for (site, n) in p.nodes.iter().enumerate() {
         let kind = NodeType::from_wire(n.node_type).ok_or("unknown node kind")?;
         let mut control = None;
@@ -941,7 +944,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             }
             // The shared vector compiler checks the SVG vocabulary and
             // emits bounded geometry. No shape is a separate GTK widget.
-            vector_bindings.extend(n.bindings.iter().map(|id| id.0));
+            checked_bindings.extend(n.bindings.iter().map(|id| id.0));
+            continue;
+        }
+        if page && kind == NodeType::WebView {
+            checked_bindings.extend(metadata::page_bindings(p, n));
             continue;
         }
         if !matches!(
@@ -967,7 +974,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let gesture_translations =
         MOTION && motion && !exact_core_link::plan_uses_standalone_translate(p);
     for (index, b) in p.bindings.iter().enumerate() {
-        if vector_bindings.contains(&(index as u32)) {
+        if checked_bindings.contains(&(index as u32)) {
             continue;
         }
         match b.kind {
