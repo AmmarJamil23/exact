@@ -1,9 +1,10 @@
 # Report errors to Sentry
 
 Press **Send test error** to report an expired coupon as a `CheckoutError`.
-Then press **Send anonymous message**. Check that only the error carries
-the sample customer ID, screen tag and breadcrumb. You can try this
-without a Sentry account.
+Add a short test note and press **Send feedback**. The feedback references
+the error by ID. Then press **Send anonymous message**. Check that only
+the error carries the sample customer ID, screen tag and breadcrumb.
+You can try this without a Sentry account.
 
 The [sample](https://github.com/expo/exact/tree/main/apps/sentry) calls an
 [app-owned module](../../modules/AUTHORING.md) from [TypeScript](app.ts).
@@ -46,8 +47,8 @@ exact --static-web build apps/sentry --out "$work/web" --json > "$work/web.json"
 bun web/serve/serve.mjs --publication "$work/web"
 ```
 
-Open the loopback URL the server prints. Try both buttons. Look for two
-different IDs and the matching events in the first terminal.
+Open the loopback URL the server prints. Try the actions above. Look for
+two different IDs and the matching events in the first terminal.
 
 ## Prepare the Apple SDK
 
@@ -100,6 +101,20 @@ open "$work/mac/SentrySample.app"
 
 Press **Send test error** and match the ID as on the web. On Apple the
 terminal shows the error domain `CheckoutError` and numeric code `42`.
+
+## Check the related reports
+
+The test error also records a warning log and increments
+`checkout.coupon_rejected`. Both include `reason=expired`. Leave the app
+open for the SDK to flush these batches. The module accepts counters,
+gauges and distributions. Use a nonnegative whole number for a count.
+Keep customer IDs, free text and other high-cardinality values out of
+metric attributes.
+
+Feedback includes `contexts.feedback.associated_event_id`. Compare it with
+the ID shown when you sent the note. The sample sends the text you enter,
+without a name, email address or screenshot. Use synthetic data. A queued
+report can still fail in transit.
 
 ## Test a native crash in the simulator
 

@@ -1,27 +1,49 @@
 import ExactAppModules
 import Foundation
-import Sentry
+@preconcurrency import Sentry
 
 import struct ExactModules.CallContext
 
 final class ReporterModule: ExactModule {
-  private func scope(for details: ReportContext) -> Scope {
-    if !SentrySDK.isEnabled {
-      SentrySDK.start { options in
-        options.dsn = "http://public@127.0.0.1:48761/1"
-        options.environment = "development"
-        options.enableAutoSessionTracking = false
-        options.sendDefaultPii = false
-        options.beforeSend = { event in
-          // the sdk supplies a stable installation id when the app omits a user.
-          let id = event.extra?.removeValue(forKey: "report.userId") as? String
-          event.user = id.map { User(userId: $0) }
-          return event
-        }
+  private func start() {
+    guard !SentrySDK.isEnabled else { return }
+    SentrySDK.start { options in
+      options.dsn = "http://public@127.0.0.1:48761/1"
+      options.environment = "development"
+      options.enableAutoSessionTracking = false
+      options.enableAutoBreadcrumbTracking = false
+      options.sendDefaultPii = false
+      // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
+      options.initialScope = { scope in
+        scope.setUser(User())
+        return scope
+      }
+      options.enableLogs = true
+      options.enableMetrics = true
+      options.beforeSend = { event in
+        if event.user?.userId?.isEmpty != false { event.user = nil }
+        return event
+      }
+      options.beforeSendLog = { log in
+        log.attributes["user.id"] = nil
+        return log
+      }
+      options.beforeSendMetric = { metric in
+        var metric = metric
+        metric.attributes["user.id"] = nil
+        return metric
       }
     }
+  }
+
+  private func scope(for details: ReportContext) -> Scope {
+    start()
     let scope = Scope()
-    if let id = details.userId, !id.isEmpty { scope.setExtra(value: id, key: "report.userId") }
+    if let id = details.userId, !id.isEmpty {
+      scope.setUser(User(userId: id))
+    } else {
+      scope.setUser(User())
+    }
     for tag in details.tags { scope.setTag(value: tag.value, key: tag.key) }
     for item in details.breadcrumbs {
       let crumb = Breadcrumb(level: .info, category: item.category)
@@ -50,5 +72,53 @@ final class ReporterModule: ExactModule {
     -> String
   {
     try eventId(SentrySDK.capture(message: args.message, scope: scope(for: args.details)))
+  }
+
+  func log(context: CallContext, args: LocalReporter_LogArgs) async throws {
+    start()
+    let fields = args.attributes.reduce(into: [String: Any]()) { $0[$1.key] = $1.value }
+    let logger = SentrySDK.logger
+    switch args.level {
+    case "trace": logger.trace(args.message, attributes: fields)
+    case "debug": logger.debug(args.message, attributes: fields)
+    case "info": logger.info(args.message, attributes: fields)
+    case "warn": logger.warn(args.message, attributes: fields)
+    case "error": logger.error(args.message, attributes: fields)
+    case "fatal": logger.fatal(args.message, attributes: fields)
+    default: throw ReportError.invalidLevel
+    }
+  }
+
+  func metric(context: CallContext, args: LocalReporter_MetricArgs) async throws {
+    guard args.value.isFinite else { throw ReportError.invalidMetric }
+    start()
+    var options = SentryMetricOptions()
+    for item in args.attributes { options.attributes[item.key] = item.value }
+    switch args.kind {
+    case "count":
+      guard let count = UInt(exactly: args.value), count <= 9_007_199_254_740_991 else {
+        throw ReportError.invalidMetric
+      }
+      SentrySDK.metrics.count(args.name, value: count, options: options)
+    case "gauge": SentrySDK.metrics.gauge(args.name, value: args.value, options: options)
+    case "distribution":
+      SentrySDK.metrics.distribution(args.name, value: args.value, options: options)
+    default: throw ReportError.invalidMetric
+    }
+  }
+
+  func feedback(context: CallContext, args: LocalReporter_FeedbackArgs) async throws {
+    let id = SentryId(uuidString: args.eventId)
+    guard id != SentryId.empty, id.sentryIdString == args.eventId,
+      !args.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw ReportError.invalidFeedback }
+    start()
+    SentrySDK.capture(
+      feedback: SentryFeedback(
+        message: args.message, name: nil, email: nil, source: .custom, associatedEventId: id))
+  }
+
+  private enum ReportError: Error {
+    case invalidLevel, invalidMetric, invalidFeedback
   }
 }

@@ -17,3 +17,6 @@ type ReportContext = {
 module:
   async captureException(name: string, message: string, code: int, details: ReportContext) -> string
   async captureMessage(message: string, details: ReportContext) -> string
+  async log(level: string, message: string, attributes: ReportTag[]) -> unit
+  async metric(kind: string, name: string, value: number, attributes: ReportTag[]) -> unit
+  async feedback(eventId: string, message: string) -> unit

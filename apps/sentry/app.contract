@@ -11,24 +11,37 @@ style Send:
 
 component App:
   mutation receipt as shape string
+  mutation reply as shape string then clear
+  state note = ""
   derive eventId = match receipt { case some(id) => id, case none => "" }
+  derive feedbackId = match reply { case some(id) => id, case none => "" }
+  derive busy = pending(receipt) || pending(reply)
   action submit:
-    if !pending(receipt):
+    if !busy:
+      note = ""
       send receipt = applyCoupon()
   action message:
-    if !pending(receipt):
+    if !busy:
+      note = ""
       send receipt = sendMessage()
+  action edit(value: string):
+    note = value
+  action clear:
+    note = ""
+  action followUp:
+    if !busy && note.trim() != "" && eventId != "" && feedbackId != eventId:
+      send reply = sendFeedback(eventId, note.trim())
   view:
     column padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
       text "Sentry Local" font-size=26 font-weight=600
       text "Compare the event ID here with the one in your terminal."
       column gap=10:
         button(
-          "Send test error", press=submit, testId="send", disabled=pending(receipt), style=[Send],
+          "Send test error", press=submit, testId="send", disabled=busy, style=[Send],
           color="light-dark(#ffffff, #17142e)", background-color="light-dark(#5342bd, #bcafff)"
         )
         button(
-          "Send anonymous message", press=message, testId="message", disabled=pending(receipt), style=[Send],
+          "Send anonymous message", press=message, testId="message", disabled=busy, style=[Send],
           color="light-dark(#443490, #e3dcff)", background-color="light-dark(#eeebff, #322b54)"
         )
       if pending(receipt):
@@ -39,3 +52,20 @@ component App:
         column gap=5:
           text "Event ID" font-weight=600
           text eventId testId="event-id" font-family="monospace" font-size=13
+        if feedbackId == eventId:
+          text "Feedback queued for this event." testId="feedback-sent"
+        else:
+          column gap=8:
+            text "What happened?" font-weight=600
+            input(
+              type="text", value=note, input=edit, placeholder="Leave out personal details",
+              aria-label="Feedback", testId="note", disabled=busy, height=44, padding-left=12,
+              border-radius=10, border="1px solid -exact-separator", font-size=16
+            )
+            button(
+              "Send feedback", press=followUp, testId="feedback", disabled=busy || note.trim() == "",
+              style=[Send], color="light-dark(#ffffff, #17142e)",
+              background-color=(note.trim() == "" ? "light-dark(#827e95, #787389)" : "light-dark(#5342bd, #bcafff)")
+            )
+            if failed(reply):
+              text "Couldn’t capture feedback. Try again."

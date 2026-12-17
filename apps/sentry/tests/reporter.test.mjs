@@ -45,3 +45,48 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
   expect(message.tags?.screen).toBeUndefined();
   expect(message.breadcrumbs ?? []).toHaveLength(0);
 });
+
+test('structured logs, counters, gauges and distributions reach their own transport', async () => {
+  const { reporter, items } = receiver();
+  const attributes = [{ key: 'screen', value: 'cart' }];
+  await reporter.log({ level: 'warn', message: 'Retry', attributes });
+  for (const kind of ['count', 'gauge', 'distribution']) {
+    await reporter.metric({ kind, name: 'cart.items', value: 2, attributes });
+  }
+  await reporter.destroy();
+  const logs = items.find(([item]) => item.type === 'log')[1].items;
+  const metrics = items.find(([item]) => item.type === 'trace_metric')[1].items;
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toMatchObject({ level: 'warn', body: 'Retry' });
+  expect(metrics.map(item => item.type)).toEqual(['counter', 'gauge', 'distribution']);
+  for (const item of [...logs, ...metrics]) {
+    expect(item.attributes.screen.value).toBe('cart');
+    expect(item.attributes['user.id']).toBeUndefined();
+  }
+});
+
+test('feedback references the selected event without copying the user', async () => {
+  const { reporter, items } = receiver();
+  const eventId = await reporter.captureMessage({ message: 'Hi', details: anonymous });
+  await reporter.feedback({ eventId, message: 'Retry worked' });
+  await reporter.destroy();
+  const event = items.find(([item]) => item.type === 'feedback')[1];
+  expect(event.contexts.feedback).toMatchObject({
+    associated_event_id: eventId, message: 'Retry worked', source: 'custom',
+  });
+  expect(event.user?.id).toBeUndefined();
+});
+
+test('invalid calls fail before queueing telemetry', async () => {
+  const { reporter, items } = receiver();
+  await expect(reporter.log({ level: 'constructor', message: 'Oops', attributes: [] })).rejects.toThrow();
+  for (const [kind, value] of [['sum', 1], ['count', -1], ['count', 0.3], ['gauge', Infinity]]) {
+    await expect(reporter.metric({ kind, name: 'test', value, attributes: [] })).rejects.toThrow();
+  }
+  for (const eventId of ['not-an-id', '0'.repeat(32)]) {
+    await expect(reporter.feedback({ eventId, message: 'Feedback' })).rejects.toThrow();
+  }
+  await expect(reporter.feedback({ eventId: 'a'.repeat(32), message: '   ' })).rejects.toThrow();
+  await reporter.destroy();
+  expect(items).toHaveLength(0);
+});
