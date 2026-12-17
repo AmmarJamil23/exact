@@ -615,6 +615,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [307, "Host retained pane controllers, measure their safe areas and follow their visibility on iOS (LLP 1245.000 S4)."],
   [83, "Check guarded bar menus and present sibling groups with live radio choices (LLP 1245.000 S4)."],
   [20, "Publish native controls beside the selected tab without duplicating the page (LLP 1172.007 E7)."],
   [29, "Load fixed Rust answers for Duo Lab and retain UIKit checks on all potentially active arms (LLP 1245.000 S4)."],
@@ -1349,6 +1350,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [47, "Bind a measured scroll pair to the current pane controller and publish its layout (LLP 1245.000 S4)."],
   [26, "Resolve sibling menu groups and their closing actions within one mounted visit (LLP 1245.000 S4)."],
   [35, "Keep typed provider delivery and conditional clipboard admission alongside native list feedback and its checks (LLP 1172.008.003 D4)."],
   [120, "Select development evaluation while preserving platform-specific admission, settings and measurements (LLP 1172.008.002 D1)."],

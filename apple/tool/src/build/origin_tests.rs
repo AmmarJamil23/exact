@@ -781,3 +781,37 @@ fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
     fixed.validate().unwrap();
     crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
 }
+
+#[test]
+fn arrangement_controllers_only_link_for_the_routed_panes_hatch() {
+    use crate::build::swift_hooks::{owner_policy, SwiftHooks};
+    for name in ["hello", "shop", "notes", "caltrain", "duo-lab"] {
+        let dir = root().join("apps").join(name);
+        let (plan, _) = origin::compile(
+            &dir.join("app.contract"),
+            origin::Target::Standalone(&dir, false),
+            |errors| contract::format_compile_errors(&errors).into(),
+        )
+        .unwrap();
+        let mut links = String::new();
+        SwiftHooks {
+            owner: owner_policy(&plan),
+            viewport: true,
+            fold_env: true,
+            window_host: true,
+            scroll: true,
+            ..Default::default()
+        }
+        .emit(&mut links);
+        assert_eq!(
+            links.contains("UIArrangementViewController"),
+            name == "duo-lab",
+            "{name}"
+        );
+        assert_eq!(
+            links.contains("func arrangementCapability("),
+            name == "duo-lab",
+            "{name}"
+        );
+    }
+}
