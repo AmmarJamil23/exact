@@ -17,7 +17,8 @@ mod components;
 mod leaves;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
 
-type Body = Vec<Step>;
+/// A lowered body, shared by every binding of the forest with the same bytes.
+type Body = Rc<[Step]>;
 pub struct Template {
     tree: Topology,
     nodes: Declarations<BindingsId>,
@@ -45,7 +46,7 @@ pub struct Forest {
     stateful: bool,
     fill_callers: Vec<bool>,
 }
-type Lower = fn(&[u8]) -> Result<Body, String>;
+type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 /// Where a branch renders: its region, which arm, the path of its site and its key.
 #[derive(Clone, Copy)]
 struct Arm<'a> {
@@ -678,7 +679,15 @@ impl Template {
             scopes,
         })
     }
-    pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
+    pub fn lower_forest<'p>(self, p: &'p Plan, lower: Lower) -> Result<Forest, String> {
+        // Equal bytes lower to equal steps: each distinct body is lowered and held once.
+        let mut lowered = alloc::collections::BTreeMap::<&'p [u8], Body>::new();
+        let mut lower = |bytes: &'p [u8]| match lowered.get(bytes) {
+            Some(body) => Ok(Rc::clone(body)),
+            None => Ok(Rc::clone(
+                lowered.entry(bytes).or_insert(lower(bytes)?.into()),
+            )),
+        };
         let nodes = self
             .nodes
             .compile(|id| lower(p.code(p.binding(id).expr)).map(|body| (id, body)))?;
@@ -711,7 +720,7 @@ impl Template {
                 initializers[arm.0 as usize].push((SlotsId(i as u32), lower(p.code(s.init))?));
             }
         }
-        let calls = components::lower_calls(p, lower, &self.scopes)?;
+        let calls = components::lower_calls(p, &mut lower, &self.scopes)?;
         let stateful = initializers.iter().any(|v| !v.is_empty())
             || p.nodes
                 .iter()

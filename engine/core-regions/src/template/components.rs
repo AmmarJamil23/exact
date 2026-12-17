@@ -116,9 +116,9 @@ pub struct Call {
     args: Vec<Body>,
 }
 
-pub(super) fn lower_calls(
-    p: &Plan,
-    lower: Lower,
+pub(super) fn lower_calls<'p>(
+    p: &'p Plan,
+    lower: &mut impl FnMut(&'p [u8]) -> Result<Body, String>,
     scopes: &[ComponentScope],
 ) -> Result<Vec<Rc<Call>>, String> {
     p.component_uses
