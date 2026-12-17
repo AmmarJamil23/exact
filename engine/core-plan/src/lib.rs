@@ -94,6 +94,18 @@ pub use state::{
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
 
+/// Validate a geometry declaration and project it before a native view is mounted.
+pub fn unmounted_geometry(
+    plan: &exact_plan::Plan,
+    row: &exact_plan::ResourcesRow,
+) -> Option<exact_plan::Value> {
+    use state::geometry;
+    if !matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+        return None;
+    }
+    geometry::checked(plan, row, Some(geometry::project))
+}
+
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
 

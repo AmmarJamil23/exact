@@ -1052,7 +1052,12 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     let tabs = include_str!("../tabs/TabBarHost.swift");
     assert!(tabs.contains("var searchAssigned = false"));
     assert!(tabs.contains("if spec.isSearch && !searchAssigned"));
-    assert!(tabs.contains("if #unavailable(iOS 18.4), let barItems = tbc.tabBar.items"));
+    // On iOS 18.0–18.3, disabling the last authored tab must leave UIKit’s More item enabled.
+    assert!(tabs.contains("items.count < slotControllers.count ? items.dropLast() : items[...]"));
+    let (_, legacy_tabs) = tabs
+        .split_once("if #unavailable(iOS 18.4), let barItems = authoredItems(in: tbc)")
+        .unwrap();
+    assert!(legacy_tabs.contains("barItems[idx].isEnabled = !spec.disabled"));
     assert!(tabs.contains("view.autoresizingMask = []"));
     assert!(tabs.contains("layer.removeFromSuperlayer()"));
     assert!(tabs.contains("multiColumn = session.splitColumnCount(outletNode) > 1"));
