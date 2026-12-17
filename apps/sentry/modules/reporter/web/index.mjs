@@ -4,6 +4,7 @@ import {
 } from '@sentry/browser';
 import { closeSession, makeSession } from '@sentry/core';
 import { offlineTransport } from './outbox.mjs';
+import { webProfiler } from './profile.mjs';
 
 const dsn = 'http://public@127.0.0.1:48761/1';
 
@@ -41,6 +42,7 @@ export function createReporter(transport, retryOffline = false) {
   let tags;
   let contexts;
   let session;
+  let profiler;
 
   function start(deployment) {
     if (client) return;
@@ -49,6 +51,7 @@ export function createReporter(transport, retryOffline = false) {
     }
     if (deployment) {
       const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
+      if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
       const replay = deployment.mobileReplay;
       if (replay) rates.push(replay.sessionSampleRate, replay.onErrorSampleRate);
       for (const rate of rates) {
@@ -72,6 +75,7 @@ export function createReporter(transport, retryOffline = false) {
     tags = fields(deployment?.tags ?? []);
     contexts = deployment?.contexts ?? [];
     client = next;
+    profiler = webProfiler(client, deployment?.webProfile);
     if (deployment?.trackSessions) {
       session = makeSession({ release: deployment.release, environment: deployment.environment });
       client.captureSession(session);
@@ -136,13 +140,19 @@ export function createReporter(transport, retryOffline = false) {
     },
     async beginTrace({ name, operation, parent }) {
       if (active.size >= 64) throw new Error('Too many active traces');
-      const parentSpan = parent ? running(parent).span : null;
+      const owner = parent ? running(parent) : null;
+      const parentSpan = owner?.span ?? null;
       const scope = newScope();
       const span = withScope(scope, () => startInactiveSpan({
         name, op: operation, scope, forceTransaction: !parentSpan, parentSpan,
       }));
       const { traceId, spanId } = span.spanContext();
-      active.set(spanId, { span, scope, traceId, parentId: parent?.spanId });
+      const profileId = owner ? owner.profileId : span.isRecording() && profiler?.begin(spanId);
+      if (profileId) {
+        scope.setContext('profile', { profiler_id: profileId });
+        span.setAttributes({ 'thread.id': '0', 'thread.name': 'main', 'sentry.profiler_id': profileId });
+      }
+      active.set(spanId, { span, scope, traceId, parentId: parent?.spanId, profileId });
       return { traceId, spanId };
     },
     async traceHeaders({ trace }) {
@@ -161,6 +171,7 @@ export function createReporter(transport, retryOffline = false) {
         else span.setStatus(failed ? { code: 2, message: 'internal_error' } : { code: 1 });
         span.end();
       });
+      await profiler?.end(trace.spanId);
     },
     async captureException({ name, message, code, details, frames, causes, bundleDebugId }) {
       const values = causes.map(cause => exception(cause, 'Caused by ' + cause.name));
@@ -205,9 +216,10 @@ export function createReporter(transport, retryOffline = false) {
       }
       captureFeedback({ message, associatedEventId: eventId, source: 'custom' }, {}, newScope());
     },
-    destroy() {
+    async destroy() {
       lifetime.abort();
       cancelChildren(undefined);
+      await profiler?.close();
       if (session) {
         closeSession(session);
         client.captureSession(session);

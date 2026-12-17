@@ -1,6 +1,6 @@
 import type {
   ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
-  ReportTag, ReportTrace,
+  ReportTag, ReportTrace, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
@@ -79,6 +79,13 @@ function framesOf(error: unknown): ReportFrame[] {
     if (locations.length === 32) break;
   }
   return locations.reverse();
+}
+
+// identify the running bundle from its own frame. never infer it from other scripts on the page.
+export function webProfile(sampleRate: number): ReportWebProfile | null {
+  if (sampleRate === 0) return null;
+  const asset = framesOf(new Error()).at(-1)?.file;
+  return asset && /^app\.[0-9a-f]{12}\.mjs$/.test(asset) ? { sampleRate, asset, bundleDebugId } : null;
 }
 
 function causesOf(error: unknown): ReportCause[] {

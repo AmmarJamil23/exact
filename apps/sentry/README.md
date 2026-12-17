@@ -41,6 +41,7 @@ ln -s "$work/node_modules/.bin/tsc" "$work/bin/tsc"
 ln -s "$PWD/target/debug/exact-ts-build" "$work/bin/exact-ts-build"
 export EXACT_TS_TOOLS_DIR="$work"
 exact check apps/sentry/app.contract --strict
+contract build apps/sentry/app.contract --target android -o "$work/test.plan"
 bun test apps/sentry/tests
 ```
 
@@ -372,6 +373,24 @@ and [macOS](https://docs.sentry.io/platforms/apple/guides/macos/profiling/).
 These profiles show native stacks. They do not attribute samples to
 individual TypeScript functions running in Ibex. Use action traces
 for time spent inside a specific application operation.
+
+### Profile a web action
+
+On a test page you control, opt in to the
+[JS Self-Profiling API](https://docs.sentry.io/platforms/javascript/profiling/)
+with the HTTP response header `Document-Policy: js-profiling` on the
+HTML document. This grants access to scripts on the page. Change
+`webProfile(0)` to `webProfile(1)` in [app.ts](app.ts) and rebuild.
+Keep `tracesSampleRate` at 1. Use a browser that supports the API.
+
+Run an action with sustained JavaScript work. A quick tap can finish
+between samples. Match the `sentry.profiler_id` span attribute to
+`profiler_id` in the `profile_chunk`. The reporter records while sampled
+root spans are active, in chunks of up to 30 seconds with a five-minute
+limit per root. It retains samples executing the current app asset,
+drops other scripts and removes the site origin. A private web map
+links these frames to the original TypeScript functions. Unsupported
+browsers and pages without permission still send errors and traces.
 
 ### Record a masked mobile replay
 

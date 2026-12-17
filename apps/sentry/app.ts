@@ -1,7 +1,7 @@
 import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
 } from 'local/reporter';
-import { reportAction } from './report';
+import { reportAction, webProfile } from './report';
 
 export async function startReporting(): Promise<boolean> {
   await initialize({
@@ -10,6 +10,7 @@ export async function startReporting(): Promise<boolean> {
       trackSessions: false,
       tracesSampleRate: 1,
       nativeProfileSampleRate: 0,
+      webProfile: webProfile(0),
       mobileReplay: null,
       tags: [{ key: 'example', value: 'checkout' }],
       contexts: [],

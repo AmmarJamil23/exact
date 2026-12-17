@@ -32,6 +32,7 @@ import io.sentry.protocol.User
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
+    deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
     deployment.mobileReplay?.let { replay ->
         require(replay.sessionSampleRate in 0.0..1.0 && replay.onErrorSampleRate in 0.0..1.0)
         Class.forName("io.sentry.android.replay.ReplayIntegration", false, ReportReplay::class.java.classLoader)

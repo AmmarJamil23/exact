@@ -41,7 +41,8 @@ final class ReporterModule: ExactModule {
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     guard (0...1).contains(args.deployment.tracesSampleRate),
-      (0...1).contains(args.deployment.nativeProfileSampleRate)
+      (0...1).contains(args.deployment.nativeProfileSampleRate),
+      (0...1).contains(args.deployment.webProfile?.sampleRate ?? 0)
     else { throw ReportError.invalidSampleRate }
     if let replay = args.deployment.mobileReplay {
       guard (0...1).contains(replay.sessionSampleRate), (0...1).contains(replay.onErrorSampleRate)

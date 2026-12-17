@@ -30,6 +30,12 @@ type ReportReplay = {
   onErrorSampleRate: number,
 }
 
+type ReportWebProfile = {
+  sampleRate: number,
+  asset: string,
+  bundleDebugId: string?,
+}
+
 type ReportDeployment = {
   environment: string,
   release: string?,
@@ -37,6 +43,7 @@ type ReportDeployment = {
   trackSessions: bool,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,
+  webProfile: ReportWebProfile?,
   mobileReplay: ReportReplay?,
   tags: ReportTag[],
   contexts: ReportSection[],
