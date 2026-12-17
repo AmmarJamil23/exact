@@ -1312,7 +1312,17 @@ pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::ViewportFit]) || geometry_observations(plan, false)
+    native_property(plan, &[PropId::ViewportFit])
+        || geometry_observations(plan, false)
+        || reads_viewport(
+            plan,
+            &[
+                "safeAreaTop",
+                "safeAreaRight",
+                "safeAreaBottom",
+                "safeAreaLeft",
+            ],
+        )
 }
 
 pub(crate) fn reads_local_safe_area(text: &str) -> bool {
@@ -1395,10 +1405,6 @@ pub fn fold_env(plan: &exact_plan::Plan) -> bool {
             "horizontalViewportSegments",
             "verticalViewportSegments",
             "segments",
-            "safeAreaTop",
-            "safeAreaRight",
-            "safeAreaBottom",
-            "safeAreaLeft",
             "keyboardHeight",
         ],
     ) {

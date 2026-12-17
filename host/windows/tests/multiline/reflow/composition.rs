@@ -15,7 +15,9 @@ enum Action {
     Begin,
     Commit(ITfComposition),
     Replace,
-    Move,
+    Select(i32, i32),
+    Narrow(ITfComposition),
+    End(ITfComposition),
 }
 
 #[implement(ITfEditSession)]
@@ -48,7 +50,12 @@ impl ITfEditSession_Impl for Session_Impl {
                     range.SetText(cookie, 0, &text)?;
                     (2, 2)
                 }
-                Action::Move => (0, 0),
+                Action::Select(start, length) => (*start, *length),
+                Action::Narrow(composition) => {
+                    span.SetExtent(3, 0)?;
+                    return composition.ShiftStart(cookie, &range);
+                }
+                Action::End(composition) => return composition.EndComposition(cookie),
             };
             span.SetExtent(start, length)?;
             let selection = TF_SELECTION {
@@ -67,6 +74,25 @@ impl ITfEditSession_Impl for Session_Impl {
     }
 }
 
+fn write(binding: &Binding, action: Action) -> Result<Option<ITfComposition>> {
+    let session = ComObject::new(Session {
+        context: binding.context().clone(),
+        action,
+        started: Cell::default(),
+    });
+    unsafe {
+        binding
+            .context()
+            .RequestEditSession(
+                binding.client(),
+                &session.to_interface::<ITfEditSession>(),
+                TF_ES_SYNC | TF_ES_READWRITE,
+            )?
+            .ok()?;
+    }
+    Ok(session.started.take())
+}
+
 #[test]
 #[ignore = "run alone on a signed-in Windows desktop"]
 fn seeded_redo_keeps_the_selection_at_unlock() -> Result<()> {
@@ -77,24 +103,7 @@ fn seeded_redo_keeps_the_selection_at_unlock() -> Result<()> {
     let text = "🦊京 ".to_owned() + &"Latin עברית كتب ".repeat(2048);
     for compose in [true, false] {
         let (store, binding, line) = shown(hwnd, &text)?;
-        let write = |action| -> Result<_> {
-            let session = ComObject::new(Session {
-                context: binding.context().clone(),
-                action,
-                started: Cell::default(),
-            });
-            unsafe {
-                binding
-                    .context()
-                    .RequestEditSession(
-                        binding.client(),
-                        &session.to_interface::<ITfEditSession>(),
-                        TF_ES_SYNC | TF_ES_READWRITE,
-                    )?
-                    .ok()?;
-            }
-            Ok(session.started.take())
-        };
+        let write = |action| write(&binding, action);
         if compose {
             let composition = write(Action::Begin)?.unwrap();
             assert_eq!(store.composition(), Some(2..4));
@@ -112,7 +121,7 @@ fn seeded_redo_keeps_the_selection_at_unlock() -> Result<()> {
         };
         assert_eq!(selected()?, ("東京".into(), Some((2..4, 2))));
         // A selection in a later write lock must leave Redo alone.
-        write(Action::Move)?;
+        write(Action::Select(0, 0))?;
         assert_eq!(store.selection(), 0..0);
         assert!(store.undo()?);
         assert_eq!(store.value()?, text);
@@ -138,5 +147,91 @@ fn seeded_redo_keeps_the_selection_at_unlock() -> Result<()> {
         store.navigate(Motion::Right, true)?;
         assert_eq!(store.selected_text()?, "京");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_neighbors_stay_outside_a_narrowed_composition() -> Result<()> {
+    use exact_windows_editor::tsf::CompositionEvent::*;
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = "🦊京Q!".to_owned() + &"Latin עברית كتب ".repeat(2048);
+    let (store, binding, line) = shown(hwnd, &text)?;
+    store.observe_compositions();
+    let write = |action| write(&binding, action);
+    let composition = write(Action::Begin)?.unwrap();
+    let native = || -> Result<_> {
+        let (mut start, mut length) = (0, 0);
+        unsafe {
+            composition
+                .GetRange()?
+                .cast::<ITfRangeACP>()?
+                .GetExtent(&mut start, &mut length)?;
+        }
+        Ok(start as usize..(start + length) as usize)
+    };
+    assert!(matches!(store.take_composition_events().as_slice(), [Changed(s)] if s == "東"));
+    write(Action::Narrow(composition.clone()))?;
+    assert_eq!(native()?, 3..4);
+    assert_eq!(store.composition(), Some(3..4));
+    for (start, length, replacement) in [(0, 2, "🎨"), (2, 1, "西"), (4, 1, "abc"), (6, 1, "d")]
+    {
+        write(Action::Select(start, length))?;
+        store.insert(replacement)?;
+        assert_eq!(native()?, 3..4);
+        assert_eq!(store.composition(), Some(3..4));
+        assert!(store.take_composition_events().is_empty());
+        draw(hwnd, &line, &store)?;
+    }
+    // Windows keeps 3..4 even when 3 falls between the halves of an emoji.
+    for (replacement, visible, expected) in [
+        ("外駅x", 3..4, "駅"),
+        ("🦊x", 4..4, ""),
+        ("西京a", 3..4, "京"),
+    ] {
+        write(Action::Select(2, 3))?;
+        store.insert(replacement)?;
+        assert_eq!(native()?, 3..4);
+        assert_eq!(store.composition(), Some(visible));
+        assert!(
+            matches!(store.take_composition_events().as_slice(), [Changed(s)] if s == expected)
+        );
+        draw(hwnd, &line, &store)?;
+    }
+    let (glyph, clipped, hit) = query(&binding, 3)?;
+    assert_eq!((clipped, hit), (false, Some(3)));
+    let mut origin = POINT {
+        x: glyph.left,
+        y: glyph.bottom - 1,
+    };
+    unsafe {
+        ScreenToClient(hwnd, &mut origin).ok()?;
+    }
+    store.clear_caret()?;
+    let width = RECTANGLE.right - RECTANGLE.left;
+    let marked = pixels_across(hwnd, RECTANGLE, width)?;
+    write(Action::End(composition))?;
+    draw(hwnd, &line, &store)?;
+    store.clear_caret()?;
+    let committed = pixels_across(hwnd, RECTANGLE, width)?;
+    let mut changed = 0;
+    for (n, (before, after)) in marked.iter().zip(committed).enumerate() {
+        if *before != after {
+            let x = RECTANGLE.left + n as i32 % width;
+            let y = RECTANGLE.top + n as i32 / width;
+            assert_eq!(y, origin.y);
+            assert!((origin.x..origin.x + glyph.right - glyph.left).contains(&x));
+            changed += 1;
+        }
+    }
+    assert!(changed > 0);
+    assert!(matches!(store.take_composition_events().as_slice(), [Finalized(s)] if s == "京"));
+    assert!(store.value()?.starts_with("🎨西京abd!"));
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, text);
+    assert!(!store.undo()?);
     Ok(())
 }
