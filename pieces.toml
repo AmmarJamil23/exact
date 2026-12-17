@@ -4073,6 +4073,7 @@ grow = [
   [40, "Locate unsupported roles, fields and SVG bindings and classify window manifest failures before AppKit packaging (LLP 1252 D2)."],
   [26, "Apply ordered relative motion to the live AppKit clip with its remaining safe insets (LLP 1258.001 D3)."],
   [113, "Observe AppKit content layout and display changes only for styles that read them (LLP 1263.000 D2)."],
+  [25, "Pace macOS geometry observations so a large mount cannot fill the worker input queue (LLP 1252 D3)."],
 ]
 
 [[piece]]

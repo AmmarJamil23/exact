@@ -6,8 +6,7 @@ class SessionViewBase: NSView {
 
 @MainActor final class MacGeometryObservers {
   private struct Root: Equatable {
-    let node: UInt32
-    let generation: UInt32
+    let node, generation: UInt32
   }
 
   private struct Reading {
