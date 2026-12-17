@@ -202,3 +202,52 @@ fn seeded_composition_protects_the_native_editor_across_app_writes() {
     }
     assert_eq!(fields, 2);
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_composition_close_keeps_the_editor_until_surface_unmap() {
+    for drain_on_close in [false, true] {
+        let released = Rc::new(Cell::new(false));
+        let observed = released.clone();
+        glib::idle_add_local_once(move || {
+            for widget in Window::list_toplevels() {
+                let Some(window) = widget.downcast_ref::<Window>() else {
+                    continue;
+                };
+                if window.title().as_deref() != Some("Close editor") {
+                    continue;
+                }
+                let entry = Entry::new();
+                window.set_child(Some(&entry));
+                entry.grab_focus();
+                if let Some(surface) = window.surface() {
+                    let ready = surface.is_mapped()
+                        && entry.is_realized()
+                        && gtk4::prelude::GtkWindowExt::focus(window).is_some();
+                    surface.connect_mapped_notify(move |s| {
+                        if !s.is_mapped() && entry.is_realized() {
+                            observed
+                                .set(ready && entry.root().is_some_and(|r| r.focus().is_none()));
+                        }
+                    });
+                }
+                window.close();
+                break;
+            }
+        });
+        let options = Options {
+            drain_on_close,
+            ..Default::default()
+        };
+        window("Close editor".into(), options, |_, channels| {
+            while let Ok(action) = channels.events.recv_timeout(Duration::from_secs(5)) {
+                if matches!(action, Action::End) {
+                    return Ok(());
+                }
+            }
+            Err("missing window close".into())
+        })
+        .unwrap();
+        assert!(released.get(), "drain_on_close={drain_on_close}");
+    }
+}

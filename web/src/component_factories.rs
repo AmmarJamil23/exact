@@ -13,7 +13,7 @@
 
 use crate::{
     census::Census,
-    expr::{lower, Scope},
+    expr::{self, Scope},
     plan::Plan,
     projection::styles::{css_name, disposition, Disposition, Printer},
     projection::{enclosing_arm, enclosing_region_arm},
@@ -42,16 +42,12 @@ pub(crate) fn dynamic_numeric_style(
     let Disposition::Print(printer) = disposition(style_id) else {
         return Ok(None);
     };
-    if !matches!(
-        printer,
-        Printer::Px | Printer::Length | Printer::Number | Printer::Percent
-    ) {
-        return svg_tint_style(plan, b, scope, leaf);
-    }
-    // A numeric prop can feed a string like `25%`. Let the checked length
-    // printer keep the expression's unit, just as it does for an inline use.
-    if matches!(printer, Printer::Length) && crate::bindings::styles::numeric(b).is_some() {
-        return Ok(None);
+    match printer {
+        // A numeric prop can feed a string like `25%`. Let the checked length
+        // printer keep the expression's unit, just as it does for an inline use.
+        Printer::Length if crate::bindings::styles::numeric(b).is_some() => return Ok(None),
+        Printer::Px | Printer::Length | Printer::Number | Printer::Percent => {}
+        _ => return svg_tint_style(plan, b, scope, leaf),
     }
     let ops = exact_plan::bytecode::instructions(plan.code(b.expr))
         .collect::<Result<Vec<_>, _>>()
@@ -66,7 +62,10 @@ pub(crate) fn dynamic_numeric_style(
     if !reads_numeric_prop {
         return Ok(None);
     }
-    let value = lower(plan, b.expr, scope)?;
+    let (value, literal_length_arms) = expr::lower_with_literal_length_arms(plan, b.expr, scope)?;
+    if matches!(printer, Printer::Px | Printer::Length) && literal_length_arms {
+        return expr::finite(plan, b.expr, scope, leaf).map(|(css, _)| Some(css));
+    }
     let prop = css_name(style_id);
     let expr = match printer {
         Printer::Px | Printer::Length => {
@@ -99,20 +98,16 @@ fn use_arg_scope(plan: &Plan, u: &exact_plan::ComponentUsesRow) -> Scope {
     let mut s = Scope::default();
     let mut defs = plan.component_defs.iter().enumerate();
     if let Some((i, d)) = defs.find(|(_, d)| Some(&d.arm) == chain.last()) {
-        s.component_def = Some((
-            i as u32,
-            d.props.start,
-            d.props.len,
-            plan.arm(d.arm).region.0,
-        ));
+        let region = plan.arm(d.arm).region;
+        s.component_def = Some((i as u32, d.props.start, d.props.len, region.0));
     }
     for &a in chain.iter().rev() {
-        let (id, first) = (plan.arm(a).region, |r: &exact_plan::RegionsRow| {
-            r.arms.iter().next() == Some(a)
-        });
-        let (v, i) = match plan.region(id).kind {
+        let id = plan.arm(a).region;
+        let region = plan.region(id);
+        let first = region.arms.iter().next() == Some(a);
+        let (v, i) = match region.kind {
             RegionKind::Each => (Some("v".into()), Some("i".into())),
-            RegionKind::Match if first(plan.region(id)) => (Some("v".into()), None),
+            RegionKind::Match if first => (Some("v".into()), None),
             _ => (None, None),
         };
         s = s.with(v, i, false).in_region(id.0);
@@ -148,17 +143,17 @@ fn svg_tint_style(
     else {
         return Ok(None);
     };
+    let index = prop - start;
     let mut values = std::collections::BTreeSet::new();
     for u in plan.component_uses.iter().filter(|u| u.def.0 == def) {
-        let Some(arg) = u.args.iter().nth((prop - start) as usize) else {
+        let Some(arg) = u.args.iter().nth(index as usize) else {
             return Ok(None);
         };
         let mut add = |v: &exact_plan::Value| {
             values.insert(v.as_str().ok_or("tint")?.to_owned());
             Ok(String::new())
         };
-        if crate::expr::finite(plan, plan.arg(arg).expr, &use_arg_scope(plan, u), &mut add).is_err()
-        {
+        if expr::finite(plan, plan.arg(arg).expr, &use_arg_scope(plan, u), &mut add).is_err() {
             return Ok(None);
         }
     }
@@ -171,11 +166,8 @@ fn svg_tint_style(
         [(_, css)] => Some(css.clone()),
         _ => {
             let map: Vec<_> = map.iter().map(|(k, css)| format!("{k}:{css}")).collect();
-            Some(format!(
-                "({{{}}}[$p[{}]]??\"\")",
-                map.join(","),
-                prop - start
-            ))
+            let entries = map.join(",");
+            Some(format!("({{{entries}}}[$p[{index}]]??\"\")"))
         }
     })
 }
@@ -388,12 +380,16 @@ pub(crate) fn emit_use_call(
 }
 
 #[cfg(test)]
+#[path = "component_factories_tests.rs"]
+mod length_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use crate::chunk_api::{check_chunk_ratchets, FunctionSpan};
     use crate::{build, build_unmeasured, Build};
     use std::path::Path;
 
-    fn extract_scripts(html: &str) -> String {
+    pub(super) fn extract_scripts(html: &str) -> String {
         let mut out = String::new();
         let mut rest = html;
         while let Some(start) = rest.find("<script") {

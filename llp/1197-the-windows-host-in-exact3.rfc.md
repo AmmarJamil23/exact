@@ -1382,6 +1382,22 @@ input after moving left from the end and selecting カ with Shift+Left.
 Keep the preceding word fixed and the field start clipped. One undo restores
 the selection and pixels. Redo restores か.
 
+Follow the [composition range](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-getrange)
+when a service [moves its start](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-shiftstart).
+Typing at either edge extends the mark. Adjacent replacements stay
+outside it. Move endpoints beyond a splice by its change in length.
+An endpoint inside the replaced text keeps its UTF-16 position up
+to the new end. Preserve that position across edits. If it splits
+a surrogate pair, expose only whole scalars inside the mark.
+[Check the offsets](../host/windows/editor/tests/document.rs) when an
+emoji covers an endpoint and when the next edit uncovers it.
+
+[Convert 京 to 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note and narrow the mark to 京. Edit both neighbors,
+then replace text across the mark. Compare the range with Windows
+and hit the glyph. Ending the composition removes only its underline.
+One Undo restores the original note.
+
 After F7, focus a private input before Enter. End the mark, apply the private
 input guard and keep further typing out of the original field. On return
 with a one-unit limit, read the glyph through TSF and undo it as one group.
@@ -1643,7 +1659,9 @@ dismissal against the picker window itself.
     for the final marked text on Enter and an empty string after
     canceling new input or rejecting a commit. A reconversion that
     restores existing text reports that text on dismissal and adds no
-    Undo step. Exclude text outside the composition.
+    Undo step. Compare only the [marked parts of each splice](../host/windows/editor/tests/tsf.rs)
+    before and after the edit. Report a deletion as an empty change.
+    Send no composition event for a change outside the mark.
   - Keep [range endpoints](../host/windows/editor/src/tsf/span.rs) in
     UTF-16 units. Each splice updates live endpoints, including on undo.
     The document grows at either end. An insertion at the edge of other

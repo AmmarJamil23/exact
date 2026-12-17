@@ -517,7 +517,7 @@ impl Store {
             .borrow()
             .as_ref()
             .map(|_| State::capture(self, &doc));
-        let change_text = self.composition_change(&doc, &at, text)?;
+        let removed = self.composed_part(&doc, &at).map(String::from);
         let edit = match doc.replace(at.clone(), text) {
             Err(Refused::TooLong) => return Ok(None),
             other => other.map_err(position)?,
@@ -527,6 +527,10 @@ impl Store {
             acpOldEnd: at.end as i32,
             acpNewEnd: doc.selection().end as i32,
         };
+        if edit.as_ref().is_some_and(|edit| edit.composing) {
+            let inserted = self.composed_part(&doc, &(at.start..doc.selection().end));
+            self.report_change(removed, inserted);
+        }
         if self.lock.get() == 0 {
             doc.align_caret();
         }
@@ -536,9 +540,6 @@ impl Store {
         self.reveal.set(Reveal::Caret);
         if let Some(edit) = edit {
             self.target.take();
-            if let Some(changed) = change_text {
-                self.report(CompositionEvent::Changed(changed));
-            }
             if let (Some(before), Some(history)) = (before, self.history.borrow_mut().as_mut()) {
                 history.record(
                     before,
