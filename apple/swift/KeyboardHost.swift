@@ -76,30 +76,19 @@ final class KeyboardHost: NSObject {
     self.onRest = onRest
     self.controller = controller
     super.init()
-    let center = NotificationCenter.default
-    let selector = #selector(handleKeyboard(_:))
-    center.addObserver(
-      self, selector: selector, name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-    center.addObserver(
-      self, selector: selector, name: UIResponder.keyboardWillShowNotification, object: nil)
-    center.addObserver(
-      self, selector: selector, name: UIResponder.keyboardWillHideNotification, object: nil)
-    if onRest != nil {
-      for name in [
-        UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification,
-      ] {
-        center.addObserver(self, selector: #selector(editingBegan(_:)), name: name, object: nil)
-      }
-      for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification] {
-        center.addObserver(self, selector: #selector(expire(_:)), name: name, object: nil)
-      }
-      for name in [
-        UIResponder.keyboardDidChangeFrameNotification,
-        UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification,
-      ] {
-        center.addObserver(self, selector: #selector(settled(_:)), name: name, object: nil)
+    func observe(_ action: Selector, _ names: Notification.Name...) {
+      for name in names {
+        NotificationCenter.default.addObserver(self, selector: action, name: name, object: nil)
       }
     }
+    observe(#selector(handleKeyboard(_:)), UIResponder.keyboardWillChangeFrameNotification,
+      UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification)
+    guard onRest != nil else { return }
+    observe(#selector(editingBegan(_:)), UITextField.textDidBeginEditingNotification,
+      UITextView.textDidBeginEditingNotification)
+    observe(#selector(expire(_:)), UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification)
+    observe(#selector(settled(_:)), UIResponder.keyboardDidChangeFrameNotification,
+      UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification)
   }
 
   deinit {
@@ -136,7 +125,23 @@ final class KeyboardHost: NSObject {
     }
     guard minY != laidOutMinY else { return }
     root.setNeedsLayout()
-    if root.window != nil { root.layoutIfNeeded() }
+    guard root.window != nil else { return }
+    #if VIEWPORT
+      let info = notification.userInfo
+      if let duration = info?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval,
+        duration.isFinite, duration > 0
+      {
+        let curve = info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
+        UIView.animate(withDuration: duration, delay: 0,
+          options: [.beginFromCurrentState, .allowUserInteraction, .init(rawValue: curve << 16)]
+        ) {
+          root.layoutIfNeeded()
+          for view in controller.sessions { view.publishPendingViewport(forKeyboard: true) }
+        }
+        return
+      }
+    #endif
+    root.layoutIfNeeded()
   }
 
   // UIKit may mount a search field or a sheet outside the session's subtree.
@@ -251,17 +256,9 @@ final class KeyboardHost: NSObject {
 
   static func overlapRect(in host: UIView) -> CGRect? {
     var at: UIResponder? = host.next
-    var controller: ScreenController?
-    while let responder = at {
-      if let found = responder as? ScreenController {
-        controller = found
-        break
-      }
-      at = responder.next
-    }
-    guard let screenRect = controller.flatMap({ attached(to: $0)?.observedFrame }) else {
-      return nil
-    }
+    while let current = at, !(current is ScreenController) { at = current.next }
+    guard let screen = at as? ScreenController, let screenRect = attached(to: screen)?.observedFrame
+    else { return nil }
     guard !screenRect.isEmpty else { return .zero }
     let local: CGRect
     if let space = host.window?.screen.coordinateSpace {
