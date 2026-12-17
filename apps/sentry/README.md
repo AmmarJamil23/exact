@@ -10,7 +10,8 @@ The [sample](https://github.com/expo/exact/tree/main/apps/sentry) calls an
 [app-owned module](../../modules/AUTHORING.md) from [TypeScript](app.ts).
 The [web provider](modules/reporter/web/index.mjs) uses `@sentry/browser`.
 The [Apple provider](modules/reporter/apple/Reporter.swift) uses Sentry
-Cocoa on iOS and macOS. Both send to a local receiver on the development
+Cocoa on iOS and macOS. The [Android provider](modules/reporter/android/Reporter.kt)
+uses Sentry Android. All send to a local receiver on the development
 machine. Match the ID shown in the app with the `event_id` in the terminal
 to confirm delivery.
 
@@ -30,11 +31,14 @@ once, then choose a platform below.
 ```sh
 bun install --frozen-lockfile
 (cd apps/sentry && bun install --frozen-lockfile)
-cargo build --locked -p exact-cli --bin exact
+cargo build --locked -p exact-cli -p exact-js-ts-build --bin exact --bin exact-ts-build
 export PATH="$PWD/target/debug:$PATH"
 work=$(mktemp -d)
 ln -s "$PWD/apps/sentry/node_modules" "$work/node_modules"
-ln -s "$work/node_modules/.bin" "$work/bin"
+mkdir "$work/bin"
+ln -s "$work/node_modules/.bin/esbuild" "$work/bin/esbuild"
+ln -s "$work/node_modules/.bin/tsc" "$work/bin/tsc"
+ln -s "$PWD/target/debug/exact-ts-build" "$work/bin/exact-ts-build"
 export EXACT_TS_TOOLS_DIR="$work"
 exact check apps/sentry/app.contract --strict
 bun test apps/sentry/tests
@@ -49,6 +53,32 @@ bun web/serve/serve.mjs --publication "$work/web"
 
 Open the loopback URL the server prints. Try the actions above. Look for
 two different IDs and the matching events in the first terminal.
+
+## Run on Android
+
+Start one arm64 emulator. With the Android SDK, NDK, JDK 17, Kotlin
+compiler and [uv](https://docs.astral.sh/uv/) installed, prepare a copy
+and forward the emulator's loopback port to the receiver.
+
+```sh
+rustup target add aarch64-linux-android
+uv run --no-project python apps/sentry/prepare_android.py "$work/android"
+android/hybrid/build.sh "$work/android" --core --profile host-dev --allow-cleartext --out "$work/sentry.apk"
+adb -e reverse tcp:48761 tcp:48761
+adb -e install -r "$work/sentry.apk"
+adb -e shell am start -n dev.exact.sentrysample/exact.android.ExactActivity
+```
+
+Use `--allow-cleartext` only for this local HTTP test. A normal Android
+build can queue an event and show its ID while the device blocks HTTP.
+Use HTTPS for a hosted project.
+
+The [setup script](prepare_android.py) verifies the libraries by SHA-256
+and prepares Sentry Android 8.69.0 for manual startup. It omits the two
+automatic startup providers and moves the SDK's shrinker rules into its
+JAR for R8. The sample leaves out the optional process lifecycle, frame
+metrics and gesture integrations. It declares Internet access in
+`app.json`. No SDK binaries go in the checkout.
 
 ## Prepare the Apple SDK
 

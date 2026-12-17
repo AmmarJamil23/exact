@@ -2,6 +2,7 @@
   "name": "Sentry Sample",
   "app": { "name": "Sentry Sample", "id": "dev.exact.sentrysample" },
   "packages": ["local/reporter"],
+  "android": { "permissions": ["android.permission.INTERNET"] },
   "host": {
     "macos": {
       "window": { "width": 402, "height": 486, "minWidth": 320, "minHeight": 480 }

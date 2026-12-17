@@ -125,7 +125,7 @@ export const sections: NavSection[] = [
         route: 'sentry',
         path: '/docs/examples/sentry',
         source: '@main/apps/sentry/README.md',
-        description: 'Capture a handled error on the web, iOS Simulator or macOS and verify its event ID in Sentry Local.',
+        description: 'Report errors, logs, metrics and feedback on web, iOS, Android and macOS with Sentry Local.',
       },
     ],
   },
