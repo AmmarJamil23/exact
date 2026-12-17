@@ -637,6 +637,9 @@ pub(super) fn compile_and_link(
             args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
         }
     }
+    if ctx.scroll && ctx.native_hints {
+        sources.push(root().join("apple/swift/ScrollPosition.swift"));
+    }
     if ctx.observed || ctx.notes_checks {
         sources.push(root().join("apple/swift/Observation.swift"));
     }
