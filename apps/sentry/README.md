@@ -863,6 +863,24 @@ Each new window calls `initialize` before reporting. The module checks
 the `exact.module` scope tag before joining a running native SDK.
 Reserve that tag and keep one native SDK configuration per app.
 
+### Shut down reporting
+
+Call `await shutdown()` from `local/reporter` when the app is done
+reporting. It cancels unfinished traces, drains queued work and closes
+the SDK. Native shutdown affects every window in the process. On the web
+it closes only that mount and removes its observers. Browser spans
+expose cancellation in `sentry.status.message`.
+
+Wait for shutdown to finish before calling `initialize` again. The new
+client needs its own deployment and fresh traces. Calls in between
+cannot restart reporting. Shutdown can wait on I/O. Keep it outside
+time-sensitive actions. Use [flush](#before-restarting-for-an-update)
+if you need to keep recording.
+
+Shutdown can send already accepted reports and does not delete offline
+caches. Decide what the app may collect before startup. Do not rely on
+shutdown to retract data or erase an earlier report.
+
 ### Identify an Expo Update
 
 If your host supplies the metadata of the **running** update, pass it

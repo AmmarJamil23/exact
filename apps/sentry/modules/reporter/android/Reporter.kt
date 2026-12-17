@@ -9,6 +9,7 @@ import exact.android.ExactModuleContext
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
 import io.sentry.Hint
+import io.sentry.IScope
 import io.sentry.ISpan
 import io.sentry.ITransaction
 import io.sentry.MeasurementUnit
@@ -42,6 +43,7 @@ import io.sentry.protocol.SentryId
 import io.sentry.protocol.SentryStackFrame
 import io.sentry.protocol.SentryStackTrace
 import io.sentry.protocol.User
+import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
@@ -62,6 +64,15 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
 
 suspend fun isEnabled(context: ExactModuleContext): Boolean = context.reporter().enabled
 
+suspend fun shutdown(context: ExactModuleContext) {
+    synchronized(Sentry::class.java) {
+        val reporter = context.reporter()
+        val owned = reporter.enabled
+        reporter.detach()
+        if (owned) Sentry.close()
+    }
+}
+
 suspend fun crashedLastRun(context: ExactModuleContext): Boolean? =
     if (context.reporter().enabled) Sentry.isCrashedLastRun() else null
 
@@ -71,7 +82,7 @@ suspend fun flush(context: ExactModuleContext, timeoutMs: Long) {
 }
 
 suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean {
-    if (!context.reporter().replayConfigured || !Sentry.isEnabled()) return false
+    if (!context.reporter().replayConfigured || !context.reporter().enabled) return false
     val replay = Sentry.replay()
     when (action) {
         "start" -> replay.start()
@@ -92,7 +103,7 @@ suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean 
 }
 
 suspend fun replayId(context: ExactModuleContext): String? {
-    if (!context.reporter().replayConfigured || !Sentry.isEnabled()) return null
+    if (!context.reporter().replayConfigured || !context.reporter().enabled) return null
     // the android hybrid sdk scope only exposes an id once the replay can be linked.
     var id: SentryId? = null
     Sentry.configureScope { id = it.replayId }
@@ -234,30 +245,38 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 scope.setTag("exact.module", "local/reporter")
                 for (section in deployment.contexts) scope.setContexts(section.name, section.values())
             }
-        } else {
-            // a recreated activity can join this app's sdk without taking over another client.
-            var owned = false
-            Sentry.configureScope(ScopeType.GLOBAL) { owned = it.tags["exact.module"] == "local/reporter" }
-            check(owned)
         }
-        reporter.enable(deployment)
+        val scope = checkNotNull(globalScope())
+        check(scope.tags["exact.module"] == "local/reporter")
+        reporter.enable(scope, deployment)
     }
+}
+
+private fun globalScope(): IScope? {
+    if (!Sentry.isEnabled()) return null
+    var current: IScope? = null
+    Sentry.configureScope(ScopeType.GLOBAL) { current = it }
+    return current
 }
 
 private class RunningSpan(val span: ISpan, val transaction: ITransaction)
 
 private class ReporterSession : AutoCloseable {
-    @Volatile private var initialized = false
-    val enabled: Boolean get() = initialized && Sentry.isEnabled()
+    @Volatile private var owner: WeakReference<IScope>? = null
+    val enabled: Boolean get() {
+        val bound = owner?.get() ?: return false
+        return globalScope() === bound
+    }
     @Volatile var replayConfigured = false
         private set
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
-    @Synchronized fun enable(deployment: ReportDeployment) {
+    @Synchronized fun enable(scope: IScope, deployment: ReportDeployment) {
         check(!closed)
+        active.clear()
         replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
-        initialized = true
+        owner = WeakReference(scope)
     }
 
     @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?): ReportTrace {
@@ -273,6 +292,7 @@ private class ReporterSession : AutoCloseable {
     }
 
     @Synchronized fun running(trace: ReportTrace): RunningSpan {
+        check(enabled)
         val current = checkNotNull(active[trace.spanId])
         check(current.span.spanContext.traceId.toString() == trace.traceId)
         return current
@@ -292,14 +312,19 @@ private class ReporterSession : AutoCloseable {
         return span
     }
 
-    override fun close() {
+    fun detach() {
         val pending = synchronized(this) {
-            initialized = false
+            if (!enabled) active.clear()
+            owner = null
             replayConfigured = false
-            closed = true
             active.values.toList().asReversed().also { active.clear() }
         }
         for (current in pending) current.span.finish(SpanStatus.CANCELLED)
+    }
+
+    override fun close() {
+        synchronized(this) { closed = true }
+        detach()
     }
 }
 

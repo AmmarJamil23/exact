@@ -61,8 +61,10 @@ export function implementation(context) {
 }
 
 export function createReporter(transport, retryOffline = false, context) {
-  const lifetime = new AbortController();
   const active = new Map();
+  let lifetime;
+  let closing;
+  let destroyed = false;
   let client;
   let tags;
   let contexts;
@@ -72,9 +74,11 @@ export function createReporter(transport, retryOffline = false, context) {
   let interactions;
 
   function start(deployment) {
-    if (lifetime.signal.aborted) throw new Error('Reporter destroyed');
+    if (destroyed) throw new Error('Reporter destroyed');
+    if (closing) throw new Error('Reporter is closing');
     if (client) return;
     validate(deployment);
+    lifetime = new AbortController();
     const next = new BrowserClient({
       dsn,
       environment: deployment.environment,
@@ -105,7 +109,7 @@ export function createReporter(transport, retryOffline = false, context) {
   }
 
   function newScope() {
-    if (!client || lifetime.signal.aborted) throw new Error('Reporter is inactive');
+    if (!client) throw new Error('Reporter is inactive');
     const scope = new Scope();
     scope.setClient(client);
     scope.setTags(tags);
@@ -133,6 +137,8 @@ export function createReporter(transport, retryOffline = false, context) {
       cancelChildren(id);
       active.delete(id);
       current.span.setStatus({ code: 2, message: 'cancelled' });
+      // streamed spans treat cancellation as ok and drop the reason unless set explicitly.
+      current.span.setAttribute('sentry.status.message', 'cancelled');
       withScope(current.scope, () => current.span.end());
     }
   }
@@ -168,12 +174,42 @@ export function createReporter(transport, retryOffline = false, context) {
     return scope.captureEvent(event);
   }
 
+  async function drain() {
+    const previous = client;
+    client = undefined;
+    interactions?.stop();
+    interactions = undefined;
+    replay?.flush();
+    replay?.stop();
+    replay = undefined;
+    lifetime.abort();
+    cancelChildren(undefined);
+    await profiler?.close();
+    profiler = undefined;
+    if (session) {
+      closeSession(session);
+      previous.captureSession(session);
+      session = undefined;
+    }
+    tags = undefined;
+    contexts = undefined;
+    return previous.close(2000);
+  }
+
+  function close() {
+    if (client) closing = drain().finally(() => { closing = undefined; });
+    return closing;
+  }
+
   return {
     async initialize({ deployment }) {
       start(deployment);
     },
     async isEnabled() {
-      return !!client && !lifetime.signal.aborted;
+      return !!client;
+    },
+    async shutdown() {
+      await close();
     },
     async crashedLastRun() {
       return null;
@@ -314,20 +350,8 @@ export function createReporter(transport, retryOffline = false, context) {
       }, {}, scope);
     },
     async destroy() {
-      interactions?.stop();
-      interactions = undefined;
-      replay?.flush();
-      replay?.stop();
-      replay = undefined;
-      lifetime.abort();
-      cancelChildren(undefined);
-      await profiler?.close();
-      if (session) {
-        closeSession(session);
-        client.captureSession(session);
-        session = undefined;
-      }
-      return client?.close(2000);
+      destroyed = true;
+      return close();
     },
   };
 }

@@ -105,6 +105,7 @@ type ReportContext = {
 module:
   async initialize(deployment: ReportDeployment) -> unit
   async isEnabled() -> bool
+  async shutdown() -> unit
   async crashedLastRun() -> bool?
   async flush(timeoutMs: int) -> unit
   async controlReplay(action: string) -> bool

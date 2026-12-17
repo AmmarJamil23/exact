@@ -110,6 +110,36 @@ test('no operation can start reporting before initialization or after unmount', 
   await expect(reporter.initialize({ deployment: defaults })).rejects.toThrow('destroyed');
 });
 
+test('shutdown drains a mount once and rejects its old traces after restarting', async () => {
+  const { reporter, items } = receiver();
+  const other = await readyReceiver();
+  await reporter.shutdown();
+  await reporter.initialize({ deployment: {
+    ...defaults, release: 'shop@1', trackSessions: true, tags: [{ key: 'first', value: 'yes' }],
+  } });
+  const trace = await reporter.beginTrace({ name: 'Save', operation: 'task' });
+  await reporter.log({ level: 'info', message: 'Pending', trace, attributes: [] });
+  const closed = reporter.shutdown();
+  expect(await reporter.isEnabled()).toBe(false);
+  await Promise.all([closed, reporter.shutdown()]);
+  await expect(reporter.captureMessage({ message: 'No', details: anonymous })).rejects.toThrow('inactive');
+  expect(await other.reporter.isEnabled()).toBe(true);
+  await other.reporter.captureMessage({ message: 'Separate', details: anonymous });
+  await other.reporter.destroy();
+  expect(other.items).toHaveLength(1);
+  await reporter.initialize({ deployment: { ...defaults, release: 'shop@2' } });
+  await expect(reporter.traceHeaders({ trace })).rejects.toThrow('Inactive trace');
+  await reporter.captureMessage({ message: 'New', details: anonymous });
+  await reporter.destroy();
+  const find = type => items.filter(([h]) => h.type === type).map(([, data]) => data);
+  expect(find('session').map(item => item.status)).toEqual(['ok', 'exited']);
+  expect(find('span')[0].items[0].attributes['sentry.status.message'].value).toBe('cancelled');
+  expect(find('log')[0].items[0].body).toBe('Pending');
+  expect(find('event')).toHaveLength(1);
+  expect(find('event')[0].release).toBe('shop@2');
+  expect(find('event')[0].tags?.first).toBeUndefined();
+});
+
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
   const deployment = {

@@ -38,6 +38,7 @@ private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
 final class ReporterModule: ExactModule {
   private var active: [String: any Span] = [:]
   private var deployment: ReportDeployment?
+  private weak var boundScope: Scope?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     guard (0...1).contains(args.deployment.tracesSampleRate),
@@ -56,19 +57,26 @@ final class ReporterModule: ExactModule {
       }
     #endif
     if enabled { return }
-    if !SentrySDK.isEnabled {
-      start(args.deployment)
-    } else {
-      // a new window may join this app's existing sdk, never another provider's client.
-      var owned = false
-      SentrySDK.configureScope { owned = $0.tags["exact.module"] == "local/reporter" }
-      guard owned else { throw ReportError.sdkInUse }
-    }
-    guard SentrySDK.isEnabled else { throw ReportError.inactive }
+    active.removeAll()
+    if !SentrySDK.isEnabled { start(args.deployment) }
+    guard let scope = currentScope else { throw ReportError.inactive }
+    guard scope.tags["exact.module"] == "local/reporter" else { throw ReportError.sdkInUse }
+    boundScope = scope
     deployment = args.deployment
   }
 
-  private var enabled: Bool { deployment != nil && SentrySDK.isEnabled }
+  private var currentScope: Scope? {
+    guard SentrySDK.isEnabled else { return nil }
+    var current: Scope?
+    SentrySDK.configureScope { current = $0 }
+    return current
+  }
+
+  // a different window can close and replace the process-wide sdk.
+  private var enabled: Bool {
+    guard let boundScope else { return false }
+    return currentScope === boundScope
+  }
 
   private func requireEnabled() throws {
     guard enabled else { throw ReportError.inactive }
@@ -76,6 +84,12 @@ final class ReporterModule: ExactModule {
 
   func isEnabled(context: CallContext, args: LocalReporter_IsEnabledArgs) async throws -> Bool {
     enabled
+  }
+
+  func shutdown(context: CallContext, args: LocalReporter_ShutdownArgs) async throws {
+    let owned = enabled
+    detach()
+    if owned { SentrySDK.close() }
   }
 
   func crashedLastRun(context: CallContext, args: LocalReporter_CrashedLastRunArgs) async throws
@@ -100,7 +114,7 @@ final class ReporterModule: ExactModule {
     -> Bool
   {
     #if os(iOS)
-      guard deployment?.mobileReplay != nil, SentrySDK.isEnabled else { return false }
+      guard deployment?.mobileReplay != nil, enabled else { return false }
       let replay = SentrySDK.replay
       switch args.action {
       case "start": replay.start()
@@ -124,7 +138,7 @@ final class ReporterModule: ExactModule {
 
   func replayId(context: CallContext, args: LocalReporter_ReplayIdArgs) async throws -> String? {
     #if os(iOS)
-      guard deployment?.mobileReplay != nil, SentrySDK.isEnabled else { return nil }
+      guard deployment?.mobileReplay != nil, enabled else { return nil }
       var id: String?
       SentrySDK.configureScope { id = $0.replayId }
       return id
@@ -230,7 +244,8 @@ final class ReporterModule: ExactModule {
   }
 
   private func running(_ trace: ReportTrace) throws -> any Span {
-    guard let span = active[trace.spanId], span.traceId.sentryIdString == trace.traceId else {
+    guard enabled, let span = active[trace.spanId], span.traceId.sentryIdString == trace.traceId
+    else {
       throw ReportError.invalidTrace
     }
     return span
@@ -340,11 +355,18 @@ final class ReporterModule: ExactModule {
     }
   }
 
-  override func destroy() {
+  private func detach() {
+    if !enabled { active.removeAll() }
+    boundScope = nil
+    deployment = nil
     while let span = active.values.first {
       remove(span)
       span.finish(status: .cancelled)
     }
+  }
+
+  override func destroy() {
+    detach()
     super.destroy()
   }
 
