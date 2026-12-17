@@ -679,6 +679,47 @@ final class NavigationChecks {
       finish()
       return
     }
+    if stage == 2 || stage == 3 {
+      // Start one pixel inside the top edge so restoration runs even on
+      // panes where UIKit leaves an exact zero unchanged.
+      for case let route as UIScrollView in host.views.values
+      where route.accessibilityLabel == "Route scroll" {
+        if stage == 2 {
+          route.contentOffset.y =
+            1 / route.traitCollection.displayScale - route.adjustedContentInset.top
+        } else {
+          check(route.contentOffset.y == -route.adjustedContentInset.top, "route lost its top edge")
+        }
+      }
+    }
+    if (6...9).contains(stage) {
+      guard
+        let page = host.views.values.first(where: { $0.accessibilityLabel == "Window scroll" })
+          as? UIScrollView
+      else {
+        check(false, "missing outer scroll")
+        finish()
+        return
+      }
+      if stage == 6 { page.contentOffset.y = 23 - page.adjustedContentInset.top }
+      let tall = stage == 7 || stage == 8
+      check(page.bounds.height == (tall ? 108 : 80), "unexpected page height")
+      check(page.contentSize.height == (tall ? 160 : 112), "unexpected document height")
+      check(
+        page.contentOffset.y + page.adjustedContentInset.top == 23,
+        "resizing the pane lost the visible row")
+    }
+    if stage == 6 || stage == 7,
+      let strip = host.views.values.first(where: { $0.accessibilityLabel == "Contents change" })
+        as? UIScrollView
+    {
+      if stage == 6 { strip.contentOffset.x = 19 - strip.adjustedContentInset.left }
+      check(strip.bounds.width == (stage == 6 ? 52 : 80), "unexpected strip width")
+      check(strip.contentSize.width == (stage == 6 ? 82 : 120), "unexpected card extent")
+      check(
+        strip.contentOffset.x + strip.adjustedContentInset.left == 19,
+        "widening the pane lost the visible card")
+    }
     geometry.append(insetWorkReading(host))
     let actions = [
       "Chrome", "Fit", "Chrome", "Fit", "Unrelated", "Fit",

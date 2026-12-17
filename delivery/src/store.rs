@@ -33,6 +33,13 @@ pub(crate) enum BinarySelection {
     EmbeddedOnly,
 }
 
+/// The selected release and the activation that selected it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Selection {
+    pub release: ActiveRelease,
+    activation: u64,
+}
+
 pub struct Delivery {
     pub(crate) root: PathBuf,
     owner: BlobDigest,
@@ -244,8 +251,48 @@ impl Delivery {
     }
 
     pub fn select_launch(&self) -> Result<ActiveRelease> {
+        Ok(self.selection()?.release)
+    }
+
+    pub fn selection(&self) -> Result<Selection> {
         let (_lock, boot, binary) = self.lock_selection(None)?;
-        Ok(self.launch_selection(&boot, &binary))
+        Ok(Selection {
+            release: self.launch_selection(&boot, &binary),
+            activation: boot.activation,
+        })
+    }
+
+    /// A static origin can repeat rotations already committed before an
+    /// interrupted transfer. Resume only at the exact persisted root. Verify
+    /// any preceding chain from the binary's root without changing the store.
+    pub fn stage_published_update(
+        &mut self,
+        mut update: SignedUpdate<'_>,
+        schema_version: u32,
+    ) -> Result<ReleaseId> {
+        let roots = update.root_chain;
+        if !roots.is_empty() && roots.len() <= exact_trust::MAX_ROOT_STEPS {
+            let trust = {
+                let _lock = self.transaction()?;
+                self.read_trust(&self.boot_record()?)?
+            };
+            if trust.root_version > self.bootstrap.root_version {
+                if let Some(end) = roots.iter().position(|r| *r == trust.root_bytes) {
+                    if end != 0 {
+                        verify_root_chain(
+                            &self.bootstrap,
+                            update.now,
+                            &roots[..=end],
+                            &RingEd25519Verifier,
+                            Default::default(),
+                        )
+                        .map_err(|e| Error::Trust(e.error))?;
+                    }
+                    update.root_chain = &roots[end + 1..];
+                }
+            }
+        }
+        self.stage_update(update, schema_version)
     }
 
     pub fn stage_update(
@@ -392,6 +439,19 @@ impl Delivery {
         Ok(id)
     }
 
+    /// Read verified bytes for host-specific admission before selecting a release.
+    pub fn staged_asset(&self, id: ReleaseId, name: &str) -> Result<crate::Asset> {
+        let (stage, _, _, _) = self.blob_checkpoint(id)?;
+        let dir = self.release_directory(id.manifest_sha256)?;
+        let pin = pin(&dir)?;
+        let manifest = Self::manifest_in(&dir, id.manifest_sha256, stage.manifest_bytes)?;
+        let asset = Generation::installed(&self.root, manifest.assets, pin).open_asset(name)?;
+        if self.blob_checkpoint(id)?.0 != stage {
+            return Err(Error::StaleRelease);
+        }
+        Ok(asset)
+    }
+
     pub fn missing_blobs(&self, id: ReleaseId) -> Result<Vec<Blob>> {
         let (stage, _, _, _) = self.blob_checkpoint(id)?;
         let missing =
@@ -458,6 +518,17 @@ impl Delivery {
         })
     }
 
+    /// Publish only if the selection observed before the transfer is still current.
+    pub fn activate_if_current_at(
+        &mut self,
+        id: ReleaseId,
+        schema_version: u32,
+        expected: Selection,
+        now: impl FnOnce() -> Option<u64>,
+    ) -> Result<()> {
+        self.activate_checked(id, schema_version, Some(expected), now)
+    }
+
     /// Samples Unix time after verifying the candidate and its recovery.
     pub fn activate_at(
         &mut self,
@@ -465,10 +536,27 @@ impl Delivery {
         schema_version: u32,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
+        self.activate_checked(id, schema_version, None, now)
+    }
+
+    fn activate_checked(
+        &mut self,
+        id: ReleaseId,
+        schema_version: u32,
+        expected: Option<Selection>,
+        now: impl FnOnce() -> Option<u64>,
+    ) -> Result<()> {
         let count = self.quarantine_count()?;
         self.check_quarantine(count, id)?;
         let (stage, signed, before) = {
             let (_lock, boot, _) = self.lock_boot(Some(schema_version))?;
+            // The final same_recovery check includes the activation counter,
+            // so the comparison also holds when we publish under the second lock.
+            if expected
+                .is_some_and(|s| s.activation != boot.activation || s.release != boot.selection())
+            {
+                return Err(Error::StaleRelease);
+            }
             if boot.quarantine != count {
                 return Err(Error::StaleRelease);
             }

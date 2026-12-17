@@ -2,25 +2,14 @@ import AppKit
 import QuartzCore
 
 @MainActor func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize, width: CGFloat = 0,
+  _ view: NSView, _ extent: @autoclosure () -> CGSize,
   place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  let size = extent()
-  // Widening the clip first lets AppKit clamp the reader against the old cards.
-  // On contraction the clip must narrow before the document does.
-  if width > scroll.bounds.width, size.width > scroll.flippedDoc.frame.width,
-    scroll.mainAxis().across
-  {
-    scroll.updateExtent(size)
-    place()
-  } else {
-    place()
-    scroll.updateExtent(size)
-  }
+  scroll.updateExtent(extent(), place: place)
 }
 
 struct MacWheelState {
@@ -826,7 +815,7 @@ final class SceneScrollView: NSScrollView {
     reflectScrolledClipView(contentView)
   }
 
-  func updateExtent(_ size: CGSize) {
+  func updateExtent(_ size: CGSize, place: () -> Void = {}) {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
@@ -888,7 +877,13 @@ final class SceneScrollView: NSScrollView {
       if primary && !isLiveScrolling {
         beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
       }
-      if prev != target { flippedDoc.frame = CGRect(origin: .zero, size: target) }
+      // Preserve the reader through mixed resizes. A temporary short document
+      // lets AppKit clamp the clip before the new rows or cards are visible.
+      let expanded = CGSize(
+        width: max(prev.width, target.width), height: max(prev.height, target.height))
+      if expanded != prev { flippedDoc.frame.size = expanded }
+      place()
+      if target != expanded { flippedDoc.frame.size = target }
       if correction != 0 {
         pendingShift = 0
         // Credit can change even at fixed padding. Keep the unclamped
@@ -915,6 +910,8 @@ final class SceneScrollView: NSScrollView {
       {
         host?.enqueueMacScroll(self, allowQuiet: false, interactive: false)
       }
+    } else {
+      place()
     }
     if prev != target || (previous == nil) != (listAnchor == nil) {
       refreshReportedRange()

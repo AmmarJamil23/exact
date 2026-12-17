@@ -43,7 +43,7 @@ pub use assets::{Asset, Generation};
 #[cfg(not(target_arch = "wasm32"))]
 pub use boot::{BootId, CrashMarker, Launch, PriorTermination, SuspendError, SuspendedLaunch};
 #[cfg(not(target_arch = "wasm32"))]
-pub use store::Delivery;
+pub use store::{Delivery, Selection};
 #[cfg(not(target_arch = "wasm32"))]
 mod assets;
 
