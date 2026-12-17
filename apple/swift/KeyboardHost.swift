@@ -1,11 +1,8 @@
 import ObjectiveC
 import UIKit
 
-/// Opt-in controller-owned software keyboard observer (`P9`, `P11`, `P12`).
-///
-/// Linked only into plans that mount text fields, read keyboard height, or host native views.
-/// Attached to `ScreenController` via associated object so apps without keyboard resizing
-/// link zero observer code and carry zero stored properties.
+/// Plans with fields, keyboard height or native views attach this observer to ScreenController.
+/// An associated object keeps other plans free of observer code and storage (P9, P11, P12).
 @MainActor
 final class KeyboardHost: NSObject {
   private weak var controller: ScreenController?
@@ -45,15 +42,19 @@ final class KeyboardHost: NSObject {
       guard previous != clearance, let window = scroll.window, window.isKeyWindow,
         !window.isHidden, let screen = window.rootViewController as? ScreenController,
         let input = attached(to: screen)?.activeEditor(in: window) as? (UIView & UITextInput),
-        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input),
-        scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
+        input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input)
+      else { return }
+      reveal(input, in: scroll)
+    }
+
+    fileprivate static func reveal(_ input: UIView & UITextInput, in scroll: UIScrollView) {
+      guard scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
         let end = input.selectedTextRange?.end
       else { return }
       let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
       let caret = input.convert(input.caretRect(for: end), to: scroll)
       guard !visible.isEmpty, !caret.isEmpty, !visible.contains(caret) else { return }
-      // Show as much of the editor as fits around the live insertion point.
-      // Leave horizontal placement to the caret, even for a wide text view.
+      // Show as much of the editor as fits vertically and follow the caret horizontally.
       let field = input.convert(input.bounds, to: scroll)
       let height = min(visible.height, field.height)
       let top = min(max(field.minY, caret.midY - height / 2), field.maxY - height)
@@ -160,8 +161,7 @@ final class KeyboardHost: NSObject {
   }
 
   static func firstResponder(in view: UIView) -> UIView? {
-    // A container can forward first-responder status to its editor. Stop at
-    // the text input itself, before reaching its private editing subviews.
+    // A container may forward focus. Stop at the editor before reaching private subviews.
     let focused = view.isFirstResponder
     if focused && (view is UITextField || view is UITextView) { return view }
     for child in view.subviews {
@@ -259,8 +259,7 @@ final class KeyboardHost: NSObject {
     } else {
       local = host.convert(screenRect, from: nil)
     }
-    // A floating keyboard may cross the bottom of a smaller window. Only
-    // a keyboard spanning its usable width creates a shared bottom inset.
+    // Only a full-width keyboard creates a bottom inset, even in a small window.
     let safe = host.bounds.inset(by: host.safeAreaInsets)
     guard (local.origin.x + local.origin.y + local.size.width + local.size.height).isFinite,
       local.minX <= safe.minX + 1, local.maxX >= safe.maxX - 1,
@@ -270,3 +269,21 @@ final class KeyboardHost: NSObject {
     return overlap.isNull || overlap.isEmpty ? .zero : overlap
   }
 }
+
+#if FIELD && SCROLL && VIEWPORT
+  // The keyboard can cover the caret even after the text view scrolls it into view.
+  @MainActor func revealEditedCaret(_ area: UITextView, in owner: SessionView) {
+    guard area.isFirstResponder, let window = area.window, window.isKeyWindow, !window.isHidden,
+      let id = UInt32(exactly: area.tag), owner.views[id] === area
+    else { return }
+    var parent = area.superview
+    while let view = parent, view !== owner {
+      if let scroll = view as? UIScrollView, let id = UInt32(exactly: view.tag),
+        owner.scrollInsets.applied[id]?.keyboard == true, owner.views[id] === scroll
+      {
+        KeyboardHost.reveal(area, in: scroll)
+      }
+      parent = view.superview
+    }
+  }
+#endif

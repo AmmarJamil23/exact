@@ -254,14 +254,18 @@ invalidate the old mount. Each session owns its readings and pending delivery.
      other views without their own reset use the shared path. Boxes, text
      and images remember identifier assignments, including direct writes.
      Compare the assigned bytes without querying AppKit on every update.
-   - **Accessibility updates.** Install the initial role, subrole, label,
-     identifier and enabled state of a box. Use the subrole to distinguish
+   - **Accessibility updates.** A new box reports an enabled group with
+     no label, subrole or identifier. Answer the role and enabled queries
+     from the box and use AppKit’s empty defaults for the other attributes.
+     Mounting an ordinary box calls no accessibility setters. An empty
+     identifier also needs no initial write on a text or image view.
+     Use the subrole to distinguish
      landmarks that share the group role. Only a named region gets the
      region landmark subrole. Role selection reads the accessible name only
      for a region. For other roles, a second lookup can walk a button’s
      caption subtree again. Read a link’s name once and use its text when
      the name is empty. Write only the properties that change.
-     Read the native subrole when installing a role because the default
+     Read the native subrole when changing a role because the default
      can depend on that role. Until the next role change compare against
      the last assignment, including direct writes to the native view.
      When recycling, restore the native group role and clear the subrole,
