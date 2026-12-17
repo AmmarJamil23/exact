@@ -454,6 +454,7 @@ struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
   var observed: CGRect?
   var scrollInsets = ViewportScrollInsets()
+  var policy: ViewportScrollInsets.Policy?
   var reportsTerms = true
   var reportsPadding = true
   var paddingQueries = 0
@@ -916,6 +917,7 @@ struct FoldHostProbeMain {
     native.layoutIfNeeded()
     check(native.contentSize.height > native.bounds.height && native.safeAreaInsets.right >= 84,
       "grouped list must scroll under a side band")
+    exerciseInsetPolicies(parent.view)
     let initialTop = native.safeAreaInsets.top
     for depth: CGFloat in [8, 16, 24, 8] {
       child.additionalSafeAreaInsets.top = depth

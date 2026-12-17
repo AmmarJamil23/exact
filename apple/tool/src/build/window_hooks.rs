@@ -326,6 +326,8 @@ pub(crate) struct OwnerPolicy {
     pub scroll_credit: bool,
     pub reorder_credit: bool,
     pub element_scroll: bool,
+    pub scroll_policy: bool,
+    pub scroll_geometry: bool,
     pub scroll_indicators: bool,
     pub scroll_completion: bool,
     pub routed: bool,
@@ -407,10 +409,14 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
+    let scroll_policy =
+        crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
         arrangement,
+        scroll_policy,
         enabled: chain
+            || scroll_policy
             || arrangement
             || widget.is_some()
             || local
@@ -427,6 +433,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 b.kind == exact_plan::BindingKind::Prop
                     && b.id == exact_schema::PropId::SearchResultsPlacement as u16
             }),
+        scroll_geometry: crate::selection::geometry_scroll(plan),
         scroll_indicators: crate::selection::scroll_indicators(plan),
         scroll_completion: plan
             .handlers
@@ -572,6 +579,12 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
   return exact_session_scroll_clearance(session, revision, node, &insets) ? insets : nil
 }
 "#);
+    }
+    if hooks.scroll
+        && (hooks.owner.scroll_policy || hooks.resident || hooks.development)
+        && !hooks.canvas
+    {
+        out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
     }
     if owner && hooks.scroll {
         out.push_str(r#"@MainActor func usesScrollTerms(_ view: SessionView) -> Bool { true }

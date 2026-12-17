@@ -197,9 +197,12 @@ impl Builder<'_> {
     fn cached(
         &self,
         number: usize,
+        deferred: bool,
         accepts: impl Fn(&Paragraph, bool) -> bool,
     ) -> Option<&Paragraph> {
-        self.cache.into_iter().flatten().find_map(|l| {
+        let mut views = self.cache.into_iter().flatten();
+        let from_end = self.source.len_lines() - number;
+        let found = views.clone().find_map(|l| {
             // A splice leaves the prefix at its old index and the suffix
             // at its old distance from the end, even across hard breaks.
             let find = |index: usize| {
@@ -208,8 +211,20 @@ impl Builder<'_> {
                     .filter(|p| accepts(p, l.revision == self.key.revision && index == number))
             };
             find(number).or_else(|| {
-                let from_end = self.source.len_lines() - number;
-                find(l.line_count.checked_sub(from_end)?)
+                l.line_count
+                    .checked_sub(from_end)
+                    .filter(|&suffix| suffix != number)
+                    .and_then(find)
+            })
+        });
+        if found.is_some() || !deferred {
+            return found;
+        }
+        // A moved paragraph or a copy can miss both positions. Only
+        // the full text can establish a match at a different index.
+        views.find_map(|l| {
+            l.paragraphs.iter().find(|p| {
+                p.number != number && l.line_count - p.number != from_end && accepts(p, false)
             })
         })
     }
@@ -231,7 +246,7 @@ impl Builder<'_> {
         let line = content(self.source.line(number));
         !background(line)
             || self
-                .cached(number, |p, unchanged| {
+                .cached(number, true, |p, unchanged| {
                     unchanged || matches!(&p.text, Text::Deferred(saved) if saved.slice(..) == line)
                 })
                 .is_some()
@@ -250,7 +265,7 @@ impl Builder<'_> {
             let decorations = (self.renderer.decorate)(number, &text);
             (Text::Local(text), decorations)
         };
-        let cached = self.cached(number, |p, unchanged| {
+        let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
             p.decorations == decorations && (unchanged || p.text == text)
         });
         let (layout, height) = if let Some(p) = cached {
@@ -909,8 +924,8 @@ impl Layout {
         Ok((rect, clipped.into()))
     }
 
-    // Navigation can borrow the undo slot for a long paragraph that
-    // just left the view. Keep the original size during a resize drag.
+    // Navigation can borrow free history slots for long paragraphs.
+    // Keep the original size during a resize drag.
     pub fn can_save(&self, next: &Self, saved: Option<&Self>) -> bool {
         let same_size = |a: &Self, b: &Self| a.dpi == b.dpi && a.wrap_width == b.wrap_width;
         let moving = self.revision == next.revision;
@@ -925,11 +940,17 @@ impl Layout {
             }
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
-        let unchanged = moving && same_size(self, next);
+        let still_visible = |p: &Paragraph| {
+            moving
+                && same_size(self, next)
+                && (retained.contains(&p.number)
+                    || next.paragraphs.iter().any(|q| q.layout == p.layout))
+        };
         self.fits_with(None)
-            && self.paragraphs.iter().any(|p| {
-                (!unchanged || !retained.contains(&p.number)) && matches!(p.text, Text::Deferred(_))
-            })
+            && self
+                .paragraphs
+                .iter()
+                .any(|p| matches!(p.text, Text::Deferred(_)) && !still_visible(p))
     }
 
     pub fn fits_with(&self, other: Option<&Self>) -> bool {

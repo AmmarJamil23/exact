@@ -847,6 +847,9 @@ pub(crate) fn value(
         (Printer::Clamp, RowValue::Number(0.)) => "none".into(),
         (Printer::Clamp, RowValue::Number(n)) => crate::css_sheet::fmt_css_num(n),
         (Printer::Length, RowValue::Dimension(dimension)) => {
+            if let (StyleId::MaxWidth | StyleId::MaxHeight, Dimension::Auto) = (id, &dimension) {
+                return Ok("none".into());
+            }
             let mut css = String::new();
             exact_kernel_style::style::css::dimension_into(&mut css, &dimension);
             if matches!(dimension, Dimension::Compare(_)) {

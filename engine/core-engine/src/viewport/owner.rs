@@ -5,6 +5,67 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Return only mounted scroll ports requested by a geometry reader.
+    pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<ContentOwnerId> {
+        if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let snapshot = self.view.scene.snapshot();
+        while let Some(slot) = session.next_scroll_target(cursor) {
+            let Some(node) = self.view.numbers.held(slot) else {
+                continue;
+            };
+            let Some(item) = snapshot.item(node) else {
+                continue;
+            };
+            let generation = item.node.generation;
+            if item.node.flags & exact_scene::flag::SCROLLS != 0
+                && session.shown_target(&self.view.numbers, node, generation) == Some(slot)
+            {
+                return Some(ContentOwnerId { node, generation });
+            }
+        }
+        None
+    }
+
+    /// Observe the host's finished adjustment without changing scroll policy or position.
+    pub fn update_scroll_geometry(
+        &mut self,
+        revision: u64,
+        owner: ContentOwnerId,
+        adjusted: Option<SafeAreaInsets>,
+    ) -> Verdict {
+        if !DATA || revision == 0 || self.view.status.in_flight() || self.view.status.recovering() {
+            return Verdict::Idle;
+        }
+        let snapshot = self.view.scene.snapshot();
+        if revision != snapshot.header.revision
+            || !snapshot.item(owner.node).is_some_and(|item| {
+                item.node.flags & exact_scene::flag::SCROLLS != 0
+                    && item.node.generation == owner.generation
+            })
+        {
+            return Verdict::StaleGeneration;
+        }
+        let Some(session) = self.session.as_mut() else {
+            return Verdict::Idle;
+        };
+        let Some(slot) = session.shown_target(&self.view.numbers, owner.node, owner.generation)
+        else {
+            return Verdict::StaleGeneration;
+        };
+        let edges = adjusted.map(|a| [a.top, a.right, a.bottom, a.left]);
+        if edges.is_some_and(|values| !values.into_iter().all(f32::is_finite)) {
+            return Verdict::AppRefused;
+        }
+        if !session.set_scroll_adjustment(slot, owner.generation, edges) {
+            return Verdict::Idle;
+        }
+        self.view.status.changed(false);
+        Verdict::Accepted
+    }
+
     /// Supply a mounted route's allocation, or withdraw it to resume projected sizing.
     pub fn update_owner(&mut self, owner: ContentOwnerId, report: Option<OwnerSample>) -> Verdict {
         self.report_owner(owner, report, None, None, None, &[])
