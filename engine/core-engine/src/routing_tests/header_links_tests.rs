@@ -633,7 +633,8 @@ component App:
               button "Done" press=done testId="done"
 "#;
     for (case, src, intercepts) in [
-        ("plain", source.to_owned(), false),
+        // Only UIKit delegates a plain Back action to the native pop gesture.
+        ("plain", source.to_owned(), cfg!(exact_host_appkit)),
         (
             "conditional",
             source.replace(

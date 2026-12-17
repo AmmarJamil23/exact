@@ -62,7 +62,10 @@ pub(super) fn host(plan: &Plan, defect: Option<&'static str>) -> Host {
             font: 16.,
         };
         let links = Links {
-            body: seeded,
+            body: exact_core_plan::Bodies {
+                lower: seeded,
+                ..exact_core_link::DYNAMIC.body
+            },
             ..exact_core_link::DYNAMIC
         };
         let inputs = crate::failure_tests::test_host(viewport);
