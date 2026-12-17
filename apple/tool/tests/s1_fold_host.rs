@@ -414,15 +414,6 @@ struct ProbeEntry {
   var route: UInt32 = 1
   var visit: UInt64 = 42
 }
-struct ProbeSnapshot {
-  var header = ExactSceneHeader()
-  var generation: UInt32 = 2
-  func node(_ id: UInt32) -> ExactSceneNode? {
-    var node = ExactSceneNode()
-    node.generation = generation
-    return node
-  }
-}
 @MainActor func observedKeyboardOverlap(_ host: UIView) -> CGRect? {
   (host.subviews.first { $0 is SessionView } as? SessionView)?.observed
 }
@@ -1339,6 +1330,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 &root.join("apple/swift/SessionChain.swift"),
                 &root.join("apple/swift/NativeChain.swift"),
                 &root.join("apple/swift/ViewGeometry.swift"),
+                &root.join("apple/swift/ViewMargins.swift"),
                 &harness_path,
             ],
             out,

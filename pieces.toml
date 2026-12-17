@@ -374,6 +374,7 @@ grow = [
   [2, "Leave window and screen fallback expressions intact in CSS (LLP 1263.000 D2)."],
   [6, "Leave native scroll policies inert in static and reactive HTML (LLP 1263.000 D5)."],
   [23, "Project unavailable native readings in documents and omit native scroll edge effects (LLP 1263.000 D5)."],
+  [3, "Keep native view margin bindings out of browser attributes and effects (LLP 1263.000 D5.2)."],
 ]
 
 [[piece]]
@@ -620,6 +621,7 @@ grow = [
   [9, "Require a linked host for nonroot entries in routed apps. LLP 1242 D3."],
   [16, "Require a linked UIKit controller for system bar declarations (LLP 1105)."],
   [14, "Require a linked host for authored scroll policies (LLP 1263.000 D5)."],
+  [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
 ]
 
 [[piece]]
@@ -1332,6 +1334,8 @@ grow = [
   [53, "Pin requested scroll identities and prior clip readings to the displayed AppKit worker frame (LLP 1263.000 D5)."],
   [79, "Read the preferred vertical bar edge with its UIKit owner and omit the hierarchy walk for edge-only readers (LLP 1263.000 D5)."],
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
+  [81, "Apply native view margins on demand and restore original inputs on reuse (LLP 1263.000 D5.2)."],
+  [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
 ]
 
 [[piece]]
@@ -2079,6 +2083,8 @@ grow = [
   [30, "Project scroll readings with the frame and admit revision-bound updates through the existing worker queue (LLP 1263.000 D5)."],
   [39, "Keep the measured controller edge separate from document preference and physical layout (LLP 1263.000 D5)."],
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
+  [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
+  [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
   [87, "Parse open line-height, letter-spacing, fill, stroke, caret, colour-scheme, placeholder and layered box-shadow values, and clear open colours and font families on CSS-wide keywords."],
 ]
 
@@ -3154,6 +3160,7 @@ grow = [
   [-2, "Keep the resolved label colour and stop inheritance at the native control in one step (LLP 1190 C10)."],
   [12, "Validate the two optional window and screen edge reports in the layout environment (LLP 1263.000 D2)."],
   [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
+  [37, "Carry the view reader edge mask and generation through the layout driver (LLP 1263.000 D2)."],
 ]
 
 [[piece]]
@@ -3556,6 +3563,7 @@ grow = [
   [41, "Keep the Windows reading position and pending wheel movement through text reflow (LLP 1197 D2)."],
   [70, "Retire a shared Windows target and retry failed field draws without reusing its pixels (LLP 1197 D2 and D4)."],
   [18, "Keep wheel turns in order and resolve pointer hits during Windows text reflow (LLP 1197 D2)."],
+  [45, "Bound pending wheel runs while DirectWrite measures a Windows field (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3596,6 +3604,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [520, "Retire sibling windows, pending frames and waiting submissions when a guarded route resets (LLP 1231.000 D25)."],
+  [13, "Keep a Cairo source for the life of a mounted raster drawing (LLP 1231.000 D3)."],
   [157, "Run gestures in command and data windows and reject contacts across worker replies (LLP 1231.000 D9)."],
   [25, "Keep the installed GTK drawing for an unchanged raster and fit (LLP 1231.000 D3)."],
   [9, "Consume the Linux package buffer at decode so windows retain only decoded inputs (LLP 1231.000 D2)."],
@@ -3764,6 +3774,8 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [-4, "Admit guarded window plans with a presenter that checks route resets (LLP 1231.000 D25)."],
+  [11, "Validate bundled PNGs one row at a time and expand pixels for display (LLP 1231.000 D3)."],
   [47, "Index local images by path and byte count and check the binary section before opening a Linux package (LLP 1231.000 D2)."],
   [79, "Match each gesture protocol to its window service before admission (LLP 1231.000 D9)."],
   [40, "Match data window protocols and reserve host facts before binding transport operations (LLP 1231.000 D15)."],
