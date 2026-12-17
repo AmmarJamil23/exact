@@ -45,7 +45,7 @@ fn decode_segment(segment: &str, offsets: &mut [i64; 5]) -> Option<usize> {
     (shift == 0 && matches!(field, 1 | 4 | 5)).then_some(field)
 }
 
-fn push_delta(output: &mut String, delta: i64) {
+pub(crate) fn push_delta(output: &mut String, delta: i64) {
     let mut value = (delta.unsigned_abs() << 1) | u64::from(delta < 0);
     while value >= 32 {
         output.push(B64[(value as usize & 31) | 32] as char);
@@ -55,12 +55,12 @@ fn push_delta(output: &mut String, delta: i64) {
 }
 
 #[derive(Deserialize, serde::Serialize)]
-struct SourceMap {
-    version: u8,
-    sources: Vec<String>,
+pub struct SourceMap {
+    pub(crate) version: u8,
+    pub(crate) sources: Vec<String>,
     #[serde(default)]
-    names: Vec<String>,
-    mappings: String,
+    pub(crate) names: Vec<String>,
+    pub(crate) mappings: String,
 }
 
 // the final export clause is reformatted after admission. skip its generated

@@ -5,6 +5,7 @@
 //! opt-in transactional resource evaluation with 0 B cost
 //! for plans that do not carry an ESM `app.ts` module.
 use crate::{plan::Plan, resource::quote};
+use exact_js_ts_build::SourceMap;
 use exact_plan::{ResourcesRow, TypeKind, TypesId};
 use oxc_ast::{ast, AstKind};
 use oxc_span::{GetSpan, SourceType};
@@ -115,6 +116,7 @@ pub(super) fn read_module(path: &Path, name: &str) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) type Inputs = BTreeMap<String, Vec<u8>>;
+pub(crate) type PrivateMaps = BTreeMap<String, serde_json::Value>;
 
 fn relative_module(
     root: &Path,
@@ -152,12 +154,14 @@ pub(crate) fn prepare(
     required_exports: &[String],
     plan: &exact_plan::Plan,
     resolve: &mut crate::ResolveInput,
+    private: Option<&mut PrivateMaps>,
 ) -> Result<(Inputs, AppModule), String> {
     let mut files = vec![entry.to_owned()];
     let mut indices = BTreeMap::from([(entry.to_owned(), 0usize)]);
     let mut entry_bytes = Some(entry_bytes);
     let mut inputs = Inputs::new();
     let mut modules = Vec::new();
+    let mut maps = private.as_ref().map(|_| Vec::new());
     let mut local = false;
     let mut required = vec![(0, required_exports.to_vec())];
     // Finish the runtime graph first. A file reached both ways still gets one ESM index.
@@ -217,7 +221,8 @@ pub(crate) fn prepare(
             Ok(format!("./m{index}.mjs"))
         };
         if !type_only {
-            let module = transpile_and_admit(&semantic, link).map_err(|reason| {
+            let position = maps.as_mut().map(|maps| (name.as_str(), maps));
+            let module = transpile_and_admit(&semantic, link, position).map_err(|reason| {
                 if modules.is_empty() {
                     reason
                 } else {
@@ -253,7 +258,9 @@ pub(crate) fn prepare(
         }
     }
     if local {
-        use exact_js_ts_build::{bundle_local_esm, BuildMode, BuildRequest};
+        use exact_js_ts_build::{
+            bundle_local_esm, bundle_mapped_local_esm, BuildMode, BuildRequest,
+        };
         let req = BuildRequest {
             app_dir: root,
             entry_file: super::MODULE,
@@ -267,7 +274,14 @@ pub(crate) fn prepare(
             .iter()
             .map(|(js, _)| js.as_str())
             .collect::<Vec<_>>();
-        let bundle = bundle_local_esm(&req, &linked).map_err(|e| e.to_string())?;
+        let bundle = if let Some(maps) = &mut maps {
+            let (js, composed) =
+                bundle_mapped_local_esm(&req, &linked, maps).map_err(|e| e.to_string())?;
+            *maps = vec![composed];
+            js
+        } else {
+            bundle_local_esm(&req, &linked).map_err(|e| e.to_string())?
+        };
         modules.truncate(1);
         modules[0].0 = bundle;
     }
@@ -286,6 +300,12 @@ pub(crate) fn prepare(
             format!("assets/app.{}.mjs", &hash[..12])
         }
     };
+    if let (Some(private), Some(maps)) = (private, maps) {
+        for (i, map) in maps.into_iter().enumerate() {
+            let sha256 = format!("{:x}", Sha256::digest(modules[i].0.as_bytes()));
+            private.insert(path(i), serde_json::json!({ "sha256": sha256, "map": map }));
+        }
+    }
     Ok((
         inputs,
         AppModule {
@@ -483,6 +503,7 @@ fn check_object_pattern_purity(
 fn transpile_and_admit(
     semantic: &oxc_semantic::Semantic<'_>,
     mut resolve_import: impl FnMut(&str, Vec<String>) -> Result<String, String>,
+    position: Option<(&str, &mut Vec<SourceMap>)>,
 ) -> Result<(String, BTreeSet<String>), String> {
     let source = semantic.source_text();
     let mut exports = BTreeSet::new();
@@ -816,7 +837,7 @@ fn transpile_and_admit(
         }
     }
 
-    let js = apply_edits(source, remove, replace);
+    let js = apply_edits(source, remove, replace, position)?;
 
     // Fail-closed: verify stripped output parses cleanly as standard browser ESM.
     let js_alloc = oxc_allocator::Allocator::default();
@@ -831,7 +852,8 @@ fn apply_edits(
     source: &str,
     mut remove: Vec<(usize, usize)>,
     replace: Vec<(usize, usize, String)>,
-) -> String {
+    position: Option<(&str, &mut Vec<SourceMap>)>,
+) -> Result<String, String> {
     let mut edits: Vec<(usize, usize, String)> = replace;
     remove.sort_unstable();
     for (s, e) in remove {
@@ -853,6 +875,9 @@ fn apply_edits(
         }
         merged.push((s, e, rep));
     }
+    if let Some((name, maps)) = position {
+        maps.push(SourceMap::edited(name, source, &merged).map_err(|e| e.to_string())?);
+    }
     let mut out = String::with_capacity(source.len());
     let mut at = 0usize;
     for (s, e, rep) in merged {
@@ -861,7 +886,7 @@ fn apply_edits(
         at = e;
     }
     out.push_str(&source[at..]);
-    out
+    Ok(out)
 }
 
 /// Express a Contract value at a JavaScript call boundary, naming record fields by their declared type.
@@ -1327,113 +1352,7 @@ pub(crate) fn admit_resources(plan: &exact_plan::Plan, names: &[String]) -> Resu
     }
     Ok(())
 }
+
 #[cfg(test)]
-#[test]
-fn local_ts_calls_bind_per_root_and_keep_import_aliases() {
-    use std::fs;
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    fs::write(
-        root.join("app.json"),
-        r#"{"app":{"id":"example.meter","name":"Meter"},"packages":["local/one","local/two"]}"#,
-    )
-    .unwrap();
-    for slug in ["one", "two"] {
-        let dir = root.join("modules").join(slug);
-        fs::create_dir_all(dir.join("web")).unwrap();
-        fs::write(dir.join("web/index.mjs"), "export async function read(){}").unwrap();
-        fs::write(
-            dir.join("module.contract"),
-            "module:\n  async read(label: string) -> string\n",
-        )
-        .unwrap();
-    }
-    let app = root.join("app.ts");
-    let source = r#"import {read as first} from 'local/one'
-import {other} from './other'
-export async function lookup():Promise<string> {
-    return other(await first({label:"begin"}))
-}"#;
-    fs::write(&app, source).unwrap();
-    fs::write(
-        root.join("other.ts"),
-        "import {read as second} from 'local/two'\nexport function other(label:string){return second({label})}",
-    ).unwrap();
-    fs::write(
-        root.join("app.contract"),
-        r#"component App:
-  resource result = lookup() as shape string else empty()
-  view:
-    text "Demo"
-"#,
-    )
-    .unwrap();
-    let plan = contract::compile_path(&root.join("app.contract")).unwrap();
-    let (_, m) = prepare(
-        &root,
-        &app,
-        source.as_bytes().to_vec(),
-        &["lookup".into()],
-        &plan,
-        &mut |p| p.canonicalize(),
-    )
-    .unwrap();
-    let text = std::str::from_utf8(&m.assets[&m.asset_path]).unwrap();
-    let mut bound = Plan::new(&plan);
-    bound.facts.app_module = m.clone();
-    let loader = runtime(&bound).replace(
-        &format!("import({})", quote(&format!("/{}", m.asset_path))),
-        "Promise.resolve({bind})",
-    );
-    let check = r#"
-function session(prefix) {
-    const $modReady=Promise.resolve({
-        call(pkg,op,[{label}]) { return label + "/" + prefix + "/" + pkg + "/" + op; }
-    });
-    LOAD
-    return $appLoad();
-}
-const [a,b]=await Promise.all([session("a"),session("b")]);
-if(await a.lookup() !== "begin/a/local/one/read/a/local/two/read" ||
-   await b.lookup() !== "begin/b/local/one/read/b/local/two/read") throw Error("incorrect provider");
-let finish,started,observed;
-const first=new Promise(resolve=>{finish=resolve});
-const called=new Promise(resolve=>{started=resolve});
-const calls=[];
-const $modReady=Promise.resolve({call(pkg,op,args,signal){
-  calls.push(pkg); observed=signal; started(); return first;
-}});
-const resources=[{seq:1,pending:true}]; let hidden=false;
-LOAD
-$appPending.push([0,1,"lookup",[],null]);
-appEsmRelease();
-await called;
-resources[0].seq=2;
-appEsmRelease();
-finish("late");
-await Bun.sleep(1);
-if(!observed?.aborted||calls.length!==1)throw Error("retired resource called a provider again");
-"#.replace("LOAD",&loader);
-    let out = std::process::Command::new("bun")
-        .args(["-e", &format!("{text}\n{check}")])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let wrong = source.replace("\"begin\"", "123");
-    fs::write(&app, &wrong).unwrap();
-    let Err(why) = prepare(
-        &root,
-        &app,
-        wrong.into_bytes(),
-        &["lookup".into()],
-        &plan,
-        &mut |p| p.canonicalize(),
-    ) else {
-        panic!("expected the wrong argument type to fail")
-    };
-    assert!(why.contains("app.ts") && why.contains("number"), "{why}");
-}
+#[path = "app_data_esm_tests.rs"]
+mod tests;

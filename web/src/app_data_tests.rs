@@ -448,6 +448,7 @@ fn type_only_imports_reach_the_checker_without_becoming_browser_modules() {
             &["greet".into()],
             &plan,
             &mut |p| p.canonicalize(),
+            None,
         )
         .unwrap();
         assert_eq!(

@@ -8,10 +8,10 @@ mod collected;
 mod define;
 mod local;
 mod snapshot;
-pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
+pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause, SourceMap};
 pub use collected::check_collected;
 pub use define::{define_args, PublicEnv};
-pub use local::bundle_local_esm;
+pub use local::{bundle_local_esm, bundle_mapped_local_esm};
 pub use snapshot::watch_hoisted_inputs;
 
 use exact_js_admit::GrantedCapabilities;

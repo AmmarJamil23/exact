@@ -892,6 +892,10 @@ impl<'a> Visit<'a> for ModuleRefs {
     }
 }
 
+pub(super) fn strip_map_directives(text: &str) -> Result<String, BuildError> {
+    scan_module(text.to_owned(), SourceType::mjs()).map(|(clean, _)| clean)
+}
+
 fn scan_module(mut text: String, ty: SourceType) -> Result<(String, ModuleRefs), BuildError> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, &text, ty).parse();

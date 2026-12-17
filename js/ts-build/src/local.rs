@@ -1,13 +1,14 @@
 //! TypeScript bindings in the private build snapshot. A type-only import
 //! needs the declarations without linking an adapter or a runtime hook.
 
-use crate::{bundle_error, BuildError};
+use crate::{bundle_error, BuildError, SourceMap};
 use exact_module_schema::{local, FieldDecl, TypeRef};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
 mod bytes;
+mod maps;
 
 const BRIDGE: &str = "node_modules/local/_bridge.ts";
 pub(super) const REEXPORT: &str = "\nexport { __exactLocalPump } from 'local/_bridge';\n";
@@ -130,6 +131,30 @@ pub fn bundle_local_esm(
     req: &crate::BuildRequest<'_>,
     modules: &[&str],
 ) -> Result<String, BuildError> {
+    bundle(req, modules, None).map(|(js, _)| js)
+}
+
+/// keep the source map outside the returned browser asset.
+pub fn bundle_mapped_local_esm(
+    req: &crate::BuildRequest<'_>,
+    modules: &[&str],
+    maps: &[SourceMap],
+) -> Result<(String, SourceMap), BuildError> {
+    if maps.len() != modules.len() {
+        return Err(bundle_error("expected one map per browser module"));
+    }
+    let (js, map) = bundle(req, modules, Some(maps))?;
+    Ok((
+        js,
+        map.ok_or_else(|| bundle_error("missing browser source map"))?,
+    ))
+}
+
+fn bundle(
+    req: &crate::BuildRequest<'_>,
+    modules: &[&str],
+    maps: Option<&[SourceMap]>,
+) -> Result<(String, Option<SourceMap>), BuildError> {
     let tools = crate::Tools::resolve()?;
     let snapshot = crate::snapshot::copy(req)?;
     let stage = snapshot.path().canonicalize()?;
@@ -147,7 +172,17 @@ pub fn bundle_local_esm(
     // Only bundle the modules the browser compiler has admitted and linked.
     let linked = tempfile::tempdir_in(&stage)?;
     for (i, js) in modules.iter().enumerate() {
-        fs::write(linked.path().join(format!("m{i}.mjs")), js)?;
+        let path = linked.path().join(format!("m{i}.mjs"));
+        if let Some(maps) = maps {
+            // compose only maps we produced. input directives may point outside the snapshot.
+            let js = crate::snapshot::strip_map_directives(js)?;
+            let name = format!("m{i}.mjs.map");
+            let map = serde_json::to_vec(&maps[i]).map_err(|e| bundle_error(e.to_string()))?;
+            fs::write(linked.path().join(&name), map)?;
+            fs::write(path, format!("{js}\n//# sourceMappingURL={name}\n"))?;
+        } else {
+            fs::write(path, js)?;
+        }
     }
     fs::write(
         stage.join(BRIDGE),
@@ -158,7 +193,15 @@ export function invoke(op:string,args:unknown) {
 }
 "##,
     )?;
-    let out = std::process::Command::new(tools.bundler())
+    let mut command = std::process::Command::new(tools.bundler());
+    if maps.is_some() {
+        command.args([
+            "--sourcemap=external",
+            "--sources-content=false",
+            "--outfile=app.mjs",
+        ]);
+    }
+    let out = command
         .current_dir(linked.path())
         .args([
             "./m0.mjs",
@@ -175,8 +218,31 @@ export function invoke(op:string,args:unknown) {
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let bundle = String::from_utf8(out.stdout).map_err(|e| bundle_error(e.to_string()))?;
-    Ok(format!(
-        "export function bind(__exactNativeCall){{\n{bundle}\nreturn __exactApp;\n}}\n"
+    let (bundle, map) = if let Some(inputs) = maps {
+        let bytes = fs::read(linked.path().join("app.mjs.map"))?;
+        let mut map: SourceMap =
+            serde_json::from_slice(&bytes).map_err(|e| bundle_error(e.to_string()))?;
+        for name in &mut map.sources {
+            if let Some(binding) = name.strip_prefix("../node_modules/local/") {
+                *name = format!("local/{binding}");
+            } else if !inputs.iter().any(|m| m.sources.contains(name)) {
+                return Err(bundle_error("unknown browser source map input"));
+            }
+        }
+        // account for the factory's opening line.
+        map.mappings.insert(0, ';');
+        (
+            fs::read_to_string(linked.path().join("app.mjs"))?,
+            Some(map),
+        )
+    } else {
+        (
+            String::from_utf8(out.stdout).map_err(|e| bundle_error(e.to_string()))?,
+            None,
+        )
+    };
+    Ok((
+        format!("export function bind(__exactNativeCall){{\n{bundle}\nreturn __exactApp;\n}}\n"),
+        map,
     ))
 }

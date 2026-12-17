@@ -1,8 +1,6 @@
 # Build a website
 
-Run `exact --static-web build . --out dist` beside `app.json` and `app.contract`. Use a new output directory. After the build succeeds, open `dist/index.html`. For links with literal paths, serve `dist` over HTTP and return `404.html` with status 404 for unknown paths.
-
-From an [Exact checkout](README.md), run `exact --static-web build APP --out dist --json > dist.json` and then `bun web/serve/serve.mjs --publication dist`. The server reads the build record in `dist.json` and sends each document’s Content Security Policy. Only this device can connect by default. Pass `--lan` to listen on all IPv4 interfaces.
+Run `exact --static-web build . --out dist` beside `app.json` and `app.contract`. Use a new output directory. Open `dist/index.html` or [serve the site over HTTP](README.md#serve-a-publication) for links with literal paths. Add `--map --json` to keep [private TypeScript source maps](README.md#private-typescript-source-maps).
 
 ## Package a game and its Contract HUD
 

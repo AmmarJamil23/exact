@@ -57,6 +57,7 @@ fn local_assets_keep_their_bytes_and_build_identity() {
     let record = Recording {
         toolchain: "test",
         previous: None,
+        app_source_maps: false,
     };
     let first = exact_static_web::build_recorded(
         &exact_static_web::Build {
@@ -561,4 +562,63 @@ component App
         std::fs::read(font).unwrap(),
         include_bytes!("fixtures/InterVariable.ttf").as_slice()
     );
+}
+
+#[test]
+fn private_maps_follow_grouped_modules_without_changing_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let app = root.join("sample");
+    std::fs::create_dir(&app).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(app.join(path), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"dev.example.maps","name":"Maps"}}"#,
+    );
+    write(
+        "app.ts",
+        "import {score} from './score'\nexport function rate(s: string) {return score(s)}",
+    );
+    write(
+        "score.ts",
+        "export function score(s: string): number {return s.length}",
+    );
+    write("app.contract", "component App:\n  state draft = \"sample\"\n  resource points = rate(draft) as shape number else empty()\n  view:\n    text `${points}`\n");
+    let run = |dir: &str, maps: bool| {
+        let result = exact_static_web::build_recorded(
+            &exact_static_web::Build {
+                app: app.clone(),
+                out: root.join(dir),
+                development: false,
+                fragment: None,
+            },
+            Some(&exact_static_web::build_record::Recording {
+                toolchain: "test",
+                previous: None,
+                app_source_maps: maps,
+            }),
+        );
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        result.result
+    };
+    let plain = run("plain", false);
+    let mapped = run("mapped", true);
+    assert!(plain.get("app_source_maps").is_none());
+    assert_eq!(plain["files"], mapped["files"]);
+    let maps = mapped["app_source_maps"].as_object().unwrap();
+    assert_eq!(maps.len(), 2);
+    for (asset, record) in maps {
+        assert!(asset.starts_with("assets/app.") && asset.ends_with(".mjs"));
+        assert_eq!(
+            std::fs::read(root.join("plain").join(asset)).unwrap(),
+            std::fs::read(root.join("mapped").join(asset)).unwrap()
+        );
+        let source = if asset.ends_with("/m0.mjs") {
+            "app.ts"
+        } else {
+            "score.ts"
+        };
+        assert_eq!(record["map"]["sources"], serde_json::json!([source]));
+        assert!(record["map"].get("sourcesContent").is_none());
+    }
 }

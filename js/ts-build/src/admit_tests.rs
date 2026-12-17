@@ -1,4 +1,42 @@
 #[test]
+fn browser_map_rebases_utf16_columns_after_edits() {
+    let source = "a𐐀:b\r\n c!d\u{2028}e\u{2029}f";
+    let start = source.find(':').unwrap();
+    let end = source.find('c').unwrap();
+    let replace = source.find('!').unwrap();
+    let edits = [
+        (start, end, String::new()),
+        (replace, replace + 1, "xyz".into()),
+    ];
+    let map = super::SourceMap::edited("nested/app.ts", source, &edits).unwrap();
+    let mut offsets = [0; 5];
+    let mut read = |line: &str| {
+        offsets[0] = 0;
+        line.split(',')
+            .map(|segment| {
+                let n = super::decode_segment(segment, &mut offsets).unwrap();
+                (offsets[0], (n == 4).then_some((offsets[2], offsets[3])))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut lines = map.mappings.split(';');
+    assert_eq!(
+        read(lines.next().unwrap()),
+        [
+            (0, Some((0, 0))),
+            (1, Some((0, 1))),
+            (3, Some((1, 1))),
+            (4, None),
+            (7, Some((1, 3))),
+        ]
+    );
+    assert_eq!(read(lines.next().unwrap()), [(0, Some((2, 0)))]);
+    assert_eq!(read(lines.next().unwrap()), [(0, Some((3, 0)))]);
+    assert!(lines.next().is_none());
+    assert!(super::SourceMap::edited("app.ts", source, &[(2, 3, "".into())]).is_err());
+}
+
+#[test]
 fn private_map_omits_rewritten_code_and_preserves_the_next_location() {
     let source = "const dep = bad;\nfunction run() { return dep; }\nexport {\n  run\n};\n";
     let bundle = super::format_exports(source.replace("bad", "someOtherExpression()")).unwrap();
