@@ -180,6 +180,10 @@ func publishAppDialogStack(_ session: UnsafeMutableRawPointer, _ open: [UInt32])
             ));
 }
 
+const NO_NATIVE_EVENTS: &str = r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+"#;
+
 fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     if selected.origin {
         for name in [
@@ -240,11 +244,7 @@ func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target:
 "#,
             );
         } else {
-            swift.push_str(
-                r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-"#,
-            );
+            swift.push_str(NO_NATIVE_EVENTS);
             swift.push_str(PLAIN_ACK);
         }
         swift.push_str(
@@ -389,28 +389,23 @@ func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target:
 "#,
                 );
             } else {
-                swift.push_str(
-                    "@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }\n\
-                     @inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }\n",
-                );
+                swift.push_str(NO_NATIVE_EVENTS);
             }
         } else {
+            swift.push_str(NO_NATIVE_EVENTS);
             swift.push_str(
                 r#"
 @inline(__always) func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 "#,
             );
         }
     } else {
         swift.push_str(DIRECT_INPUTS);
+        swift.push_str(NO_NATIVE_EVENTS);
         swift.push_str(
-            r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
+            r#"@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 "#,
         );
         swift.push_str(PLAIN_ACK);

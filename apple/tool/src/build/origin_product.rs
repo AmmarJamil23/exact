@@ -78,6 +78,7 @@ pub fn build_target_origin_archive(
         literal_colours,
         false,
         false,
+        false,
     )
 }
 
@@ -93,6 +94,7 @@ pub fn build_target_origin_archive_with_options(
     literal_colours: bool,
     debug_info: bool,
     appkit_host: bool,
+    geometry_observers: bool,
 ) -> Result<(PathBuf, String, String)> {
     let collection = OriginCollection::for_envelope(envelope)?;
     let mut flags = Vec::new();
@@ -103,15 +105,19 @@ pub fn build_target_origin_archive_with_options(
     if appkit_host {
         flags.extend(["--cfg", "exact_host_appkit"]);
     }
+    if geometry_observers {
+        flags.extend(["--cfg", "exact_geometry_observers"]);
+    }
     let dir_suffix = if flags.is_empty() && !debug_info {
         String::new()
     } else {
         format!(
-            "-{}{}{}{}{}",
+            "-{}{}{}{}{}{}",
             catalogue,
             if images { "-img" } else { "" },
             if literal_colours { "-lit" } else { "" },
             if appkit_host { "-mac" } else { "" },
+            if geometry_observers { "-geometry" } else { "" },
             if debug_info { "-dbg" } else { "" }
         )
     };

@@ -943,6 +943,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             record.grouped_edges = presentation.grouped_edges;
             side(sides, record);
         }
+        #[cfg(exact_geometry_observers)]
+        input::observations::project(&self.plan, site.declaration, core, row, node, sides);
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
             sides,

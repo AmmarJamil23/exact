@@ -9,7 +9,7 @@ use exact_plan::{Opcode, Plan};
 use exact_schema::{NodeType, PropId};
 
 /// Resolved single-archive build selection for a macOS Core product (`P11`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectedPlan {
     pub archive_plan: CoreArchivePlan,
     pub typography: bool,
@@ -467,7 +467,8 @@ pub(crate) fn select_with_modules(
             .any(|node| exact_core_plan::suppress_focus_ring::<{ u32::MAX }>(plan, &node));
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
-    let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let geometry_observers = crate::admit::geometry_observers(plan);
+    let native_input = hover || pointer || mouse_press || field_keys || geometry_observers;
     let native_hints = native_views
         || image_events.any()
         || growing_textarea
@@ -497,7 +498,7 @@ pub(crate) fn select_with_modules(
         || webview
         || video
         || viewport
-        || pointer_or_field_keys;
+        || native_input;
     let scroll = selection::native(plan, "Scroll");
     let field = selection::native(plan, "Field");
     let textarea = selection::textarea(plan);
@@ -512,11 +513,11 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        native_views || dialogs || form_controls || context_menus || pointer_or_field_keys || hrefs,
+        native_views || dialogs || form_controls || context_menus || native_input || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
-        Some(c) if c.clock || scroll || pointer_or_field_keys || dialog_commands => "inputs",
+        Some(c) if c.clock || scroll || native_input || dialog_commands => "inputs",
         Some(_) => "shown",
         None if transport => "transport",
         None => "session",
@@ -532,14 +533,11 @@ pub(crate) fn select_with_modules(
         catalogue,
         piece: piece.to_owned(),
         images,
-        worlds: false,
         tier2,
-        gestures: false,
-        tier2_stress_lab: false,
         literal_colours: true,
         debug_info: release,
         appkit_host: true,
-        mac_reader: false,
+        geometry_observers,
         host_requires_std: webview
             || markdown_editor
             || custom_fonts
@@ -549,25 +547,15 @@ pub(crate) fn select_with_modules(
         ibex_carrier,
         app_modules,
         app_module_views: local_views,
-        worker_haptics: false,
-        wakelock: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
-        bar_menus: false,
-        arrangement: false,
-        file_picker: false,
-        bound_path: false,
-        date_picker: false,
-        select_control: false,
-        wall_clock: false,
-        button_metrics: false,
         root_settings: plan.root_settings_required(),
         mac_store: config.store.then(|| "store.rs".into()),
-        mac_store_package: None,
         mac_store_sources: if config.store && config.store_sources.is_empty() {
             exact_core_plan::app_sources(plan)
         } else {
             config.store_sources.clone()
         },
+        ..Default::default()
     };
     let no_std = archive_plan.uses_no_std();
     // Every selected entry must accept a WorkerSession. Companions with
@@ -773,7 +761,6 @@ pub(crate) fn select_with_modules(
 /// Full-capability selection for the cached dynamic-core `ExactDevHost.app` template.
 pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
     SelectedPlan {
-        worker_engine: false,
         archive_plan: CoreArchivePlan {
             target: macos_target_triple().to_owned(),
             deployment_target: Some(minimum_os.to_owned()),
@@ -781,38 +768,15 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             catalogue: "rust-vectors-admission-images".to_owned(),
             piece: "inputs".to_owned(),
             images: true,
-            worlds: false,
-            tier2: false,
-            gestures: false,
-            tier2_stress_lab: false,
             literal_colours: true,
-            debug_info: false,
             appkit_host: true,
-            mac_reader: false,
+            geometry_observers: true,
             host_requires_std: true,
-            ibex_carrier: false,
-            app_modules: false,
-            app_module_views: false,
-            worker_haptics: false,
-            wakelock: false,
-            clipboard_writer: false,
-            bar_menus: false,
-            arrangement: false,
-            file_picker: false,
-            bound_path: false,
-            date_picker: false,
-            select_control: false,
-            wall_clock: false,
-            button_metrics: false,
-            root_settings: false,
-            mac_store: None,
-            mac_store_package: None,
-            mac_store_sources: Vec::new(),
+            ..Default::default()
         },
         typography: true,
         custom_fonts: true,
         font_families: true,
-        worker_font_weights: Vec::new(),
         native_hints: true,
         scene_admission: true,
         caret_color: true,
@@ -825,7 +789,6 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         pinned_headers: true,
         grouped_rows: true,
         viewport: true,
-        opening_cover: false,
         window_page: true,
         window_name: true,
         keep_running: true,
@@ -863,9 +826,6 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         dialogs: true,
         dialog_commands: true,
         shortcuts: true,
-        opening_keys: false,
-        ordered_keys: false,
-        prepare_editor: false,
         select_text: true,
         context_menus: true,
         multi_window: true,
@@ -897,22 +857,12 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         key_capture: true,
         focus_ring_override: true,
         video: true,
-        webview: false,
-        prewarm_reader: false,
-        reader_loads: Vec::new(),
-        reader_messages: Vec::new(),
-        reader_closes: Vec::new(),
-        native_views: false,
-        launch: Vec::new(),
-        worlds: false,
-        origin: false,
         workspace: true,
         captured: Some(CapturedInputs {
             clock: true,
             shown: true,
         }),
         styled_measure: true,
-        no_std: false,
-        tier2: false,
+        ..Default::default()
     }
 }

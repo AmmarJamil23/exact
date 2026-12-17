@@ -482,6 +482,8 @@ component App:
             .filter(|k| support::keys().any(|name| name == k.as_str()))
             .cloned(),
     );
+    let geometry = ["handlers.event.resize", "handlers.event.intersect"];
+    keys.extend(geometry.map(String::from));
     let mut positive = BTreeSet::new();
     let stale: Vec<_> = support::keys().filter(|key| !keys.contains(*key)).collect();
     assert!(stale.is_empty(), "stale support declarations {stale:?}");
@@ -581,6 +583,10 @@ component App:
         }
         if host != AdmissionHost::AppKit {
             assert!(expected.remove("style.caret_color"));
+            for key in geometry {
+                assert!(expected.remove(key));
+                assert!(lookup(key).is_none());
+            }
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {

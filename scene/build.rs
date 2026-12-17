@@ -639,6 +639,15 @@ fn main() {
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
+    if env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some() {
+        let events = table["geometry_events"].take();
+        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
+        for row in table["tables"].as_array_mut().unwrap() {
+            if let Some(fields) = row["geometry_fields"].take().as_array() {
+                row["native_fields"].as_array_mut().unwrap().extend(fields.iter().cloned());
+            }
+        }
+    }
     table["uikit_styles"]["native"] = Value::Array(
         table["native_style_groups"]
             .as_object()
@@ -1107,7 +1116,22 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut layout_code = String::new();
     for (r, layout) in rows().zip(layouts) {
         let extra = r["native_fields"].as_array().filter(|_| native);
-        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra.map_or(&[], Vec::as_slice));
+        let extra = extra.map_or(&[][..], Vec::as_slice);
+        let geometry = r["geometry_fields"].as_array().filter(|_| native);
+        if let Some(fields) = geometry {
+            w!(c, "#ifdef EXACT_GEOMETRY_OBSERVERS\n");
+            let expanded = [extra, fields.as_slice()].concat();
+            record(&mut String::new(), &mut c, s(r), list(&r["fields"]), &expanded);
+            for event in list(&table["geometry_events"]) {
+                let name = s(&event[0]).to_uppercase();
+                w!(c, "#define EXACT_GEOMETRY_{name} {}U\n", event[1]);
+            }
+            w!(c, "#else\n");
+        }
+        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra);
+        if geometry.is_some() {
+            w!(c, "#endif\n");
+        }
         layout.rust(&mut layout_code);
         if let Some(flags) = r["order_flags"].as_object() {
             let name = s(r);

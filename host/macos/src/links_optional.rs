@@ -12,6 +12,19 @@ pub(crate) fn emit_optional_host_links(
     header: &mut String,
     swift: &mut String,
 ) {
+    swift.push_str(if selected.archive_plan.geometry_observers {
+        include_str!("../swift/GeometryObservers.swift")
+    } else {
+        r#"
+typealias SessionViewBase = NSView
+extension SessionView {
+  @inline(__always) var geometryObservers: SessionView { self }
+  @inline(__always) var scheduled: Bool { false }
+  @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
+  @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
+}
+"#
+    });
     if selected.scroll {
         if let Some(captured) = selected
             .captured

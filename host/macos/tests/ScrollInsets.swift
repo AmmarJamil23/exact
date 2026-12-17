@@ -97,6 +97,7 @@ struct AppEditorIdle {
   mutating func activity() { inputs += 1 }
 }
 final class SessionView {
+  let geometryObservers = MacGeometryObservers()
   var full = false
   var rowCount = 0
   var endSlack = 0.0

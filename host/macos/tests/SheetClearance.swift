@@ -1,5 +1,9 @@
 import AppKit
 
+struct MacGeometryObservers {
+  func moved(_ host: SessionView, _ root: UInt32) {}
+}
+
 // The engine can publish the new credit after AppKit has laid out the changed
 // safe area. Check the row on both sides of that boundary, including a stale
 // refresh of the previously published clearance.

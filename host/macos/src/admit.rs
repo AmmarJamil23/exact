@@ -39,6 +39,13 @@ fn pull_to_refresh_refusal(plan: &Plan) -> Option<MacosAdmissionRefusal> {
     })
 }
 
+pub(crate) fn geometry_observers(plan: &Plan) -> bool {
+    use exact_plan::EventKind::{Intersect, Resize};
+    plan.handlers
+        .iter()
+        .any(|h| matches!(h.event, Resize | Intersect))
+}
+
 fn opacity_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
     use exact_core_plan::Declaration;
     let supported = |d: &Declaration| match d {

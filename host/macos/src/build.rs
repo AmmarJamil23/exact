@@ -436,7 +436,8 @@ fn build_compiled(
             selected.archive_plan.images,
             selected.archive_plan.literal_colours,
             options.release,
-            false,
+            selected.archive_plan.geometry_observers,
+            selected.archive_plan.geometry_observers,
         )
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         (arc, Some(rh), Some(rs))
@@ -525,6 +526,9 @@ fn build_compiled(
     fs::write(work_dir.join("Links.h"), links_h).map_err(|e| e.to_string())?;
     fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
     let mut bridge = String::new();
+    if selected.archive_plan.geometry_observers {
+        bridge.push_str("#define EXACT_GEOMETRY_OBSERVERS 1\n");
+    }
     if selected.native_hints {
         bridge.push_str("#define NATIVE_HINTS 1\n");
     }
@@ -1197,7 +1201,7 @@ pub fn build_dev_generation_observing(
         fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
         fs::write(
             work_dir.join("Bridge.h"),
-            "#pragma once\n#define NATIVE_HINTS 1\n#define SCENE_ADMISSION 1\n#define IMAGES 1\n#define VECTORS 1\n#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n",
+            "#pragma once\n#define EXACT_GEOMETRY_OBSERVERS 1\n#define NATIVE_HINTS 1\n#define SCENE_ADMISSION 1\n#define IMAGES 1\n#define VECTORS 1\n#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n",
         )
         .map_err(|e| e.to_string())?;
         let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
