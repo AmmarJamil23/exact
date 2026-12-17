@@ -241,7 +241,24 @@ final class ReporterModule: ExactModule {
     guard active.count < 64 else { throw ReportError.invalidTrace }
     try requireEnabled()
     let span: any Span
-    if let parent = args.parent {
+    if let remote = args.remote {
+      guard args.parent == nil,
+        remote.traceId.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil,
+        remote.parentSpanId.range(of: "^[a-f0-9]{16}$", options: .regularExpression) != nil
+      else { throw ReportError.invalidTrace }
+      let trace = SentryId(uuidString: remote.traceId)
+      let parent = SpanId(value: remote.parentSpanId)
+      guard trace != SentryId.empty, parent != SpanId.empty, trace.sentryIdString == remote.traceId,
+        parent.sentrySpanIdString == remote.parentSpanId
+      else { throw ReportError.invalidTrace }
+      let decision: SentrySampleDecision =
+        deployment?.tracesSampleRate == 0
+        ? .no : remote.sampled.map { $0 ? .yes : .no } ?? .undecided
+      let incoming = TransactionContext(
+        name: args.name, operation: args.operation, trace: trace, spanId: SpanId(),
+        parentSpanId: parent, parentSampled: decision, parentSampleRate: nil, parentSampleRand: nil)
+      span = SentrySDK.startTransaction(transactionContext: incoming, bindToScope: false)
+    } else if let parent = args.parent {
       span = try running(parent).startChild(operation: args.operation, description: args.name)
     } else {
       span = SentrySDK.startTransaction(

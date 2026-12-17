@@ -384,6 +384,11 @@ to the `sentry-trace` header and pass `baggage` when present. Refuse
 cross-origin redirects before forwarding these headers. On the web the
 server must allow the headers in its CORS policy.
 
+For a service using W3C Trace Context, import `traceparent` from
+[`report.ts`](report.ts) and send `traceparent(headers)` as the
+`traceparent` header when both values are present. Use the same origin
+allowlist for every tracing header.
+
 Leave out `captureFailures` to record only the HTTP span. Including it
 also reports a handled `HttpClientError` for a trusted response with a
 status of 500 through 599. Use `captureFailures: { captureException,
@@ -398,6 +403,30 @@ route template and status. Its `request.url` contains the template alone.
 Use an uppercase method and a stable path beginning with a single slash.
 Keep the origin, query, fragments, raw IDs and credentials out of the
 template. Headers and body data stay with the HTTP provider.
+
+### Continue a trusted upstream trace
+
+If an authenticated host or queue supplies a `sentry-trace` or version
+00 `traceparent` value, pass it to the first action only. Here `processJob`
+receives the new trace so it can start child spans.
+
+```ts
+import { beginTrace, finishTrace } from 'local/reporter';
+import { remoteParent, withTrace } from './report';
+
+export async function receive(header: string) {
+  const action = { name: 'Receive order', operation: 'queue.process', remote: remoteParent(header) };
+  return withTrace({ beginTrace, finishTrace }, action, processJob);
+}
+```
+
+Use either `remote` or a local `parent`. The helper accepts nonzero,
+lowercase hexadecimal IDs and an optional sampling decision. Missing or
+malformed headers start a fresh trace. A local `tracesSampleRate` of 0
+always keeps recording off. Otherwise the upstream decision wins when
+present. Never trust an arbitrary URL or deep link to supply this data.
+The helper ignores incoming baggage. Each SDK builds its own outgoing
+baggage from the local transaction.
 
 ### Measure work inside a trace
 

@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
-import { reportAction, reportMessage, traceRequest, withErrorReporting, withExpoUpdate, withTrace } from '../report.ts';
+import {
+  remoteParent, reportAction, reportMessage, traceparent, traceRequest, withErrorReporting, withExpoUpdate, withTrace,
+} from '../report.ts';
 
 function receiver() {
   const items = [];
@@ -589,6 +591,63 @@ test('unmounting one app closes its abandoned spans without affecting another ap
   await right.reporter.destroy();
   expect(left.items.find(([item]) => item.type === 'span')[1].items[0].trace_id).toBe(trace.traceId);
   expect(right.items).toHaveLength(0);
+});
+
+test('remote parents accept only well-formed nonzero ids and supported header versions', () => {
+  const traceId = '1'.repeat(32), parentSpanId = '2'.repeat(16);
+  const ids = traceId + '-' + parentSpanId;
+  expect(remoteParent(ids)).toEqual({ traceId, parentSpanId, sampled: null });
+  expect(remoteParent(ids + '-0')).toEqual({ traceId, parentSpanId, sampled: false });
+  expect(remoteParent('00-' + ids + '-03')).toEqual(remoteParent(ids + '-1'));
+  expect(traceparent({ sentryTrace: ids + '-1' })).toBe('00-' + ids + '-01');
+  for (const value of [
+    null, '', '0'.repeat(32) + '-' + parentSpanId, traceId + '-' + '0'.repeat(16),
+    ids + '-2', ids + '-01', ids + '-0\n', '01-' + ids + '-00', ids + ',private', 'z' + ids.slice(1),
+  ]) {
+    expect(remoteParent(value)).toBeNull();
+    expect(traceparent({ sentryTrace: value })).toBeNull();
+  }
+});
+
+test('remote sampling and parent ids stay on one root and its outgoing children', async () => {
+  const { reporter, items } = await readyReceiver();
+  const start = async sampled => {
+    const remote = remoteParent(sampled.repeat(32).replace(/^0/, 'a') + '-1234567890abcdef-' + sampled);
+    const span = { name: 'Receive', operation: 'queue.process', remote };
+    return withTrace(reporter, span, async parent => {
+      await expect(reporter.beginTrace({ ...span, parent })).rejects.toThrow(/remote/);
+      await reportMessage(reporter, sampled, { trace: parent });
+      return withTrace(reporter, { name: 'Child', operation: 'task', parent }, async trace => {
+        const headers = await reporter.traceHeaders({ trace });
+        expect(traceparent(headers)).toBe('00-' + remote.traceId + '-' + trace.spanId + '-0' + sampled);
+        expect(headers.baggage).toContain('sentry-trace_id=' + remote.traceId);
+      });
+    });
+  };
+  await Promise.all([start('1'), start('0')]);
+  await reportMessage(reporter, 'Unrelated');
+  await reporter.destroy();
+  const spans = items.filter(([h]) => h.type === 'span').flatMap(([, d]) => d.items);
+  expect(spans).toHaveLength(2);
+  const root = spans.find(span => span.name === 'Receive');
+  expect(root.parent_span_id).toBe('1234567890abcdef');
+  expect(spans.find(span => span.name === 'Child').parent_span_id).toBe(root.span_id);
+  const events = items.filter(([h]) => h.type === 'event').map(([, d]) => d);
+  expect(events.find(e => e.message === '1').contexts.trace.trace_id).toBe(root.trace_id);
+  expect(events.find(e => e.message === '0').contexts.trace.trace_id).toBe('a' + '0'.repeat(31));
+  expect(events.at(-1).contexts.trace.trace_id).not.toBe(root.trace_id);
+});
+
+test('a sampled upstream parent cannot override local opt-out', async () => {
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: { ...defaults, tracesSampleRate: 0 } });
+  const remote = remoteParent('a'.repeat(32) + '-1234567890abcdef-1');
+  await withTrace(reporter, { name: 'Save', operation: 'task', remote }, async trace => {
+    const headers = await reporter.traceHeaders({ trace });
+    expect(headers.sentryTrace).toBe(remote.traceId + '-' + trace.spanId + '-0');
+  });
+  await reporter.destroy();
+  expect(items.some(([h]) => h.type === 'span')).toBe(false);
 });
 
 test('requests use the same trace on the wire and report only the route template', async () => {

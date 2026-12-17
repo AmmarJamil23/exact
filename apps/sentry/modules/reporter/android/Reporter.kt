@@ -27,6 +27,8 @@ import io.sentry.SentryLongDate
 import io.sentry.SpanContext
 import io.sentry.SpanId
 import io.sentry.SpanStatus
+import io.sentry.TracesSamplingDecision
+import io.sentry.TransactionContext
 import io.sentry.TransactionOptions
 import io.sentry.android.core.ContextUtils
 import io.sentry.android.core.CurrentActivityHolder
@@ -289,6 +291,7 @@ private class ReporterSession : AutoCloseable {
         private set
     @Volatile var nativeTree = false
         private set
+    private var tracing = false
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
@@ -297,13 +300,30 @@ private class ReporterSession : AutoCloseable {
         active.clear()
         replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
         nativeTree = deployment.mobileViewHierarchy
+        tracing = deployment.tracesSampleRate > 0.0
         owner = WeakReference(scope)
     }
 
-    @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?): ReportTrace {
+    @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?, remote: ReportParent?): ReportTrace {
         check(!closed && active.size < 64)
         val owner = parent?.let { running(it) }
-        val transaction = owner?.transaction ?: Sentry.startTransaction(name, operation)
+        val transaction = when {
+            remote != null -> {
+                require(parent == null && remote.traceId.matches(Regex("[a-f0-9]{32}")) &&
+                    remote.parentSpanId.matches(Regex("[a-f0-9]{16}")) &&
+                    remote.traceId.any { it != '0' } && remote.parentSpanId.any { it != '0' })
+                val sampled = if (tracing) remote.sampled else false
+                val incoming = TransactionContext(
+                    SentryId(remote.traceId), SpanId(), SpanId(remote.parentSpanId),
+                    sampled?.let { TracesSamplingDecision(it) }, null,
+                )
+                incoming.name = name
+                incoming.operation = operation
+                Sentry.startTransaction(incoming, TransactionOptions().apply { scopeBindingMode = ScopeBindingMode.OFF })
+            }
+            owner != null -> owner.transaction
+            else -> Sentry.startTransaction(name, operation)
+        }
         val span = owner?.span?.startChild(operation, name) ?: transaction
         val trace = span.spanContext
         val id = trace.spanId.toString()
@@ -351,9 +371,11 @@ private class ReporterSession : AutoCloseable {
 
 private fun ExactModuleContext.reporter() = sessionResource(ReporterSession::class.java, ::ReporterSession)
 
-suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?): ReportTrace {
+suspend fun beginTrace(
+    context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?, remote: ReportParent?
+): ReportTrace {
     check(context.reporter().enabled)
-    return context.reporter().begin(name, operation, parent)
+    return context.reporter().begin(name, operation, parent, remote)
 }
 
 suspend fun reportDisplay(

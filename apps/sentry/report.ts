@@ -1,15 +1,32 @@
 import type {
   ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
-  ReportBox, ReportLayout, ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
+  ReportBox, ReportLayout, ReportParent, ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
-type Span = { name: string; operation: string; parent?: ReportTrace | null };
+type Span = { name: string; operation: string; parent?: ReportTrace | null; remote?: ReportParent | null };
 type Outcome = { failed: boolean; attributes: ReportTag[]; httpStatus: number | null };
 type Tracing = {
-  beginTrace(span: Span & { parent: ReportTrace | null }): Promise<ReportTrace>;
+  beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null }): Promise<ReportTrace>;
   finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
 };
+
+// the caller authenticates the source. never import baggage, arbitrary attributes or user data.
+export function remoteParent(header: string | null): ReportParent | null {
+  if (!header || header.length > 55) return null;
+  const sentry = /^([0-9a-f]{32})-([0-9a-f]{16})(?:-([01]))?$/.exec(header);
+  const w3c = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(header);
+  const match = sentry ?? w3c;
+  if (!match || match[0] !== header || /^0+$/.test(match[1]) || /^0+$/.test(match[2])) return null;
+  const sampled = match[3] == null ? null : /[13579bdf]$/.test(match[3]);
+  return { traceId: match[1], parentSpanId: match[2], sampled };
+}
+
+export function traceparent(headers: ReportHeaders): string | null {
+  const value = remoteParent(headers.sentryTrace);
+  if (!value) return null;
+  return '00-' + value.traceId + '-' + value.parentSpanId + (value.sampled ? '-01' : '-00');
+}
 
 // a failed recorder must never change the result of the operation being measured.
 export async function withTrace<T>(
@@ -19,7 +36,9 @@ export async function withTrace<T>(
 ): Promise<T> {
   let trace: ReportTrace | null = null;
   const { name, operation } = span;
-  try { trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null }); } catch {}
+  try {
+    trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null, remote: span.remote ?? null });
+  } catch {}
   const outcome: Outcome = { failed: false, attributes: [], httpStatus: null };
   try {
     return await run(trace, outcome);

@@ -261,11 +261,21 @@ export function createReporter(transport, retryOffline = false, context) {
       replay?.flush();
       await client?.flush(timeoutMs);
     },
-    async beginTrace({ name, operation, parent }) {
+    async beginTrace({ name, operation, parent, remote }) {
       if (active.size >= 64) throw new Error('Too many active traces');
       const owner = parent ? running(parent) : null;
       const parentSpan = owner?.span ?? null;
       const scope = newScope();
+      if (remote) {
+        const { traceId, parentSpanId, sampled } = remote;
+        if (parentSpan || !/^[a-f0-9]{32}$/.test(traceId) || /^0+$/.test(traceId) ||
+            !/^[a-f0-9]{16}$/.test(parentSpanId) || /^0+$/.test(parentSpanId) ||
+            (sampled != null && typeof sampled !== 'boolean')) throw new Error('Invalid remote parent');
+        scope.setPropagationContext({
+          ...scope.getPropagationContext(), traceId, parentSpanId,
+          sampled: client.getOptions().tracesSampleRate === 0 ? false : sampled ?? undefined,
+        });
+      }
       const span = withScope(scope, () => startInactiveSpan({
         name, op: operation, scope, forceTransaction: !parentSpan, parentSpan,
       }));
