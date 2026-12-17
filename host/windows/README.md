@@ -300,6 +300,12 @@ enough to hide the caret, then resize the window or change the text
 size in Windows. The passage at the top should stay in view. Type a
 letter to return to the insertion point. Press **Ctrl+Z** to undo.
 
+Try several quick wheel turns while a long note is wrapping. Each
+turn counts, even when the total passes a full screen. At the top
+of the note, scroll up and then down. The first downward turn should
+move the text. Click a word while the text wraps and type a letter.
+Check the insertion point and undo the edit.
+
 In Notes, separate two long paragraphs by several screens of short
 lines. Jump between them with **Ctrl+Home** and **Ctrl+End**. Try
 this with two copies of the same paragraph. The editor can reuse
@@ -504,7 +510,10 @@ The form still copies the pixels to each child window through GDI.
 For a focused plain field, both painters can save up to 1 MiB each
 of ordinary and highlighted pixels. Moving a selection within the
 painted area only copies pixels. Password fields use software.
-Omit the feature for the default software build.
+If a draw fails, the field repaints in software. A previously working
+target gets one retry on the next paint. Display changes and session
+reconnects let the form try hardware again. Omit the feature for the
+default software build.
 
 Run each comparison alone in a signed-in session. Each uses a separate
 desktop. The first two compare each edit with a fresh paint on the
@@ -515,7 +524,9 @@ the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
 The third compares software and hardware pixels, selection and
 accessibility geometry. The fourth times local editing through the
-window copy in a single line and a five-line note. All except the first
+window copy in a single line and a five-line note. The fifth sends
+display and session messages to the form and checks that a selection
+and Undo survive a switch to software and back. All except the first
 require hardware rendering.
 
 ```powershell
@@ -523,6 +534,7 @@ cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::seeded_hardware_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
 ```
 
 ## Check the editor
