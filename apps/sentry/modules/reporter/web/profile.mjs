@@ -1,4 +1,4 @@
-import { createEnvelope, uuid4 } from '@sentry/core';
+import { createEnvelope, uuid4 } from './sdk.generated.mjs';
 
 // a self-profile can include unrelated scripts. retain only samples executing this app asset.
 // stop unwinding at the first foreign frame and intern surviving frames and stacks again.

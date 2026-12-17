@@ -1,4 +1,4 @@
-import { makeOfflineTransport, parseEnvelope, serializeEnvelope } from '@sentry/core';
+import { makeOfflineTransport, parseEnvelope, serializeEnvelope } from './sdk.generated.mjs';
 
 // each update is one transaction so two tabs cannot claim the same envelope.
 function update(database, name, change) {

@@ -1,4 +1,4 @@
-import { startInactiveSpan, withScope } from '@sentry/browser';
+import { startInactiveSpan, withScope } from './sdk.generated.mjs';
 
 const marker = '[data-testid="sentry-replay"]';
 

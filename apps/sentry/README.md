@@ -47,6 +47,12 @@ bun test apps/sentry/tests
 
 ## Run on the web
 
+The sample's install step [bundles the browser SDK](modules/reporter/web/prepare.mjs)
+with a private registry. A second Sentry client on the page can otherwise
+add its users, breadcrumbs, processors and files to the app's reports.
+If install scripts are disabled, run `bun apps/sentry/modules/reporter/web/prepare.mjs`
+after installing dependencies. The generated SDK stays out of Git.
+
 ```sh
 exact --static-web build apps/sentry --out "$work/web" --json > "$work/web.json"
 bun web/serve/serve.mjs --publication "$work/web"
@@ -652,7 +658,9 @@ The native SDKs manage their own disk caches. On the web, the
 DSN in IndexedDB, each at most 256 KiB. It skips expired entries after
 24 hours and removes them on the next access. Retries are best effort.
 Closing a page mid-request, a full queue or blocked storage can lose a
-report. Feedback and customer IDs can remain on disk. To skip the web
+report. On Android a startup cache scan can resend an envelope that is
+still in flight. Compare event IDs when counting reports at a test receiver.
+Feedback and customer IDs can remain on disk. To skip the web
 cache, remove the second argument to `createReporter` in `implementation`.
 
 ### Before restarting for an update
@@ -760,6 +768,10 @@ curl --fail -H 'Content-Type: application/x-sentry-envelope' --data-binary "@$wo
 
 Copy `modules/reporter`, [report.ts](report.ts) and [build-id.ts](build-id.ts). List `local/reporter`
 in the app's `packages`.
+On web, install the browser dependencies and esbuild versions from
+[package.json](package.json). Run the same preparation script on install.
+Run `bun apps/sentry/tests/replay.browser.mjs` when upgrading the SDK to
+check isolation with a second SDK on the page.
 The [module declaration](modules/reporter/module.contract) supplies the
 TypeScript argument types. Each call gets a fresh scope. Use a short,
 non-sensitive description and omit user IDs unless you intend to send them.
@@ -786,7 +798,7 @@ fourth argument to recover with the event ID so you can inspect it on screen.
 The helper follows up to five linked causes. It keeps up to 32 code
 locations per error and omits exception text, directories and URL
 parameters. Use a static action name. For a handled error without a stack,
-call `captureException` directly with `frames: [], causes: [], bundleDebugId: null`.
+call `captureException` directly with `frames: [], causes: [], bundleDebugId: null, request: null`.
 
 Use tags to filter events and `contexts` to describe the state at the
 time of the failure. For example, the sample's `coupon` context keeps

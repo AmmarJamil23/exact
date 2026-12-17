@@ -1,4 +1,4 @@
-import { createEnvelope, uuid4 } from '@sentry/core';
+import { createEnvelope, uuid4 } from './sdk.generated.mjs';
 import { click, layout } from './layout.mjs';
 
 const budget = 192 * 1024;

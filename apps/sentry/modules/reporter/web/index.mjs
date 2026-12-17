@@ -1,8 +1,8 @@
 import {
-  BrowserClient, Scope, captureFeedback, defaultStackParser, featureFlagsIntegration, logger, makeFetchTransport, metrics,
-  setHttpStatus, spanToBaggageHeader, spanToTraceHeader, startInactiveSpan, withActiveSpan, withScope,
-} from '@sentry/browser';
-import { closeSession, getRootSpan, makeSession } from '@sentry/core';
+  BrowserClient, Scope, captureFeedback, closeSession, defaultStackParser, featureFlagsIntegration,
+  getRootSpan, logger, makeFetchTransport, makeSession, metrics, setHttpStatus, spanToBaggageHeader,
+  spanToTraceHeader, startInactiveSpan, withActiveSpan, withScope,
+} from './sdk.generated.mjs';
 import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
 import { webReplay } from './replay.mjs';
