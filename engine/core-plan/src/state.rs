@@ -85,6 +85,7 @@ enum RegionChange {
 }
 #[derive(Default)]
 struct State {
+    geometry: Option<Box<geometry::Samples>>,
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
@@ -133,7 +134,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     pending_direct_slots: Vec<(SlotsId, Value)>,
     #[cfg(not(exact_core_no_std))]
-    geometry: hooks::Geometry,
+    geometry_frames: hooks::Geometry,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
@@ -187,6 +188,7 @@ pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError
 mod actions;
 mod columns;
 mod data;
+pub(crate) mod geometry;
 mod guards;
 #[cfg(not(exact_core_no_std))]
 pub mod hooks;
@@ -195,6 +197,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
+pub use geometry::NativeBand;
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;
@@ -485,16 +488,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         leaving: &[SlotId],
         entering: &[SlotId],
     ) -> Result<(), exact_core::CoreVerdict> {
-        self.core.turn(|t| {
-            for &id in leaving {
-                t.set_covered(id, false)?;
-            }
-            for &id in entering {
-                t.set_covered(id, true)?;
-            }
-            Ok(())
-        })?;
-        Ok(())
+        self.set_navigation_coverage(leaving, entering, core::iter::empty())
+            .map(|_| ())
     }
     /// Close an open modal dialog by `id` (for host-driven Escape / backdrop dismiss).
     pub fn close_modal(&mut self, id: &str) -> bool {
@@ -1165,7 +1160,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         args: &[Value],
         pc: usize,
     ) -> Result<Value, Trap> {
-        self.state.geometry.read(op, args, pc)
+        self.state.geometry_frames.read(op, args, pc)
     }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)

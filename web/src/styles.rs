@@ -72,7 +72,10 @@ impl LengthReads {
                             None
                         }
                         Ok(name) => {
-                            if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
+                            if exact_kernel_style::style::env::window_inset(&name).is_some() {
+                                // A browser has neither AppKit coordinate space. Leave the fallback intact.
+                                None
+                            } else if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
                                 self.local_inset |= region_bit(region, edge);
                                 None
                             } else {
@@ -362,7 +365,7 @@ pub(crate) fn node_styles(
         let key = format!("style {site}:{}", id.name());
         census.want(key.clone());
         if part(id).is_some()
-            || census.pointer.style(site, id)
+            || census.pointer.supplies_default(site, id)
             || (node.node_type == exact_kernel_style::NodeType::SvgPattern && pattern_length(id))
         {
             census.record(key, "markup");

@@ -7,21 +7,22 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[cfg(all(
+    feature = "signed-network",
+    feature = "vulkan-canvas",
+    exact_canvas_draw
+))]
+pub(in crate::desktop) mod drawing;
+
 const CONTRACT: &str = "evolution.json";
-/// The live GTK profile permits no persistent stores or migrations. Include
-/// these exact bytes in the embedded package and every signed generation.
-pub const EVOLUTION: &[u8] = br#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}"#;
 
 pub(super) fn embedded(
-    presenter: api::Provider,
+    target: &str,
     directory: &Path,
     mut assets: BTreeMap<String, Blob>,
 ) -> Result<BTreeMap<String, Blob>, String> {
-    if presenter == api::Provider::Live {
-        let receipt = Blob {
-            sha256: Sha256::digest(EVOLUTION).into(),
-            bytes: EVOLUTION.len() as u64,
-        };
+    if package::live_target(target) {
+        let receipt = package::blob(EVOLUTION);
         let file = fs::File::open(directory.join(CONTRACT)).map_err(detail)?;
         exact_delivery::verify_blob(file.take(receipt.bytes + 1), receipt).map_err(detail)?;
         assets.insert(CONTRACT.into(), receipt);
@@ -74,20 +75,20 @@ impl Installation {
     }
 }
 
-struct Retired {
-    host: Host,
-    app: api::App,
+struct Retired<A, H> {
+    host: H,
+    app: A,
     facts: DeliveryFacts,
     release: ActiveRelease,
     _pin: Generation,
 }
 
-struct Owner {
+struct Owner<A = api::App, H = Host> {
     install: Installation,
     session: HostSession,
-    app: api::App,
+    app: A,
     facts: DeliveryFacts,
-    retired: Option<Retired>,
+    retired: Option<Retired<A, H>>,
     offer: Option<ReleaseId>,
     check_pending: bool,
     first: Option<(u64, Instant)>,
@@ -143,7 +144,7 @@ impl Owner {
         } = content;
         let host = Host::start_measured(
             plan,
-            (1, "/", |engine| {
+            (1, install.entry.url(), |engine| {
                 engine.set_delivery(facts.clone());
             }),
             (),
@@ -178,9 +179,14 @@ impl Owner {
             host,
         ))
     }
+}
 
+impl<A, H> Owner<A, H> {
     fn painted(&mut self, receipt: u64, at: Instant) -> Result<(), String> {
-        if self.first.is_none() {
+        if let Some((id, _)) = &mut self.first {
+            // A drawing reload changes the receipt but keeps its signed boot.
+            *id = receipt;
+        } else {
             self.session.mark_first_pixel(0).map_err(detail)?;
             self.first = Some((receipt, at));
         }
@@ -204,9 +210,14 @@ impl Owner {
         self.stable = true;
         Ok(())
     }
+}
 
+impl Owner {
     fn show_offer(&mut self, host: &mut Host, offer: Option<ReleaseId>) -> Result<(), String> {
         self.offer = offer;
+        if self.facts.staged == offer.is_some() {
+            return Ok(());
+        }
         self.facts.staged = offer.is_some();
         set_facts(host, &self.facts)
     }
@@ -240,6 +251,33 @@ impl Owner {
             self.show_offer(host, id)?;
         }
         Ok(())
+    }
+}
+
+trait Handoff<B> {
+    fn request(host: &mut B) -> Option<Request>;
+    fn ready(host: &mut B) -> Result<bool, String>;
+    fn observed(host: &B) -> bool;
+    fn check(&mut self, host: &mut B) -> Result<(), String>;
+    fn adopt(&mut self, host: &mut B) -> Result<bool, String>;
+    fn recover(&mut self, host: &mut B, at: Instant) -> Result<bool, String>;
+}
+
+impl Handoff<Host> for Owner {
+    fn request(host: &mut Host) -> Option<Request> {
+        host.delivery.take()
+    }
+
+    fn ready(_: &mut Host) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn observed(_: &Host) -> bool {
+        true
+    }
+
+    fn check(&mut self, host: &mut Host) -> Result<(), String> {
+        Owner::check(self, host)
     }
 
     fn adopt(&mut self, host: &mut Host) -> Result<bool, String> {
@@ -339,6 +377,8 @@ pub(in crate::desktop) enum Step {
 }
 
 pub(in crate::desktop) enum Event {
+    #[cfg(feature = "signed-network")]
+    Download(online::Completion),
     Idle,
     Painted(Step, u64, Instant),
     Stable(u64, Instant),
@@ -349,6 +389,10 @@ pub(in crate::desktop) type Control<'a, B> = dyn FnMut(&mut B, Event) -> Result<
 
 #[derive(Default)]
 struct Boundary {
+    #[cfg(feature = "signed-network")]
+    checks: online::Checks,
+    #[cfg(feature = "signed-network")]
+    notify: Option<Sender<Action>>,
     started: bool,
     waiting: bool,
     frozen: bool,
@@ -356,13 +400,48 @@ struct Boundary {
 }
 
 impl Boundary {
-    fn turn(&mut self, owner: &mut Owner, host: &mut Host, event: Event) -> Result<Step, String> {
+    #[cfg(feature = "signed-network")]
+    fn discover<A, H>(&mut self, owner: &Owner<A, H>) {
+        if let Some(tx) = self.notify.clone() {
+            self.checks
+                .start(&owner.install, owner.session.active_release(), move |v| {
+                    let _ = tx.send(Action::Live(Event::Download(v)));
+                });
+        }
+    }
+
+    fn turn<A, H, B>(
+        &mut self,
+        owner: &mut Owner<A, H>,
+        host: &mut B,
+        event: Event,
+    ) -> Result<Step, String>
+    where
+        Owner<A, H>: Handoff<B>,
+    {
         match event {
+            #[cfg(feature = "signed-network")]
+            Event::Download(response) => {
+                if self.checks.receive(response) {
+                    owner.check_pending = true;
+                }
+            }
             Event::Painted(step, id, at) => {
                 match step {
-                    Step::Start | Step::Replace => owner.painted(id, at)?,
+                    Step::Start | Step::Replace => {
+                        if Owner::<A, H>::observed(host) {
+                            owner.painted(id, at)?;
+                        } else {
+                            self.started = false;
+                        }
+                    }
                     Step::Freeze => self.frozen = true,
                     Step::Resume | Step::None => {}
+                }
+                #[cfg(feature = "signed-network")]
+                if step == Step::Start && owner.install.online {
+                    owner.check_pending = true;
+                    self.discover(owner);
                 }
                 self.waiting = false;
             }
@@ -376,26 +455,42 @@ impl Boundary {
                 self.replace = true;
             }
             Event::Idle if !self.waiting => {
-                let request = host.delivery.take();
-                let step = if !self.started {
+                let frozen = std::mem::take(&mut self.frozen);
+                if frozen {
+                    self.replace = owner.adopt(host)?;
+                }
+                let request = Owner::<A, H>::request(host);
+                let step = if self.replace {
+                    if !Owner::<A, H>::ready(host)? {
+                        return Ok(Step::None);
+                    }
+                    self.replace = false;
+                    Step::Replace
+                } else if frozen {
+                    Step::Resume
+                } else if !self.started && Owner::<A, H>::observed(host) {
                     self.started = true;
                     Step::Start
-                } else if std::mem::take(&mut self.replace) {
-                    Step::Replace
-                } else if std::mem::take(&mut self.frozen) {
-                    if owner.adopt(host)? {
-                        Step::Replace
-                    } else {
-                        Step::Resume
-                    }
                 } else if request == Some(Request::Activate) && owner.offer.is_some() {
                     Step::Freeze
                 } else {
                     if request == Some(Request::Check) || (owner.check_pending && owner.stable) {
+                        #[cfg(feature = "signed-network")]
+                        self.checks.publish(owner.stable);
                         owner.check(host)?;
+                        #[cfg(feature = "signed-network")]
+                        if owner.offer.is_some() {
+                            self.checks = online::Checks::default();
+                        } else if request == Some(Request::Check) {
+                            self.discover(owner);
+                        }
                     }
                     Step::None
                 };
+                #[cfg(feature = "signed-network")]
+                if step == Step::Replace {
+                    self.checks = online::Checks::default();
+                }
                 self.waiting = step != Step::None;
                 return Ok(step);
             }
@@ -408,6 +503,7 @@ impl Boundary {
 impl Installation {
     pub(super) fn run_live(self) -> Result<(), String> {
         let name = self.name.clone();
+        let requested = self.entry.explicit().then(|| self.launch()).transpose()?;
         let cancelled = Arc::new(AtomicBool::new(false));
         super::super::window(
             name,
@@ -418,9 +514,17 @@ impl Installation {
             move |font, channels| {
                 let size = match channels.events.recv() {
                     Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
-                    _ => return Ok(()),
+                    _ => {
+                        if let Some(mut session) = requested {
+                            session.mark_clean_exit().map_err(detail)?;
+                        }
+                        return Ok(());
+                    }
                 };
-                let mut session = self.launch()?;
+                let mut session = match requested {
+                    Some(session) => session,
+                    None => self.launch()?,
+                };
                 let mut content = match self.load(&session) {
                     Ok(content) => content,
                     Err(e) => {
@@ -436,7 +540,11 @@ impl Installation {
                     .unwrap_or_else(|| font.measurer());
                 let (mut owner, host) =
                     Owner::start(self, session, content, size, Box::new(measure))?;
-                let mut boundary = Boundary::default();
+                let mut boundary = Boundary {
+                    #[cfg(feature = "signed-network")]
+                    notify: owner.install.online.then(|| channels.input.clone()),
+                    ..Default::default()
+                };
                 let result = worker::controlled::<false, _>(
                     host,
                     worker::Interactions {

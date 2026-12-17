@@ -170,6 +170,12 @@ typedef struct {
     bool present;
     float edges[5][4];
 } ExactLayoutRegions;
+typedef struct {
+    uint32_t relation, kinds, available;
+    ExactSegmentRect frame;
+    ExactSafeAreaInsets insets;
+} ExactNativeBand;
+int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.
 int32_t exact_session_update_controller_regions(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *);
 typedef struct {
@@ -192,6 +198,7 @@ int32_t exact_session_resize_with_insets(void *, float, float, float, ExactSafeA
 int32_t exact_session_resize_with_sample(void *, const ExactViewportSample *);
 int32_t exact_session_keyboard_settled(void *, float);
 int32_t exact_session_resize_placed(void *, const ExactViewportSample *, float);
+int32_t exact_session_resize_placed_chain(void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t);
 size_t exact_session_column_rects(void *, ExactColumnRect *, size_t);
 bool exact_session_viewport_cover(void *);
 uint64_t exact_session_viewport_layout_pass(void *);
@@ -199,6 +206,8 @@ bool exact_session_native(void *, const ExactSceneTarget *, uint32_t, uint64_t, 
 bool exact_session_native_decision(void *, ExactSceneNativeDecision *);
 #endif
 #ifdef SCENE_ADMISSION
+typedef void (*ExactVisitTitleEmit)(void *, uint64_t, const uint8_t *, size_t);
+void exact_snapshot_visit_titles(const void *, void *, ExactVisitTitleEmit);
 const uint8_t *exact_snapshot_title(const void *, size_t *);
 bool exact_snapshot_apply_measured(void *, const void *, size_t *);
 #endif

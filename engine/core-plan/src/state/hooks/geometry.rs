@@ -6,6 +6,8 @@ type Rect = [f64; 4];
 #[derive(Default)]
 pub(in crate::state) struct Geometry {
     pub(super) frames: BTreeMap<String, Rect>,
+    /// Only boxes whose visible bounds differ from layout need an entry.
+    pub(super) transformed: BTreeMap<String, Rect>,
     editor_revision: u64,
     selection: Option<Box<(String, [u32; 2], Rect)>>,
 }
@@ -27,13 +29,14 @@ impl Geometry {
         pc: usize,
     ) -> Result<Value, Trap> {
         let rect = match (op, args) {
-            (Stdlib::Frame | Stdlib::Measure, [id]) => self
-                .frames
-                .get(id.as_str().ok_or(Trap::TypeMismatch {
+            (Stdlib::Frame | Stdlib::Measure, [id]) => {
+                let id = id.as_str().ok_or(Trap::TypeMismatch {
                     pc,
                     op: Opcode::Call,
-                })?)
-                .copied(),
+                })?;
+                let visible = matches!(op, Stdlib::Frame).then(|| self.transformed.get(id));
+                visible.flatten().or_else(|| self.frames.get(id)).copied()
+            }
             (Stdlib::RangeFrame, [id, Value::Number(a), Value::Number(b)]) => self
                 .selection
                 .as_deref()
@@ -76,12 +79,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> bool {
         self.state
             .as_mut()
-            .is_some_and(|state| state.geometry.observe(revision, range))
+            .is_some_and(|state| state.geometry_frames.observe(revision, range))
     }
 
     pub fn forget_selection_frame(&mut self) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry.selection = None;
+            state.geometry_frames.selection = None;
         }
     }
 }

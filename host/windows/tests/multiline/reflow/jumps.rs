@@ -361,6 +361,95 @@ fn seeded_burst_retains_only_the_final_paragraph() -> Result<()> {
     Ok(())
 }
 
+fn history_view(hwnd: HWND, store: &Store, binding: &Binding) -> Result<impl PartialEq> {
+    let caret = store.owned_caret()?.unwrap();
+    store.clear_caret()?;
+    Ok((
+        store.selection(),
+        caret,
+        query(binding, 2)?,
+        pixels_across(hwnd, RECTANGLE, 406)?,
+    ))
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_return_to_an_edited_paragraph_keeps_undo() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4096);
+    let text = format!("{}\r\n{body}Z", body.trim_end());
+    for edit in ["WX", "WXY"] {
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let original = snapshot()?;
+        store.insert(edit)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+        let edited = snapshot()?;
+        assert!(edited != original);
+
+        let jump = |motion| -> Result<_> {
+            store.navigate(motion, false)?;
+            draw(hwnd, &line, &store)
+        };
+        assert_eq!(jump(Motion::Home)?, 0);
+        let top = snapshot()?;
+        assert_eq!(jump(Motion::End)?, 1);
+        let bottom = snapshot()?;
+        assert!(top != bottom);
+        // The original and WX total 131,072 units. WXY cannot stay with it.
+        assert_eq!(jump(Motion::Home)?, usize::from(edit == "WXY"));
+        assert!(snapshot()? == top);
+        assert_eq!(jump(Motion::End)?, 0);
+        assert!(snapshot()? == bottom);
+        assert_eq!(jump(Motion::Home)?, usize::from(edit == "WXY"));
+        assert!(snapshot()? == top);
+
+        assert!(store.undo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        assert!(snapshot()? == original);
+        assert!(store.redo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        assert!(snapshot()? == edited);
+    }
+
+    // With one prior view, keep the start of a resize. A second
+    // undo group needs that slot even when both paragraphs fit.
+    let short = "Latin עברית كتب ".repeat(512);
+    let (store, binding, line) = shown(hwnd, &format!("{short}\n{short}Z"))?;
+    let snapshot = || history_view(hwnd, &store, &binding);
+    let original = snapshot()?;
+    store.insert("P")?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    let first = snapshot()?;
+    for width in [328, 270, 406] {
+        store.invalidate_geometry();
+        let area = RECT {
+            right: RECTANGLE.left + width,
+            ..RECTANGLE
+        };
+        assert_eq!(
+            draw_at(hwnd, &line, &store, area, 96)?,
+            usize::from(width != 406)
+        );
+    }
+    assert!(snapshot()? == first);
+    store.insert("W")?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    for motion in [Motion::End, Motion::Home] {
+        store.navigate(motion, false)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+    }
+    for expected in [first, original] {
+        assert!(store.undo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        assert!(snapshot()? == expected);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
@@ -375,16 +464,7 @@ fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
     for units in [65_534, 65_535] {
         let text = body.clone() + &"a".repeat(units - length);
         let (store, binding, line) = shown(hwnd, &text)?;
-        let snapshot = || -> Result<_> {
-            let caret = store.owned_caret()?.unwrap();
-            store.clear_caret()?;
-            Ok((
-                store.selection(),
-                caret,
-                query(&binding, 2)?,
-                pixels_across(hwnd, RECTANGLE, 406)?,
-            ))
-        };
+        let snapshot = || history_view(hwnd, &store, &binding);
         let mut views = vec![snapshot()?];
         for edit in ["W", "🦊"] {
             store.insert(edit)?;
@@ -447,6 +527,111 @@ fn seeded_history_counts_both_views_at_the_paragraph_limit() -> Result<()> {
         assert!(store.undo()?);
         assert_eq!(paint(31)?, usize::from(first == 33));
         assert_eq!(store.selection(), at..at);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_reuses_the_previous_keystroke() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4095);
+    let length = body.encode_utf16().count();
+    for units in [65_533, 65_535, 65_536] {
+        let text = body.clone() + &"a".repeat(units - length);
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let mut views = vec![snapshot()?];
+        for unit in "WXY".encode_utf16() {
+            binding.character(unit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        let start = Instant::now();
+        store.delete(false)?;
+        let count = draw(hwnd, &line, &store)?;
+        println!(
+            "{units} units Backspace through flush {:?}",
+            start.elapsed()
+        );
+        assert!(snapshot()? == views[2]);
+        // At 65,535 units the original and WX exactly fill the two slots.
+        assert_eq!(count, usize::from(units > 65_535), "units={units}");
+        if units == 65_533 {
+            for (redo, index) in [(false, 3), (false, 0), (true, 3), (true, 2)] {
+                assert!(if redo { store.redo()? } else { store.undo()? });
+                assert_eq!(draw(hwnd, &line, &store)?, 0);
+                assert!(snapshot()? == views[index]);
+            }
+        }
+    }
+    // An earlier undo group takes precedence over the previous letter.
+    let (store, binding, line) = shown(hwnd, &body)?;
+    let original = history_view(hwnd, &store, &binding)?;
+    store.insert("P")?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    for unit in "WX".encode_utf16() {
+        binding.character(unit)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+    }
+    for _ in 0..2 {
+        assert!(store.undo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+    }
+    assert!(history_view(hwnd, &store, &binding)? == original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_after_typing_before_the_paste_is_drawn() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let first = "b".repeat(4096);
+    for text in [
+        "Latin עברית كتب ".repeat(4096),
+        "a".repeat(126_974),
+        "a".repeat(126_975),
+    ] {
+        let units = text.encode_utf16().count();
+        let (store, binding, line) = shown(hwnd, &first)?;
+        store.insert("P")?;
+        let before_paste = store.value()?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+        store.navigate(Motion::SelectAll, false)?;
+        store.insert(&text)?;
+        assert_eq!(
+            line.paint(&store, RECTANGLE, 96).unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        store.navigate(Motion::Home, false)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let mut views = Vec::new();
+        for unit in "WXY".encode_utf16() {
+            binding.character(unit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        store.delete(false)?;
+        let shaped = draw(hwnd, &line, &store)?;
+        assert!(snapshot()? == views[1]);
+        // The paste has no layout. The first view and WX share the budget.
+        let miss = first.len() + units + 2 > 131_072;
+        assert_eq!(shaped, usize::from(miss), "units={units}");
+        assert!(store.undo()?);
+        draw(hwnd, &line, &store)?;
+        assert!(snapshot()? == views[2]);
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, text);
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, before_paste);
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, first);
     }
     Ok(())
 }

@@ -1,0 +1,52 @@
+use super::owner_policy;
+use crate::selection;
+
+#[test]
+fn geometry_resource_selects_controller_and_document_observations() {
+    for (field, needs_insets) in [("observations: Observed?", true), ("frame: Rect?", false)] {
+        let source = r#"
+type Rect = { height: number }
+type Insets = { top: number }
+type Observed = { safeArea: Insets? }
+type Box = { available: bool, FIELD }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    column id="card"
+      text `${box.available}`
+"#
+        .replace("FIELD", field);
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(selection::viewport(&plan), needs_insets);
+        assert_eq!(selection::appkit_viewport(&plan), needs_insets);
+        assert_eq!(owner_policy(&plan).enabled, needs_insets);
+        assert!(!owner_policy(&plan).inset_padding);
+        assert!(!owner_policy(&plan).regions);
+        let margins = contract::compile(&source.replace("safeArea:", "layoutMargins:")).unwrap();
+        assert_eq!(owner_policy(&margins).regions, needs_insets);
+    }
+}
+
+#[test]
+fn geometry_resource_selects_native_chain_only_for_an_explicit_reader() {
+    let plan = contract::compile(
+        r#"
+type Chain = { available: bool }
+component Child
+  resource chain = exactNativeChain("target") as shape Chain
+  view
+    text `${chain.available}` id="target"
+component App
+  view
+    Child()
+"#,
+    )
+    .unwrap();
+    assert!(owner_policy(&plan).chain);
+    assert!(owner_policy(&plan).enabled);
+    assert!(!owner_policy(&plan).regions);
+    assert_eq!(selection::appkit_window_insets(&plan), (true, true));
+    let plain = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
+    assert!(!owner_policy(&plain).chain);
+    assert_eq!(selection::appkit_window_insets(&plain), (false, false));
+}
