@@ -565,14 +565,18 @@ final class SceneScrollView: NSScrollView {
       primary && !readsInset && NSEdgeInsetsEqual(creditLimit, NSEdgeInsets())
       && scrollPolicy?.manual != true && NSEdgeInsetsEqual(extra, NSEdgeInsets())
     let safe = primary ? safeAreaInsets : NSEdgeInsets()
+    // Negative margins reduce the clip inset only down to zero. Keep the
+    // displaced part of the safe band with the padding that scrolls away.
     let credit = NSEdgeInsets(
-      top: min(creditLimit.top, safe.top), left: min(creditLimit.left, safe.left),
-      bottom: min(creditLimit.bottom, safe.bottom), right: min(creditLimit.right, safe.right))
+      top: min(safe.top, creditLimit.top - min(0, extra.top)),
+      left: min(safe.left, creditLimit.left - min(0, extra.left)),
+      bottom: min(safe.bottom, creditLimit.bottom - min(0, extra.bottom)),
+      right: min(safe.right, creditLimit.right - min(0, extra.right)))
     let inset = NSEdgeInsets(
-      top: max(0, safe.top - credit.top + extra.top),
-      left: max(0, safe.left - credit.left + extra.left),
-      bottom: max(0, safe.bottom - credit.bottom + extra.bottom),
-      right: max(0, safe.right - credit.right + extra.right))
+      top: safe.top - credit.top + max(0, extra.top),
+      left: safe.left - credit.left + max(0, extra.left),
+      bottom: safe.bottom - credit.bottom + max(0, extra.bottom),
+      right: safe.right - credit.right + max(0, extra.right))
     let update = !automatic && !NSEdgeInsetsEqual(contentInsets, inset)
     let policy = automaticallyAdjustsContentInsets != automatic
     let clip = contentView.contentInsets

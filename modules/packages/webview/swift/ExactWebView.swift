@@ -61,6 +61,36 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
   fileprivate var terminated: (() -> Void)?
   #if os(iOS)
     weak var reader: ExactWebViewReader?
+    private var sizeObservation: NSKeyValueObservation?
+    private var reportedHeight: Double?
+
+    private func endDocument() {
+      sizeObservation = nil
+      reportedHeight = nil
+      finished = false
+      invalidateMeasurement()
+    }
+
+    private func scheduleMeasurement() {
+      invalidateMeasurement()
+      let stamp = probe
+      Task { @MainActor [weak self] in
+        guard let self, self.probe == stamp, let reader = self.reader else { return }
+        self.measure(reader)
+      }
+    }
+
+    private func followSize(_ reader: ExactWebViewReader) {
+      guard onContentHeight != nil, !detached else { return }
+      // The scroll size signals completed reflow. Its points include zoom, so
+      // read the document in CSS pixels through the same isolated world as on load.
+      sizeObservation = reader.scrollView.observe(\.contentSize, options: [.old, .new]) {
+        [weak self] _, change in
+        guard change.oldValue != change.newValue else { return }
+        MainActor.assumeIsolated { self?.scheduleMeasurement() }
+      }
+      scheduleMeasurement()
+    }
   #endif
   private var initialRequest = true
   private var finished = false
@@ -97,6 +127,7 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
 
   public func detach() {
     #if os(iOS)
+      sizeObservation = nil
       if reader?.scrollView.delegate === self { reader?.scrollView.delegate = nil }
       reader = nil
     #endif
@@ -109,6 +140,9 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
   }
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    #if os(iOS)
+      endDocument()
+    #endif
     terminated?()
   }
 
@@ -148,6 +182,7 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     #if os(iOS)
+      endDocument()
       reader?.resetViewport()
     #endif
     if let url = webView.url?.absoluteString {
@@ -157,6 +192,12 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     finished = true
+    #if os(iOS)
+      if let reader {
+        followSize(reader)
+        return
+      }
+    #endif
     measure(webView)
   }
 
@@ -206,7 +247,8 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       })()
       """
       : "Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0)"
-    webView.evaluateJavaScript(expression, in: nil, in: world) { [weak self, weak webView] result in
+    let receive: @MainActor @Sendable (Result<Any, Error>) -> Void = {
+      [weak self, weak webView] result in
       guard case .success(let value) = result else { return }
       // WebKit can run the script before applying the new viewport. A hidden
       // window may not deliver a resize event. Retry only the current width.
@@ -223,9 +265,26 @@ public final class ExactWebViewNavigationGate: NSObject, WKNavigationDelegate {
       guard height.isFinite, height > 0 else { return }
       Task { @MainActor [weak self] in
         guard let self, self.probe == stamp, !self.detached else { return }
+        #if os(iOS)
+          guard self.reportedHeight != height else { return }
+          self.reportedHeight = height
+        #endif
         self.onContentHeight?(height)
       }
     }
+    #if os(iOS)
+      if reader != nil, reportedHeight == nil, webView.window != nil {
+        let first = """
+          if (!document.hidden) await new Promise(requestAnimationFrame);
+          return \(expression);
+          """
+        webView.callAsyncJavaScript(first, arguments: [:], in: nil, in: world) { result in
+          receive(result.map { $0 as Any })
+        }
+        return
+      }
+    #endif
+    webView.evaluateJavaScript(expression, in: nil, in: world, completionHandler: receive)
   }
 }
 

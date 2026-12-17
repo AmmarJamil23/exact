@@ -1163,6 +1163,7 @@ struct FoldHostProbeMain {
     cards.applyReportedInsets()
     sampleList()
     check(g[4] == 154 && g[5] == 704 && g[8] == 0, "lost native travel after padding switched")
+    exerciseSignedClearance(cards, list)
     // The nested port owns its own clearance, even under the scrolled list.
     let inner = SessionView(frame: CGRect(x: 80, y: 180, width: 180, height: 120))
     list.addSubview(inner)

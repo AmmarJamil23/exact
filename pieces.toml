@@ -1342,6 +1342,7 @@ grow = [
   [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
   [23, "Apply controller minimums on demand and unify fixed-size and resized viewport samples (LLP 1263.000 D2 and D5.3)."],
   [6, "Select the plain viewport report for Apple safe area resource reads (LLP 1245.000 S1)."],
+  [10, "Protect covered UIKit edges from signed scroll margins without changing travel (LLP 1263.000 D5.1)."],
 ]
 
 [[piece]]
@@ -3252,6 +3253,7 @@ grow = [
   [12, "Wait for the local reader viewport to match the requested width before publishing height (LLP 1253.002 D3)."],
   [72, "Apply local AppKit safe areas to WebKit viewport limits and retire heights measured at obsolete widths (LLP 1253.002 D6)."],
   [77, "Keep fixed WebKit content inside the local iOS safe area and preserve full-bleed pages (LLP 1263.000 D2)."],
+  [59, "Refresh the iOS embed height on WebKit reflow and discard superseded document readings (LLP 1263.000 D2)."],
 ]
 
 [[piece]]
@@ -3576,6 +3578,7 @@ grow = [
   [27, "Reuse whole Windows font requests for more bilingual labels and Unicode separators (LLP 1197 D2)."],
   [32, "Save the final Windows text service selection and active end for Redo (LLP 1197 D2)."],
   [20, "Track Windows composition endpoints through nearby edits and report only changed marked text to accessibility clients (LLP 1197 D2)."],
+  [22, "Keep decorated Windows text readable under selection and contrast themes without reshaping it (LLP 1197 D2, D5)."],
 ]
 
 [[piece]]
@@ -4174,6 +4177,7 @@ grow = [
   [110, "Observe only requested AppKit clips after layout and retry changed readings after queue pressure (LLP 1263.000 D5)."],
   [2, "Reuse one AppKit frame and safe area per distinct view in a hierarchy sample (LLP 1263.000 D6)."],
   [4, "Select resting pointer deferral only with the AppKit scroll host (LLP 1252 D3)."],
+  [4, "Preserve covered AppKit edges when negative content margins shorten clip insets (LLP 1263.000 D5.1)."],
 ]
 
 [[piece]]
