@@ -263,7 +263,7 @@ pub fn build_artifacts(
     let app_dir = app_dir
         .canonicalize()
         .map_err(|e| format!("resolve {}: {e}", app_dir.display()))?;
-    let mut config = MacosAppConfig::load(&app_dir)?;
+    let mut config = MacosAppConfig::load(&app_dir).map_err(BuildError::Admission)?;
     if let Some(id) = &options.bundle_id_override {
         config.bundle_id = id.clone();
     }

@@ -1304,6 +1304,42 @@ fn macos_reader_refuses_remote_frames_on_every_developer_host() {
     }
 }
 
+#[test]
+fn macos_window_dimensions_are_manifest_findings() {
+    for (width, height) in [(300, 300), (400, 200)] {
+        let manifest = serde_json::json!({
+            "app": {"id": "org.example.small", "name": "Probe"},
+            "host": {"macos": {"window": {"width": width, "height": height}}}
+        })
+        .to_string();
+        let files: Files = &[
+            ("app.json", manifest.as_bytes()),
+            (
+                "app.contract",
+                b"component App:\n  view:\n    text \"One\"\n",
+            ),
+        ];
+        let (check, _) = run("exact check macos", files);
+        assert_eq!(check.verdict, Verdict::Findings, "{check:?}");
+        assert_eq!(check.exit_code, 1);
+        assert_eq!(check.findings[0].id, "check.finding");
+        let message = &check.findings[0].message;
+        assert!(
+            message.contains("host.macos.window minWidth/minHeight"),
+            "{message}"
+        );
+        assert!(message.contains("fix app.json"));
+        if cfg!(target_os = "macos") {
+            let (build, scratch) = run("exact build macos --unsigned", files);
+            assert_eq!(build.verdict, check.verdict, "{build:?}");
+            assert_eq!(build.exit_code, 1);
+            assert_eq!(build.findings[0].id, "check.finding");
+            assert_eq!(&build.findings[0].message, message);
+            assert!(!scratch.0.join(".exact/build/macos").exists());
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_source_refusals_are_findings() {
