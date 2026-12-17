@@ -295,3 +295,45 @@ fn view_region_styles_request_measurements_without_geometry_resources() {
         assert!(!out.contains("ExactSceneViewMargins"));
     }
 }
+
+#[test]
+fn controller_minimum_selects_only_the_controller_writer() {
+    for (input, enabled) in [
+        ("", false),
+        (r#"-exact-layout-margins="2""#, false),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="false""#,
+            true,
+        ),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="true""#,
+            true,
+        ),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="unset""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column {input}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            window_host: true,
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("viewRespectsSystemMinimumLayoutMargins"),
+            enabled,
+            "{input}"
+        );
+        if enabled {
+            assert!(!out.contains("ExactSceneViewMargins"));
+            assert!(!out.contains("exact_session_update_view_geometry("));
+        }
+    }
+    assert!(contract::compile("component App\n  view\n    column -exact-respects-system-minimum-layout-margins=\"auto\"\n").is_err());
+}

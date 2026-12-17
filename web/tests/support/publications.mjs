@@ -380,7 +380,9 @@ component App:
             text searchParam(entry, "saved")
             button "Show" press=show
         if entry.name == "add":
-          column navigationKey=entry.id.toString() navigationPresentation=(entry.name == "add" ? "modal" : "") navigationDetent=(viewport.width >= 840 ? "fit-content large" : "large"):
+          column navigationKey=entry.id.toString() navigationPresentation=(entry.name == "add" ? "modal" : "") navigationDetent=(viewport.width >= 1000 ? "fit-content large" : viewport.width == 700 ? "medium large" : "large"):
+            box testId="edges" padding-top="var(--exact-safe-area-inset-top)" padding-right="var(--exact-layout-margins-inset-right)" padding-bottom="var(--exact-safe-area-inset-bottom)" padding-left="var(--exact-safe-area-inset-left)"
+            box testId="override" --exact-safe-area-inset-top="7px" padding-top="var(--exact-safe-area-inset-top)"
             input aria-label="Name" autofocus=true keydown=save testId="entry"
 `;
       const config = {name:'Catalog',app:{id:'dev.exact.catalog',name:'Catalog'},web_routes:{client_shell:true}};
@@ -397,6 +399,40 @@ component App:
         await page.setViewportSize({width:480,height:640});
         await page.waitForSelector('[navigationdetent=large]');
         expect((await dialog.boundingBox()).height).toBe(628);
+        const cdp = await page.context().newCDPSession(page);
+        const insets = {top:47, right:13, bottom:34, left:19};
+        await cdp.send('Emulation.setSafeAreaInsetsOverride', {insets});
+        const edges = () => page.getByTestId('edges').evaluate(node => {
+          const s = getComputedStyle(node);
+          return [s.paddingTop,s.paddingRight,s.paddingBottom,s.paddingLeft].map(parseFloat);
+        });
+        expect((await dialog.boundingBox()).y).toBe(59);
+        expect(await edges()).toEqual([0,13,34,19]);
+        const listTop = () => page.getByTestId('list').evaluate(node =>
+          getComputedStyle(node).getPropertyValue('--exact-safe-area-inset-top').trim());
+        expect(await listTop()).toBe('47px');
+        const override = page.getByTestId('override');
+        expect(await override.evaluate(node => getComputedStyle(node).paddingTop)).toBe('7px');
+        await cdp.send('Emulation.setSafeAreaInsetsOverride', {insets:{top:0,right:56,bottom:0,left:0}});
+        expect(await edges()).toEqual([0,56,0,0]);
+        expect((await dialog.boundingBox()).y).toBe(12);
+        await cdp.send('Emulation.setSafeAreaInsetsOverride', {insets});
+        await page.setViewportSize({width:700,height:640});
+        await page.waitForSelector('[navigationdetent^=medium]');
+        expect((await dialog.boundingBox()).height).toBe(320);
+        expect(await edges()).toEqual([0,13,34,19]);
+        await page.setViewportSize({width:900,height:640});
+        await page.waitForSelector('[navigationdetent=large]');
+        expect(await edges()).toEqual([0,0,0,0]);
+        expect((await dialog.boundingBox()).y).toBe(47);
+        expect(await listTop()).toBe('47px');
+        await page.setViewportSize({width:1200,height:800});
+        await page.waitForSelector('[navigationdetent^=fit-content]');
+        expect(await edges()).toEqual([0,0,0,0]);
+        expect((await dialog.boundingBox()).height).toBeLessThan(100);
+        await page.setViewportSize({width:480,height:640});
+        await page.waitForSelector('[navigationdetent=large]');
+        expect(await edges()).toEqual([0,13,34,19]);
         await page.keyboard.press('Escape');
         await dialog.waitFor({state:'hidden'});
         expect(new URL(page.url()).pathname).toBe('/');

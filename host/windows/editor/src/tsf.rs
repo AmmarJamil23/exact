@@ -484,16 +484,22 @@ impl Store {
     }
 
     fn grant(&self, sink: &Subscription, flags: u32) -> HRESULT {
+        let write = flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0;
         let grant = || {
             self.lock.set(flags & !TS_LF_SYNC);
-            let result = unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let callback = || unsafe { sink.callback.OnLockGranted(TEXT_STORE_LOCK_FLAGS(flags)) };
+            let result = if write {
+                self.with_service_history(callback)
+            } else {
+                callback()
+            };
             self.lock.set(0);
             if self.rejecting.replace(false) {
                 self.finish_composition()?;
             }
             result
         };
-        let result = if flags & TS_LF_READWRITE.0 == TS_LF_READWRITE.0 {
+        let result = if write {
             self.service_write(grant)
         } else {
             grant()

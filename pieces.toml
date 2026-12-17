@@ -375,6 +375,7 @@ grow = [
   [6, "Leave native scroll policies inert in static and reactive HTML (LLP 1263.000 D5)."],
   [23, "Project unavailable native readings in documents and omit native scroll edge effects (LLP 1263.000 D5)."],
   [3, "Keep native view margin bindings out of browser attributes and effects (LLP 1263.000 D5.2)."],
+  [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
 ]
 
 [[piece]]
@@ -622,6 +623,7 @@ grow = [
   [16, "Require a linked UIKit controller for system bar declarations (LLP 1105)."],
   [14, "Require a linked host for authored scroll policies (LLP 1263.000 D5)."],
   [14, "Require a linked UIKit writer for authored margins (LLP 1263.000 D5.2)."],
+  [1, "Select the per-app controller margin writer (LLP 1263.000 D5.3)."],
 ]
 
 [[piece]]
@@ -1336,6 +1338,7 @@ grow = [
   [131, "Read requested margin regions and guide frames from mounted UIKit views (LLP 1263.000 D5)."],
   [81, "Apply native view margins on demand and restore original inputs on reuse (LLP 1263.000 D5.2)."],
   [9, "Select UIKit view sampling and mounting for local margin and readable styles (LLP 1263.000 D2)."],
+  [23, "Apply controller minimums on demand and unify fixed-size and resized viewport samples (LLP 1263.000 D2 and D5.3)."],
 ]
 
 [[piece]]
@@ -2085,6 +2088,7 @@ grow = [
   [190, "Share native view measurements across geometry readers and retire stale mounts (LLP 1263.000 D5)."],
   [24, "Publish physical and directional margins together with the two UIKit inheritance settings (LLP 1263.000 D5.2)."],
   [190, "Share mounted view measurements with local style readers and commit changed edges together (LLP 1263.000 D2)."],
+  [5, "Keep controller minimum policy independent of view promotion and layout (LLP 1263.000 D5.3)."],
   [87, "Parse open line-height, letter-spacing, fill, stroke, caret, colour-scheme, placeholder and layered box-shadow values, and clear open colours and font families on CSS-wide keywords."],
 ]
 
@@ -3564,6 +3568,8 @@ grow = [
   [70, "Retire a shared Windows target and retry failed field draws without reusing its pixels (LLP 1197 D2 and D4)."],
   [18, "Keep wheel turns in order and resolve pointer hits during Windows text reflow (LLP 1197 D2)."],
   [45, "Bound pending wheel runs while DirectWrite measures a Windows field (LLP 1197 D2)."],
+  [27, "Reuse whole Windows font requests for more bilingual labels and Unicode separators (LLP 1197 D2)."],
+  [32, "Save the final Windows text service selection and active end for Redo (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3604,6 +3610,9 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [117, "Protect Linux composition and selection through field updates and acknowledge refused edits (LLP 1231.000 D27)."],
+  [73, "Transfer decoded pixels to one shared window surface and retain the session byte charge (LLP 1231.000 D3)."],
+  [7, "Prepare native premultiplied pixels directly for the Linux image surface (LLP 1231.000 D3)."],
   [520, "Retire sibling windows, pending frames and waiting submissions when a guarded route resets (LLP 1231.000 D25)."],
   [13, "Keep a Cairo source for the life of a mounted raster drawing (LLP 1231.000 D3)."],
   [157, "Run gestures in command and data windows and reject contacts across worker replies (LLP 1231.000 D9)."],
@@ -3765,6 +3774,7 @@ grow = [
   [18, "Compare GTK sibling order after removing departed controls in each container (LLP 1231.000 D3)."],
   [26, "Recognize a discrete wheel step on its GTK scroll view before advancing a covered frame (LLP 1231.000 D3)."],
   [66, "Reuse intrinsic label measurements on the worker across virtual list rows (LLP 1231.000 D3)."],
+  [23, "Keep one copy of identical installed raster files and preserve each node’s source (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3814,6 +3824,7 @@ grow = [
   [231, "Share the signed drawing interface and package validation between publication and launch (LLP 1231.000 D30)."],
   [37, "Bind artwork roles and native scroll topology to the installed drawing receipt (LLP 1231.000 D30)."],
   [4, "Return the verified account plan to check the requested launch URL (LLP 1231.000 D1)."],
+  [10, "Validate each distinct PNG once and charge each path against both bundle limits (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -4149,6 +4160,7 @@ grow = [
   [91, "Observe sheet window, presenter and session measurements for hierarchy readers (LLP 1263.000 D6)."],
   [78, "Apply authored scroll margins and keep AppKit track endpoints independent of document clearance (LLP 1263.000 D5)."],
   [110, "Observe only requested AppKit clips after layout and retry changed readings after queue pressure (LLP 1263.000 D5)."],
+  [2, "Reuse one AppKit frame and safe area per distinct view in a hierarchy sample (LLP 1263.000 D6)."],
   [15, "Hide display: none nodes and closed dialogs for every AppKit view kind, and mount no shadow carrier for a hidden view (LLP 1252)."],
 ]
 
