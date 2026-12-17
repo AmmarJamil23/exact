@@ -793,7 +793,7 @@ extension SessionView {
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
           let face = control.applyNativeButton(
             title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop,
-            fonts: &fonts)
+            bezels: buttonBezels)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
           control.clearNativeButton()
@@ -1030,18 +1030,6 @@ struct MacUpdateFonts {
   }
 
   private var faces: [Face] = []
-  private var bezels: [(title: String, font: NSFont, style: NSButton.BezelStyle)] = []
-
-  mutating func bezel(
-    _ title: String, _ font: NSFont, measure: () -> NSButton.BezelStyle
-  ) -> NSButton.BezelStyle {
-    for entry in bezels where entry.font === font && entry.title.utf8.elementsEqual(title.utf8) {
-      return entry.style
-    }
-    let style = measure()
-    if bezels.count < 8 { bezels.append((title, font, style)) }
-    return style
-  }
 
   @MainActor mutating func textFont(
     _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32,

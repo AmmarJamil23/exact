@@ -669,10 +669,12 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
 - On a worker, also reuse whole requests for recurring pairs of short
   runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
   on entry to and exit from U+0590–06FF. Match the run inside that
-  range with the entire run immediately before it. Require an ASCII
-  letter in the preceding run and at most 16 units in each. Apply the
-  same 16-entry rule and hit threshold to the pair. This leaves distinct
-  numbered prefixes on system fallback. Check for cancellation at each
+  range with the entire run immediately before it. Require at most
+  16 UTF-16 units in each run. Decode the preceding run and require an
+  alphabetic character with [bidirectional class L](https://www.unicode.org/reports/tr9/#Table_Bidirectional_Character_Types).
+  A direction mark alone cannot qualify a run. Apply the same 16-entry
+  rule and hit threshold to the pair. Distinct numbered prefixes stay
+  on system fallback. Check for cancellation at each
   lookup, including a cache hit. The sample determines only when to
   install the callback. DirectWrite still receives the whole paragraph.
 - For dense text avoid repeated scans to the end. Try ending a contiguous
@@ -981,6 +983,22 @@ against fresh layout. This reduces the cost of a superseded request.
 A movement that needs the old rows can still require two full layouts.
 After Up and Home, queued Ctrl+Backspace took a median of 189.46 ms
 before the change and 189.21 ms after it across four pairs.
+
+Repeat the delayed typing test with 4,681 copies of `Αθήνα תל אביב `,
+5,900 of `Київ بيروت ` and 5,900 of `ქალაქი עיר `. Run the new build
+second in pairs one and four. Over these 48 comparisons, median time
+through flush fell from 156.18 to 115.96 ms. All delayed pairs improved.
+When both keys arrived before submission the median rose from 78.59
+to 80.14 ms. Check metrics and both caret sides at every UTF-16 offset,
+including [a prefix outside the Basic Multilingual Plane](../host/windows/editor/tests/shaping/reference.rs).
+`Öl ماء ` and `Latin עברית كتب ` both contain ASCII letters and
+serve as controls.
+
+Measure the same three affected texts eight times in one process,
+alternating the two implementations after warmup. With cancellation
+requested after 13 ms, the worker stopped early on all 24 trials and
+previously ran to completion on all 24. With no cancellation the
+median cost rose by 1.31 to 1.56 ms per layout.
 
 Cancellation can arrive after the final check. Discard the
 entire reply even if measurement succeeded or Undo restored the text.
@@ -1967,11 +1985,21 @@ dismissal against the picker window itself.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each empty line outside fenced code. On a splice, start at the
-    preceding restart. Extend through later groups until a restart agrees
-    with the old suffix or the document ends. A fence can affect every
-    following paragraph. A single unbroken group can still take time
-    proportional to the file on the window thread.
+    after each empty line outside fenced code. Between restarts, try
+    32-line groups when the block exceeds 64 lines. Split only if every
+    group rules out fences, escapes, quotes and tables and the parser
+    pairs every marker for emphasis, strikethrough or inline code
+    within its group. A code delimiter can include a padding space.
+    Count only the backticks in that case. Two spaces could otherwise
+    hide two unmatched markers and change the style of a later line.
+    Each square bracket must belong to a complete link or image. A line
+    ending stops a bare URL. Keep embeds with their surrounding text
+    because a URL on its own can include different punctuation.
+  - Recheck a single edited group and shift the remaining breaks if its
+    boundaries still hold and it has at most 64 lines. Otherwise start at
+    the preceding empty-line restart and continue until the new breaks
+    agree with the old suffix or the file ends. An unmatched marker can
+    require parsing a whole block. A fence can affect the rest of the file.
   - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
     with a full parse at every character boundary of a mixed sample.
     In 16,384 lines, join and split two paragraphs and check the exact
@@ -1979,6 +2007,13 @@ dismissal against the picker window itself.
     open a fence above an unchanged word. Verify its pixels change and
     Undo and Redo recover each rendering. Read the full source through
     UI Automation at each step.
+  - On the same desktop, [replace one letter](../host/windows/form/tests/desktop/device.rs)
+    in the middle of 1 MiB of emphasized lines with no blank separators.
+    Repeat with a link on the first line, then with inline code there.
+    Check that the parse covers at most 64 lines and DirectWrite
+    rebuilds one. Compare restored pixels with a fresh layout. Time
+    200 edits through the GDI flush after 20 warmups. This excludes
+    display latency.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.

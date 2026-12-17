@@ -86,23 +86,25 @@ impl Styles<'_> {
 
     /// Numeric changes preserve the receipt for the row's rendered bytes.
     /// A different representation needs the ordinary render and budget check.
+    /// Only a projection with every binding prepared can omit the prior fields.
     pub fn refresh(
         &mut self,
         p: &Plan,
         scope: &mut dyn Scope,
         item: &Value,
         index: usize,
-        fields: &[(Field, Option<Value>)],
+        fields: Option<&[(Field, Option<Value>)]>,
         values: &mut Vec<f64>,
         numbers: &[(BindingsId, exact_core_eval::RowNumber)],
     ) -> Result<bool, Trap> {
-        if fields.len() != self.fields.len() {
+        if fields.is_some_and(|f| f.len() != self.fields.len()) {
             return Ok(false);
         }
         let mut frame = super::super::Item::row(scope, Some(self.region), item, index);
         for &i in &self.dynamic {
             let (field, (bid, body)) = &self.fields[i];
-            if fields[i].0 != *field || !matches!(fields[i].1, Some(Value::Number(_))) {
+            if fields.is_some_and(|f| f[i].0 != *field || !matches!(f[i].1, Some(Value::Number(_))))
+            {
                 return Ok(false);
             }
             let value = match numbers.iter().find(|(id, _)| id == bid) {

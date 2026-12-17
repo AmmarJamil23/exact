@@ -385,6 +385,8 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
         include_str!("route-receipt.js"),
     ]
     .concat();
+    let plain = kinds.is_empty() && !private && !shell_travel && plan.route_guards.is_empty();
+    let source = select_template(&source, "focus-only", plain && back_or_select(plan));
     let source = select_template(&source, "private-rows", paths.is_some());
     let source = select_template(&source, "shell-travel", shell_travel);
     let source = select_template(&source, "route-scroll", !kinds.is_empty());
@@ -399,14 +401,9 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
 }
 
 pub(crate) fn back_or_select(plan: &Plan) -> bool {
-    use exact_plan::{Opcode, Stdlib};
-    let calls = [
-        Stdlib::Back as u64,
-        Stdlib::Select as u64,
-        Stdlib::Reset as u64,
-    ];
+    let calls = [Stdlib::Back, Stdlib::Select, Stdlib::Reset].map(|op| op as u64);
     plan.actions.iter().any(|action| {
-        exact_plan::bytecode::instructions(plan.code(action.body))
+        instructions(plan.code(action.body))
             .flatten()
             .any(|i| i.op == Opcode::Call && calls.contains(&i.args[0]))
     })

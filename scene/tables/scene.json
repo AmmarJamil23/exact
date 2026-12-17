@@ -2941,7 +2941,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
+        "flags": "bit 0 trailing (0 = leading, 1 = trailing), bit 1 disabled, bit 2 detail placement for a field, bit 3 authored inputmode, bit 4 authored autocorrect; results is the controlled direct child of the route or zero; spec is UTF-8 length-prefixed <tlen>:<title><slen>:<symbol><llen>:<accessibilityLabel>"
       }
     },
     {

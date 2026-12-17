@@ -1364,6 +1364,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
     let late_bin = viewport_seed("late_strip", "rememberStripReader(.init(self))", "");
     let lost_bin = viewport_seed("clamped_strip", "port.stripPosition(sides, &returning)", "");
+    let compact_bin = viewport_seed(
+        "compact_strip",
+        "guard moved else { return }",
+        "_ = moved\n          return",
+    );
     let replay_bin = viewport_seed(
         "replayed_strip",
         "abs(contentOffset.x + inset.left - saved.expected) <= 0.5",
@@ -1473,6 +1478,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         ),
         (late_bin, "a simultaneous width change lost the reader"),
         (replay_bin, "a new scroll lost to an earlier position"),
+        (compact_bin, "compact strip lost the reader"),
         (backing_bin, "the wider backing hid horizontal travel"),
         (window_bin, "wrong controller regions"),
         (depth_bin, "keyboard depth outside sheet coordinates"),

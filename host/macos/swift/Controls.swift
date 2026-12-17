@@ -418,6 +418,35 @@ class SceneBoxView: SceneIdentifiedView {
   }
 }
 
+@MainActor
+final class MacButtonBezels {
+  private typealias Context = (NSAppearance, NSAppearance, NSAppearance?, CGFloat)
+  private var recent:
+    [(title: String, font: NSFont, context: Context, style: NSButton.BezelStyle)] = []
+
+  func bezel(
+    _ title: String, _ font: NSFont, in view: NSView, measure: () -> NSButton.BezelStyle
+  ) -> NSButton.BezelStyle {
+    guard title.utf8.count <= 256 else { return measure() }
+    let window = view.window
+    // A window appearance can change before the view inherits it.
+    let context = (
+      view.effectiveAppearance, NSAppearance.currentDrawing(), window?.appearance,
+      window?.backingScaleFactor ?? 0
+    )
+    if let i = recent.firstIndex(where: {
+      $0.font === font && $0.context == context && $0.title.utf8.elementsEqual(title.utf8)
+    }) {
+      if i > 0 { recent.insert(recent.remove(at: i), at: 0) }
+      return recent[0].style
+    }
+    let style = measure()
+    if recent.count == 8 { recent.removeLast() }
+    recent.insert((title, font, context, style), at: 0)
+    return style
+  }
+}
+
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
 final class MacButtonFace: NSView {
@@ -486,7 +515,7 @@ class SceneControlView: MacChoiceBox {
 
   func applyNativeButton(
     title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
-    fonts: inout MacUpdateFonts
+    bezels: MacButtonBezels
   ) -> MacButtonFace {
     let selected = drawBezel && choiceSelected
     let bordered = drawBezel && !selected
@@ -520,7 +549,7 @@ class SceneControlView: MacChoiceBox {
     cell.isHighlighted = pressed
     if bordered, cell.image == nil {
       if ink == nil && !pressed {
-        cell.bezelStyle = fonts.bezel(title, font) {
+        cell.bezelStyle = bezels.bezel(title, font, in: view) {
           view.fitBezel()
           return cell.bezelStyle
         }

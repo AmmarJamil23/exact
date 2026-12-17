@@ -481,9 +481,12 @@ final class SceneScrollView: NSScrollView {
       navigationGeneration = primary ? listAnchor?.generation : nil
       navigationRows = listRowCount
     }
+    // A wider pane can reach under an inspector with unchanged document padding.
+    // Reconcile its native safe area before discarding the pre-resize origin.
+    let creditChanged = !NSEdgeInsetsEqual(self.creditLimit, creditLimit)
     guard
-      self.primary != primary || self.readsInset != readsInset
-        || !NSEdgeInsetsEqual(self.creditLimit, creditLimit)
+      self.primary != primary || self.readsInset != readsInset || creditChanged
+        || (beforeResize != nil && !automaticallyAdjustsContentInsets)
         || !NSEdgeInsetsEqual(documentPadding, padding)
     else { return }
     let continuing = self.primary && primary && navigationGeneration == listAnchor?.generation
@@ -492,7 +495,7 @@ final class SceneScrollView: NSScrollView {
     self.readsInset = readsInset
     self.creditLimit = creditLimit
     documentPadding = padding
-    applyNavigationInsets(previous: previous)
+    applyNavigationInsets(previous: previous, creditChanged: creditChanged)
     refreshReportedRange()
   }
 
@@ -557,7 +560,9 @@ final class SceneScrollView: NSScrollView {
     host.enqueueMacScroll(self, allowQuiet: false, interactive: false)
   }
 
-  private func applyNavigationInsets(previous: NSEdgeInsets?, replacingPolicy: Bool = false) {
+  private func applyNavigationInsets(
+    previous: NSEdgeInsets?, replacingPolicy: Bool = false, creditChanged: Bool = false
+  ) {
     defer { sectionHeaders.position(self) }
     // An inset can grow from zero before the next measurement arrives.
     // Keep the same writer while the padding still reads that edge.
@@ -601,7 +606,9 @@ final class SceneScrollView: NSScrollView {
     let restore =
       !isLiveScrolling
       && previous.map {
-        beforeResize != nil || update || policy || !NSEdgeInsetsEqual($0, documentPadding)
+        // A larger document alone does not request following its new end.
+        (beforeResize != nil && creditChanged) || update || policy
+          || !NSEdgeInsetsEqual($0, documentPadding)
       } == true
     let saved = restore ? beforeResize ?? ClipPosition(self) : nil
     // A horizontal adjustment must not undo a vertical row edit.

@@ -581,7 +581,16 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       nav.isModalInPresentation = guarded
       switch item.presentation {
       case .fullscreen:
-        nav.modalPresentationStyle = .fullScreen
+        if registered == nil {
+          // UIKit removes the presenting view for fullScreen. The route paints
+          // its own scrim, so the controller behind that paint must stay clear.
+          let overlay = item.entries.first.map { needsFullscreenBackdrop(self, $0.node) } ?? false
+          nav.modalPresentationStyle = overlay ? .overFullScreen : .fullScreen
+          if overlay, let content = stack.first?.view {
+            content.backgroundColor = .clear
+            content.isOpaque = false
+          }
+        }
       default:
         nav.modalPresentationStyle = .automatic
         if let sheet = nav.sheetPresentationController, registered == nil {
@@ -1339,6 +1348,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     runPosted()
   }
 }
+@inline(__always)
+private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always)
 private func tabBarOwnsOutletHook<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always)

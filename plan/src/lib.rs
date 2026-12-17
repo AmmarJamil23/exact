@@ -81,6 +81,8 @@ pub const HAPTIC_KINDS: [&str; 10] = [
     "error",
 ];
 
+mod schema;
+pub use schema::TypeSchema;
 pub mod shared;
 pub mod strings;
 pub mod surface_arguments;
@@ -934,45 +936,6 @@ impl Plan {
                     return Err(refuse(s));
                 }
                 depth[s] = below;
-            }
-        }
-        Ok(())
-    }
-
-    /// No type reaches itself through an element or a field.
-    fn validate_acyclic_types(&self) -> Result<(), PlanError> {
-        // 0 unvisited, 1 on the path, 2 done; an explicit stack of (type, next edge).
-        let mut state = vec![0u8; self.types.len()];
-        for start in 0..self.types.len() {
-            if state[start] != 0 {
-                continue;
-            }
-            let mut stack = vec![(start, 0usize)];
-            state[start] = 1;
-            while let Some((ty, edge)) = stack.last_mut() {
-                let row = &self.types[*ty];
-                let edges = row.elem.map_or(0, |_| 1) + row.fields.len as usize;
-                if *edge == edges {
-                    state[*ty] = 2;
-                    stack.pop();
-                    continue;
-                }
-                let next = match (row.elem, *edge) {
-                    (Some(elem), 0) => elem.0 as usize,
-                    (elem, e) => {
-                        let field = row.fields.start as usize + e - usize::from(elem.is_some());
-                        self.fields[field].ty.0 as usize
-                    }
-                };
-                *edge += 1;
-                match state[next] {
-                    0 => {
-                        state[next] = 1;
-                        stack.push((next, 0));
-                    }
-                    1 => return Err(PlanError::TypeCycle { ty: next as u32 }),
-                    _ => {}
-                }
             }
         }
         Ok(())

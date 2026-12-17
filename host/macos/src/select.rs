@@ -189,6 +189,14 @@ selected_plan! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn session_prefix(&self) -> &'static str {
+        if self.worker_engine {
+            "exact_worker_"
+        } else {
+            self.captured.map_or("exact_session_", |c| c.prefix())
+        }
+    }
+
     pub(crate) fn collects_menu_rows(&self) -> bool {
         self.native_hints && (self.context_menus || (self.status_items && self.dialogs))
     }

@@ -866,6 +866,9 @@ impl Native {
                     .delegate()
                     .and_downcast::<gtk4::Text>()
                     .ok_or("GTK entry needs its text delegate")?;
+                // GTK 4.14 uses the single-line drop length for its accessibility range.
+                #[cfg(feature = "transfers")]
+                text.set_truncate_multiline(true);
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();

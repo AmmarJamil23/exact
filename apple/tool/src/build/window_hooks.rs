@@ -795,6 +795,14 @@ impl super::SwiftHooks {
                  @MainActor func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }\n",
             );
         }
+        if self.field && self.scroll {
+            out.push_str(
+                r#"@MainActor func revealEditor(_ owner: SessionView, _ scroll: UIScrollView, _ previous: CGFloat?, _ clearance: CGFloat) {
+  KeyboardHost.revealCaret(in: scroll, owner: owner, previous: previous, clearance: clearance)
+}
+"#,
+            );
+        }
         if self.field || self.fold_env || self.native_views {
             if self.keyboard_geometry {
                 out.push_str(

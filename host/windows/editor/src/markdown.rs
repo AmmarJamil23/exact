@@ -6,6 +6,7 @@ use ropey::{Rope, RopeSlice};
 use std::ops::Range;
 
 const CODE: u32 = 0x126553ff;
+const GROUP: usize = 32;
 
 fn style(source: &str) -> md::Styled {
     // Reveal all syntax. A hidden delimiter would change TSF hit testing.
@@ -15,41 +16,156 @@ fn style(source: &str) -> md::Styled {
     )
 }
 
-// One character per hard line. A newline records a safe restart after
-// that line. Rope indices keep the unchanged suffix cheap to move.
+// Each rope has one character per hard line. Newlines in blocks are
+// empty lines outside fences. Windows may also break a long block into
+// smaller groups if the shared parser can close every group on its own.
 #[derive(Clone, Default)]
-pub(super) struct Index(Rope);
+pub(super) struct Index {
+    blocks: Rope,
+    groups: Rope,
+}
+
+fn around(index: &Rope, line: usize) -> Range<usize> {
+    let i = index.char_to_line(line);
+    index.line_to_char(i)..index.line_to_char(i + 1)
+}
+
+fn lines(text: &Rope, range: Range<usize>) -> RopeSlice<'_> {
+    text.slice(text.line_to_char(range.start)..text.line_to_char(range.end))
+}
+
+fn empty(line: RopeSlice<'_>) -> bool {
+    line == "\n" || line == "\r\n"
+}
 
 impl Index {
+    // A split or join within one proven group shifts the suffix without
+    // changing its breaks. Recheck new text before trusting either edge.
+    fn retain(&mut self, text: &Rope, group: Range<usize>) -> bool {
+        let end = text.len_lines() - (self.blocks.len_chars() - group.end);
+        let size = end - group.start;
+        if size > 2 * GROUP {
+            return false;
+        }
+        let part = lines(text, group.start..end);
+        if part.lines().take(size - 1).any(empty)
+            || empty(part.line(size - 1)) != (self.blocks.char(group.end - 1) == '\n')
+            || !independent(&part.to_string())
+        {
+            return false;
+        }
+        // All positions except the last are spaces in both indices.
+        if size != group.len() {
+            let spaces = " ".repeat(size - 1);
+            for index in [&mut self.blocks, &mut self.groups] {
+                index.remove(group.start..group.end - 1);
+                index.insert(group.start, &spaces);
+            }
+        }
+        true
+    }
+
     pub fn new(text: &Rope) -> Self {
         let mut index = Self::default();
         index.update(text, (0, 0));
         index
     }
 
-    fn context(&self, line: usize) -> Range<usize> {
-        let i = self.0.char_to_line(line);
-        self.0.line_to_char(i)..self.0.line_to_char(i + 1)
-    }
-
     pub fn update(&mut self, text: &Rope, (first, last): (usize, usize)) {
-        let start = self.context(first).start;
-        let mut end = self.context(last).end;
+        let block = around(&self.blocks, first);
+        let group = around(&self.groups, first);
+        if last < group.end && group != block && self.retain(text, group) {
+            return;
+        }
+
+        let start = block.start;
+        let mut end = around(&self.blocks, last).end;
         loop {
-            let next = text.len_lines() - (self.0.len_chars() - end);
-            let part = text.slice(text.line_to_char(start)..text.line_to_char(next));
-            let marks = restarts(part, next - start);
-            if next == text.len_lines() || marks.ends_with('\n') {
-                self.0.remove(start..end);
-                self.0.insert(start, &marks);
+            let next = text.len_lines() - (self.blocks.len_chars() - end);
+            let part = lines(text, start..next);
+            let breaks = restarts(part, next - start);
+            if next == text.len_lines() || breaks.ends_with('\n') {
+                self.blocks.remove(start..end);
+                self.blocks.insert(start, &breaks);
+                self.groups.remove(start..end);
+                self.groups.insert(start, &groups(part, &breaks));
                 return;
             }
             // A missing separator or a newly open fence can invalidate
             // later breaks. Double the search to bound repeated parsing.
-            let probe = (end + (next - start) - 1).min(self.0.len_chars() - 1);
-            end = self.context(probe).end;
+            let probe = (end + (next - start) - 1).min(self.blocks.len_chars() - 1);
+            end = around(&self.blocks, probe).end;
         }
     }
+}
+
+// A hard break supplies whitespace, which ends a bare URL. Count both
+// halves of each actual pair. An unused marker or bracket could still
+// match across the break.
+fn independent(source: &str) -> bool {
+    let mut markers = 0;
+    let mut brackets = 0;
+    for byte in source.bytes() {
+        match byte {
+            b'[' | b']' => brackets += 1,
+            b'\\' | b'<' | b'>' | b'|' => return false,
+            b'`' | b'*' | b'_' | b'~' => markers += 1,
+            _ => {}
+        }
+    }
+    if source.contains("~~~") || source.contains("```") {
+        return false;
+    }
+    if markers == 0 && brackets == 0 && !source.contains("://") {
+        return true;
+    }
+    let parsed = style(source);
+    // A URL on a line by itself can become an embed only after a split.
+    if brackets != 2 * parsed.links.len()
+        || parsed
+            .paragraphs
+            .iter()
+            .any(|p| p.kind == md::ParagraphKind::Embed)
+    {
+        return false;
+    }
+    // Code delimiters include padding spaces. Counting those spaces as
+    // markers can conceal an unmatched opener elsewhere in the group.
+    let units: Vec<_> = source.encode_utf16().collect();
+    let paired = parsed
+        .delimiters
+        .iter()
+        .flat_map(|(open, close)| [open, close])
+        .map(|range| {
+            units[range.start as usize..range.end as usize]
+                .iter()
+                .filter(|&&unit| unit != u16::from(b' '))
+                .count()
+        })
+        .sum::<usize>();
+    markers == paired
+}
+
+fn groups(text: RopeSlice<'_>, breaks: &str) -> String {
+    let mut marks = breaks.to_owned();
+    let mut start = 0;
+    for block in breaks.split_inclusive('\n') {
+        let end = start + block.len();
+        let chunks = (start..end).step_by(GROUP);
+        if block.len() > 2 * GROUP
+            && chunks.clone().all(|line| {
+                let lo = text.line_to_char(line);
+                let hi = text.line_to_char((line + GROUP).min(end));
+                independent(&text.slice(lo..hi).to_string())
+            })
+        {
+            for line in chunks.skip(1) {
+                marks.replace_range(line - 1..line, "\n");
+            }
+        }
+        start = end;
+    }
+    marks
 }
 
 fn restarts(text: RopeSlice<'_>, count: usize) -> String {
@@ -73,11 +189,7 @@ fn restarts(text: RopeSlice<'_>, count: usize) -> String {
             inside = !inside;
         }
         start += line.len_utf16_cu();
-        cuts.push(if !inside && (line == "\n" || line == "\r\n") {
-            '\n'
-        } else {
-            ' '
-        });
+        cuts.push(if !inside && empty(line) { '\n' } else { ' ' });
     }
     cuts
 }
@@ -90,7 +202,7 @@ impl Document {
 
     pub fn markdown(&self) -> Option<Markdown> {
         Some(Markdown {
-            index: self.markdown.clone()?,
+            groups: self.markdown.as_ref()?.groups.clone(),
             text: self.text.clone(),
             lines: 0..0,
             styled: md::Styled::default(),
@@ -101,7 +213,7 @@ impl Document {
 /// A layout pass shares the document's rope and parses each contiguous
 /// group of visible lines together, even when layout starts in the middle.
 pub struct Markdown {
-    index: Index,
+    groups: Rope,
     text: Rope,
     lines: Range<usize>,
     styled: md::Styled,
@@ -109,15 +221,13 @@ pub struct Markdown {
 
 impl Markdown {
     pub fn context(&self, line: usize) -> Range<usize> {
-        self.index.context(line)
+        around(&self.groups, line)
     }
 
     pub fn line(&mut self, number: usize) -> Vec<Decoration> {
         if !self.lines.contains(&number) {
             self.lines = self.context(number);
-            let chars =
-                self.text.line_to_char(self.lines.start)..self.text.line_to_char(self.lines.end);
-            self.styled = style(&self.text.slice(chars).to_string());
+            self.styled = style(&lines(&self.text, self.lines.clone()).to_string());
         }
         let position = |n| self.text.char_to_utf16_cu(self.text.line_to_char(n));
         let start = position(number) - position(self.lines.start);

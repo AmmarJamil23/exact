@@ -444,6 +444,36 @@ The iOS 26.5 simulator now reports 80 points of horizontal travel in both releas
 
 The listener's axis is a property of its computed style and list ownership. The reachable range comes from the mounted scroll view. Publish the former even on a short document and sample the latter at delivery (LLP 1172.002 E7).
 
+### R66. A compact strip can regain travel with both side insets at zero
+
+In the Duo simulator, withdraw the side clearance from a strip with 40 points of travel. Widen the viewport until UIKit limits the reading position to one point. Narrow the viewport while keeping both side insets at zero. Waiting for a side inset to return left the reader at one point even when the original 21 points were reachable.
+
+Use the adjusted native range on each resize. Keep the original distance or trailing attachment separate from the last reachable position. Check that position against UIKit before restoring again so a new scroll wins (LLP 1245.000 S3).
+
+### R67. The pane can gain clearance without a new padding value
+
+An 868 by 278 document starts in a 580 by 140 pane. Expand the pane to 830 by 240 under controls that occupy the last 84 points on the right and bottom. AppKit can limit both offsets to 38 before the clip receives those insets. The final limit on each axis is 122.
+
+With the navigation refresh first, a reader at (91, 91) jumped to (122, 122). With native layout first, the reader stayed at (91, 91). The earlier refresh discarded the saved position because the document's safe area credit had stayed at zero. The temporary limit then looked like a choice to read the end.
+
+Use the mounted view's safe area while the original position is still available. Keep an attached end through a clearance change. Growing the document by another 90 points on each axis without changing clearance must leave that reader at (122, 122). Check the native clip and the report delivered to the app (LLP 1252 D3).
+
+### R68. A header search field already has a keyboard
+
+On the expanded Duo simulator, typing `e` in the original Landmarks search showed a magnifying glass. The port showed an arrow, a period key and suggestions. The field already belonged to a search controller. Applying the resolved hints for a generic search input overwrote the editor's own keyboard and correction settings. An explicit request for the search keyboard and an omitted input mode resolve to the same hint. Preserve the presence of each override independently (LLP 1263.002 D1).
+
+With the app source unchanged, the magnifying glass returned on the Duo and the compact phone. On the phone the search field and first result had the same frames as the reference. On the Duo, after a 240-point drag, Clear and a second query, the first result started 40⅓ points below the list top, as it did for the first query in both builds. The port reported 323 points of list height up to the keyboard. The reference reported 553 including the covered region. The visible rows agreed.
+
+Back from Info returned to the gallery. Choosing Activities on one landmark and opening the next retained the selection. The 44-point control puts the list at 81 points instead of 71⅓ under the reference's 31-point control (LLP 1263.001 D1). These simulator interactions exercise the native controls. The isolated Contract test can find the shared Activities control but cannot address its native replacement.
+
+### R69. A visible insertion point needs two scroll views
+
+On the 390 by 844 phone simulator, open collection 1002, edit Description and rotate with the keyboard up. The keyboard finished moving while the page still had 20 points of bottom clearance. The new 208-point inset left 104 points between the navigation bar and keyboard. The field started at 244, below the keyboard at 182. Typing changed the text without bringing it into view.
+
+Use the adjusted bounds after the owning scroll view receives its keyboard clearance. A caret alone exposed 45 points of the editor. Asking UIKit to show as much of the field as fits around the caret exposed all 104. Unchanged clearance must leave a subsequent manual scroll alone (LLP 1263.002 D2).
+
+With seven lines, the text view scrolled but the visible lines did not change. The material had moved the native text container into its stationary content view. Remount only scene children. During rotation the backdrop moved 21 points sideways while the frame guide stayed at zero. Follow the editor's visible bounds after native layout (LLP 1053.000).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
