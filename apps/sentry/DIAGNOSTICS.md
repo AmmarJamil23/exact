@@ -34,6 +34,39 @@ network requests.
 
 ## Trace navigation and HTTP requests
 
+Use `traceNavigation` for a screen change. Pass a route name from
+`top(nav).name` and the path template declared in Contract. Give the
+recorder `addBreadcrumb` to remember the transition for later events.
+For a [custom link](../../modules/AUTHORING.md#open-a-link-in-the-app)
+passed to `/open?source=%s`, read `searchParam(top(nav), "source")` and
+handle it in the app. After validating the destination, supply the
+original link only as `url` to check it against a fixed template.
+
+```ts
+import { addBreadcrumb, beginTrace, finishTrace } from 'local/reporter';
+import { traceNavigation } from './report';
+
+export async function openOrder(url: string) {
+  return traceNavigation({ addBreadcrumb, beginTrace, finishTrace }, {
+    name: 'Order', from: 'Cart', path: '/orders/:id',
+    deepLink: { url, template: 'shop://orders/:id' },
+  }, loadOrder);
+}
+```
+
+Only a match attaches `deeplink.url` and a deep-link breadcrumb. Both
+contain the template. The helper ignores query strings and fragments
+and matches each `:parameter` to a single alphanumeric segment with
+optional underscores, hyphens or tildes. Other paths still get an
+ordinary navigation trace. Never use a raw URL or a customer name for
+`path`, `template`, `name` or `from`. The matcher only labels telemetry.
+Keep link authorization in the app.
+
+Pass `seen` if the app knows whether this route was visited before,
+and `deepLink.dispatchDelayMs` if it measured the time from receiving
+the link to dispatching navigation. Each call describes one transition.
+The helper never looks for a link on the next screen.
+
 Give each screen a stable name. Pass its trace as `parent` to
 `withTrace`, `reportAction` or `traceRequest` to see the work underneath
 it. Await each child before leaving the parent. Finishing a parent

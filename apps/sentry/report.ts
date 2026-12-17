@@ -121,6 +121,70 @@ export async function recordBreadcrumb(recorder: Steps, step: Breadcrumb): Promi
   try { await recorder.addBreadcrumb?.({ item }); } catch {}
 }
 
+type DeepLink = { url: string; template: string; dispatchDelayMs?: number };
+
+function routePath(path: string): boolean {
+  if (path === '/') return true;
+  return typeof path === 'string' && path.length <= 200 && path.startsWith('/') &&
+    path.slice(1).split('/').every(part => /^(?:[a-zA-Z_][\w-]*|:[a-zA-Z_]\w*)$/.test(part));
+}
+
+// only the app's declared template can leave this function. routing and authentication belong to the app.
+function linkTemplate({ url, template }: DeepLink): string | null {
+  if (typeof url !== 'string' || typeof template !== 'string' || url.length > 4096 || template.length > 350) return null;
+  const match = /^([a-z][a-z0-9+.-]{0,31}:\/\/[a-z0-9][a-z0-9.-]{0,126})(\/.*)?$/.exec(template);
+  if (!match || !url.startsWith(match[1]) || /[\s\\]/.test(url)) return null;
+  const path = url.split(/[?#]/, 1)[0].slice(match[1].length);
+  const pattern = match[2] ?? '';
+  if (!pattern) return path === '' ? template : null;
+  if (!routePath(pattern)) return null;
+  const parts = path.split('/');
+  const expected = pattern.split('/');
+  if (parts.length !== expected.length) return null;
+  const matches = expected.every((part, index) => part.startsWith(':')
+    ? /^[a-zA-Z0-9_~-]{1,256}$/.test(parts.at(index) ?? '') : part === parts.at(index));
+  return matches ? template : null;
+}
+
+export function traceNavigation<T>(
+  recorder: Tracing & Steps,
+  screen: {
+    name: string; from?: string; path?: string; seen?: boolean;
+    deepLink?: DeepLink; parent?: ReportTrace | null;
+  },
+  run: (trace: ReportTrace | null) => T | Promise<T>,
+): Promise<T> {
+  const valid = (value?: string) => value && /^[a-zA-Z_][\w .-]{0,63}$/.test(value);
+  const name = valid(screen.name) ? screen.name : 'Navigation';
+  const attributes: Attributes = { 'route.name': name };
+  const step: Attributes = { to: name };
+  if (screen.from && valid(screen.from)) {
+    attributes['previous_route.name'] = screen.from;
+    step.from = screen.from;
+  }
+  if (screen.path && routePath(screen.path)) attributes['route.path'] = screen.path;
+  if (typeof screen.seen === 'boolean') attributes['route.has_been_seen'] = screen.seen;
+  const link = screen.deepLink && linkTemplate(screen.deepLink);
+  if (link) {
+    attributes['navigation.trigger'] = 'deeplink';
+    attributes['deeplink.url'] = link;
+    const delay = screen.deepLink?.dispatchDelayMs;
+    if (delay !== undefined && Number.isFinite(delay) && delay >= 0) attributes['deeplink.dispatch_delay_ms'] = delay;
+  }
+  return withTrace(recorder, { name, operation: 'navigation', parent: screen.parent }, async (trace, outcome) => {
+    outcome.attributes = reportFields(attributes);
+    if (recorder.addBreadcrumb) {
+      if (link) await recordBreadcrumb(recorder, {
+        category: 'deeplink', kind: 'navigation', message: link, data: reportFields({ url: link }),
+      });
+      await recordBreadcrumb(recorder, {
+        category: 'navigation', kind: 'navigation', message: 'Navigation to ' + name, data: reportFields(step),
+      });
+    }
+    return run(trace);
+  });
+}
+
 function matchesStatus(config: FailedRequests, status: number): boolean {
   if (!config.statusCodes) return status >= 500;
   return config.statusCodes.some(code => typeof code === 'number'
