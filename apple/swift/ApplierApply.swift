@@ -208,6 +208,18 @@ extension SessionView {
       var containers = Set<Int64>()
       let (entryNodes, navChanged) = (Set<UInt32>(), false)
     #endif
+    #if SCROLL && NATIVE_HINTS
+      let writes = revision.scroll_positions.compactMap { row -> ExactSceneScrollPosition? in
+        var next = row
+        if let old: ExactSceneScrollPosition = snapshot.row(row.node, .scrollposition),
+          !replaced.contains(row.node)
+        {
+          if old.axes & 1 != 0 && old.left == row.left { next.axes &= ~1 }
+          if old.axes & 2 != 0 && old.top == row.top { next.axes &= ~2 }
+        }
+        return next.axes == 0 ? nil : next
+      }
+    #endif
     let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map {
       UInt32(truncatingIfNeeded: $0.key)
     }
@@ -660,6 +672,22 @@ extension SessionView {
       #elseif SCROLL
         applyScrollInsets(cover: cover, barChanges: [], positions: positions)
       #endif
+    #endif
+    #if SCROLL && NATIVE_HINTS
+      for row in writes {
+        guard let scroll = views[row.node] as? UIScrollView else { continue }
+        let inset = scroll.adjustedContentInset
+        var target = scroll.contentOffset
+        if row.axes & 1 != 0 {
+          let end = scroll.contentSize.width - scroll.bounds.width + inset.right
+          target.x = max(-inset.left, min(end, CGFloat(row.left) - inset.left))
+        }
+        if row.axes & 2 != 0 {
+          let end = scroll.contentSize.height - scroll.bounds.height + inset.bottom
+          target.y = max(-inset.top, min(end, CGFloat(row.top) - inset.top))
+        }
+        if target != scroll.contentOffset { scroll.setContentOffset(target, animated: false) }
+      }
     #endif
     #if NAV_CHROME
       let coverage =

@@ -1155,12 +1155,15 @@ fn native_sources_follow_the_control_kinds_the_plan_reaches() {
 
 #[test]
 fn scroll_maintenance_follows_the_scroll_kind_admission() {
-    for (body, wanted) in [
-        ("text \"Hello\"", false),
-        ("scroll height=80\n      text \"Overflow\"", true),
+    for (body, scroll, hints) in [
+        ("text \"Hello\"", false, false),
+        ("scroll height=80\n      text \"Overflow\"", true, false),
+        ("scroll height=80 scrollLeft=96\n      text \"Across\"", true, true),
+        ("scroll height=80 scrollTop=96\n      text \"Down\"", true, true),
     ] {
         let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
-        assert_eq!(native(&plan, "Scroll"), wanted);
+        assert_eq!(native(&plan, "Scroll"), scroll);
+        assert_eq!(native_hints(&plan), hints);
     }
 }
 
