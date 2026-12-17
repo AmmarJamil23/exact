@@ -392,7 +392,10 @@ impl WindowState {
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-        if !frame.projections.is_empty()
+        if frame
+            .projections
+            .iter()
+            .any(|l| matches!(l, canvas::Layer::Buttons(_)))
             && self
                 .window
                 .renderer()

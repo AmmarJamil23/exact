@@ -17,17 +17,36 @@ pub(super) enum Event {
 
 pub(in super::super) struct Witness {
     events: Sender<Event>,
+    #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+    pub(in crate::desktop) probe: Option<crate::live::Probe>,
     timer: Rc<Cell<Option<glib::JoinHandle<()>>>>,
 }
 
 impl Witness {
+    #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+    pub(in crate::desktop) fn cancel_on_close(&self) -> impl FnOnce() + 'static {
+        let timer = self.timer.clone();
+        move || {
+            if let Some(task) = timer.take() {
+                task.abort()
+            }
+        }
+    }
     pub(in super::super) fn painted(self, ground: &Ground, close: Close) {
+        #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+        if let Some(p) = &self.probe {
+            p.arm(close.clone());
+        }
         let first = Instant::now();
         if self.events.send(Event::First(first, close)).is_err() {
             return;
         }
         let events = self.events;
         self.timer.set(Some(after_stability(ground, move |at| {
+            #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+            if self.probe.is_some_and(|p| !p.healthy()) {
+                return;
+            }
             let _ = events.send(Event::Stable(at));
         })));
     }
@@ -156,6 +175,26 @@ impl Installation {
         if self.presenter == api::Provider::Live {
             return self.run_live();
         }
+        self.observed(Self::load, |content, witness| {
+            facts::show(
+                content.app,
+                content.plan,
+                content.catalogue,
+                (),
+                Some(content.facts),
+                Options {
+                    witness,
+                    ..Default::default()
+                },
+            )
+        })
+    }
+
+    pub(super) fn observed<T: Send + 'static>(
+        self,
+        load: impl FnOnce(&Self, &HostSession) -> Result<T, String> + Send + 'static,
+        show: impl FnOnce(T, Option<Witness>) -> Result<(), String>,
+    ) -> Result<(), String> {
         gtk4::init().map_err(detail)?;
         let (send, ready) = oneshot::channel();
         let (events, rx) = mpsc::channel();
@@ -163,7 +202,7 @@ impl Installation {
         let notify = self.online.then(|| events.clone());
         let owner = thread::spawn(move || {
             let mut session = self.launch()?;
-            let content = match self.load(&session) {
+            let content = match load(&self, &session) {
                 Ok(content) => content,
                 Err(e) => {
                     session.mark_abnormal_exit(0).map_err(detail)?;
@@ -188,19 +227,11 @@ impl Installation {
                 let timer = Rc::new(Cell::new(None));
                 let witness = leased.then(|| Witness {
                     events: events.clone(),
+                    #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+                    probe: None,
                     timer: timer.clone(),
                 });
-                let result = facts::show(
-                    content.app,
-                    content.plan,
-                    content.catalogue,
-                    (),
-                    Some(content.facts),
-                    Options {
-                        witness,
-                        ..Default::default()
-                    },
-                );
+                let result = show(content, witness);
                 if let Some(task) = timer.take() {
                     task.abort();
                 }

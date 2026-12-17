@@ -99,7 +99,9 @@ On the open dual display the system material became visible only after all three
 
 ### R12. Choosing a value and repeating a press
 
-A native segmented control gives two equal choices in a 370-point row. Its accessible items expose their titles but omit the individual button identifiers. A tap on the selected segment can leave the value unchanged without delivering the button’s action. Keep the two button actions for a tab list that permits repeated presses. A control that chooses a value would require a different contract.
+A UIKit segmented control with two titles divides 370 points equally by default. On the iOS 27.1 Duo simulator, assigning widths of 148 and 222 points and giving each segment a `UIAction` with its own accessibility identifier preserved both widths, both identifiers and the 44-point hit targets. Tapping the selected segment delivered no action, value change or primary action. Momentary tracking cleared selection. Keep the two button actions for a tab list that permits repeated presses. Use the published selection as the authority (LLP 1263.001 D1).
+
+AppKit exposes a single-choice row through a segmented cell. On macOS, overriding the control’s child lookup prevented identifier assignments to the native segments, even when the override simply forwarded to AppKit. Filtering hidden children at the cell preserved the per-button identifiers and keyboard focus (LLP 1252 D3).
 
 ### R13. What belongs to a Mac grouped card?
 

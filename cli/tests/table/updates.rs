@@ -1,6 +1,8 @@
-use super::{mobile::common::Fixture, run, Files};
+use super::{
+    mobile::{common::Fixture, linux_bootstrap},
+    run, Files,
+};
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const PLAN: &str = "exact build linux --release --plan";
 const PLAIN: &[u8] = b"component App:\n  view:\n    text \"Hello\"\n";
@@ -15,20 +17,6 @@ component App:
     button "Update" press=update
 "#;
 
-fn bootstrap(f: &mut Fixture) -> Value {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    f.root.issued_at = now - 15;
-    f.root.expires_at = now + 3600;
-    json!({
-        "domain":f.root.domain,"channel":f.root.channel,"origin":"https://updates.example/app",
-        "root_version":1,"root_text":String::from_utf8(f.bootstrap().root_bytes).unwrap(),
-        "target":"linux","runtime_abi":1,"plan_format":exact_plan::FORMAT_VERSION,"schema_version":1
-    })
-}
-
 fn manifest(setting: Value) -> String {
     json!({"app":{"id":"test.app","name":"Example"},"host":{"linux":{"updates":setting}}})
         .to_string()
@@ -36,7 +24,7 @@ fn manifest(setting: Value) -> String {
 
 #[test]
 fn seeded_linux_update_plan_binds_the_installed_product() {
-    let boot = bootstrap(&mut Fixture::new());
+    let boot = linux_bootstrap(&mut Fixture::new());
     let bytes = boot.to_string();
     let app = manifest(json!({"mode":"nextLaunch"}));
     let files: Files = &[
@@ -96,7 +84,7 @@ fn seeded_linux_update_plan_binds_the_installed_product() {
 
 #[test]
 fn seeded_linux_live_updates_require_each_slot_meaning_once() {
-    let boot = bootstrap(&mut Fixture::new()).to_string();
+    let boot = linux_bootstrap(&mut Fixture::new()).to_string();
     for cmd in ["exact check linux", PLAN] {
         for (setting, ok) in [
             (
@@ -140,7 +128,7 @@ fn seeded_linux_publication_checks_the_packages_and_the_installed_identity() {
     };
     use exact_linux_api as api;
     let mut f = Fixture::new();
-    let mut boot = bootstrap(&mut f);
+    let mut boot = linux_bootstrap(&mut f);
     let dir = Scratch::new(&[
         ("app.contract", LIVE),
         ("app.json", br#"{"app":{"id":"test.app","name":"Example"}}"#),
@@ -208,7 +196,7 @@ fn seeded_linux_publication_checks_the_packages_and_the_installed_identity() {
 fn seeded_linux_damage_to_the_launcher_cannot_change_the_origin() {
     use exact_linux_api::delivery::package::{blob, Stamp};
     use std::io::Cursor;
-    let boot = bootstrap(&mut Fixture::new());
+    let boot = linux_bootstrap(&mut Fixture::new());
     let stamp = Stamp {
         bootstrap: serde_json::from_value(boot).unwrap(),
         embedded: blob(PLAIN),
@@ -226,4 +214,153 @@ fn seeded_linux_damage_to_the_launcher_cannot_change_the_origin() {
     }
     assert!(Stamp::read(Cursor::new(&image[1..])).is_err());
     assert!(Stamp::read(Cursor::new(&image[..image.len() - 1])).is_err());
+}
+
+#[test]
+fn seeded_linux_drawing_publication_preserves_the_installed_native_interface() {
+    use super::{
+        mobile::{Pair, CHECK},
+        Scratch,
+    };
+    use exact_linux_api::{
+        activity::Drawing,
+        delivery::{linked, package},
+    };
+    let mut f = Fixture::new();
+    let mut boot = linux_bootstrap(&mut f);
+    let (source, app, activities) = super::authored::drawing_sample();
+    let app = app.replace("org.example.departure", "test.app");
+    let native = linked::Native {
+        version: "1".into(),
+        sources: [1; 32],
+        presenter: [2; 32],
+        worker: [3; 32],
+    };
+    let build = |text: &str, app: &str, native: linked::Native| {
+        let dir = Scratch::new(&[
+            ("app.contract", text.as_bytes()),
+            ("app.json", app.as_bytes()),
+            ("activities.contract", activities),
+        ]);
+        let plan = contract::compile_path(&dir.0.join("app.contract")).unwrap();
+        let roles = Drawing {
+            drawers: vec![("chart".into(), 2)],
+            projector: Some(("deck".into(), 1)),
+            artwork: None,
+        };
+        let app = roles.product(&dir.0, &plan, "sample-logic", None).unwrap();
+        linked::build(app, &plan, native).unwrap()
+    };
+    let (profile, original) = build(&source, &app, native.clone());
+    f.envelope.target = profile.clone();
+    f.envelope.runtime_abi = 1;
+    f.envelope.plan_format = exact_plan::FORMAT_VERSION;
+    f.envelope.grants.clear();
+    f.envelope.linked_capabilities.clear();
+    boot["target"] = json!(profile);
+    boot["embedded_bundle_id"] = json!(exact_delivery::encode_hex(package::blob(&original).sha256));
+    let edited = source
+        .replace("Waiting for the window", "Opening the board")
+        .replacen("width=120", "width=160", 1);
+    for (name, (target, bytes), ok) in [
+        (
+            "labels and layout",
+            build(&edited, &app, native.clone()),
+            true,
+        ),
+        (
+            "worker",
+            build(
+                &source,
+                &app,
+                linked::Native {
+                    worker: [4; 32],
+                    ..native.clone()
+                },
+            ),
+            false,
+        ),
+        (
+            "presenter",
+            build(
+                &source,
+                &app,
+                linked::Native {
+                    presenter: [4; 32],
+                    ..native.clone()
+                },
+            ),
+            false,
+        ),
+        (
+            "source",
+            build(
+                &source,
+                &app,
+                linked::Native {
+                    sources: [4; 32],
+                    ..native.clone()
+                },
+            ),
+            false,
+        ),
+        (
+            "version",
+            build(
+                &source,
+                &app,
+                linked::Native {
+                    version: "2".into(),
+                    ..native.clone()
+                },
+            ),
+            false,
+        ),
+        (
+            "activity",
+            build(
+                &source,
+                &app.replace("Train departure", "Another window"),
+                native.clone(),
+            ),
+            false,
+        ),
+        (
+            "query",
+            build(
+                &source.replace("twice(55)", "twice(56)"),
+                &app,
+                native.clone(),
+            ),
+            false,
+        ),
+        (
+            "canvas",
+            build(
+                &source.replace("chart(train, delay)", "chart(delay, train)"),
+                &app,
+                native,
+            ),
+            false,
+        ),
+    ] {
+        assert_ne!(bytes, original, "{name}");
+        assert_eq!(profile == target, ok, "{name}");
+        assert_eq!(
+            linked::open(&bytes, "test.app", &profile).is_ok(),
+            ok,
+            "{name}"
+        );
+        let pair = Pair::signed(
+            &f,
+            f.root.issued_at + 15,
+            boot.to_string().into_bytes(),
+            [
+                (1, &[("app.exact", &original)]),
+                (2, &[("app.exact", &bytes)]),
+            ],
+        );
+        let (out, _) = run(CHECK, &pair.inputs());
+        assert_eq!(out.exit_code == 0, ok, "{name} {:?}", out.findings);
+    }
 }

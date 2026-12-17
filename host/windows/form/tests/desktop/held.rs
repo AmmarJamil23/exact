@@ -431,6 +431,7 @@ pub(super) unsafe fn burst(
         }
         for _ in 0..2 {
             window.handle(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0))?;
+            window.finish_close()?;
         }
         Ok(())
     })?;

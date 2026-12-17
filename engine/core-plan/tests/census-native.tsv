@@ -223,8 +223,8 @@ used	opcode.Filter	56
 used	opcode.Ge	12
 used	opcode.Gt	44
 used	opcode.HasMoreResource	2
-used	opcode.Jump	1379
-used	opcode.JumpIfFalse	1194
+used	opcode.Jump	1380
+used	opcode.JumpIfFalse	1195
 used	opcode.JumpIfNone	185
 used	opcode.Le	2
 used	opcode.List	102
@@ -235,7 +235,7 @@ used	opcode.LoadItem	1491
 used	opcode.LoadLocal	1678
 used	opcode.LoadParam	270
 used	opcode.LoadResource	341
-used	opcode.LoadSlot	1641
+used	opcode.LoadSlot	1642
 used	opcode.Lt	43
 used	opcode.Map	43
 used	opcode.MoreResource	2
@@ -258,13 +258,13 @@ used	opcode.Return	24306
 used	opcode.Send	65
 used	opcode.Some	50
 used	opcode.StoreSlot	593
-used	opcode.Str	17046
+used	opcode.Str	17047
 used	opcode.Sub	58
 used	opcode.Unit	572
 used	opcode.Unwrap	185
-used	pool.code	113462
+used	pool.code	113482
 used	pool.data	625
-used	pool.strings	9130
+used	pool.strings	9131
 used	prop.accessibilityBusy	3
 used	prop.accessibilityChecked	23
 used	prop.accessibilityControls	25

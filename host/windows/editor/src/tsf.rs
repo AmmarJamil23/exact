@@ -17,7 +17,7 @@ use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{Contrast, Decoration, Line};
+pub use line::{field_offscreen, Contrast, Decoration, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -406,6 +406,11 @@ impl Store {
         };
         self.enable_history();
         self.service_write(|| self.host_edit(0..units, text, Kind::Atomic))
+    }
+
+    pub fn replacement_fits(&self, text: &str) -> bool {
+        let doc = self.document.borrow();
+        doc.fits(doc.selection().len(), text.encode_utf16().count())
     }
 
     pub fn selected_text(&self) -> Result<String> {

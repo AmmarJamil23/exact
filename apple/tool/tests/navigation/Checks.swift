@@ -326,7 +326,8 @@ final class NavigationChecks {
     if let sample = argument("--scroll-inset-limit") {
       switch sample {
       case "yes": insetLimit(h)
-      case "sheet-reader", "sheet-end", "sheet-clear", "sheet-covered", "sheet-late":
+      case "sheet-reader", "sheet-end", "sheet-clear", "sheet-covered", "sheet-minimum",
+        "sheet-late":
         sheetReading(h, sample)
       default: barReading(h, sample)
       }
@@ -599,6 +600,7 @@ final class NavigationChecks {
     switch stage {
     case 0:
       if startsCovered { press("Toggle cover") }
+      if sample == "sheet-minimum" { press("Pad safe area") }
     case 1:
       press("Open sheet")
     default:
@@ -622,14 +624,18 @@ final class NavigationChecks {
         return
       }
       if stage == 2 { insetScroll = list }
-      let changingBar = sample == "sheet-clear" || sample == "sheet-covered"
-      let covered = !changingBar && (stage == 4 || stage == 5) ? !startsCovered : startsCovered
+      let changingFit = sample == "sheet-end" || sample == "sheet-reader"
+      let covered = changingFit && (stage == 4 || stage == 5) ? !startsCovered : startsCovered
       check(
         insetScroll === list && list.window != nil && toggle.isDescendant(of: list)
           && host.viewportCover == covered && list.contentInsetAdjustmentBehavior == .automatic
           && list.automaticallyAdjustsScrollIndicatorInsets,
         "sheet lost its list or native adjustment")
-      if changingBar {
+      if sample == "sheet-minimum" {
+        sheetMinimum(page, list, toggle)
+        break
+      }
+      if sample == "sheet-clear" || sample == "sheet-covered" {
         sheetBar(page, sheet, list, toggle)
         break
       }
@@ -681,6 +687,72 @@ final class NavigationChecks {
     if finished { return }
     stage += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + (stage == 2 ? 0.7 : 0.3)) { self.next() }
+  }
+  private func sheetMinimum(_ page: UIViewController, _ list: UIScrollView, _ first: UIControl) {
+    if stage == 2 {
+      press("Sheet bar")
+      return
+    }
+    let frame = list.convert(list.bounds, to: page.view)
+    let top = page.view.safeAreaInsets.top
+    let padding = first.convert(first.bounds, to: list).minY
+    check(
+      abs(frame.minY) < 0.5 && abs(list.safeAreaInsets.top - top) < 0.5
+        && abs(padding - max(96, top)) < 0.5 && abs(list.contentSize.height - 1600 - padding) < 0.5
+        && abs(list.adjustedContentInset.top) < 0.5 && abs(list.adjustedContentInset.bottom) < 0.5,
+      "sheet frame \(frame), safe top \(top), padding \(padding)")
+    // Compare the last row. The reference uses automatic insets and
+    // the app places the clearance in its document.
+    func end(_ scroll: UIScrollView) -> CGFloat {
+      scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+    }
+    if stage == 3 {
+      let reference = UIScrollView(frame: frame)
+      reference.isUserInteractionEnabled = false
+      reference.contentSize = CGSize(width: frame.width, height: 1600)
+      page.view.insertSubview(reference, at: 0)
+      reference.translatesAutoresizingMaskIntoConstraints = false
+      let guide = page.view.safeAreaLayoutGuide
+      NSLayoutConstraint.activate([
+        reference.topAnchor.constraint(equalTo: page.view.topAnchor),
+        reference.leftAnchor.constraint(equalTo: guide.leftAnchor),
+        reference.rightAnchor.constraint(equalTo: guide.rightAnchor),
+        reference.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+      ])
+      page.view.layoutIfNeeded()
+      sheetReference = reference
+    }
+    let reference = sheetReference!
+    let changes: [CGFloat] = [0, 12, 48, 12, 0]
+    let step = stage - 4
+    if step >= 0 {
+      let index = step % changes.count
+      let distance = end(list) - list.contentOffset.y
+      let native = end(reference) - reference.contentOffset.y
+      check(
+        abs(reference.frame.minY - frame.minY) < 0.5 && abs(reference.frame.maxY - frame.maxY) < 0.5
+          && abs(reference.adjustedContentInset.top - top) < 0.5
+          && (top > 96) == (changes[index] == 48) && abs(distance - native) < 0.5,
+        "sheet \(frame), distance \(distance), UIKit \(reference.frame), distance \(native), top \(top)"
+      )
+      geometry.append(["top": top, "padding": padding, "distance": distance, "native": native])
+      if index + 1 < changes.count {
+        page.additionalSafeAreaInsets.top = changes[index + 1]
+        return
+      }
+      if step + 1 == 2 * changes.count {
+        reference.removeFromSuperview()
+        finish()
+        return
+      }
+    }
+    let gap: CGFloat = step < 0 ? 4 : 0
+    list.contentOffset.y = end(list) - gap
+    reference.contentOffset.y = end(reference) - gap
+    check(
+      abs(end(list) - list.contentOffset.y - gap) < 0.5
+        && abs(end(reference) - reference.contentOffset.y - gap) < 0.5,
+      "could not start both lists \(gap) points before the end")
   }
   private func sheetBinding(_ page: UIViewController) {
     if stage == 2 {
@@ -843,6 +915,7 @@ final class NavigationChecks {
         "distance": scroll.contentSize.height + scroll.adjustedContentInset.bottom
           - scroll.bounds.height - scroll.contentOffset.y,
         "scrollSafeArea": scroll.safeAreaInsets.top,
+        "windowTop": window.safeAreaInsets.top,
         "reportedInset": host.viewportInsets.top,
         "marker": marker.convert(marker.bounds, to: scroll).minY,
         "presentedMarker": marker.convert(marker.bounds, to: window).minY,

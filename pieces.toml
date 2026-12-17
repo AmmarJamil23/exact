@@ -488,6 +488,8 @@ grow = [
   [2, "Verify and reload the timed GTK presenter (LLP 1231.000 D30)."],
   [170, "Admit, stamp and verify the opted-in Linux release and export its public bootstrap (LLP 1231.000 D30)."],
   [414, "Plan the drawing roles and link the query worker and presenter from the same Rust sources (LLP 1231.000 D30)."],
+  [178, "Record a native drawing release and prepare signed content against it without a compiler (LLP 1231.000 D30)."],
+  [11, "Link the artwork compositor separately from the button projector (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -1291,6 +1293,7 @@ grow = [
   [6, "Use the document width to choose the reporting axis for extended UIKit strips (LLP 1245.000 S3)."],
   [48, "Keep an idle UIKit strip reader across an interim width clamp during a split change (LLP 1245.000 S3)."],
   [52, "Respect sheet insets and restore unguarded Back with a hidden bar (LLP 1263.001 D1 and D2)."],
+  [22, "Continue the default inspector sheet color through UIKit safe bands (LLP 1263.001 D1)."],
 ]
 
 [[piece]]
@@ -2007,6 +2010,7 @@ grow = [
   [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
   [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
   [27, "Retire stale draw versions and publish the replacement backings together on a scale change (LLP 1231.000 D30)."],
+  [3, "Retain the default paint flags for a compact inspector route (LLP 1263.001 D1)."],
 ]
 
 [[piece]]
@@ -3422,6 +3426,9 @@ grow = [
   [39, "Measure and wrap Windows form paragraphs at the selected text size (LLP 1197 D3 and D5)."],
   [5, "Use the Windows form presenter’s text style in checks of the preview labels (LLP 1197 D5)."],
   [25, "Reveal a Windows edit or automation range after scrolling the form and update the visible field area (LLP 1197 D2 and D5)."],
+  [3, "Report ordinary field visibility to Windows UI Automation (LLP 1197 D2)."],
+  [116, "Offer Windows spelling suggestions for one selected word in an editable field (LLP 1197 D2)."],
+  [47, "Finish pending Windows edits before close and wait on the engine thread while draining frame replies (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3430,6 +3437,9 @@ check = "cargo test -p exact-windows-password"
 seeded = "cargo test -p exact-windows-password seeded_"
 interface = "host/windows/password/src/lib.rs"
 ceiling = 360
+grow = [
+  [3, "Report password field visibility without accessing the value (LLP 1197 D2)."],
+]
 
 [[piece]]
 path = "host/windows/editor"
@@ -3450,6 +3460,9 @@ grow = [
   [41, "Allow text services to select read-only text and reject writes and composition (LLP 1197 D2)."],
   [4, "Detect UI Automation selection and value changes during keyboard replay with the same check as TSF writes (LLP 1197 D2)."],
   [41, "Clip Windows text service bounds, visible ranges and the system caret to the form viewport (LLP 1197 D2)."],
+  [21, "Measure field visibility in the Windows client and withhold visible text when minimized (LLP 1197 D2)."],
+  [4, "Check the Windows editor length limit before offering a replacement (LLP 1197 D2)."],
+  [12, "Keep the last painted keystroke for Windows Backspace in a spare history slot (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3628,6 +3641,8 @@ grow = [
   [18, "Retire the development pipe watch with its window on in-process reload (LLP 1231.000 D30)."],
   [22, "Let the Windows form host set the root font size and scroll position on the shared display (LLP 1197 D2)."],
   [29, "Carry the window allocation and scale together through the GTK input queue (LLP 1231.000 D30)."],
+  [260, "Pin a drawing generation through reload and check the query worker and canvas before confirming health (LLP 1231.000 D30)."],
+  [6, "Mount the artwork container with its native canvas (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3661,6 +3676,8 @@ grow = [
   [159, "Bind state meanings to the signed GTK package and check compatibility in both directions (LLP 1231.000 D30)."],
   [145, "Share the launcher receipt and the installed profile across build, launch and publication (LLP 1231.000 D30)."],
   [5, "Expose drawing roles and the bundled page selection to the Linux packager (LLP 1231.000 D30)."],
+  [231, "Share the signed drawing interface and package validation between publication and launch (LLP 1231.000 D30)."],
+  [37, "Bind artwork roles and native scroll topology to the installed drawing receipt (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3986,6 +4003,7 @@ grow = [
   [23, "Size growing AppKit strips before widening their clip so only the final range limits the reader (LLP 1252 D3)."],
   [6, "Accept the development handshake in debug drawing presenters (LLP 1231.000 D30)."],
   [-6, "Remove the Linux development handshake allowance from AppKit because the GTK trial has its own exception (LLP 1231.000 D30)."],
+  [23, "Preserve native segment identifiers across selection, replacement and accessibility changes (LLP 1252 D3)."],
 ]
 
 [[piece]]

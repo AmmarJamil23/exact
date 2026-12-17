@@ -17,6 +17,7 @@ pub struct Face {
     pub label: String,
     pub placeholder: Option<(String, u32)>,
     pub read_only: bool,
+    pub spellcheck: bool,
     pub secure: bool,
     pub multiline: bool,
     pub submit: bool,
@@ -421,6 +422,11 @@ impl Form {
                                 (hint.clone(), color)
                             }),
                         read_only: meta.preferences.as_ref().is_some_and(|p| p.read_only),
+                        spellcheck: !meta.secure
+                            && meta
+                                .preferences
+                                .as_ref()
+                                .is_some_and(|p| !p.read_only && p.spellcheck == Some(true)),
                         secure: meta.secure,
                         submit: meta.has_submit,
                         max_length: meta.preferences.as_ref().and_then(|prefs| prefs.max_length),

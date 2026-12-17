@@ -51,7 +51,7 @@ pub(super) struct NavUpdate {
 
 #[derive(Clone, Default)]
 pub(super) struct Navigation {
-    split_routes: Box<[u32]>,
+    column_routes: Box<[u32]>,
     nodes: BTreeMap<u32, NavNode>,
     routes: BTreeMap<u32, NavRoute>,
     names: BTreeMap<String, BTreeSet<u32>>,
@@ -77,7 +77,12 @@ impl Tree for RouteTree<'_> {
 impl Navigation {
     pub fn new(plan: &exact_plan::Plan) -> Self {
         Self {
-            split_routes: plan.route_splits.iter().map(|s| s.route.0 + 1).collect(),
+            column_routes: plan
+                .route_splits
+                .iter()
+                .map(|s| s.route.0 + 1)
+                .chain(plan.route_inspectors.iter().map(|i| i.route.0 + 1))
+                .collect(),
             ..Self::default()
         }
     }
@@ -411,9 +416,7 @@ impl Navigation {
                 if r.key
                     .and_then(|key| sides.entries.get(&key))
                     .is_some_and(|(entry, _)| {
-                        entry.node == r.node
-                            && (entry.presentation == exact_scene::Presentation::Inspector as u32
-                                || self.split_routes.contains(&entry.route))
+                        entry.node == r.node && self.column_routes.contains(&entry.route)
                     })
                 {
                     let implicit =

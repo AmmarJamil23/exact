@@ -775,6 +775,31 @@ impl Line {
     }
 }
 
+fn visible_root(hwnd: HWND) -> Option<HWND> {
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        (IsWindowVisible(hwnd).as_bool() && !IsIconic(root).as_bool()).then_some(root)
+    }
+}
+
+/// Field visibility includes the border and padding, even before the
+/// first text layout or when the only visible part contains no text.
+pub fn field_offscreen(hwnd: HWND) -> Result<bool> {
+    let Some(root) = visible_root(hwnd) else {
+        return Ok(true);
+    };
+    unsafe {
+        let mut field = RECT::default();
+        GetWindowRect(hwnd, &mut field)?;
+        let mut page = RECT::default();
+        GetClientRect(root, &mut page)?;
+        let mut origin = POINT::default();
+        ClientToScreen(root, &mut origin).ok()?;
+        OffsetRect(&mut page, origin.x, origin.y).ok()?;
+        Ok(!IntersectRect(&mut RECT::default(), &page, &field).as_bool())
+    }
+}
+
 impl Store {
     pub fn owned_caret(&self) -> Result<Option<RECT>> {
         caret::owned(self.hwnd)
@@ -836,6 +861,6 @@ impl Store {
     }
 
     pub(super) fn visible(&self) -> bool {
-        unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
+        visible_root(self.hwnd).is_some()
     }
 }

@@ -65,7 +65,7 @@ component App:
               button press=reload testId="sheet-load":
                 text "Show list"
             else:
-              scroll id="sheet-body" width="100%" height="100%" box-sizing="border-box" padding-top="var(--exact-safe-area-inset-top, 0px)":
+              scroll id="sheet-body" width="100%" height="100%" box-sizing="border-box" padding-top=(padded ? "max(96px, var(--exact-safe-area-inset-top, 0px))" : "var(--exact-safe-area-inset-top, 0px)"):
                 column height=1600:
                   button press=cover testId="sheet-cover":
                     text "Sheet cover"

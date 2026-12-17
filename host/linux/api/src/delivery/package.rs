@@ -27,23 +27,38 @@ pub fn presenter(boot: &DeliveryBootstrap) -> Result<Provider, String> {
         Provider::Live,
     ]
     .into_iter()
-    .find(|p| p.protocol() == boot.target)
-    .ok_or("Use a supported signed Linux presenter protocol.")?;
+    .find(|p| p.protocol() == boot.target);
+    #[cfg(feature = "drawing-activities")]
+    let provider = provider.or_else(|| {
+        boot.target
+            .strip_prefix(linked::PREFIX)
+            .and_then(exact_delivery::decode_hex)
+            .map(|_| Provider::DrawingActivities)
+    });
+    let provider = provider.ok_or("Use a supported signed Linux presenter protocol.")?;
+    validate(boot)?;
+    if boot
+        .embedded_bundle_id
+        .as_deref()
+        .and_then(exact_delivery::decode_hex)
+        .is_none()
+    {
+        return Err("Provide the embedded Linux package receipt.".into());
+    }
+    Ok(provider)
+}
+
+pub fn validate(boot: &DeliveryBootstrap) -> Result<(), String> {
     if boot.runtime_abi != 1
         || boot.plan_format != exact_plan::FORMAT_VERSION
         || boot.schema_version != SCHEMA.writes
         || boot.min_schema_version.unwrap_or(SCHEMA.writes) != SCHEMA.writes
         || !boot.grants.is_empty()
         || !boot.linked_capabilities.is_empty()
-        || boot
-            .embedded_bundle_id
-            .as_deref()
-            .and_then(exact_delivery::decode_hex)
-            .is_none()
     {
         return Err("Rebuild the Linux launcher with the embedded package receipt and matching update profile.".into());
     }
-    Ok(provider)
+    Ok(())
 }
 
 pub fn installed_profile(boot: &DeliveryBootstrap, embedded: Blob) -> Result<Provider, String> {
@@ -140,10 +155,16 @@ pub fn compare(
         {
             return Err("Keep the Linux schema, asset set and live evolution contract.".into());
         }
-        decode(bytes, provider, &boot.domain)
+        #[cfg(feature = "drawing-activities")]
+        if provider == Provider::DrawingActivities {
+            linked::open(bytes, &boot.domain, &boot.target)?;
+            return Ok(None);
+        }
+        decode(bytes, provider, &boot.domain).map(Some)
     };
-    let (old, a) = check(recovery)?;
-    let (new, b) = check(candidate)?;
+    let (Some((old, a)), Some((new, b))) = (check(recovery)?, check(candidate)?) else {
+        return Ok(());
+    };
     if installed(&old).map(Identity::facts) != installed(&new).map(Identity::facts) {
         return Err("Keep the installed Linux version and build number.".into());
     }
