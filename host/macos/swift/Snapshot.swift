@@ -1,15 +1,8 @@
 import AppKit
 import Foundation
 
-final class Snapshot {
-  #if CAPTURED_SHOWN
-    var authority: ShownAuthority?
-  #endif
-  private(set) var snapAreas = SnapAreas()
-  private var hiddenRoots = Set<UInt32>()
+extension Snapshot {
   var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
-  let raw = exact_snapshot_create()!
-  deinit { exact_snapshot_free(raw) }
 
   func firstChild(_ id: UInt32) -> UInt32? {
     var count = 0
@@ -57,10 +50,7 @@ final class Snapshot {
 
   // Return the subtrees whose surviving views may inherit different accessibility.
   func apply(_ revision: Revision) throws -> [UInt32] {
-    guard exact_snapshot_apply(raw, revision.raw) else {
-      throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
-    }
-    snapAreas.apply(revision)
+    try applyRows(revision)
     let whole = revision.header.whole != 0
     var changed: [UInt32] = []
     if whole {

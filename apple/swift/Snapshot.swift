@@ -1,19 +1,7 @@
 import Foundation
 
-#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-  struct ShownTarget {
-    var target: ExactSceneTarget
-    let authority: ShownAuthority
-  }
-#endif
-final class Snapshot {
-  #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-    var authority: ShownAuthority?
-    func shown(_ target: ExactSceneTarget) -> ShownTarget? {
-      authority.map { ShownTarget(target: target, authority: $0) }
-    }
-  #endif
-  let raw = exact_snapshot_create()!
+extension Snapshot {
+  func apply(_ revision: Revision) throws { try applyRows(revision) }
   var nodes: [ExactSceneNode] { all.compactMap { node($0) } }
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
@@ -26,12 +14,6 @@ final class Snapshot {
       }
       return base
     }
-  #endif
-  #if SNAP
-    private(set) var snapAreas = SnapAreas()
-    private func updateSnapAreas(_ revision: Revision) { snapAreas.apply(revision) }
-  #else
-    @inline(__always) private func updateSnapAreas(_ revision: Revision) {}
   #endif
   func updateGrid(_ revision: Revision, _ scale: CGFloat, _ geometry: inout [UInt32]) {
     var count = 0
@@ -46,19 +28,4 @@ final class Snapshot {
       ExactPixelRect(x: box.origin.x, y: box.origin.y, width: box.width, height: box.height))
     return CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
   }
-  func apply(_ revision: Revision) throws {
-    guard exact_snapshot_apply(raw, revision.raw) else {
-      throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
-    }
-    updateSnapAreas(revision)
-  }
-  #if DEVELOPMENT && COLOUR_SCOPES
-    func applyMeasuring(_ revision: Revision, _ work: inout [Int]) throws {
-      guard exact_snapshot_apply_measured(raw, revision.raw, &work) else {
-        throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
-      }
-      updateSnapAreas(revision)
-    }
-  #endif
-  deinit { exact_snapshot_free(raw) }
 }

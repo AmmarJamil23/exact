@@ -19,6 +19,11 @@ final class Revision: SceneRevision {
   }
 }
 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+  struct ShownTarget {
+    var target: ExactSceneTarget
+    let authority: ShownAuthority
+  }
+
   final class ShownAuthority {
     let raw: OpaquePointer
     init(_ raw: OpaquePointer) { self.raw = raw }
@@ -55,7 +60,42 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
   String(decoding: slice(read), as: UTF8.self)
 }
 
-extension Snapshot {
+final class Snapshot {
+  #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+    var authority: ShownAuthority?
+    func shown(_ target: ExactSceneTarget) -> ShownTarget? {
+      authority.map { ShownTarget(target: target, authority: $0) }
+    }
+  #endif
+  let raw = exact_snapshot_create()!
+  deinit { exact_snapshot_free(raw) }
+
+  #if os(macOS)
+    var hiddenRoots = Set<UInt32>()
+  #endif
+  #if SNAP || os(macOS)
+    private(set) var snapAreas = SnapAreas()
+  #endif
+
+  private func finishApplying(_ revision: Revision, accepted: Bool) throws {
+    guard accepted else {
+      throw NSError(domain: stringBytes { exact_snapshot_error(raw, $0) }, code: 1)
+    }
+    #if SNAP || os(macOS)
+      snapAreas.apply(revision)
+    #endif
+  }
+
+  func applyRows(_ revision: Revision) throws {
+    try finishApplying(revision, accepted: exact_snapshot_apply(raw, revision.raw))
+  }
+
+  #if DEVELOPMENT && COLOUR_SCOPES
+    func applyMeasuring(_ revision: Revision, _ work: inout [Int]) throws {
+      try finishApplying(
+        revision, accepted: exact_snapshot_apply_measured(raw, revision.raw, &work))
+    }
+  #endif
   var header: ExactSceneHeader { exact_snapshot_header(raw).pointee }
   var order: [UInt32] {
     Array(slice { exact_snapshot_order(raw, $0) })
