@@ -121,6 +121,43 @@ export async function recordBreadcrumb(recorder: Steps, step: Breadcrumb): Promi
   try { await recorder.addBreadcrumb?.({ item }); } catch {}
 }
 
+type Interaction = {
+  screen: string;
+  elementId: string;
+  gesture?: 'tap' | 'longPress' | 'pan' | 'swipe' | 'pinch' | 'rotation';
+  parent?: ReportTrace | null;
+};
+
+export async function traceInteraction<T>(
+  recorder: Tracing & Steps, target: Interaction, run: (trace: ReportTrace | null) => T | Promise<T>,
+): Promise<T> {
+  const { screen, elementId, gesture, parent } = target;
+  const valid = (value: string) => typeof value === 'string' && /^[a-zA-Z_][\w-]{0,63}$/.test(value);
+  if (!valid(screen) || !valid(elementId) ||
+      (gesture !== undefined && !['tap', 'longPress', 'pan', 'swipe', 'pinch', 'rotation'].includes(gesture))) {
+    return run(null);
+  }
+  const name = screen + '.' + elementId;
+  const operation = 'ui.action.' + (gesture ?? 'touch');
+  return withTrace(recorder, { name, operation, parent }, async (trace, outcome) => {
+    const data = reportFields({ 'route.name': screen, 'ui.element_id': elementId, ...(gesture ? { gesture } : {}) });
+    outcome.attributes = data;
+    if (recorder.addBreadcrumb) {
+      await recordBreadcrumb(recorder, {
+        category: gesture ? 'gesture' : 'touch', kind: 'user', level: 'info',
+        message: gesture ? name + ' begin' : name, data,
+      });
+    }
+    try {
+      return await run(trace);
+    } finally {
+      if (gesture && recorder.addBreadcrumb) await recordBreadcrumb(recorder, {
+        category: 'gesture', kind: 'user', level: 'info', message: name + ' end', data,
+      });
+    }
+  });
+}
+
 type DeepLink = { url: string; template: string; dispatchDelayMs?: number };
 
 function routePath(path: string): boolean {

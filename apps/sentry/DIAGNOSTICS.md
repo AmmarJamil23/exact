@@ -32,6 +32,34 @@ the user needs. Incomplete or out-of-order frames and loads over 30
 seconds are skipped. Use live traces for profiling and for nesting
 network requests.
 
+## Trace a press or gesture
+
+Wrap the work triggered by a control. Use a stable screen name and a
+control ID such as its static `testId`. Keep the text on the control,
+input values and user IDs out of both names.
+
+```ts
+import { addBreadcrumb, beginTrace, finishTrace } from 'local/reporter';
+import { traceInteraction } from './report';
+
+export async function retryPayment() {
+  const recorder = { beginTrace, finishTrace, addBreadcrumb };
+  return traceInteraction(recorder, { screen: 'Cart', elementId: 'retry' }, submitPayment);
+}
+```
+
+Look for `Cart.retry` with the operation `ui.action.touch`. The callback
+gets the trace for any child spans. Pass `gesture` for a `tap`,
+`longPress`, `pan`, `swipe`, `pinch` or `rotation`. With `addBreadcrumb`
+the helper records a touch or the beginning and end of the gesture's
+work. Pass `getBreadcrumbs` when reporting an error to include these
+steps. Only actions wired in the app are observed.
+
+Both names must start with a letter or underscore, followed by up
+to 63 letters, digits, hyphens or underscores. An invalid label runs
+the action with a null trace. Failures end the span and propagate to
+the caller. Use `reportAction` inside the callback to report a failure.
+
 ## Trace navigation and HTTP requests
 
 Use `traceNavigation` for a screen change. Pass a route name from
