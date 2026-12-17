@@ -1,9 +1,11 @@
+import hashlib
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile, ZipInfo
 
 from prepare_android import CORE, REPLAY
 from setup_reporter import INTERNET, MODULE, PACKAGE, setup
@@ -95,6 +97,34 @@ class SetupTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires --android"):
             setup(self.app, replay=True)
         self.assertEqual(before, self.snapshot())
+
+    def test_cached_apple_archive_requires_matching_bytes_and_preserves_framework_aliases(self):
+        archive = self.app / "apple.zip"
+        mac = "Sentry-Dynamic.xcframework/macos-arm64_x86_64/Sentry.framework/"
+        with ZipFile(archive, "w") as zip_file:
+            zip_file.writestr(mac + "Versions/A/Sentry", b"mac")
+            for path, target in (("Versions/Current", "A"), ("Sentry", "Versions/Current/Sentry")):
+                alias = ZipInfo(mac + path)
+                alias.create_system = 3
+                alias.external_attr = 0o120777 << 16
+                zip_file.writestr(alias, target)
+            zip_file.writestr("Sentry-Dynamic.xcframework/ios-arm64/Sentry.framework/Sentry", b"ios")
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            setup(self.app, macos=True, apple_archive=archive)
+        self.assertEqual(before, self.snapshot())
+        framework = self.module / "macos/Frameworks/macosx/Sentry.framework"
+        with patch("setup_reporter.APPLE_SHA", hashlib.sha256(archive.read_bytes()).hexdigest()):
+            setup(self.app, macos=True, apple_archive=archive)
+            self.assertEqual((framework / "Sentry").read_bytes(), b"mac")
+            self.assertTrue((framework / "Sentry").is_symlink())
+            self.assertFalse((self.module / "ios").exists())
+            setup(self.app, macos=True, apple_archive=archive)
+            (framework / "Versions/A/Sentry").write_bytes(b"other")
+            before = self.snapshot()
+            with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                setup(self.app, ios=True, macos=True, apple_archive=archive)
+            self.assertEqual(before, self.snapshot())
 
     def test_collision_or_redirect_leaves_the_app_untouched(self):
         for name in ("report.ts", "build-id.ts", str(MODULE), "modules/reporter-link"):

@@ -31,9 +31,12 @@ LIBRARIES = {
 }
 
 
-def download(url, digest):
-    with urlopen(url, timeout=30) as response:
-        data = response.read()
+def download(url, digest, *, archive=None):
+    if archive is not None:
+        data = archive.read_bytes()
+    else:
+        with urlopen(url, timeout=30) as response:
+            data = response.read()
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f"checksum mismatch for {url}")
     return data

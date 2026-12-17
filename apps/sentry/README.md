@@ -126,27 +126,16 @@ gesture integrations. It declares Internet access in
 
 ## Prepare the Apple SDK
 
-On a Mac with Xcode, download the [Sentry Cocoa 9.37.0 dynamic framework](https://github.com/getsentry/sentry-cocoa/releases/tag/9.37.0).
-Keep the Apple build in a copy of the sample so the web publisher never
-walks the Mac framework's directory links.
+On a Mac with Xcode and [uv](https://docs.astral.sh/uv/), prepare a
+temporary copy. The [setup helper](setup_reporter.py) verifies the
+[Sentry Cocoa 9.37.0 dynamic framework](https://github.com/getsentry/sentry-cocoa/releases/tag/9.37.0)
+by SHA-256 and extracts the requested slices.
 
 ```sh
-curl -fLsS https://github.com/getsentry/sentry-cocoa/releases/download/9.37.0/Sentry-Dynamic.xcframework.zip -o "$work/sentry.zip"
-sha=40097bd9529d42ac221e4a4de08b183cda39580d09744036ea66787f7edeba37
-printf '%s  %s\n' "$sha" "$work/sentry.zip" | shasum -a 256 -c -
-```
-
-Continue only if the checksum passes. Copy the shared provider and the
-framework slice for each Apple target.
-
-```sh
-unzip -q "$work/sentry.zip" -d "$work"
 mkdir -p "$work/sentry"
 cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/app.ts apps/sentry/report.ts apps/sentry/build-id.ts apps/sentry/modules "$work/sentry/"
-sdk="$work/Sentry-Dynamic.xcframework"
+uv run --no-project python -B apps/sentry/setup_reporter.py "$work/sentry" --ios-simulator --macos
 reporter="$work/sentry/modules/reporter"
-ditto "$sdk/ios-arm64_x86_64-simulator/Sentry.framework" "$reporter/ios/Frameworks/iphonesimulator/Sentry.framework"
-ditto "$sdk/macos-arm64_x86_64/Sentry.framework" "$reporter/macos/Frameworks/macosx/Sentry.framework"
 ```
 
 ### iOS Simulator
@@ -924,6 +913,15 @@ library leaves recording off.
 
 ```sh
 uv run --no-project python -B apps/sentry/setup_reporter.py "$app" --android
+```
+
+For Apple, combine `--ios-simulator`, `--ios` (device) and `--macos`
+as needed. To reuse an archive from a build cache, include
+`--apple-archive /path/to/Sentry-Dynamic.xcframework.zip`. The helper
+checks the same digest offline. You can prepare several targets together.
+
+```sh
+uv run --no-project python -B apps/sentry/setup_reporter.py "$app" --web --android --ios-simulator --macos
 ```
 
 The [module declaration](modules/reporter/module.contract) supplies the

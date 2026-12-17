@@ -9,13 +9,15 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from prepare_android import REPLAY, libraries
+from prepare_android import REPLAY, download, libraries
 
 
 SOURCE = Path(__file__).resolve().parent
 MODULE = Path("modules/reporter")
 PACKAGE = "local/reporter"
 INTERNET = "android.permission.INTERNET"
+APPLE_URL = "https://github.com/getsentry/sentry-cocoa/releases/download/9.37.0/Sentry-Dynamic.xcframework.zip"
+APPLE_SHA = "40097bd9529d42ac221e4a4de08b183cda39580d09744036ea66787f7edeba37"
 
 
 def unique_keys(pairs):
@@ -72,12 +74,41 @@ def stage_sources(app, stage, registered):
         shutil.copyfile(regular(SOURCE / path), target)
 
 
+def stage_apple(work, stage, slices, archive):
+    data = download(APPLE_URL, APPLE_SHA, archive=archive)
+    zip_path = work / "apple.zip"
+    zip_path.write_bytes(data)
+    for source, target in slices:
+        name = f"Sentry-Dynamic.xcframework/{source}/Sentry.framework"
+        # macos frameworks depend on relative aliases. extract only these pinned slices.
+        subprocess.run(["unzip", "-q", zip_path, name + "/*", "-d", work], check=True)
+        framework = stage / MODULE / target / "Sentry.framework"
+        framework.parent.mkdir(parents=True, exist_ok=True)
+        (work / name).rename(framework)
+
+
+def matches(source, dest):
+    if source.is_symlink() or dest.is_symlink():
+        return source.is_symlink() and dest.is_symlink() and source.readlink() == dest.readlink()
+    if source.is_file():
+        return dest.is_file() and source.read_bytes() == dest.read_bytes()
+    if not dest.is_dir() or {p.name for p in source.iterdir()} != {p.name for p in dest.iterdir()}:
+        return False
+    return all(matches(entry, dest / entry.name) for entry in source.iterdir())
+
+
 def publish(stage, app, undo):
     for source in sorted(stage.iterdir()):
         dest = app / source.name
         if dest.is_symlink():
             raise ValueError(f"refusing to follow {dest}")
-        if source.is_dir():
+        if source.name == "Sentry.framework":
+            if not dest.exists():
+                source.rename(dest)
+                undo.callback(dest.rename, source)
+            elif not matches(source, dest):
+                raise ValueError(f"refusing to overwrite {dest}")
+        elif source.is_dir():
             if not dest.exists():
                 dest.mkdir()
                 undo.callback(dest.rmdir)
@@ -109,9 +140,19 @@ def stage_android(app, stage, document, replay):
     return True
 
 
-def setup(app, *, web=False, android=False, replay=False):
+def setup(app, *, web=False, android=False, replay=False, ios=False, ios_simulator=False, macos=False,
+          apple_archive=None):
     if replay and not android:
         raise ValueError("--replay requires --android")
+    slices = []
+    if ios:
+        slices.append(("ios-arm64", "ios/Frameworks/iphoneos"))
+    if ios_simulator:
+        slices.append(("ios-arm64_x86_64-simulator", "ios/Frameworks/iphonesimulator"))
+    if macos:
+        slices.append(("macos-arm64_x86_64", "macos/Frameworks/macosx"))
+    if apple_archive and not slices:
+        raise ValueError("--apple-archive requires an Apple target")
     app = app.resolve(strict=True)
     regular(app / "app.contract")
     manifest = regular(app / "app.json")
@@ -133,6 +174,8 @@ def setup(app, *, web=False, android=False, replay=False):
         changed = not registered
         if android and stage_android(app, stage, document, replay):
             changed = True
+        if slices:
+            stage_apple(work, stage, slices, apple_archive)
         if web:
             output = stage / MODULE / "web/sdk.generated.mjs"
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +200,10 @@ if __name__ == "__main__":
     parser.add_argument("--web", action="store_true", help="bundle the pinned browser SDK")
     parser.add_argument("--android", action="store_true", help="add the Android libraries and INTERNET permission")
     parser.add_argument("--replay", action="store_true", help="include Android's optional replay library")
+    parser.add_argument("--ios", action="store_true", help="stage the iOS device framework")
+    parser.add_argument("--ios-simulator", action="store_true", help="stage the iOS Simulator framework")
+    parser.add_argument("--macos", action="store_true", help="stage the macOS framework")
+    parser.add_argument("--apple-archive", type=Path, help="reuse and verify a local Sentry-Dynamic.xcframework.zip")
     args = parser.parse_args()
     try:
         setup(**vars(args))
