@@ -393,61 +393,46 @@ extension SessionView {
   private func ensureView(
     for id: UInt32, node: ExactSceneNode, focusChanged: inout Bool
   ) -> NSView {
+    func install(_ view: NSView) -> NSView {
+      views[id] = view
+      createdViewCount += 1
+      focusChanged = true
+      return view
+    }
+
     if isImageSceneKind(node.kind) {
       if let existing = views[id], isMacImageView(existing) { return existing }
       retireView(id)
-      let created = makeMacImageView(id)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacImageView(id))
     }
     if isSvgSceneKind(node.kind) {
       if let existing = views[id], isMacVectorView(existing) { return existing }
       retireView(id)
-      let created = makeMacVectorView(id)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacVectorView(id))
     }
     if let surface = macReaderView(node.kind, views[id]) ?? macNativeView(node.kind, views[id]) {
       if views[id] !== surface {
         retireView(id)
-        views[id] = surface
-        createdViewCount += 1
-        focusChanged = true
+        return install(surface)
       }
       return surface
     }
     if isVideoSceneKind(node.kind) {
       if let existing = views[id], isMacVideoView(existing) { return existing }
       retireView(id)
-      let created = makeMacVideoView(id)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacVideoView(id))
     }
     if isWorldSceneKind(node.kind) {
       if let existing = views[id], isMacWorldView(existing) { return existing }
       retireView(id)
-      let created = makeMacWorldView()
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacWorldView())
     }
     if isFormControlSceneKind(node.kind) {
       if let existing = views[id], matchesMacFormControlView(existing, kind: node.kind) {
         return existing
       }
       retireView(id)
-      let created = makeMacFormControlView(id, kind: node.kind, host: self)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacFormControlView(id, kind: node.kind, host: self))
     }
     let kind = SceneKind(rawValue: node.kind) ?? .box
     let wantedType: NSView.Type
@@ -457,11 +442,7 @@ extension SessionView {
       if isInteractiveText {
         if let existing = views[id], existing is SceneLinkTextView { return existing }
         retireView(id)
-        let created = SceneLinkTextView(nodeId: id, frame: .zero)
-        views[id] = created
-        createdViewCount += 1
-        focusChanged = true
-        return created
+        return install(SceneLinkTextView(nodeId: id, frame: .zero))
       }
       let wantGlyph = snapshot.map { hasGlyphLinesRow($0, id) } ?? false
       if let existing = views[id] {
@@ -469,11 +450,7 @@ extension SessionView {
         if !wantGlyph && existing is SceneTextView { return existing }
       }
       retireView(id)
-      let created = wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero))
     case .field:
       let multiline = (node.flags & SceneFlag.fieldMultiline) != 0
       let hints = multiline ? nil : snapshot.flatMap { snapshotFieldHints($0, id) }
@@ -491,11 +468,7 @@ extension SessionView {
     case .scroll:
       if let existing = views[id], isMacScrollView(existing) { return existing }
       retireView(id)
-      let created = makeMacScrollView(id, host: self)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacScrollView(id, host: self))
     case .progress:
       wantedType = SceneProgressView.self
     case .pressable, .button:
@@ -509,28 +482,13 @@ extension SessionView {
       return existing
     }
     retireView(id)
-    let created: NSView
-    switch kind {
-    case .text:
-      created = SceneTextView(frame: .zero)
-    case .field:
-      created = SceneBoxView(nodeId: id, frame: .zero)
-    case .scroll:
-      created = makeMacScrollView(id, host: self)
-    case .progress:
-      created = SceneProgressView(nodeId: id, frame: .zero)
-    case .pressable, .button:
-      created = AppSceneControl(nodeId: id, frame: .zero)
-    default:
-      created =
-        (node.flags & SceneFlag.pressable != 0)
-        ? AppSceneControl(nodeId: id, frame: .zero)
-        : SceneBoxView(nodeId: id, frame: .zero)
+    if wantedType == SceneProgressView.self {
+      return install(SceneProgressView(nodeId: id, frame: .zero))
     }
-    views[id] = created
-    createdViewCount += 1
-    focusChanged = true
-    return created
+    if wantedType == AppSceneControl.self {
+      return install(AppSceneControl(nodeId: id, frame: .zero))
+    }
+    return install(SceneBoxView(nodeId: id, frame: .zero))
   }
 
   private struct ButtonCaption {
@@ -715,10 +673,10 @@ extension SessionView {
       }
       linkText.applyClip(snapshot.row(id, .cliprect))
       let role = mapAppKitRole(snapshot.role(id), pressable: true).0
-      let name = snapshot.name(id).isEmpty ? snapshot.text(id) : snapshot.name(id)
+      let name = snapshot.name(id)
       linkText.syncAccessibility(
-        role: role, label: name, identifier: testIds[id] ?? "", enabled: !disabled && !inert,
-        hidden: axHidden)
+        role: role, label: name.isEmpty ? snapshot.text(id) : name, identifier: testIds[id] ?? "",
+        enabled: !disabled && !inert, hidden: axHidden)
       linkText.onPress = { [weak self] mouse in
         _ = self?.performAccessiblePress(id, mouse: mouse)
       }
@@ -807,7 +765,7 @@ extension SessionView {
       applyAppBoxShadow(box, id, snapshot, self)
 
       var (role, subrole) = mapAppKitRole(
-        snapshot.role(id), pressable: pressable, named: !snapshot.name(id).isEmpty)
+        snapshot.role(id), pressable: pressable, named: { !snapshot.name(id).isEmpty })
       if let progress = box as? SceneProgressView {
         let authored: ExactSceneAuthored? = snapshot.row(id, .authored)
         if let authored, authored.state & macValuedMask != 0 {
@@ -847,7 +805,8 @@ extension SessionView {
           let hasBackdrop =
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
           let face = control.applyNativeButton(
-            title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop)
+            title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop,
+            fonts: &fonts)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
           control.clearNativeButton()
@@ -1042,7 +1001,7 @@ func macTextAlignment(_ style: ExactSceneTextStyle?) -> NSTextAlignment {
 }
 
 /// The AX API mapping of https://www.w3.org/TR/core-aam-1.2/; an unnamed region is no landmark.
-private func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: Bool = true) -> MacAXRole {
+func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: () -> Bool = { true }) -> MacAXRole {
   switch role {
   case .button: return (.button, nil)
   case .heading, .text: return (.staticText, nil)
@@ -1060,7 +1019,7 @@ private func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: Bool = tru
   case .slider: return (.slider, nil)
   case .meter: return (.levelIndicator, NSAccessibility.Subrole(rawValue: "AXMeter"))
   case .toolbar: return (.toolbar, nil)
-  case .region where named: return (.group, .init(rawValue: "AXLandmarkRegion"))
+  case .region where named(): return (.group, .init(rawValue: "AXLandmarkRegion"))
   default:
     if let subrole = groupSubroles[role] { return (.group, .init(rawValue: subrole)) }
     return (pressable && ![.region, .group, .dialog].contains(role) ? .button : .group, nil)
@@ -1084,6 +1043,18 @@ struct MacUpdateFonts {
   }
 
   private var faces: [Face] = []
+  private var bezels: [(title: String, font: NSFont, style: NSButton.BezelStyle)] = []
+
+  mutating func bezel(
+    _ title: String, _ font: NSFont, measure: () -> NSButton.BezelStyle
+  ) -> NSButton.BezelStyle {
+    for entry in bezels where entry.font === font && entry.title.utf8.elementsEqual(title.utf8) {
+      return entry.style
+    }
+    let style = measure()
+    if bezels.count < 8 { bezels.append((title, font, style)) }
+    return style
+  }
 
   @MainActor mutating func textFont(
     _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32,
