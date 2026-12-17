@@ -1,4 +1,4 @@
-//! Signed content for the next Linux GTK launch (LLP 1231.000 D30).
+//! Signed content for Linux GTK (LLP 1231.000 D30).
 use super::*;
 use exact_core_plan::host_facts::DeliveryFacts;
 use exact_delivery::{
@@ -17,7 +17,13 @@ use std::{
 };
 
 mod health;
+#[cfg(feature = "signed-live")]
+pub(in crate::desktop) mod live;
+#[cfg(feature = "signed-network")]
+mod online;
 pub(super) use health::Witness;
+#[cfg(feature = "signed-live")]
+pub use live::EVOLUTION;
 
 const ASSET: &str = "app.exact";
 const SCHEMA: Schema = Schema {
@@ -28,10 +34,17 @@ const SCHEMA: Schema = Schema {
 
 /// A launcher supplies its own baked bootstrap and embedded file receipt.
 /// An update changes neither the presenter nor the installed binary identity.
+#[cfg_attr(feature = "signed-network", derive(Clone))]
 pub struct Installation {
+    #[cfg(feature = "signed-network")]
+    online: bool,
+    #[cfg(feature = "signed-network")]
+    origin: String,
     config: HostConfig,
     presenter: api::Provider,
     installed: DeliveryFacts,
+    #[cfg(feature = "signed-live")]
+    name: String,
 }
 
 struct Content {
@@ -42,10 +55,11 @@ struct Content {
 }
 
 fn decode(bytes: &[u8], presenter: api::Provider, id: &str) -> Result<Content, String> {
-    let (app, plan) = if presenter == api::Provider::Plain {
-        api::decode_desktop::<false, false>(bytes)?
-    } else {
-        api::delivery::decode_for(bytes, presenter)?
+    let (app, plan) = match presenter {
+        api::Provider::Plain => api::decode_desktop::<false, false>(bytes)?,
+        #[cfg(feature = "signed-live")]
+        api::Provider::Live => api::delivery::decode_live(bytes)?,
+        _ => api::delivery::decode_for(bytes, presenter)?,
     };
     if app.id != id || app.dev || app.provider(&plan) != presenter {
         return Err("Rebuild a Linux release for the installed application and presenter.".into());
@@ -67,6 +81,13 @@ fn detail(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+fn timestamp() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
 impl Installation {
     /// Call before starting GTK. Use a private directory owned by this user.
     pub fn open(
@@ -76,10 +97,15 @@ impl Installation {
         private: &Path,
     ) -> Result<Self, String> {
         let (boot, _) = DeliveryBootstrap::parse_for_launch(bootstrap).map_err(detail)?;
-        let presenter = [api::Provider::Plain, api::Provider::Facts]
-            .into_iter()
-            .find(|p| p.protocol() == boot.target)
-            .ok_or("Use the installed plain or facts Linux presenter protocol.")?;
+        let presenter = [
+            api::Provider::Plain,
+            api::Provider::Facts,
+            #[cfg(feature = "signed-live")]
+            api::Provider::Live,
+        ]
+        .into_iter()
+        .find(|p| p.protocol() == boot.target)
+        .ok_or("Use a supported signed Linux presenter protocol.")?;
         if boot.runtime_abi != 1
             || boot.plan_format != exact_plan::FORMAT_VERSION
             || boot.schema_version != SCHEMA.writes
@@ -104,18 +130,22 @@ impl Installation {
         let scope =
             serde_json::to_vec(&(&boot.domain, &boot.channel, &boot.target)).map_err(detail)?;
         let root = private.join(encode_hex(Sha256::digest(scope).into()));
-        let config = boot.into_host_config(
-            root,
-            directory.to_owned(),
-            SCHEMA,
-            [(ASSET.into(), embedded)].into(),
-        );
+        let assets = [(ASSET.into(), embedded)].into();
+        #[cfg(feature = "signed-live")]
+        let assets = live::embedded(presenter, directory, assets)?;
+        let config = boot.into_host_config(root, directory.to_owned(), SCHEMA, assets);
         let data = read_embedded(&config)?;
-        let installed = decode(&data, presenter, &boot.domain)?.facts;
+        let embedded = decode(&data, presenter, &boot.domain)?;
         Ok(Self {
+            #[cfg(feature = "signed-network")]
+            origin: boot.origin.clone(),
+            #[cfg(feature = "signed-network")]
+            online: false,
             config,
             presenter,
-            installed,
+            installed: embedded.facts,
+            #[cfg(feature = "signed-live")]
+            name: embedded.app.name,
         })
     }
 
@@ -132,12 +162,7 @@ impl Installation {
     /// Check a signed release and select it for future openings. Existing
     /// sessions keep their generation. Call this off the GTK thread.
     pub fn install(&self, metadata: &[u8], package: &[u8]) -> Result<ReleaseId, String> {
-        self.install_at(metadata, package, || {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_secs())
-        })
+        self.install_at(metadata, package, timestamp)
     }
 
     fn install_at(
@@ -146,21 +171,22 @@ impl Installation {
         package: &[u8],
         now: impl Fn() -> Option<u64>,
     ) -> Result<ReleaseId, String> {
-        if metadata.len() > METADATA_JSON_LIMIT || package.len() > BUNDLE_JSON_LIMIT {
-            return Err("Linux update exceeds the signed metadata or package limit.".into());
+        if package.len() > BUNDLE_JSON_LIMIT {
+            return Err("Linux update exceeds the package limit.".into());
         }
-        let meta: SignedUpdateMetadata = serde_json::from_slice(metadata).map_err(detail)?;
-        let roots: Vec<_> = meta.root_chain.iter().map(String::as_bytes).collect();
-        let update = SignedUpdate {
-            now: now(),
-            root_chain: &roots,
-            timestamp: meta.timestamp.as_deref().map(str::as_bytes),
-            targets: meta.targets.as_bytes(),
-            manifest: meta.manifest.as_bytes(),
-        };
+        let mut store = self.store()?;
+        let (id, blob) = self.stage(&mut store, metadata, now())?;
+        exact_delivery::verify_blob(package, blob).map_err(detail)?;
+        self.content(package)?;
+        store.stage_blob(id, blob.sha256, package).map_err(detail)?;
+        store.activate_at(id, SCHEMA.writes, now).map_err(detail)?;
+        Ok(id)
+    }
+
+    fn store(&self) -> Result<Delivery, String> {
         let cfg = &self.config;
         read_embedded(cfg)?;
-        let mut store = Delivery::open(
+        Delivery::open(
             &cfg.store_root,
             cfg.envelope.clone(),
             EmbeddedBundle {
@@ -170,29 +196,52 @@ impl Installation {
             },
             cfg.bootstrap.clone().into_trust_state(),
         )
-        .map_err(detail)?;
-        let id = store.stage_update(update, SCHEMA.writes).map_err(detail)?;
+        .map_err(detail)
+    }
+
+    fn stage(
+        &self,
+        store: &mut Delivery,
+        metadata: &[u8],
+        now: Option<u64>,
+    ) -> Result<(ReleaseId, Blob), String> {
+        if metadata.len() > METADATA_JSON_LIMIT {
+            return Err("Linux update exceeds the signed metadata limit.".into());
+        }
+        let meta: SignedUpdateMetadata = serde_json::from_slice(metadata).map_err(detail)?;
+        let roots: Vec<_> = meta.root_chain.iter().map(String::as_bytes).collect();
+        let update = SignedUpdate {
+            now,
+            root_chain: &roots,
+            timestamp: meta.timestamp.as_deref().map(str::as_bytes),
+            targets: meta.targets.as_bytes(),
+            manifest: meta.manifest.as_bytes(),
+        };
+        let cfg = &self.config;
+        let id = store
+            .stage_published_update(update, SCHEMA.writes)
+            .map_err(detail)?;
         let manifest: BundleManifest = serde_json::from_str(&meta.manifest).map_err(detail)?;
         if !(1..(1u64 << 53)).contains(&id.sequence) {
             return Err(
                 "Use a positive, exactly representable Linux update sequence below 2^53.".into(),
             );
         }
-        if manifest.schema != SCHEMA || manifest.assets.len() != 1 {
-            return Err(
-                "Expected a Linux content update with one app.exact and the installed schema."
-                    .into(),
-            );
+        if manifest.schema != SCHEMA || manifest.assets.len() != cfg.embedded_assets.len() {
+            return Err("Use the installed schema and asset set for the Linux update.".into());
         }
         let blob = *manifest
             .assets
             .get(ASSET)
             .ok_or("Include app.exact in the signed release.")?;
-        exact_delivery::verify_blob(package, blob).map_err(detail)?;
-        self.content(package)?;
-        store.stage_blob(id, blob.sha256, package).map_err(detail)?;
-        store.activate_at(id, SCHEMA.writes, now).map_err(detail)?;
-        Ok(id)
+        if blob.bytes > BUNDLE_JSON_LIMIT as u64 {
+            return Err("Linux update exceeds the package limit.".into());
+        }
+        #[cfg(feature = "signed-live")]
+        if self.presenter == api::Provider::Live {
+            live::stage(cfg, &manifest, store, id)?;
+        }
+        Ok((id, blob))
     }
 
     fn launch(&self) -> Result<HostSession, String> {
@@ -210,10 +259,21 @@ impl Installation {
     }
 
     fn load(&self, session: &HostSession) -> Result<Content, String> {
-        let mut content = self.content(&session.open_asset(ASSET).map_err(detail)?)?;
+        #[cfg(feature = "signed-live")]
+        if self.presenter == api::Provider::Live {
+            live::verify(session)?;
+        }
+        self.mounted(
+            &session.open_asset(ASSET).map_err(detail)?,
+            session.active_release(),
+        )
+    }
+
+    fn mounted(&self, bytes: &[u8], release: ActiveRelease) -> Result<Content, String> {
+        let mut content = self.content(bytes)?;
         let cfg = &self.config;
         content.facts.stream = format!("{}/{}", cfg.bootstrap.channel, cfg.envelope.target);
-        if let ActiveRelease::Staged(id) = session.active_release() {
+        if let ActiveRelease::Staged(id) = release {
             content.facts.seq = id.sequence;
         }
         Ok(content)

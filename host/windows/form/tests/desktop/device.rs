@@ -248,15 +248,22 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     let wrapped = " 👩🏾‍🔬 e\u{301} אב 🦊 12 z ".repeat(32);
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
     let changes = &["1", "2", "東", "🦊", ""][..];
-    for (head, edits, after) in [
-        ("Paris ", changes, joined.as_str()),
-        ("Paris ", changes, wrapped.as_str()),
+    for (wrap, head, edits, after) in [
+        (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
+        (false, "A ", changes, " 🦊 e\u{301} אבג"),
+        (false, "✈️ 東京 ⛵ ⛺ 🏔️ Bogotá 🌎 Oslo 🐾 ", changes, ""),
+        (true, "⚽ ✈️ ", changes, " e\u{301} ☀️"),
+        (true, "👩🏾‍🔬 a 🦊 ", changes, " e\u{301} אבג"),
+        (true, "Paris ", changes, joined.as_str()),
+        (true, "Paris ", changes, wrapped.as_str()),
         (
+            true,
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
             &end[..],
             "",
         ),
         (
+            true,
             "note\n",
             &middle[..],
             "\nWalking across the entire field now",
@@ -269,7 +276,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         };
         let offset = head.encode_utf16().count();
         let document = Document::new(field, 1, &format!("{head}{after}")).unwrap();
-        let store = Store::multiline(hwnd, document);
+        let store = Store::open(hwnd, document, wrap, None);
         let mut end = offset;
         for dpi in [96, 120, 144, 192, 96] {
             for &tail in edits {
@@ -280,7 +287,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 assert_eq!(text, format!("{head}{tail}{after}"));
                 let mut document = Document::new(field, 1, &text).unwrap();
                 document.select(end..end).unwrap();
-                let reference = Store::multiline(hwnd, document);
+                let reference = Store::open(hwnd, document, wrap, None);
                 let (caret, bounds, actual) = sample(hwnd, &store, &line, dpi)?;
                 let (cursor, selection, expected) = sample(hwnd, &reference, &full, dpi)?;
                 assert_eq!(caret, cursor);
@@ -288,7 +295,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
                 assert_eq!(actual.len(), expected.len());
                 if let Some(i) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
                     panic!(
-                        "stale tail at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
+                        "stale ink at {i} with {tail:?} at {dpi} dpi {:#x} vs {:#x}",
                         actual[i], expected[i]
                     );
                 }

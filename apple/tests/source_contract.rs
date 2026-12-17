@@ -583,9 +583,10 @@ fn apple_multi_window_and_split_host_w1_invariants_hold_1212_003() {
     let present = method("func presentEntries(");
     let (before_sync, _) = present.split_once("syncSplitColumns(").unwrap();
     assert!(before_sync.contains("retireModals(keeping: desiredModalGroups,"));
-    let retire = method("func retireModals(");
-    let (_, args) = retire.split_once("modals.retire(").unwrap();
-    assert!(args.trim_start().starts_with("keeping: keeping,"));
+    let retire = method("private func retireModals(");
+    let (before_dismiss, arguments) = retire.split_once("modals.retire(").unwrap();
+    assert!(before_dismiss.contains("clearModalInteractiveState(group, nav)"));
+    assert!(arguments.trim_start().starts_with("keeping: keeping,"));
 
     // 4. WindowHost tracks committedScene, rejects exact:new:*, uses exact.window.open, and
     // defers single-window fallback via DispatchQueue.main.async.
