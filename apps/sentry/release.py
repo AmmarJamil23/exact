@@ -2,12 +2,20 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 
 from prepare_android import stage_mapping
 from setup_reporter import MODULE, SOURCE, regular
+
+
+def local_env():
+    env = {**os.environ, "SENTRY_CLI_NO_TELEMETRY": "1"}
+    env.pop("SENTRY_AUTH_TOKEN", None)
+    env.pop("SENTRY_DSN", None)
+    return env
 
 
 def stage_app(app, work, *, android):
@@ -55,7 +63,7 @@ def stage_app(app, work, *, android):
         (source / "node_modules").symlink_to((app / "node_modules").resolve(), target_is_directory=True)
     if android:
         stage_mapping(source / MODULE / "android", work / "mapping.uuid")
-    subprocess.run(["bun", SOURCE / "symbols.mjs", "create", source / "build-id.ts"], check=True)
+    subprocess.run(["bun", SOURCE / "symbols.mjs", "create", source / "build-id.ts"], env=local_env(), check=True)
     return source
 
 
@@ -64,13 +72,13 @@ def build(platform, app, work):
     if platform == "web":
         with (work / "web.json").open("xb") as report:
             subprocess.run(["exact", "--static-web", "build", source, "--map", "--out", work / "dist",
-                            "--json"], stdout=report, check=True)
+                            "--json"], env=local_env(), stdout=report, check=True)
         bytecode = None
     else:
         symbols = work / "symbols"
         symbols.mkdir()
         subprocess.run(["contract", "build", source / "app.contract", "--map", "-o", symbols / "app.plan"],
-                       check=True)
+                       env=local_env(), check=True)
         bytecode = symbols / "app.ibc"
     stage_maps(work, work / "upload", bytecode)
 
@@ -89,7 +97,7 @@ def stage_maps(work, out, bytecode):
         args = ["stage-web", identifier, work / "web.json", web_asset(work)]
     else:
         args = ["stage", identifier, work / "symbols", regular(bytecode)]
-    subprocess.run(["bun", SOURCE / "symbols.mjs", *args, out], check=True)
+    subprocess.run(["bun", SOURCE / "symbols.mjs", *args, out], env=local_env(), check=True)
 
 
 if __name__ == "__main__":

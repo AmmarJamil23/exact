@@ -85,7 +85,7 @@ map pair in `upload`. The original app keeps its empty [build-id.ts](build-id.ts
 
 ```sh
 uv run --no-project python -B apps/sentry/release.py web apps/sentry "$work/site"
-bunx sentry@4.8.0 sourcemaps resolve "$work/site/upload" --json
+uv run --no-project python -B apps/sentry/upload.py "$work/site"
 ```
 
 Match the resolved ID to the `sourcemap` image under
@@ -224,8 +224,7 @@ a private upload directory with the map and a copy of the bundle.
 It appends linking comments after the code to preserve frame positions.
 
 ```sh
-cmp "$bytecode" "$release/symbols/app.ibc"
-bunx sentry@4.8.0 sourcemaps resolve "$release/upload" --json
+uv run --no-project python -B apps/sentry/upload.py "$release" --bytecode "$bytecode"
 ```
 
 Expect one resolved map with a debug ID. Compare it to the
@@ -289,6 +288,32 @@ R8 build marker in the DEX and recomputes the mapping checksum.
 Preserve `mapping.uuid` with `mapping.txt` and the native symbols.
 Use the same explicit UUID for the [mapping upload](https://docs.sentry.io/platforms/android/enhance-errors/proguard/)
 in CI. Letting the CLI derive one from the file would select another ID.
+
+### Check and upload in CI
+
+[Run the checks](upload.py) once per release. Choose one command below
+and use the same private directory you passed to `release.py`. For an
+Apple release, build the staged `app` and unpack the dSYM as above.
+
+```sh
+uv run --no-project python -B apps/sentry/upload.py "$work/site"
+uv run --no-project python -B apps/sentry/upload.py "$work/native" --bytecode "$bytecode"
+uv run --no-project python -B apps/sentry/upload.py "$work/native" --apple "$bundle" "$dsym"
+uv run --no-project python -B apps/sentry/upload.py "$work/release-android" --play "$play"
+```
+
+These commands check without uploading. The helper rebuilds the upload
+pair from the private files, compares it to `upload` and verifies the
+debug ID with Sentry CLI. Use `--bytecode` for a TypeScript update.
+`--apple` also checks the main executable against the unpacked dSYM.
+`--play` includes the arm64 library and single-DEX R8 mapping.
+
+To send the files, [configure Sentry CLI](https://docs.sentry.io/platforms/javascript/sourcemaps/uploading/cli/)
+in the upload job. Set `SENTRY_ORG`, `SENTRY_PROJECT` and the secret
+`SENTRY_AUTH_TOKEN`. Review the generated JavaScript, paths and symbols.
+Add **`--upload`** to the chosen command. All checks run before the
+first upload. A network failure can still leave some files uploaded.
+Retry with the same artifacts. Keep the token out of the app and logs.
 
 ## Check the related reports
 
