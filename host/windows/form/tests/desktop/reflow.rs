@@ -909,8 +909,8 @@ pub(super) unsafe fn check(
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
 
-    // A selection crossing a hard break has a known left and right end
-    // even when the paragraphs on either side contain reversed runs.
+    // Compare both active ends before and after layout, across a hard
+    // break and with one visible left-to-right endpoint on the same line.
     for (i, (key, reverse)) in [
         (VK_LEFT, false),
         (VK_RIGHT, false),
@@ -918,10 +918,16 @@ pub(super) unsafe fn check(
         (VK_RIGHT, true),
     ]
     .into_iter()
+    .cycle()
+    .take(8)
     .enumerate()
     {
         let body = "Latin עברית كتب ".repeat(256);
-        let text = format!("אבג{i}{body}\n🦊{body}{i} كتب");
+        let text = match i {
+            0..4 => format!("אבג{i}{body}\n🦊{body}{i} كتب"),
+            4 | 5 => format!("Αθήνα{i}{body} كتب"),
+            _ => format!("אבג{i}{body}東京"),
+        };
         let end = text.encode_utf16().count();
         let at = if key == VK_LEFT { 0 } else { end };
         paste(form, &text)?;

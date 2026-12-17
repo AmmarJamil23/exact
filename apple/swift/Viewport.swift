@@ -505,6 +505,13 @@ import UIKit
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
+        // The docked keyboard can settle before this port receives its new inset.
+        defer {
+          if next.keyboard {
+            revealEditor(
+              self, scroll, old.keyboard ? old.indicators.bottom : nil, indicators.bottom)
+          }
+        }
         guard next.content != old.content || padding != old.padding else { continue }
         let rebase = returning != nil
         returning = nil
@@ -770,6 +777,9 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func scrollTermsHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
 ) -> ExactScrollTerms? { nil }
+@inline(__always) private func revealEditor<T: UIView>(
+  _: T, _: UIScrollView, _: CGFloat?, _: CGFloat
+) {}
 @inline(__always) private func takeSearchOrigin<T: UIView>(
   _: T, _: UInt32, _: UIScrollView
 ) -> CGFloat? { nil }

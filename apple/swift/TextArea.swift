@@ -1,5 +1,7 @@
 import UIKit
 
+@inline(__always) private func layoutTextMaterial<T: UIView>(_: T) {}
+
 /// Multiline input shares controlled values and composition with UITextField (LLP 1245.000 S2).
 @MainActor
 class SceneTextArea: UITextView, TextInputView {
@@ -47,6 +49,7 @@ class SceneTextArea: UITextView, TextInputView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    layoutTextMaterial(self as UITextView)
     let inset = textContainerInset
     let availW = max(0, bounds.width - inset.left - inset.right)
     let size = placeholderLabel.sizeThatFits(

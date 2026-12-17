@@ -484,11 +484,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
-    if hooks.window_host && (hooks.owner.controller_margins || hooks.resident || hooks.development)
-    {
+    // Only the native scene catalogue declares the margin tables these writers read.
+    let reloaded_margins = hooks.native_hints && (hooks.resident || hooks.development);
+    if hooks.window_host && (hooks.owner.controller_margins || reloaded_margins) {
         out.push_str(include_str!("../../../swift/ControllerMargins.swift"));
     }
-    if hooks.owner.view_margins || hooks.resident || hooks.development {
+    if hooks.owner.view_margins || reloaded_margins {
         out.push_str(include_str!("../../../swift/ViewMargins.swift"));
     }
     if hooks.owner.view_geometry && !hooks.canvas {
@@ -793,6 +794,14 @@ impl super::SwiftHooks {
                  @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets, _ changed: Bool) -> Int32? { FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets, changed: changed) }\n\
                  @MainActor func engineSplitColumnFrames(_ view: SessionView, activeCols: [UInt32], height: CGFloat) -> [CGRect] { FoldHost.columnFrames(session: view.session, activeCols: activeCols, height: height) }\n\
                  @MainActor func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }\n",
+            );
+        }
+        if self.field && self.scroll {
+            out.push_str(
+                r#"@MainActor func revealEditor(_ owner: SessionView, _ scroll: UIScrollView, _ previous: CGFloat?, _ clearance: CGFloat) {
+  KeyboardHost.revealCaret(in: scroll, owner: owner, previous: previous, clearance: clearance)
+}
+"#,
             );
         }
         if self.field || self.fold_env || self.native_views {

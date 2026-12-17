@@ -141,6 +141,13 @@ fn seeded_link_keeps_distant_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_inline_code_keeps_distant_markdown_edits_local() -> Result<()> {
+    markdown_edit("*Report* on visits to the `museum`")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;

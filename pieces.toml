@@ -1346,6 +1346,8 @@ grow = [
   [20, "Read UIKit travel on the axis of the authored scroll listener (LLP 1172.002 E7)."],
   [4, "Restore a clamped strip as UIKit regains travel without side insets (LLP 1245.000 S3)."],
   [22, "Use the mounted search editor’s keyboard and correction defaults when the app leaves them open (LLP 1263.002 D1)."],
+  [42, "Reveal an inline editor’s native caret when a docked keyboard changes the visible area (LLP 1263.002 D2)."],
+  [12, "Keep the material on the text view’s bounds and leave its scrolling content under UIKit (LLP 1053.000)."],
   [31, "Pass device language and regional preferences to localized AppKit sessions (LLP 1060)."],
 ]
 
@@ -3595,6 +3597,8 @@ grow = [
   [76, "Bound the parse for local Windows edits in long runs of independent Markdown lines (LLP 1197 D2)."],
   [11, "Keep local edits independent of complete Markdown links on distant Windows lines (LLP 1197 D2)."],
   [4, "Recognize left-to-right letters across scripts when checking for repeated Windows font requests (LLP 1197 D2)."],
+  [7, "Keep Markdown edits local around paired backticks and exclude padding from the marker count (LLP 1197 D2)."],
+  [23, "Resolve Windows selections before layout and distinguish line breaks from font changes on painted rows (LLP 1197 D2)."],
 ]
 
 [[piece]]

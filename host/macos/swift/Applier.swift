@@ -166,20 +166,12 @@ extension SessionView {
     var dirtyParentViews: [ObjectIdentifier: NSView] = [:]
     revisitAppScrollOrder(self, &dirtyParentViews)
     let detachedRecycled = detachAppRecycledViews(self, recyclePlan)
-    if whole {
-      for id in views.keys where snapshot.node(id) == nil {
-        if hoveredNode == id { hoveredNode = nil }
-        if fieldFocus?.node == id { fieldFocus = nil }
-        retireAppBoxShadow(self, id)
-        retireView(id)
-      }
-    } else {
-      for id in removed {
-        if hoveredNode == id { hoveredNode = nil }
-        if fieldFocus?.node == id { fieldFocus = nil }
-        retireAppBoxShadow(self, id)
-        retireView(id)
-      }
+    let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
+    for id in retiring {
+      if hoveredNode == id { hoveredNode = nil }
+      if fieldFocus?.node == id { fieldFocus = nil }
+      retireAppBoxShadow(self, id)
+      retireView(id)
     }
     adoptAppRecycledViews(self, detachedRecycled)
 
@@ -793,7 +785,7 @@ extension SessionView {
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
           let face = control.applyNativeButton(
             title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop,
-            fonts: &fonts)
+            bezels: buttonBezels)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
           control.clearNativeButton()
@@ -1030,18 +1022,6 @@ struct MacUpdateFonts {
   }
 
   private var faces: [Face] = []
-  private var bezels: [(title: String, font: NSFont, style: NSButton.BezelStyle)] = []
-
-  mutating func bezel(
-    _ title: String, _ font: NSFont, measure: () -> NSButton.BezelStyle
-  ) -> NSButton.BezelStyle {
-    for entry in bezels where entry.font === font && entry.title.utf8.elementsEqual(title.utf8) {
-      return entry.style
-    }
-    let style = measure()
-    if bezels.count < 8 { bezels.append((title, font, style)) }
-    return style
-  }
 
   @MainActor mutating func textFont(
     _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32,

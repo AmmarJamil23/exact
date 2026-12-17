@@ -108,12 +108,12 @@ fn independent(source: &str) -> bool {
     for byte in source.bytes() {
         match byte {
             b'[' | b']' => brackets += 1,
-            b'`' | b'\\' | b'<' | b'>' | b'|' => return false,
-            b'*' | b'_' | b'~' => markers += 1,
+            b'\\' | b'<' | b'>' | b'|' => return false,
+            b'`' | b'*' | b'_' | b'~' => markers += 1,
             _ => {}
         }
     }
-    if source.contains("~~~") {
+    if source.contains("~~~") || source.contains("```") {
         return false;
     }
     if markers == 0 && brackets == 0 && !source.contains("://") {
@@ -129,11 +129,20 @@ fn independent(source: &str) -> bool {
     {
         return false;
     }
+    // Code delimiters include padding spaces. Counting those spaces as
+    // markers can conceal an unmatched opener elsewhere in the group.
+    let units: Vec<_> = source.encode_utf16().collect();
     let paired = parsed
         .delimiters
         .iter()
-        .map(|(a, b)| (a.end - a.start) + (b.end - b.start))
-        .sum::<u32>();
+        .flat_map(|(open, close)| [open, close])
+        .map(|range| {
+            units[range.start as usize..range.end as usize]
+                .iter()
+                .filter(|&&unit| unit != u16::from(b' '))
+                .count()
+        })
+        .sum::<usize>();
     markers == paired
 }
 
