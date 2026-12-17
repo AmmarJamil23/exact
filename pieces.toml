@@ -1426,6 +1426,7 @@ ceiling = 63500
 grow = [
   [53, "Distinguish an unconditional router pop from a press that must run before UIKit can leave a visit (LLP 1172.023.000 R10)."],
   [100, "Carry a local drag only to the visit opened by a live spring link and read that visit without cloning the router (LLP 1263.003)."],
+  [33, "Keep overlapping mounted rows after a jump to either list edge and check slot and render counts through a source change (LLP 1270.002)."],
   [33, "Project the public card or ordered files separately from a frozen private drag item (LLP 1231.000 D21)."],
   [11, "Freeze public text at lift and check the live receiver before claiming a local release (LLP 1231.000 D21)."],
   [46, "Match stable list windows with two ordered cursors and size placement buffers from the surviving and rendered children (LLP 1190 C3)."],

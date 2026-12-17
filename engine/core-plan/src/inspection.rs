@@ -450,9 +450,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // only a full match can reuse a result.
     const PAGE: usize = 4096;
     let mut pages = Vec::with_capacity(p.bindings.len().div_ceil(PAGE));
-    let block_guard = styles
-        .filter(|_| SELECT & BOUND_STYLE != 0)
-        .and_then(|unit| unit.block);
+    let bound_styles = styles.filter(|_| SELECT & BOUND_STYLE != 0);
+    let block_guard = bound_styles.and_then(|unit| unit.block);
     let (mut has_block, mut has_computed) = (false, false);
     let display_scope = styles.and_then(|unit| unit.display_scope);
     let mut scope = DisplayScope {
@@ -875,11 +874,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         children[i] == count && !mount_parents.contains(&exact_plan::NodesId(i as u32))
     };
     let is_leaf = |i| fixed_children(i, 0);
-    let control_ancestors = if SELECT & BOUND_STYLE != 0 && has_computed {
-        computed::control_ancestors(p)
-    } else {
-        Default::default()
-    };
+    let control_ancestors = (SELECT & BOUND_STYLE != 0 && has_computed)
+        .then(|| computed::control_ancestors(p))
+        .unwrap_or_default();
     let mut region_span = None;
     let mut in_region = |n| {
         let span = region_span.get_or_insert_with(|| links.regions.and_then(|r| (r.interval)(p)));
@@ -887,9 +884,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     };
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
-    let mut offsets = styles
-        .filter(|_| SELECT & BOUND_STYLE != 0)
-        .and_then(|s| Some((s.offsets?, s.parse, Default::default())));
+    let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
     let filters = host == AdmissionHost::UIKit
         && rules.contains_key(&(BindingKind::Style, exact_schema::StyleId::Filter as u16));
     #[cfg(not(exact_core_no_std))]
