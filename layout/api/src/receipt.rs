@@ -91,13 +91,23 @@ struct Edge {
 
 // A moving window can leave a few edges on widely separated pages. Keep
 // those together, then switch once to indexed lookup for a wider change.
-enum Unmatched {
+struct Unmatched {
+    table: EdgeTable,
+    // Parents are allocated after their children. Expand unmatched parents first so a
+    // reparented subtree can meet its other incoming edge before either side walks it.
+    by_id: BinaryHeap<(FragmentId, SceneKey)>,
+}
+
+enum EdgeTable {
     Small(Vec<(SceneKey, Edge)>),
     Paged { pages: Pages<Edge>, changes: usize },
 }
 impl Default for Unmatched {
     fn default() -> Self {
-        Self::Small(Vec::new())
+        Self {
+            table: EdgeTable::Small(Vec::new()),
+            by_id: BinaryHeap::new(),
+        }
     }
 }
 impl Unmatched {
@@ -114,38 +124,63 @@ impl Unmatched {
                     .any(|(k, _)| k.slot() >> 8 != key.slot() >> 8))
     }
 
+    // A small shift can match every edge during the walk. Order only
+    // the survivors, before expanding the first one or moving to pages.
+    fn index(by_id: &mut BinaryHeap<(FragmentId, SceneKey)>, entries: &[(SceneKey, Edge)]) {
+        if by_id.is_empty() {
+            by_id.extend(entries.iter().map(|(key, edge)| (edge.visit.id, *key)));
+        }
+    }
+
     #[inline(always)]
     fn insert(&mut self, key: SceneKey, edge: Edge) {
-        match self {
-            Self::Small(entries) if Self::compact(entries, key) => entries.push((key, edge)),
-            Self::Small(entries) => {
+        match &mut self.table {
+            EdgeTable::Small(entries) if Self::compact(entries, key) => {
+                entries.push((key, edge));
+                if self.by_id.is_empty() {
+                    return;
+                }
+            }
+            EdgeTable::Small(entries) => {
+                Self::index(&mut self.by_id, entries);
                 let mut pages = Pages::default();
                 for (k, v) in entries.drain(..) {
                     pages.insert_fresh(k, v);
                 }
                 pages.insert_fresh(key, edge);
-                *self = Self::Paged {
+                self.table = EdgeTable::Paged {
                     changes: pages.page_count(),
                     pages,
                 };
             }
-            Self::Paged { pages, changes } => {
+            EdgeTable::Paged { pages, changes } => {
                 let before = pages.page_count();
                 pages.insert_fresh(key, edge);
                 *changes += pages.page_count() - before;
             }
         }
+        self.by_id.push((edge.visit.id, key));
+    }
+
+    fn next_edge(&mut self) -> Option<Pair> {
+        if let EdgeTable::Small(entries) = &self.table {
+            Self::index(&mut self.by_id, entries);
+        }
+        // Its opposite may already have matched it. A stale heap entry
+        // consumes one visit, just as expanding a live edge does.
+        let (id, key) = self.by_id.pop()?;
+        self.take(key, Some(id))
     }
 
     #[inline(always)]
     fn take(&mut self, key: SceneKey, expected: Option<FragmentId>) -> Option<Pair> {
         let matches = |edge: &Edge| expected.is_none_or(|id| edge.visit.id == id);
-        let edge = match self {
-            Self::Small(entries) => {
+        let edge = match &mut self.table {
+            EdgeTable::Small(entries) => {
                 let i = entries.iter().position(|(k, e)| *k == key && matches(e))?;
                 entries.swap_remove(i).1
             }
-            Self::Paged { pages, changes } => {
+            EdgeTable::Paged { pages, changes } => {
                 let before = pages.page_count();
                 let edge = pages.remove_if(&key, matches)?;
                 *changes += before - pages.page_count();
@@ -159,16 +194,16 @@ impl Unmatched {
     }
 
     fn take_page_changes(&mut self) -> usize {
-        match self {
-            Self::Small(_) => 0,
-            Self::Paged { changes, .. } => core::mem::take(changes),
+        match &mut self.table {
+            EdgeTable::Small(_) => 0,
+            EdgeTable::Paged { changes, .. } => core::mem::take(changes),
         }
     }
 
     fn len(&self) -> usize {
-        match self {
-            Self::Small(entries) => entries.len(),
-            Self::Paged { pages, .. } => pages.len(),
+        match &self.table {
+            EdgeTable::Small(entries) => entries.len(),
+            EdgeTable::Paged { pages, .. } => pages.len(),
         }
     }
 
@@ -177,16 +212,16 @@ impl Unmatched {
     }
 
     fn retire(self, arena: &FragmentArena) {
-        if let Self::Paged { pages, .. } = self {
+        if let EdgeTable::Paged { pages, .. } = self.table {
             pages.retire(arena);
         }
     }
 
     #[cfg(test)]
     fn directory_chunks(&self) -> usize {
-        match self {
-            Self::Small(_) => 0,
-            Self::Paged { pages, .. } => pages.directory_chunks(),
+        match &self.table {
+            EdgeTable::Small(_) => 0,
+            EdgeTable::Paged { pages, .. } => pages.directory_chunks(),
         }
     }
 }
@@ -282,9 +317,6 @@ pub struct ReceiptDiffJob {
     initial: Option<Pair>,
     lists: Vec<Children>,
     unmatched: Unmatched,
-    // Parents are allocated after their children. Expand unmatched parents first so a
-    // reparented subtree can meet its other incoming edge before either side walks it.
-    by_id: BinaryHeap<(FragmentId, SceneKey)>,
     finished: bool,
 }
 impl ReceiptDiffJob {
@@ -308,7 +340,6 @@ impl ReceiptDiffJob {
             }),
             lists: vec![],
             unmatched: Unmatched::default(),
-            by_id: BinaryHeap::new(),
             finished: false,
         }
     }
@@ -349,7 +380,6 @@ impl ReceiptDiffJob {
             }
             self.compare(pair, patches);
         } else {
-            self.by_id.push((visit.id, k));
             self.unmatched.insert(k, Edge { visit, old });
         }
     }
@@ -519,12 +549,8 @@ impl ReceiptDiffJob {
             }
             return;
         }
-        if let Some((id, k)) = self.by_id.pop() {
-            // Its opposite may already have met this edge. Consuming a stale
-            // heap entry costs one visit, just as expanding a live one does.
-            if let Some(pair) = self.unmatched.take(k, Some(id)) {
-                self.compare(pair, patches);
-            }
+        if let Some(pair) = self.unmatched.next_edge() {
+            self.compare(pair, patches);
         }
     }
     /// Each charge admits at most 256 entries or fragment visits.
@@ -881,6 +907,23 @@ mod tests {
                 .collect(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_one_row_shift_leaves_only_two_pending_edges() {
+        let arena = FragmentArena::default();
+        let mut ids: Vec<_> = (1..=1024).map(|i| fragment(&arena, i, &[])).collect();
+        let old = fragment(&arena, 0, &ids);
+        ids.rotate_left(1);
+        let new = fragment(&arena, 0, &ids);
+        let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
+        assert!(job.step(&mut Budget::new(1)).is_none());
+        assert_eq!(job.unmatched.len(), 2);
+        assert_eq!(job.unmatched.by_id.capacity(), 0);
+        let receipt = job.step(&mut Budget::new(32)).unwrap();
+        let mut scene = fresh_walk(&arena, old);
+        apply_receipt(&mut scene, &receipt).unwrap();
+        assert_eq!(scene, fresh_walk(&arena, new));
     }
 
     #[test]

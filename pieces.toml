@@ -2978,6 +2978,7 @@ grow = [
   [136, "Match small sets of displaced fragments together and bound page work during wider receipt diffs (LLP 1186 E10)."],
   [31, "Use one shared page when neighboring edges would otherwise grow the pending vector (LLP 1186 E10)."],
   [43, "Read receipt keys and geometry together and check a live replacement under stationary ancestors (LLP 1186 E10)."],
+  [37, "Order only surviving receipt edges and check bounded storage during a long row shift (LLP 1186 E10)."],
 ]
 
 [[piece]]
