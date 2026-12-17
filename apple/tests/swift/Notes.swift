@@ -95,7 +95,10 @@ final class NotesDrive {
         ancestor.accessibilityElementsHidden = hidden
         let a11y = external.filter { $0["node"] != nil }.map { ["label": $0["label"]!, "traits": $0["traits"]!] }
         let expected = snapshot.order.filter { snapshot.role($0) != .none }.map {
-            ["label": snapshot.name($0), "traits": snapshot.role($0).traits.union(snapshot.node($0)?.kind == SceneKind.field.rawValue ? UITextField().accessibilityTraits : []).rawValue] as [String: Any]
+            let kind = snapshot.node($0)?.kind
+            var traits = snapshot.role($0).traits(for: kind)
+            if kind == SceneKind.field.rawValue { traits.formUnion(UITextField().accessibilityTraits) }
+            return ["label": snapshot.name($0), "traits": traits.rawValue] as [String: Any]
         }
         records.append(["step":at+1,"delivery": result["delivery"] ?? NSNull(), "cancelled": result["cancelled"] ?? [], "name": current["name"] ?? "", "texts": texts, "url": result["url"] ?? "",
             "accessibility": a11y, "expectedAccessibility": expected, "windowAccessibility": external, "pushed": host.navigation.values.contains { $0.viewControllers.count > 1 }, "turns": result["turns"] ?? [],
