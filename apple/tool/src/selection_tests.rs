@@ -1158,8 +1158,8 @@ fn scroll_maintenance_follows_the_scroll_kind_admission() {
     for (body, scroll, hints) in [
         ("text \"Hello\"", false, false),
         ("scroll height=80\n      text \"Overflow\"", true, false),
-        ("scroll height=80 scrollLeft=96\n      text \"Across\"", true, true),
-        ("scroll height=80 scrollTop=96\n      text \"Down\"", true, true),
+        ("scroll height=8 scrollLeft=1\n      text \"A\"", true, true),
+        ("scroll height=8 scrollTop=1\n      text \"B\"", true, true),
     ] {
         let plan = contract::compile(&format!("component Test\n  view\n    {body}\n")).unwrap();
         assert_eq!(native(&plan, "Scroll"), scroll);
