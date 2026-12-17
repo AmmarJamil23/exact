@@ -16,12 +16,35 @@ error**. Match the ID on screen to the receiver's `event_id`. Send a
 note and check its `contexts.feedback.associated_event_id`. The next
 anonymous message should have a different ID and no customer ID.
 
-To use this in your own app, copy `modules/reporter`, `report.ts` and
-`build-id.ts` from the example. Add `"local/reporter"` to `packages`
-in `app.json` and prepare the SDK for each target as in the example.
-Start with the loopback address. Initialize reporting once when you
-have permission to collect reports. See `startReporting` in the example's
-`app.ts` and the `reporting` resource in `app.contract`.
+To add the reporter to your own app, complete the checkout setup in
+`apps/sentry/README.md`. From that checkout, run the following for web.
+
+```sh
+uv run --no-project python -B apps/sentry/setup_reporter.py /path/to/app --web
+```
+
+This registers `local/reporter` and adds its sources. The app owns the
+implementation. See the example for other targets. Start reporting once
+you have permission. In `app.ts`, begin with the loopback address.
+
+```ts
+import { initialize } from 'local/reporter';
+import { reportingOptions } from './report';
+
+export async function startReporting(): Promise<boolean> {
+  const deployment = reportingOptions({
+    dsn: 'http://public@127.0.0.1:48761/1',
+    environment: 'development',
+    tracesSampleRate: 1,
+  });
+  await initialize({ deployment });
+  return true;
+}
+```
+
+The example calls `startReporting()` from the `reporting` resource in
+`app.contract`. It records all traces locally. Omit `tracesSampleRate`
+to skip recording local root traces.
 
 For an existing `saveOrder` that returns the saved order's ID, wrap the
 call in `app.ts`. Use a fixed action name. Keep order details, request

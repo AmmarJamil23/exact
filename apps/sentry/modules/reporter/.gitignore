@@ -1,0 +1,5 @@
+/web/sdk.generated.mjs
+/android/*.aar
+/android/*.jar
+/ios/Frameworks/*/Sentry.framework/
+/macos/Frameworks/*/Sentry.framework/

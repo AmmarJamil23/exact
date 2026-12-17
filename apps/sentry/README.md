@@ -893,12 +893,28 @@ curl --fail -H 'Content-Type: application/x-sentry-envelope' --data-binary "@$wo
 
 ## Use the pattern in an app
 
-Copy `modules/reporter`, [report.ts](report.ts) and [build-id.ts](build-id.ts). List `local/reporter`
-in the app's `packages`.
-On web, install the browser dependencies and esbuild versions from
-[package.json](package.json). Run the same preparation script on install.
-Run `bun apps/sentry/tests/replay.browser.mjs` when upgrading the SDK to
-check isolation with a second SDK on the page.
+After the [checkout setup](#start-the-receiver), run the
+[setup helper](setup_reporter.py) from the Exact root. Use the directory
+containing your app's `app.json` and `app.contract`.
+
+```sh
+app=/path/to/your/app
+uv run --no-project python -B apps/sentry/setup_reporter.py "$app" --web
+```
+
+The first run uses `exact module new reporter` to register the package.
+Review and commit `app.json`, `modules/reporter`, [report.ts](report.ts)
+and [build-id.ts](build-id.ts) in your app. The helper refuses name
+collisions. It leaves your Contract, TypeScript entry point, package
+manager and install scripts alone. Repeating the command keeps your
+edits to the implementation and checks that the declaration still matches.
+
+Omit `--web` to install just the sources. With `--web`, the helper
+bundles the browser SDK using this sample's pinned dependencies.
+Run it again after a fresh checkout to recreate the ignored bundle.
+Run `bun apps/sentry/tests/replay.browser.mjs` when upgrading the SDK
+to check isolation with a second SDK on the page.
+
 The [module declaration](modules/reporter/module.contract) supplies the
 TypeScript argument types. Use [`reportingOptions`](report.ts) to set
 the public DSN and environment. The defaults keep all reported errors
