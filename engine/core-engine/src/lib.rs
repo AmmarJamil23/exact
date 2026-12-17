@@ -727,11 +727,11 @@ where
         self.record_with_arrival(cause, verdict, writes, None);
     }
 
-    /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
-    /// reading. The same sample can supply the device's time zone and locale.
+    /// Keep the wall-clock sample of the first elapsed reading for `exactTime` or a plan locale.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
-        if DATA && self.admitted.used().contains_key("resource.exactTime") {
+        let reads_time = DATA && self.admitted.used().contains_key("resource.exactTime");
+        if reads_time || self.plan.locale.is_some() {
             self.timing.wall_clock = Some(sample);
         }
     }

@@ -536,6 +536,8 @@ component App:
             .filter(|f| exact_core_eval::calls::handler(*f).is_some())
             .map(|f| format!("stdlib.{}", f.name())),
     );
+    assert!(positive.remove("stdlib.t"));
+    keys.insert("command.setLocale".into());
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
     let appkit = [
@@ -551,7 +553,7 @@ component App:
         AdmissionHost::AndroidCanvas,
         AdmissionHost::Portable,
     ] {
-        let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(host);
+        let lookup = DYNAMIC.target_lookup::<{ UNREAD_ROWS | STATEFUL }>(host);
         let mut classified = Admission::default();
         for k in &keys {
             let supported = match k.strip_prefix("opcode.") {
@@ -568,6 +570,9 @@ component App:
             }
         }
         let mut expected = positive.clone();
+        if matches!(host, AdmissionHost::AppKit | AdmissionHost::Portable) {
+            expected.extend(support::LOCALIZED.iter().map(|row| row.0.to_owned()));
+        }
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));

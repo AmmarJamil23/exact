@@ -35,6 +35,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let (state, font) = self.state.parts_mut().ok_or(ActionError::MissingRouter)?;
         let mut next_size = None;
+        #[cfg(exact_localized)]
+        let mut previous_locale = None;
         let paint_rows = self.styles.as_ref().and_then(|s| s.paint());
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
@@ -147,6 +149,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 check_value(&self.plan, row.ty, &value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
                 final_writes.insert(id, value);
+            }
+            #[cfg(exact_localized)]
+            if DATA {
+                previous_locale = locale::project(&self.plan, state, &final_writes, &mut demands);
             }
             // Check router admission on direct writes before staging.
             if !admits(state, &self.plan, &final_writes) {
@@ -916,6 +922,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         if result.is_err() {
+            #[cfg(exact_localized)]
+            if let (Some(tag), Some(data)) = (previous_locale, state.data.as_mut()) {
+                data.replace_resolved_locale(tag);
+            }
             if let Some(prev) = pane_styles_before {
                 state.split_saved_styles = prev;
             }

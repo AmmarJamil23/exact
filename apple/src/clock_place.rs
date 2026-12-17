@@ -75,3 +75,29 @@ pub(crate) fn device() -> (String, String) {
         )
     }
 }
+
+#[cfg(all(exact_host_appkit, exact_localized))]
+pub(crate) fn mac_locale(facts: &mut HostFacts) {
+    use core::ffi::{c_char, CStr};
+    unsafe extern "C" {
+        fn exact_mac_locale(language: *mut c_char, format: *mut c_char, size: usize) -> bool;
+    }
+    let mut language = [0u8; 65];
+    let mut format = [0u8; 65];
+    // SAFETY: the generated function borrows two equal buffers for this call.
+    // A failed or overlong sample leaves the Core Foundation settings in place.
+    let ok = unsafe {
+        exact_mac_locale(
+            language.as_mut_ptr().cast(),
+            format.as_mut_ptr().cast(),
+            language.len(),
+        )
+    };
+    if ok {
+        let tag = |bytes| CStr::from_bytes_until_nul(bytes).ok()?.to_str().ok();
+        if let (Some(language), Some(format)) = (tag(&language), tag(&format)) {
+            apply(facts, "", language);
+            facts.format_locale = format.into();
+        }
+    }
+}

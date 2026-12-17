@@ -1349,6 +1349,7 @@ grow = [
   [22, "Use the mounted search editor’s keyboard and correction defaults when the app leaves them open (LLP 1263.002 D1)."],
   [42, "Reveal an inline editor’s native caret when a docked keyboard changes the visible area (LLP 1263.002 D2)."],
   [12, "Keep the material on the text view’s bounds and leave its scrolling content under UIKit (LLP 1053.000)."],
+  [31, "Pass device language and regional preferences to localized AppKit sessions (LLP 1060)."],
 ]
 
 [[piece]]
@@ -2106,6 +2107,7 @@ grow = [
   [13, "Publish listener axes with native scroll extents including short documents (LLP 1172.002 E7)."],
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
   [386, "Resolve revision-bound text commands and read cached UTF-16 selection frames in Core (LLP 1258.001 D3)."],
+  [312, "Settle catalog and format slots with exactTime and evaluate bounded text substitutions in Core (LLP 1060)."],
 ]
 
 [[piece]]
@@ -4041,6 +4043,7 @@ grow = [
   [35, "Refresh Mac raster detail for size, fit and display changes while retaining live image requests (LLP 1252 section 8)."],
   [-2, "Apply Mac image borders separately from bitmap changes and keep tinted pixels on the layer (LLP 1252 section 8)."],
   [12, "Select the matching worker or direct font lookup for shaped Mac lists (LLP 1252 section 8)."],
+  [7, "Emit the AppKit language and hour cycle reader only for localized plans (LLP 1060)."],
   [60, "Keep a measured list end through AppKit gesture settlement without following appended pages (LLP 1252 D3)."],
   [16, "Compare and hash Mac labels by the UTF-8 bytes drawn by Core Text (LLP 1252 section 11)."],
   [2, "Test a one-line Mac title for overflow before shaping its full text (LLP 1252 section 11)."],

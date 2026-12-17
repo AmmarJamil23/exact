@@ -799,8 +799,14 @@ component App:
             br#"{"note":"Note","save":"Enregistrer"}"#,
         ),
     ]);
-    let check = || exact_cli::run(&["check".into(), "--strict".into()], &scratch.0);
-    let result = check();
+    let check = |host: &str| {
+        exact_cli::run(
+            &["check".into(), host.into(), "--strict".into()],
+            &scratch.0,
+        )
+    };
+    assert_eq!(check("macos").exit_code, 0);
+    let result = check("ios");
     let sites = |key: &str| {
         let finding = result
             .findings
@@ -833,7 +839,7 @@ component App:
         "component App:\n  view:\n    text \"Hello\"\n",
     )
     .unwrap();
-    let data_only = check();
+    let data_only = check("ios");
     assert!(data_only
         .findings
         .iter()

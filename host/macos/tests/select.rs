@@ -477,3 +477,34 @@ fn image_results_link_only_the_events_the_image_reads() {
         }
     }
 }
+
+#[test]
+fn only_a_localized_plan_samples_the_system_language_and_hour_cycle() {
+    let app = tempfile::tempdir().unwrap();
+    let strings = app.path().join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    std::fs::write(strings.join("en.json"), r#"{"title":"Title"}"#).unwrap();
+    let source = app.path().join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App:
+  action system:
+    setLocale("")
+  view:
+    button t("title") press=system
+"#,
+    )
+    .unwrap();
+    let localized = contract::compile_path(&source).unwrap();
+    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let config = MacosAppConfig::defaults_for("locale");
+    for release in [false, true] {
+        for (plan, expected) in [(&plain, false), (&localized, true)] {
+            let selected = select_for_plan(plan, &config, release);
+            let (_, links) = emit_links(&selected);
+            assert_eq!(selected.archive_plan.localized, expected);
+            assert_eq!(selected.archive_plan.wall_clock, expected);
+            assert_eq!(links.contains("exact_mac_locale"), expected);
+        }
+    }
+}

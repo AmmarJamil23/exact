@@ -5,19 +5,8 @@
 //! input), D8 (linked by use, the router's way); LLP 1116 D8 (decimal,
 //! currency and percent numbers); LLP 1116.020 D8 (a day's label)
 //!
-//! Nothing outside [`crate::RunnerLinks`] names this module: `ALL` fills
-//! `format` with [`formatting`], and the web registers it from
-//! `exact-web-capabilities` only for a plan that calls one of these, so an
-//! app that doesn't carries none of this code. `formatTime` is the core's
-//! (`stdlib.rs`), as `formatClockTime` was, in `en-US`. The strings here are
-//! `Intl`'s in `en-US`, and [`locale`]'s in the locale of the format data a
-//! plan bakes for its strings tables (LLP 1054.000.003 D6); the oracle tables
-//! are `runner/tests/it/format.rs` and `format_locales.rs`.
-//!
-//! The core's evaluator compiles this file as well and calls the `en-US` entries
-//! ([`format_date`], [`format_day`], [`format_number`], [`fixed`], [`decimal`]) from the
-//! step of the function a plan calls, so each has one body in both engines
-//! (`engine/core-eval/src/calls.rs`).
+//! The evaluator selects the formatter by call. An empty format tag uses
+//! the built-in US English rules. Other tags select a baked locale record.
 
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -45,6 +34,18 @@ pub fn formatting(f: Stdlib, args: &[Value], plan: &Plan) -> Option<Value> {
         }
     }
     match f {
+        Stdlib::FormatTime => {
+            let two_digit = match style(args, 2)? {
+                "short" => false,
+                "2-digit" => true,
+                _ => return None,
+            };
+            Some(Value::str(&exact_stdlib::time::format_time(
+                num(args, 0)?,
+                num(args, 1)?,
+                two_digit,
+            )))
+        }
         Stdlib::FormatDate => format_date(args),
         Stdlib::FormatDay => format_day(args),
         Stdlib::FormatNumber => format_number(args),

@@ -98,6 +98,9 @@ func workerTextFrame(
     }
 
     crate::calls::emit(selected, &mut header, &mut swift);
+    if selected.archive_plan.localized {
+        crate::links_optional::emit_locale(&mut swift);
+    }
     emit_session_and_input_links(selected, &mut header, &mut swift);
     emit_transport_and_clock_links(selected, &mut header, &mut swift);
     emit_feature_flags_and_rows(selected, &mut swift);
@@ -155,7 +158,7 @@ func workerTextFrame(
     }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     if selected.pointer {
-        crate::links_optional::emit_wheel_links(selected, &mut swift);
+        crate::links_desktop::emit_wheel_links(selected, &mut swift);
     }
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)

@@ -8,35 +8,23 @@ use crate::build::SelectedPlan;
 use crate::links::swift_link;
 use contract_types::url::{allowed_schemes, UrlSink};
 
-pub(crate) fn emit_wheel_links(selected: &SelectedPlan, swift: &mut String) {
-    if !selected.wheel && !selected.history_swipe {
-        swift.push_str(r#"struct MacWheelInput {
-  @inline(__always) func route(_ host: SessionView, _ event: NSEvent, _ window: NSWindow?) -> Bool { false }
-  @inline(__always) func cancel() {}
+/// The language list and regional settings can have different first choices.
+pub(crate) fn emit_locale(swift: &mut String) {
+    swift.push_str(
+        r#"@_cdecl("exact_mac_locale")
+public func exactMacLocale(
+  _ language: UnsafeMutablePointer<CChar>, _ format: UnsafeMutablePointer<CChar>, _ size: Int
+) -> Bool {
+  let current = Locale.current
+  var components = Locale.Components(locale: current)
+  if current.hourCycle != Locale(identifier: current.identifier).hourCycle {
+    components.hourCycle = current.hourCycle
+  }
+  let tag = Locale.preferredLanguages.first ?? current.identifier(.bcp47)
+  let regional = Locale(components: components).identifier(.bcp47)
+  return strlcpy(language, tag, size) < size && strlcpy(format, regional, size) < size
 }
-"#);
-        return;
-    }
-    swift.push_str(include_str!("../swift/Wheel.swift"));
-    if selected.scroll {
-        swift.push_str(r#"@MainActor func macWheelScroll(_ view: NSView, _ dx: CGFloat, _ dy: CGFloat, _ choosing: Bool) -> (UInt32?, Bool) {
-  guard let scroll = view as? SceneScrollView else { return (nil, view is NSScrollView) }
-  return (scroll.nodeId, choosing && scroll.canConsumeWheel(dx: dx, dy: dy))
-}
-"#);
-    } else {
-        swift.push_str("@MainActor func macWheelScroll(_ view: NSView, _ dx: CGFloat, _ dy: CGFloat, _ choosing: Bool) -> (UInt32?, Bool) { (nil, view is NSScrollView) }
-");
-    }
-    swift_link!(
-        swift,
-        selected.history_swipe,
-        "HistorySwipe",
-        r#"struct MacHistoryInput {
-  @inline(__always) func cancel() {}
-  @inline(__always) func begin(_ event: NSEvent, _ send: @escaping (String) -> Void) -> Bool { false }
-}
-"#
+"#,
     );
 }
 
