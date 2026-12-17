@@ -13,10 +13,22 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
         }
     });
     assert!(wires.len() >= 320);
-    assert!(include_str!(concat!(env!("OUT_DIR"), "/indexed.links.rs")).contains("static BODIES:"));
+    let source = include_str!(concat!(env!("OUT_DIR"), "/indexed.links.rs"));
+    assert!(source.contains("lower_selected"));
+    assert!(!source.contains("exact_core_eval::Step"));
+    let admits = LINKS.body.admits.unwrap();
+    let refuse = |wire: &[u8]| {
+        assert!(!admits(wire));
+        assert_eq!(
+            (LINKS.body.lower)(wire).err().as_deref(),
+            Some("unlinked Contract body; regenerate the evaluator links")
+        );
+    };
     let mut foreign_operands = 0;
+    let mut wide = 0;
     for wire in &wires {
-        let steps = (LINKS.body)(wire).unwrap();
+        assert!(admits(wire));
+        let steps = (LINKS.body.lower)(wire).unwrap();
         let expected = exact_core_eval::lower(wire).unwrap();
         assert_eq!(steps.len(), expected.len());
         for (step, want) in steps.iter().zip(expected) {
@@ -28,8 +40,21 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
             let mut foreign = wire.to_vec();
             foreign[1] ^= 1;
             if !wires.contains(foreign.as_slice()) && exact_core_eval::lower(&foreign).is_ok() {
-                assert!((LINKS.body)(&foreign).is_err());
+                refuse(&foreign);
                 foreign_operands += 1;
+            }
+        }
+        if wire.len() > 16 {
+            wide += 1;
+            let mut changed = wire.to_vec();
+            for i in 0..wire.len() {
+                for bit in 0..8 {
+                    changed[i] ^= 1 << bit;
+                    if !wires.contains(changed.as_slice()) {
+                        refuse(&changed);
+                    }
+                    changed[i] ^= 1 << bit;
+                }
             }
         }
         let mut extended = wire.to_vec();
@@ -38,10 +63,45 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
         *changed.last_mut().unwrap() ^= 1;
         for other in [&wire[..wire.len() - 1], &extended, &changed] {
             if !wires.contains(other) {
-                assert!((LINKS.body)(other).is_err());
+                refuse(other);
             }
         }
     }
     assert!(foreign_operands >= 320);
-    assert!((LINKS.body)(&[]).is_err());
+    assert!(wide >= 8);
+    refuse(&[]);
+}
+
+#[test]
+fn indexed_release_bodies_share_long_prefixes_and_suffixes_without_aliasing() {
+    use exact_core::vm::bodies;
+    let mut wires = Vec::new();
+    for n in 0..97u8 {
+        let mut wire = vec![1; 256];
+        wire.push(n);
+        wire.extend(vec![2; 300]);
+        wires.push(wire);
+        // Two distant operands would force a contiguous literal to repeat 1 KiB.
+        let mut spread = vec![4; 1024];
+        spread[0] = n;
+        spread[1023] = n;
+        wires.push(spread);
+    }
+    // Include proper prefixes and lengths with a single body.
+    wires.extend([vec![1; 256], vec![1; 512], vec![3; 1024]]);
+    let set: BTreeSet<_> = wires.iter().map(Vec::as_slice).collect();
+    let (directory, bytes) = bodies::encode(&set).unwrap();
+    let total = bytes.len() + std::mem::size_of_val(directory.as_slice());
+    assert!(total < wires.iter().map(Vec::len).sum::<usize>() / 8);
+    for wire in &wires {
+        assert!(bodies::contains(&directory, &bytes, wire));
+        for i in [0, 255, wire.len() - 1] {
+            let mut other = wire.clone();
+            other[i] ^= 0x80;
+            assert_eq!(
+                bodies::contains(&directory, &bytes, &other),
+                set.contains(other.as_slice())
+            );
+        }
+    }
 }

@@ -191,11 +191,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // instruction and call while charging every reference to shared bodies.
     let mut opcodes = [0; Opcode::ALL.len()];
     let mut calls = [0; Stdlib::ALL.len()];
-    p.each_code(&mut |body| {
+    let check = links.body.admits.filter(|_| SELECT & STATEFUL != 0);
+    let bodies = code::census(p, check.is_some(), |body, n| {
         scan.walk(p.code(body), |i| {
-            opcodes[i.op as usize] += 1;
+            opcodes[i.op as usize] += n;
             if let Some(f) = i.function {
-                calls[f as usize] += 1;
+                calls[f as usize] += n;
             }
             if i.op == exact_plan::Opcode::Command {
                 let name = p.str(i.string.unwrap());
@@ -222,9 +223,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && (host == AdmissionHost::AppKit
                             || native_tables::uikit_scene(host, links.style_column))
                     {
-                        mapped("command.openURL.reply".into(), 1);
+                        mapped("command.openURL.reply".into(), n);
                     } else {
-                        mapped(format!("command.{name}"), 1);
+                        mapped(format!("command.{name}"), n);
                     }
                 }
             }
@@ -232,15 +233,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && i.op == Opcode::StoreSlot
                 && mutation_slots.contains(&SlotsId(i.operand as u32))
             {
-                mapped("mutations.assigned".into(), 1);
+                mapped("mutations.assigned".into(), n);
             }
             if i.op == exact_plan::Opcode::Send {
                 let (true, Some(sources)) = (DATA, sources.as_ref()) else {
-                    mapped("resources.unlinked".into(), 1);
+                    mapped("resources.unlinked".into(), n);
                     return;
                 };
                 if i.operand >= 1 << 24 || i.string.unwrap().0 >= 1 << 24 {
-                    mapped("send.operand-range".into(), 1);
+                    mapped("send.operand-range".into(), n);
                 }
                 let name = i.string.unwrap();
                 let kind = sources.kind(p.str(name));
@@ -250,29 +251,31 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if signature.is_none_or(|s| {
                         u64::from(s.params.len) != i.third || mutation.is_none_or(|m| m.ty != s.ty)
                     }) {
-                        mapped("send.signature".into(), 1);
+                        mapped("send.signature".into(), n);
                     }
                 }
                 let scheduled = mutation
                     .is_some_and(|m| m.then.is_some() || m.mode == exact_plan::MutationMode::Queue);
                 if scheduled {
-                    mapped("send.scheduled".into(), 1);
+                    mapped("send.scheduled".into(), n);
                 }
                 if links.data.is_none_or(|d| !d.sends) {
-                    mapped("send.unlinked".into(), 1);
+                    mapped("send.unlinked".into(), n);
                 } else if kind == "sources" && links.data.is_some_and(|d| !d.calls) {
-                    mapped("send.call-unlinked".into(), 1);
+                    mapped("send.call-unlinked".into(), n);
                 } else if scheduled
                     && (SELECT & SCHEDULED == 0 || links.data.is_some_and(|d| !d.schedule))
                 {
-                    mapped("send.schedule-unlinked".into(), 1);
+                    mapped("send.schedule-unlinked".into(), n);
                 }
                 for prefix in ["send", "completion"] {
                     let key = format!("{prefix}.{kind}");
                     if matches!(kind, "modules" | "modules.live") {
-                        site(AdmissionSite::Send(name), &key);
+                        for _ in 0..n {
+                            site(AdmissionSite::Send(name), &key);
+                        }
                     }
-                    mapped(key, 1);
+                    mapped(key, n);
                 }
             }
         });
@@ -1463,12 +1466,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     {
         if SELECT & STATEFUL == 0 {
             a.count("evaluator.unlinked".into(), 1, false);
-        } else if links.product.is_some() && a.missing.is_empty() {
-            p.each_code(&mut |row| {
-                if row.len != 0 && (links.body)(p.code(row)).is_err() {
-                    a.count("evaluator.body-unlinked".into(), 1, false);
+        } else if let Some(admits) = check.filter(|_| a.missing.is_empty()) {
+            for ((offset, len), n) in bodies {
+                if !admits(p.code(exact_plan::Code { offset, len })) {
+                    a.count("evaluator.body-unlinked".into(), n, false);
                 }
-            });
+            }
         }
     }
     Ok(state::delivered::admitted::<SELECT>(p, &links, a))

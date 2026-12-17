@@ -38,7 +38,10 @@ pub(crate) const DYNAMIC: Links = Links {
         | TIMERS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
-    body: exact_core_eval::lower,
+    body: Bodies {
+        admits: None,
+        lower: exact_core_eval::lower,
+    },
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
@@ -205,12 +208,15 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     // by the links' names, and translation refuses the body.
     let claimed = Links {
         opcodes: |name| name == "CurrentResource" || exact_core_eval::supports(name),
-        body: |bytes| {
-            if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
-                Err("translation lacks opcode.CurrentResource".into())
-            } else {
-                exact_core_eval::lower(bytes)
-            }
+        body: Bodies {
+            admits: None,
+            lower: |bytes| {
+                if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
+                    Err("translation lacks opcode.CurrentResource".into())
+                } else {
+                    exact_core_eval::lower(bytes)
+                }
+            },
         },
         ..DYNAMIC
     };
@@ -1499,4 +1505,59 @@ fn open_paint_and_text_bindings_parse_runtime_values() {
             "{raw:?}"
         );
     }
+}
+
+#[test]
+fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
+    use exact_plan::ArgsRow;
+    thread_local! {
+        static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let mut plan = contract::compile(include_str!(
+        "../../core-link/tests/fixtures/state.contract"
+    ))
+    .unwrap();
+    let offset = plan.code.len() as u32;
+    plan.code.to_mut().extend([Opcode::Return as u8; 2]);
+    let short = Code { offset, len: 1 };
+    let long = Code { offset, len: 2 };
+    let other = Code {
+        offset: offset + 1,
+        len: 1,
+    };
+    plan.args = [short, long, other, short, long]
+        .map(|expr| ArgsRow { expr })
+        .to_vec();
+    let mut ranges = BTreeSet::new();
+    plan.each_code(&mut |c| {
+        if c.len != 0 {
+            ranges.insert((c.offset, c.len));
+        }
+    });
+    let product = Links {
+        body: Bodies {
+            admits: Some(|wire| {
+                assert!(!wire.is_empty());
+                CHECKS.set(CHECKS.get() + 1);
+                wire != [Opcode::Return as u8; 2]
+            }),
+            lower: |_| panic!("inspection must not lower steps"),
+        },
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        ..DYNAMIC
+    };
+    let dynamic = DYNAMIC.admit(&plan).unwrap();
+    CHECKS.set(0);
+    let report = product.admit(&plan).unwrap();
+    assert_eq!(CHECKS.get(), ranges.len());
+    assert_eq!(report.used["opcode.Return"], dynamic.used["opcode.Return"]);
+    assert_eq!(
+        report.missing,
+        Counts::from([("evaluator.body-unlinked".into(), 2)])
+    );
 }

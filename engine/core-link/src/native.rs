@@ -156,7 +156,6 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
 
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
     use std::fmt::Write;
-    let mut out = String::from("exact_core_plan::Links {\n");
     let mut bodies = std::collections::BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
@@ -165,52 +164,57 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
             }
         });
     }
-    // Local packages can relocate every string operand without changing a host feature.
-    // Validate the same code as a release, then resolve it from the current plan on boot.
+    let mut out = String::from("{\n");
     if session && development {
         for bytes in bodies {
             exact_core_eval::lower(bytes)?;
         }
-        out.push_str(
-            "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
-        );
+        // Plan validation checks jumps. The census checks handlers and Send operands.
+        out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
+        return Ok(out);
+    }
+    const MAX_PATTERNS: usize = 256;
+    const MAX_PATTERN_BYTES: usize = 256;
+    if bodies.len() > MAX_PATTERNS {
+        let mut handlers = std::collections::BTreeMap::new();
+        for wire in &bodies {
+            exact_core_eval::lower_selected(wire, |op, call| {
+                let (run, name) = exact_core_eval::linked_handler(op, call)?;
+                handlers.insert((op as u8, call.map(|f| f as u8)), name);
+                Some(run)
+            })?;
+        }
+        let (directory, index) = exact_core::vm::bodies::encode(&bodies)?;
+        writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains(&{directory:?}, b\"{}\", wire)\n    }}", index.escape_ascii()).unwrap();
+        out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n        if admits_body(wire) {\n            return exact_core_eval::lower_selected(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {\n");
+        for (key, name) in handlers {
+            writeln!(
+                out,
+                "                {key:?} => Some(exact_core_eval::{name}),"
+            )
+            .unwrap();
+        }
+        out.push_str("                _ => None,\n            });\n        }\n");
     } else {
-        const MAX_BODY_PATTERNS: usize = 256;
-        const MAX_PATTERN_BYTES: usize = 256;
-        // Thousands of overlapping patterns exhaust rustc's pattern checker.
-        let indexed = bodies.len() > MAX_BODY_PATTERNS;
-        out.push_str(if indexed {
-            "    body: |wire| {\n        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
-        } else {
-            "    body: |wire| match wire {\n"
-        });
+        out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n        match wire {\n");
         for bytes in bodies {
-            if indexed {
-                write!(out, "            (b\"{}\", ", bytes.escape_ascii()).unwrap();
-            } else if bytes.len() > MAX_PATTERN_BYTES {
+            if bytes.len() > MAX_PATTERN_BYTES {
                 // Slice patterns recurse once per byte. Compare long bodies in a guard.
-                let wire = bytes.escape_ascii();
-                write!(out, "        _ if wire == b\"{wire}\" => Ok((").unwrap();
+                write!(
+                    out,
+                    "        _ if wire == b\"{}\" => Some(",
+                    bytes.escape_ascii()
+                )
+                .unwrap();
             } else {
-                write!(out, "        {bytes:?} => Ok((").unwrap();
+                write!(out, "        {bytes:?} => Some(").unwrap();
             }
             exact_core_eval::write_linked_body(bytes, &mut out)?;
-            out.push_str(if indexed { "),\n" } else { ").to_vec()),\n" });
+            out.push_str("),\n");
         }
-        out.push_str(if indexed {
-            r#"        ];
-        match BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)) {
-            Ok(i) => Ok(BODIES[i].1.to_vec()),
-            Err(_) => Err("unlinked Contract body; regenerate the evaluator links".into()),
-        }
-    },
-"#
-        } else {
-            "        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n"
-        });
-        // A product's bodies are its admission of instructions.
-        out.push_str("    opcodes: |_| true,\n");
+        out.push_str("        _ => None,\n        }\n    }\n    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }\nexact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }\n");
     }
+    out.push_str("        Err(\"unlinked Contract body; regenerate the evaluator links\".into())\n    } },\n    opcodes: |_| true,\n");
     Ok(out)
 }
 
