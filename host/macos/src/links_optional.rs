@@ -507,7 +507,26 @@ func macScrollDocumentNode(_ view: NSView) -> UInt32? {
 func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool {
   guard let scroll = view as? SceneScrollView else { return false }
   scroll.host = host
-  if macosHasScrollIndicators, let node = snapshot.node(id) {
+"#,
+        );
+        if selected.scroll_policy {
+            swift.push_str(
+                r#"  let policy: ExactSceneScrollPolicy? = snapshot.row(id, .scrollpolicy)
+  scroll.setScrollPolicy(policy.map { row in
+    MacScrollPolicy(
+      manual: row.mode == 4, automaticIndicators: row.indicators != 2,
+      content: NSEdgeInsets(
+        top: CGFloat(row.content_top), left: CGFloat(row.content_left),
+        bottom: CGFloat(row.content_bottom), right: CGFloat(row.content_right)),
+      track: NSEdgeInsets(
+        top: CGFloat(row.vertical_top), left: CGFloat(row.horizontal_left),
+        bottom: CGFloat(row.vertical_bottom), right: CGFloat(row.horizontal_right)))
+  })
+"#,
+            );
+        }
+        swift.push_str(
+            r#"  if macosHasScrollIndicators, let node = snapshot.node(id) {
     scroll.setIndicators(
       hidden: node.flags & SceneFlag.scrollbarHidden != 0,
       thin: node.flags & SceneFlag.scrollbarThin != 0)

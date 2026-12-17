@@ -47,7 +47,11 @@ exact-schema = { path = "../../kernel/schema" }
 [target.'cfg(exact_canvas_images)'.dependencies]
 exact-svg-parse = { path = "../../svg-parse" }
 
+[target.'cfg(exact_root_settings)'.dependencies]
+exact-plan-observe = { path = "../../plan/observe" }
+
 [dev-dependencies]
+exact-plan-observe = { path = "../../plan/observe" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 contract = { path = "../../contract/cli" }
 exact-core-link = { path = "../../engine/core-link" }
@@ -66,6 +70,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_tier2_text)',
   'cfg(exact_clock)',
   'cfg(exact_wall_clock)',
+  'cfg(exact_root_settings)',
   'cfg(exact_wakelock)',
   'cfg(exact_video)',
   'cfg(exact_dialogs)',
