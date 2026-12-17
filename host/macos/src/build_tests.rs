@@ -141,3 +141,83 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
         assert_eq!(run.stdout, format!("{}\n", bound + label).as_bytes());
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn bundle_plan_round_trip() {
+    #[link(name = "compression")]
+    unsafe extern "C" {
+        fn compression_decode_buffer(
+            dst: *mut u8,
+            capacity: usize,
+            src: *const u8,
+            size: usize,
+            scratch: *mut std::ffi::c_void,
+            algorithm: u32,
+        ) -> usize;
+    }
+    let (raw, frame) = compiled_plan();
+    assert!(frame.len() < raw.len());
+    assert_eq!(&frame[..8], b"EXACTZ1\0");
+    assert_eq!(&frame[8..16], &(raw.len() as u64).to_le_bytes());
+    let payload = &frame[16..];
+    let mut decoded = vec![0; raw.len() + 1];
+    // SAFETY: Both buffers are live, disjoint and sized as passed.
+    let n = unsafe {
+        compression_decode_buffer(
+            decoded.as_mut_ptr(),
+            decoded.len(),
+            payload.as_ptr(),
+            payload.len(),
+            std::ptr::null_mut(),
+            0x801,
+        )
+    };
+    assert_eq!(&decoded[..n], raw);
+    let tiny: Vec<u8> = (0..32).collect();
+    assert_eq!(super::bundle_plan(tiny.clone()), tiny);
+}
+
+#[cfg(target_os = "macos")]
+fn compiled_plan() -> (Vec<u8>, Vec<u8>) {
+    let text = "repeated text ".repeat(1024);
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        format!("component App:\n  view:\n    text \"{text}\"\n"),
+    )
+    .unwrap();
+    let compiled = super::compile_presented_app(app.path(), None).unwrap();
+    let raw = compiled.plan.encode();
+    assert!(raw.starts_with(b"EXPL"));
+    assert_eq!(compiled.plan_digest, super::sha256_hex(&raw));
+    (raw, compiled.plan_bytes)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_swift_bundle_plan_decoder() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("decoder");
+    let (raw, frame) = compiled_plan();
+    fs::write(dir.path().join("plain"), raw).unwrap();
+    fs::write(dir.path().join("plan.bin"), frame).unwrap();
+    assert!(Command::new("xcrun")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "swiftc",
+            "swift/BundlePlan.swift",
+            "tests/BundlePlanTests.swift",
+            "-o"
+        ])
+        .arg(&bin)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new(bin)
+        .current_dir(dir.path())
+        .status()
+        .unwrap()
+        .success());
+}
