@@ -233,8 +233,23 @@ Thread { throw RuntimeException("Sentry local startup test") }.start()
 
 Rebuild, install and press **Send test error**. The uncaught exception
 on the new thread terminates the sample. Check the receiver for a fatal
-`RuntimeException`. Reinstall an unmodified build before continuing.
-This test covers a JVM crash. Native signals require the NDK integration.
+`RuntimeException`. Remove the test line.
+
+On Android 12 or later, the SDK also reads native crash records on launch
+through `ApplicationExitInfo`. To check this path, insert this line before
+`it.level = SentryLevel.INFO` in the temporary copy.
+
+```kt
+android.system.Os.kill(android.os.Process.myPid(), android.system.OsConstants.SIGABRT)
+```
+
+Rebuild and install. Press **Send test error** first. Wait for the ID,
+then press **Send anonymous message** to terminate the sample. Launch
+it again. If Android retained the crash record, look for a fatal
+`SIGABRT` with native frames. Only the handled error should have the
+checkout trace, screen tag, customer ID and action breadcrumb. The SDK
+omits the raw crash file and skips older crashes. Restart once more to
+check that the crash appears only once. Reinstall an unmodified build.
 
 ## Use the pattern in an app
 

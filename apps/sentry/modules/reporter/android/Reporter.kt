@@ -45,6 +45,10 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                     options.release = "${app.packageName}@local"
                 }
                 options.dataCollection.userInfo = false
+                // crash recovery must not reuse the scope of the last handled event.
+                options.isEnableScopePersistence = false
+                options.isTombstoneEnabled = true
+                options.isAttachRawTombstone = false
                 options.isEnableAutoSessionTracking = false
                 options.isEnableAutoActivityLifecycleTracing = false
                 options.isEnableUserInteractionBreadcrumbs = false
@@ -140,10 +144,9 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
         } else {
             scope.setPropagationContext(PropagationContext())
         }
-        scope.clearBreadcrumbs()
-        for (tag in details.tags) scope.setTag(tag.key, tag.value)
+        for (tag in details.tags) event.setTag(tag.key, tag.value)
         for (item in details.breadcrumbs) {
-            scope.addBreadcrumb(Breadcrumb(item.message).apply { category = item.category })
+            event.addBreadcrumb(Breadcrumb(item.message).apply { category = item.category })
         }
     }
     check(id != SentryId.EMPTY_ID)
