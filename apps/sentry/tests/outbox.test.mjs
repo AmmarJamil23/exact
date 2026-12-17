@@ -1,0 +1,54 @@
+import { expect, setSystemTime, test } from 'bun:test';
+import { IDBFactory } from 'fake-indexeddb';
+import { outbox } from '../modules/reporter/web/outbox.mjs';
+
+const event = id => [{ event_id: id }, [[{ type: 'event' }, { message: id }]]];
+
+test('a failed retry keeps the original deadline', async () => {
+  const store = outbox(new IDBFactory(), 'sample', new AbortController().signal);
+  const start = Date.now();
+  const hour = 60 * 60 * 1000;
+  try {
+    await store.push(event('early'));
+    setSystemTime(start + 23 * hour);
+    await store.unshift(await store.shift());
+    await store.push(event('later'));
+    setSystemTime(start + 25 * hour);
+    expect(await store.shift()).toEqual(event('later'));
+    expect(await store.shift()).toBeUndefined();
+  } finally {
+    setSystemTime();
+  }
+});
+
+test('two tabs claim each queued report once and keep destinations separate', async () => {
+  const db = new IDBFactory();
+  const first = new AbortController();
+  const second = new AbortController();
+  const a = outbox(db, 'project-a', first.signal);
+  const b = outbox(db, 'project-a', second.signal);
+  await a.push(event('one'));
+  await a.push(event('two'));
+  expect(await outbox(db, 'project-b', second.signal).shift()).toBeUndefined();
+  const claims = await Promise.all([a.shift(), b.shift()]);
+  expect(claims.map(([header]) => header.event_id).sort()).toEqual(['one', 'two']);
+  await b.push(event('three'));
+  await a.unshift(claims[0]);
+  first.abort();
+  expect(await a.shift()).toBeUndefined();
+  expect(await b.shift()).toEqual(claims[0]);
+  expect(await b.shift()).toEqual(event('three'));
+  expect(await b.shift()).toBeUndefined();
+});
+
+test('storage limits bound offline retries without blocking reporting', async () => {
+  const signal = new AbortController().signal;
+  const store = outbox(new IDBFactory(), 'sample', signal);
+  await store.push(event('ø'.repeat(128 * 1024)));
+  for (let id = 0; id < 31; id++) await store.push(event(String(id)));
+  for (let id = 0; id < 30; id++) expect(await store.shift()).toEqual(event(String(id)));
+  expect(await store.shift()).toBeUndefined();
+  const denied = outbox({ open() { throw new Error('blocked'); } }, 'sample', signal);
+  await denied.push(event('denied'));
+  expect(await denied.shift()).toBeUndefined();
+});

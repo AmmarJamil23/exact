@@ -3,6 +3,9 @@ import {
   startInactiveSpan, withActiveSpan, withScope,
 } from '@sentry/browser';
 import { closeSession, makeSession } from '@sentry/core';
+import { offlineTransport } from './outbox.mjs';
+
+const dsn = 'http://public@127.0.0.1:48761/1';
 
 function fields(attributes) {
   return Object.fromEntries(attributes.map(({ key, value }) => [key, value]));
@@ -15,10 +18,11 @@ function applyContexts(scope, contexts) {
 }
 
 export function implementation() {
-  return createReporter(makeFetchTransport);
+  return createReporter(makeFetchTransport, true);
 }
 
-export function createReporter(transport) {
+export function createReporter(transport, retryOffline = false) {
+  const lifetime = new AbortController();
   const active = new Map();
   let client;
   let tags;
@@ -31,11 +35,11 @@ export function createReporter(transport) {
       throw new Error('Release health requires a release');
     }
     const next = new BrowserClient({
-      dsn: 'http://public@127.0.0.1:48761/1',
+      dsn,
       environment: deployment?.environment ?? 'development',
       release: deployment?.release ?? undefined,
       dist: deployment?.dist ?? undefined,
-      transport,
+      transport: retryOffline ? offlineTransport(transport, dsn, lifetime.signal) : transport,
       stackParser: defaultStackParser,
       integrations: [],
       dataCollection: {
@@ -145,6 +149,7 @@ export function createReporter(transport) {
       captureFeedback({ message, associatedEventId: eventId, source: 'custom' }, {}, newScope());
     },
     destroy() {
+      lifetime.abort();
       for (const { span, scope } of active.values()) {
         span.setStatus({ code: 2, message: 'cancelled' });
         withScope(scope, () => span.end());

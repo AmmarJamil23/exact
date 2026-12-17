@@ -193,6 +193,20 @@ the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued
 report can still fail in transit.
 
+### Retry an offline report
+
+Stop the receiver, send a message and copy the ID. Give the SDK time
+to persist the failed request. Restart the receiver and relaunch the app
+or reload the page. Look for the original ID without pressing a button.
+
+The native SDKs manage their own disk caches. On the web, the
+[outbox](modules/reporter/web/outbox.mjs) stores up to 30 envelopes per
+DSN in IndexedDB, each at most 256 KiB. It skips expired entries after
+24 hours and removes them on the next access. Retries are best effort.
+Closing a page mid-request, a full queue or blocked storage can lose a
+report. Feedback and customer IDs can remain on disk. To skip the web
+cache, remove the second argument to `createReporter` in `implementation`.
+
 ## Test crash reporting
 
 ### iOS Simulator
