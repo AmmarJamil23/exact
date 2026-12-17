@@ -9,10 +9,13 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from prepare_android import REPLAY, libraries
+
 
 SOURCE = Path(__file__).resolve().parent
 MODULE = Path("modules/reporter")
 PACKAGE = "local/reporter"
+INTERNET = "android.permission.INTERNET"
 
 
 def unique_keys(pairs):
@@ -89,7 +92,26 @@ def publish(stage, app, undo):
             undo.callback(dest.unlink)
 
 
-def setup(app, *, web=False):
+def stage_android(app, stage, document, replay):
+    settings = document.setdefault("android", {})
+    if not isinstance(settings, dict) or not isinstance(settings.setdefault("permissions", []), list):
+        raise ValueError("expected an array in app.json android.permissions")
+    permissions = settings["permissions"]
+    if not replay and (app / MODULE / "android" / REPLAY).exists():
+        raise ValueError("replay library already present, pass --replay or use a fresh checkout")
+    folder = stage / MODULE / "android"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, data in libraries(replay=replay).items():
+        (folder / name).write_bytes(data)
+    if INTERNET in permissions:
+        return False
+    permissions.append(INTERNET)
+    return True
+
+
+def setup(app, *, web=False, android=False, replay=False):
+    if replay and not android:
+        raise ValueError("--replay requires --android")
     app = app.resolve(strict=True)
     regular(app / "app.contract")
     manifest = regular(app / "app.json")
@@ -108,6 +130,9 @@ def setup(app, *, web=False):
         stage_sources(app, stage, registered)
         if not registered:
             register(work, document)
+        changed = not registered
+        if android and stage_android(app, stage, document, replay):
+            changed = True
         if web:
             output = stage / MODULE / "web/sdk.generated.mjs"
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -115,13 +140,13 @@ def setup(app, *, web=False):
                 subprocess.run(["bun", "modules/reporter/web/prepare.mjs", "--stdout"], cwd=SOURCE,
                                stdout=sdk, check=True)
         replacement = work / "app.json"
-        if not registered:
+        if changed:
             replacement.write_text(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
             shutil.copymode(manifest, replacement)
         publish(stage, app, undo)
         if regular(manifest).read_bytes() != original:
             raise ValueError("app.json changed during setup")
-        if not registered:
+        if changed:
             replacement.replace(manifest)
         undo.pop_all()
 
@@ -130,9 +155,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path, help="existing app directory")
     parser.add_argument("--web", action="store_true", help="bundle the pinned browser SDK")
+    parser.add_argument("--android", action="store_true", help="add the Android libraries and INTERNET permission")
+    parser.add_argument("--replay", action="store_true", help="include Android's optional replay library")
     args = parser.parse_args()
     try:
-        setup(args.app, web=args.web)
+        setup(**vars(args))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"reporter setup failed: {error}\n")
     print(f"Prepared local/reporter in {args.app}. Call initialize in your app after consent.")

@@ -915,6 +915,17 @@ Run it again after a fresh checkout to recreate the ignored bundle.
 Run `bun apps/sentry/tests/replay.browser.mjs` when upgrading the SDK
 to check isolation with a second SDK on the page.
 
+For Android, use `--android`. This adds `android.permission.INTERNET`
+to `android.permissions` in `app.json` and stages the same verified
+libraries as the [Android example](#run-on-android). Review and commit
+the permission. Add `--replay` only for builds that need the recorder.
+Use a fresh checkout to switch back to the smaller build. Staging the
+library leaves recording off.
+
+```sh
+uv run --no-project python -B apps/sentry/setup_reporter.py "$app" --android
+```
+
 The [module declaration](modules/reporter/module.contract) supplies the
 TypeScript argument types. Use [`reportingOptions`](report.ts) to set
 the public DSN and environment. The defaults keep all reported errors

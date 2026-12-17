@@ -89,8 +89,7 @@ def stage_mapping(folder, id_file):
     )
 
 
-def prepare(destination, *, replay=False, mapping_id=None):
-    source = Path(__file__).parent
+def libraries(*, replay=False):
     files = {Path(url).name: download(url, sha) for url, sha in LIBRARIES.items()}
     files[CORE] = stage_library(files[CORE])
     if replay:
@@ -99,10 +98,17 @@ def prepare(destination, *, replay=False, mapping_id=None):
             "e389d3374101b0fd0f4d753f2d1c12a2039d167e27fbecd8923f18f349730f5b",
         )
         files[REPLAY] = stage_library(data, replay=True)
+    return files
+
+
+def prepare(destination, *, replay=False, mapping_id=None):
+    source = Path(__file__).parent
+    files = libraries(replay=replay)
     destination.mkdir()
     for name in ("app.contract", "app.json", "app.ts", "report.ts", "build-id.ts"):
         shutil.copyfile(source / name, destination / name)
-    shutil.copytree(source / "modules", destination / "modules")
+    shutil.copytree(source / "modules", destination / "modules",
+                    ignore=shutil.ignore_patterns("*.aar", "*.jar", "Frameworks", "sdk.generated.mjs"))
     folder = destination / "modules/reporter/android"
     if mapping_id is not None:
         stage_mapping(folder, mapping_id)

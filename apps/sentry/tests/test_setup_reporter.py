@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from setup_reporter import MODULE, PACKAGE, setup
+from prepare_android import CORE, REPLAY
+from setup_reporter import INTERNET, MODULE, PACKAGE, setup
 
 
 class SetupTest(unittest.TestCase):
@@ -65,6 +66,35 @@ class SetupTest(unittest.TestCase):
                 manifest.write_text(json.dumps({"packages": value} if value else {}))
                 setup(app)
                 self.assertEqual(json.loads(manifest.read_bytes())["packages"], expected)
+
+    def test_android_adds_one_permission_and_only_selected_libraries(self):
+        self.manifest.write_text('{"android":{"permissions":["android.permission.CAMERA"],"name":"app"}}')
+        setup(self.app)
+        with patch("setup_reporter.libraries", return_value={CORE: b"core"}) as provider:
+            setup(self.app, android=True)
+            provider.assert_called_once_with(replay=False)
+            before = self.snapshot()
+            setup(self.app, android=True)
+            self.assertEqual(before, self.snapshot())
+        self.assertEqual(json.loads(self.manifest.read_bytes())["android"], {
+            "permissions": ["android.permission.CAMERA", INTERNET], "name": "app",
+        })
+        self.assertNotIn(MODULE / "android" / REPLAY, before)
+        with patch("setup_reporter.libraries", return_value={CORE: b"core", REPLAY: b"replay"}) as provider:
+            setup(self.app, android=True, replay=True)
+            provider.assert_called_once_with(replay=True)
+        self.assertEqual((self.module / "android" / REPLAY).read_bytes(), b"replay")
+        with self.assertRaisesRegex(ValueError, "already present"):
+            setup(self.app, android=True)
+
+    def test_failed_sdk_verification_does_not_change_permissions_or_sources(self):
+        before = self.snapshot()
+        with patch("setup_reporter.libraries", side_effect=ValueError("checksum mismatch")):
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                setup(self.app, android=True)
+        with self.assertRaisesRegex(ValueError, "requires --android"):
+            setup(self.app, replay=True)
+        self.assertEqual(before, self.snapshot())
 
     def test_collision_or_redirect_leaves_the_app_untouched(self):
         for name in ("report.ts", "build-id.ts", str(MODULE), "modules/reporter-link"):
