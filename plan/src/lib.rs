@@ -41,6 +41,7 @@ pub mod bytecode;
 pub mod bytes;
 mod entry;
 pub mod i18n;
+pub mod input;
 pub mod page;
 pub mod pool;
 pub mod units;
@@ -402,17 +403,6 @@ impl CodeError {
 }
 
 impl Plan {
-    /// This plan's bytes through the decoder of its own surface's hosts
-    /// (LLP 1101.003 D9): how a tool that reads a plan of either surface, a
-    /// type generator, checks one a caller built.
-    pub fn redecode(&self) -> Result<Plan, PlanError> {
-        let bytes = self.encode();
-        match self.surface.as_str() {
-            "terminal" => Plan::decode_terminal(&bytes),
-            _ => Plan::decode(&bytes),
-        }
-    }
-
     /// The declared list maximum, when the type has one.
     pub fn list_maximum(&self, ty: TypesId) -> Option<core::num::NonZeroU32> {
         core::num::NonZeroU32::new(self.list_maxima.get(ty.0 as usize)?.maximum)

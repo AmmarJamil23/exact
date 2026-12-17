@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) fn inspect_selected<const DATA: bool, const SELECT: u32>(
-    p: &Plan,
+    input: exact_plan::input::PlanView<'_>,
     lookup: impl Fn(&str) -> Option<Lower>,
     host: AdmissionHost,
     scan: &mut code::Scan,
@@ -10,10 +10,10 @@ pub(crate) fn inspect_selected<const DATA: bool, const SELECT: u32>(
 ) -> Result<Admission, String> {
     const WITHOUT_PAGES: u128 =
         exact_plan::table_id::ALL_MASK & !exact_plan::table_id::PAGINATED_MASK;
-    if links.admits_pages::<SELECT>() {
-        p.validate()
+    let p = if links.admits_pages::<SELECT>() {
+        input.validated::<{ exact_plan::table_id::ALL_MASK }>()
     } else {
-        p.validate_admitted::<WITHOUT_PAGES>()
+        input.validated::<WITHOUT_PAGES>()
     }
     .map_err(|e| format!("invalid format-7 plan: {e}"))?;
     if p.kernel_schema_digest != catalog::KERNEL_DIGEST {

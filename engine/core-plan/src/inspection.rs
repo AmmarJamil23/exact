@@ -385,12 +385,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     {
         mapped("components.unlinked".into(), p.component_defs.len());
     }
+    let parent = p.layout_parents();
     if !p.regions.is_empty() || !p.component_uses.is_empty() {
         if links.regions.is_some_and(|r| r.kept.is_none())
-            && p.regions.iter().enumerate().any(|(i, r)| {
-                !p.is_component_region(exact_plan::RegionsId(i as u32))
-                    && r.kind == exact_plan::RegionKind::Each
-            })
+            && p.regions
+                .iter()
+                .zip(p.component_regions())
+                .any(|(r, skip)| !skip && r.kind == exact_plan::RegionKind::Each)
         {
             mapped("regions.kept-unlinked".into(), 1);
         }
@@ -1088,9 +1089,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 written: binding.written,
             }
         });
-        let parent = exact_core_regions::template::layout_parent;
-        let layout_parent = parent(p, &n);
-        let direct_child = layout_parent.is_none_or(|id| parent(p, &p.node(id)).is_none());
+        let layout_parent = parent(&n);
+        let direct_child = layout_parent.is_none_or(|id| parent(&p.node(id)).is_none());
         let mut box_style = BoxStyle::inspect(kind, direct_child, declarations, |key| {
             if regional_description && key == "style-binding.duplicate-computed" {
                 duplicate_layout = true;
@@ -1332,7 +1332,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     let layout_parent = |i: usize| {
         let n = p.node(exact_plan::NodesId(i as u32));
-        exact_core_regions::template::layout_parent(p, &n).map(|id| id.0 as usize)
+        parent(&n).map(|id| id.0 as usize)
     };
     let zero_minima = style_selection::positioned_gaps::<SELECT>(
         p,

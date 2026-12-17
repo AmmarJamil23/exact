@@ -474,6 +474,12 @@ Use the adjusted bounds after the owning scroll view receives its keyboard clear
 
 With seven lines, the text view scrolled but the visible lines did not change. The material had moved the native text container into its stationary content view. Remount only scene children. During rotation the backdrop moved 21 points sideways while the frame guide stayed at zero. Follow the editor's visible bounds after native layout (LLP 1053.000).
 
+### R70. A Back identifier can outlive an edit
+
+Open collection 1002 on a 390 by 844 phone. In Edit, drag from x = 2 and x = 123 at y = 409. Both gestures must leave the editor and its text in place. Tap Done, then repeat each drag in a fresh run. Both should return to the menu. A short drag that ends at x = 75 should cancel and leave a subsequent swipe usable.
+
+The enabled control still had a press handler, but its whole body popped the router. Clearing the guard alone left the collection on screen. The identified item hid the system Back button. On the 375 by 667 simulator, setting the identifier on the preceding navigation item's back bar button exposed only `BackButton` to automation. Keep the identified item and let the existing gesture delegates handle the hidden system button (LLP 1172.007 E7). The edge drag, content drag, cancellation followed by retry, and a direct tap on `collection-back` each returned to the menu on the 390 point phone simulator.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

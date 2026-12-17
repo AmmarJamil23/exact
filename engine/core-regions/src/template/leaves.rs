@@ -125,3 +125,226 @@ impl Styles<'_> {
         self.dynamic.iter().map(|&i| (i, self.fields[i].0))
     }
 }
+
+/// One dynamic host-style binding inside a [`LeafBindingPlan`].
+#[derive(Clone, Copy)]
+pub struct LeafBinding {
+    decl_index: usize,
+    /// Position of this binding in the row's stored `Instances::fields` slice.
+    pub field_index: usize,
+    pub field: Field,
+    /// True when [`Forest::append`] reuses the immediately preceding binding's
+    /// value without re-evaluating or charging `budget` again.
+    pub reuses_previous: bool,
+}
+
+/// Pre-validated dynamic host-style bindings for a leaf declaration inside a keyed region.
+pub struct LeafBindingPlan {
+    declaration: u32,
+    branch_regions: Vec<u32>,
+    pub stored_len: usize,
+    pub primary_count: usize,
+    pub bindings: Vec<LeafBinding>,
+}
+
+impl Forest {
+    /// Pre-validated leaf binding plan for a single declaration inside a keyed region.
+    pub fn prepare_leaf_plan(
+        &self,
+        region: u32,
+        declaration: u32,
+        p: &Plan,
+    ) -> Option<LeafBindingPlan> {
+        if self.stateful
+            || !p.theme.is_empty()
+            || !self.tree.children(Group::Node(declaration)).is_empty()
+        {
+            return None;
+        }
+        let arm = p.regions.get(region as usize)?.arms.iter().next()?.0;
+        if self.scoped(arm as usize) {
+            return None;
+        }
+        let mut group = Group::Arm(arm);
+        let mut branch_regions = Vec::new();
+        loop {
+            let [(_, site)] = self.tree.children(group) else {
+                return None;
+            };
+            match *site {
+                Site::Node(id) if id == declaration => break,
+                Site::Branch(branch_region) => {
+                    let r = &p.regions[branch_region as usize];
+                    if r.kind != RegionKind::When || code_reads_external(p.code(r.subject)) {
+                        return None;
+                    }
+                    let next = r
+                        .arms
+                        .iter()
+                        .find(|a| self.arm_contains_node(p, Group::Arm(a.0), declaration))?
+                        .0;
+                    if self.scoped(next as usize) {
+                        return None;
+                    }
+                    branch_regions.push(branch_region);
+                    group = Group::Arm(next);
+                }
+                _ => return None,
+            }
+        }
+        let fields = self.nodes.fields(declaration)?;
+        let (mut bindings, mut stored_len, mut primary_count, mut last_expr) =
+            (Vec::new(), 0usize, 0usize, None);
+        for (decl_index, (field, (bid, _))) in fields.iter().enumerate() {
+            let expr = p.binding(*bid).expr;
+            let is_stored = !field.unsets_on_refusal();
+            let reuses_previous = is_stored && last_expr == Some(expr);
+            if is_stored && !reuses_previous {
+                last_expr = Some(expr);
+            }
+            let field_index = stored_len;
+            stored_len += usize::from(is_stored);
+            if is_literal_code(p.code(expr)) {
+                continue;
+            }
+            if !matches!(field, Field::HostStyle(_)) {
+                return None;
+            }
+            primary_count += usize::from(!reuses_previous);
+            bindings.push(LeafBinding {
+                decl_index,
+                field_index,
+                field: *field,
+                reuses_previous,
+            });
+        }
+        Some(LeafBindingPlan {
+            declaration,
+            branch_regions,
+            stored_len,
+            primary_count,
+            bindings,
+        })
+    }
+
+    /// Evaluate a pre-validated [`LeafBindingPlan`] for one occurrence, appending one
+    /// value per distinct dynamic expression to `out` and charging each evaluated
+    /// expression against `base_budget`. Returns `Ok(None)` when the precharged budget
+    /// exceeds `MAX_STRING` so the caller can fall back to ordinary declaration-order
+    /// rendering for exact failing-binding attribution.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_leaf_plan(
+        &self,
+        region: u32,
+        plan: &LeafBindingPlan,
+        context: &Context<Value>,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        scratch: &mut exact_core_eval::Scratch,
+        item: &Value,
+        index: usize,
+        base_budget: usize,
+        out: &mut Vec<Value>,
+    ) -> Result<Option<usize>, Trap> {
+        let fields = self.nodes.fields(plan.declaration).unwrap();
+        fn eval_nested_when(
+            branches: &[u32],
+            plan: (&[LeafBinding], &[(Field, (BindingsId, Body))], &Plan),
+            scope: &mut dyn Scope,
+            scratch: &mut exact_core_eval::Scratch,
+            budget: &mut Budget,
+            out: &mut Vec<Value>,
+        ) -> Result<bool, Trap> {
+            if let Some((&branch_region, rest)) = branches.split_first() {
+                let mut inner = super::super::Item {
+                    region: Some(branch_region),
+                    value: None,
+                    index: None,
+                    outer: scope,
+                    context: Default::default(),
+                    initializing: Default::default(),
+                    track_owned: false,
+                    track: None,
+                };
+                return eval_nested_when(rest, plan, &mut inner, scratch, budget, out);
+            }
+            let (bindings, fields, p) = plan;
+            for binding in bindings.iter().filter(|b| !b.reuses_previous) {
+                let (_, (bid, body)) = &fields[binding.decl_index];
+                let v = scratch
+                    .run(body, p, scope)
+                    .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
+                if budget.charge(v.text_len(), body).is_err() {
+                    return Ok(false);
+                }
+                out.push(exact_core_eval::one_nan(v));
+            }
+            Ok(true)
+        }
+        let mut budget = Budget(base_budget);
+        let mut frame = super::super::Item {
+            context: context.clone(),
+            ..super::super::Item::row(scope, Some(region), item, index)
+        };
+        let fits = eval_nested_when(
+            &plan.branch_regions,
+            (&plan.bindings, fields, p),
+            &mut frame,
+            scratch,
+            &mut budget,
+            out,
+        )
+        .map_err(|e| e.at(ReadSite::Region(region)))?;
+        Ok(fits.then_some(budget.0))
+    }
+
+    fn arm_contains_node(&self, p: &Plan, group: Group, target: u32) -> bool {
+        for (_, site) in self.tree.children(group) {
+            match *site {
+                Site::Node(id) if id == target => return true,
+                Site::Branch(branch_region) => {
+                    if let Some(r) = p.regions.get(branch_region as usize) {
+                        for a in r.arms.iter() {
+                            if self.arm_contains_node(p, Group::Arm(a.0), target) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+fn code_reads_external(code: &[u8]) -> bool {
+    let mut r = exact_plan::bytes::Reader::new(code);
+    while let Ok((op, _)) = exact_core_eval::instruction(&mut r) {
+        if matches!(
+            op,
+            Opcode::LoadSlot
+                | Opcode::LoadDerive
+                | Opcode::LoadResource
+                | Opcode::PendingResource
+                | Opcode::FailedResource
+                | Opcode::FailureResource
+                | Opcode::CurrentResource
+                | Opcode::HasMoreResource
+                | Opcode::CappedResource
+                | Opcode::PendingMoreResource
+                | Opcode::FailedMoreResource
+                | Opcode::FailureMoreResource
+                | Opcode::PendingMutation
+                | Opcode::FailedMutation
+                | Opcode::FailureMutation
+                | Opcode::Call
+        ) {
+            return true;
+        }
+        if op == Opcode::Return {
+            break;
+        }
+    }
+    false
+}

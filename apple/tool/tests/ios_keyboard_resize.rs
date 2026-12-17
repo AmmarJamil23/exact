@@ -228,6 +228,11 @@ final class SessionView: UIView {
   #if VIEWPORT
     let session = UnsafeMutableRawPointer(bitPattern: 1)
     var views: [UInt32: UIView] = [:]
+    struct Insets {
+      struct Contribution { var keyboard = true }
+      var applied: [UInt32: Contribution] = [:]
+    }
+    var scrollInsets = Insets()
     var snapshot: FocusScene? = FocusScene()
     func textInputPermitsEdit(_ input: UITextField) -> Bool { input.isEnabled }
     var calls: [String] = []
@@ -952,6 +957,29 @@ struct KeyboardResizeMain {
       let clip = list.bounds.inset(by: list.adjustedContentInset)
       check(caretVisible() && note.frame.intersection(clip).height == clip.height,
         "a tall editor must expose its caret and fill the available height")
+      // Another line can move below the same keyboard without a new inset.
+      list.tag = 8
+      note.tag = 9
+      body.views[8] = list
+      body.views[9] = note
+      note.text = "One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight"
+      note.selectedRange = NSRange(location: note.text.utf16.count, length: 0)
+      note.layoutIfNeeded()
+      check(!caretVisible(), "the last line must start below the keyboard")
+      let before = list.contentOffset
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == before, "an uncovered list followed an edit")
+      body.scrollInsets.applied[8] = .init()
+      body.views[9] = nil
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == before, "a retired editor moved the list")
+      body.views[9] = note
+      phone.current = false
+      revealEditedCaret(note, in: body)
+      check(list.contentOffset == before, "an inactive window followed an edit")
+      phone.current = true
+      revealEditedCaret(note, in: body)
+      check(caretVisible(), "typing below the keyboard left the last line covered")
       list.contentOffset = .zero
       panel.setNeedsLayout()
       panel.layoutIfNeeded()
@@ -1133,6 +1161,9 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(covered, kb_src);
     let covered_bin = compile_full(tmp.path(), &covered, "keyboard_covered_caret");
+    let idle = kb_src.replace("KeyboardHost.reveal(area, in: scroll)", "return");
+    assert_ne!(idle, kb_src);
+    let idle_bin = compile_full(tmp.path(), &idle, "keyboard_idle_edit");
     let duplicate_layout = kb_src.replace("previous != clearance", "true");
     assert_ne!(duplicate_layout, kb_src);
     let duplicate_layout_bin =
@@ -1273,6 +1304,10 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (
+            &idle_bin,
+            "typing below the keyboard left the last line covered",
+        ),
         (&clipped_bin, "a short editor must fit above the keyboard"),
         (
             &covered_bin,

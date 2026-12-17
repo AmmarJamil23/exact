@@ -618,6 +618,10 @@ impl List {
             || !writes.is_empty() && next.enclosing_reads(self.subject.iter().copied(), writes);
         let index_turn = (subject_changed || body_changed).then(|| IndexTurn::arm(self));
         let work = if subject_changed {
+            // Mounted indices still name the old keys until the exchange.
+            if let Some(feedback::JumpBuffer::ShiftAtEdges { retain }) = &mut next.jump_buffer {
+                *retain = false;
+            }
             next.replace(program, p, scope, body_changed)?
         } else {
             if body_changed {
