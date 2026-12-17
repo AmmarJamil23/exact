@@ -329,12 +329,10 @@ final class ReporterModule: ExactModule {
     super.destroy()
   }
 
-  private func scope(for details: ReportContext) throws -> Scope {
-    start()
-    let scope = Scope()
-    guard details.attachments.count <= 4 else { throw ReportError.invalidAttachment }
+  private func checkedFiles(_ files: [ReportAttachment]) throws -> [Attachment] {
+    guard files.count <= 4 else { throw ReportError.invalidAttachment }
     var remaining = 128 * 1024
-    for file in details.attachments {
+    return try files.map { file in
       guard
         file.filename.range(
           of: #"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z"#, options: .regularExpression) != nil,
@@ -343,27 +341,34 @@ final class ReporterModule: ExactModule {
         !file.data.isEmpty, file.data.count <= remaining
       else { throw ReportError.invalidAttachment }
       remaining -= file.data.count
-      scope.addAttachment(
-        Attachment(data: Data(file.data), filename: file.filename, contentType: file.contentType))
+      return Attachment(
+        data: Data(file.data), filename: file.filename, contentType: file.contentType)
     }
-    for tag in deployment?.tags ?? [] { scope.setTag(value: tag.value, key: tag.key) }
-    applyContexts(deployment?.contexts ?? [], to: scope)
-    applyContexts(details.contexts, to: scope)
-    if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }
-    if let trace = details.trace { scope.span = try running(trace) }
-    for flag in details.featureFlags { scope.addFeatureFlag(name: flag.key, result: flag.value) }
-    if let id = details.userId, !id.isEmpty {
-      scope.setUser(User(userId: id))
-    } else {
-      scope.setUser(User())
+  }
+
+  private func scope(for details: ReportContext) throws -> (Scope) -> Void {
+    let files = try checkedFiles(details.attachments)
+    let span = try details.trace.map { try running($0) }
+    start()
+    // let the sdk copy its app and os context before adding event-local data.
+    return { scope in
+      for file in files { scope.addAttachment(file) }
+      applyContexts(details.contexts, to: scope)
+      if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }
+      if let span { scope.span = span }
+      for flag in details.featureFlags { scope.addFeatureFlag(name: flag.key, result: flag.value) }
+      if let id = details.userId, !id.isEmpty {
+        scope.setUser(User(userId: id))
+      } else {
+        scope.setUser(User())
+      }
+      for tag in details.tags { scope.setTag(value: tag.value, key: tag.key) }
+      for item in details.breadcrumbs {
+        let crumb = Breadcrumb(level: .info, category: item.category)
+        crumb.message = item.message
+        scope.addBreadcrumb(crumb)
+      }
     }
-    for tag in details.tags { scope.setTag(value: tag.value, key: tag.key) }
-    for item in details.breadcrumbs {
-      let crumb = Breadcrumb(level: .info, category: item.category)
-      crumb.message = item.message
-      scope.addBreadcrumb(crumb)
-    }
-    return scope
   }
 
   private func eventId(_ id: SentryId) throws -> String {
@@ -409,18 +414,18 @@ final class ReporterModule: ExactModule {
         args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames, image) }
         + [exception(args.name, args.message, args.frames, image)]
       event.extra = ["code": args.code]
-      return try eventId(SentrySDK.capture(event: event, scope: scope))
+      return try eventId(SentrySDK.capture(event: event, block: scope))
     }
     let error = NSError(
       domain: args.name, code: Int(args.code),
       userInfo: [NSLocalizedDescriptionKey: args.message])
-    return try eventId(SentrySDK.capture(error: error, scope: scope))
+    return try eventId(SentrySDK.capture(error: error, block: scope))
   }
 
   func captureMessage(context: CallContext, args: LocalReporter_CaptureMessageArgs) async throws
     -> String
   {
-    try eventId(SentrySDK.capture(message: args.message, scope: scope(for: args.details)))
+    try eventId(SentrySDK.capture(message: args.message, block: scope(for: args.details)))
   }
 
   func log(context: CallContext, args: LocalReporter_LogArgs) async throws {
