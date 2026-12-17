@@ -5717,6 +5717,10 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "toggle",
+      40
     ]
   ],
   "native_field_events": [],

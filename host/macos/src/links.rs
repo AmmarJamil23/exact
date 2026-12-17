@@ -156,15 +156,15 @@ const PLAIN_ACK: &str = r#"func acknowledgeAppRevision(_ host: SessionView, _ se
 
 fn emit_dialog_ack(header: &mut String, swift: &mut String, prefix: &str) {
     header.push_str(&format!(
-                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, bool));\n\
+                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t));\n\
                  void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
             ));
     swift.push_str(&format!(
                 r#"func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) -> Bool {{
-  var commands: [(UInt32, Bool)] = []
+  var commands: [MacDialogCommand] = []
   let ok = withUnsafeMutablePointer(to: &commands) {{ buf in
-    {prefix}acknowledge_dialogs(session, &ack, buf) {{ ctx, node, show in
-      ctx!.assumingMemoryBound(to: [(UInt32, Bool)].self).pointee.append((node, show))
+    {prefix}acknowledge_dialogs(session, &ack, buf) {{ ctx, node, action, generation, source, mount in
+      ctx!.assumingMemoryBound(to: [MacDialogCommand].self).pointee.append(MacDialogCommand(target: node, action: action, generation: generation, source: source, sourceGeneration: mount))
     }}
   }}
   if ok && !commands.isEmpty {{
@@ -701,6 +701,7 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosHasTestIdentifiers", selected.test_identifiers),
         ("macosHasRouter", selected.router),
         ("macosHasDialogs", selected.dialogs),
+        ("macosHasToggleEvents", selected.toggle_events),
         ("macosHasNavChrome", selected.nav_chrome),
         ("macosHasHrefs", selected.hrefs),
         ("macosHasMaterial", selected.material),

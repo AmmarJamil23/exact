@@ -806,14 +806,27 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // Every write, reader, ticket, cancellation and writer count is staged here.
             before_settlement(turn, state)?;
             if state.validate_dialog_commands {
+                use exact_core::DialogTarget::{Anchor, Modal, Popover};
+                let valid = |value: &Value, kind| {
+                    value.as_str().is_some_and(|id| {
+                        turn.has_dialog_target(id, crate::vocab::PropId::Popover as u16, kind)
+                    })
+                };
                 for (name, args) in &commands {
-                    if name == "showModal" || (name == "close" && !args.is_empty()) {
-                        let valid = args.first().and_then(Value::as_str).is_some_and(|id| {
-                            turn.has_dialog_target(id, crate::vocab::PropId::Popover as u16)
-                        });
-                        if !valid {
-                            return Err(CoreFault::InvalidPlan);
+                    let accepted = match (name.as_str(), args.as_slice()) {
+                        ("close", []) => true,
+                        ("showModal" | "close", [id, ..]) => valid(id, Modal),
+                        ("showPopover", [id, Value::Option(None)]) | ("hidePopover", [id]) => {
+                            valid(id, Popover)
                         }
+                        ("showPopover", [id, source]) => {
+                            id != source && valid(id, Popover) && valid(source, Anchor)
+                        }
+                        ("showModal" | "showPopover" | "hidePopover", _) => false,
+                        _ => true,
+                    };
+                    if !accepted {
+                        return Err(CoreFault::InvalidPlan);
                     }
                 }
             }

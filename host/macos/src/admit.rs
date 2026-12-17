@@ -101,6 +101,15 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     (out, presses || animations)
 }
 
+/// Command admission and the optional visibility callback are independent.
+pub(crate) fn dialog_features(plan: &Plan) -> (bool, bool) {
+    let toggle = plan
+        .handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Toggle);
+    (exact_core_link::dialog_commands_required(plan), toggle)
+}
+
 /// Checks whether `plan` at `app_dir` is admitted for native macOS without invoking Cargo or Swift.
 pub fn admit_plan(
     plan: &Plan,

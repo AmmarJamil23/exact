@@ -618,30 +618,13 @@ entry!(exact_origin_view_acknowledge_dialogs(
     s,
     ack: *const Acknowledgement,
     context: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, bool)
+    receive: exact_apple_session::captured_session::DialogReceiver
 ) -> bool {
-    match s.started.engine.0.acknowledge_dialogs(*ack) {
-        Ok(commands) => {
-            for cmd in commands {
-                if matches!(
-                    cmd.action,
-                    exact_engine_api::DialogAction::ShowModal
-                        | exact_engine_api::DialogAction::Close
-                ) {
-                    receive(
-                        context,
-                        cmd.target,
-                        cmd.action == exact_engine_api::DialogAction::ShowModal,
-                    );
-                }
-            }
-            true
-        }
-        Err(verdict) => {
-            s.error = format!("dialog acknowledgement {verdict:?}; acknowledge the applied revision");
-            false
-        }
-    }
+    s.call(|engine| {
+        let commands = engine.acknowledge_dialogs(*ack)
+            .map_err(|v| format!("dialog acknowledgement {v:?}; acknowledge the applied revision"))?;
+        exact_apple_session::captured_session::deliver_dialog_commands(commands, context, receive)
+    }).is_some()
 });
 
 #[cfg(exact_native)]

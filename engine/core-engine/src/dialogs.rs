@@ -1,12 +1,9 @@
-//! Native dialog command carrier (`showModal` / `close`) on [`CoreEngine`].
+//! Native dialog and popover commands on [`CoreEngine`].
 //! Compiled only under `#[cfg(all(exact_native, not(exact_core_no_std)))]`.
 use super::*;
-use exact_core::scene_delta::StringProperty;
-
 #[derive(Default)]
 pub(super) struct DialogState {
     pub(super) selected: bool,
-    pending_ids: Vec<(DialogAction, String)>,
     pending: Vec<DialogCommand>,
     pub(super) in_flight: Option<(Acknowledgement, Vec<DialogCommand>)>,
     pub(super) presented: Vec<Node>,
@@ -14,7 +11,6 @@ pub(super) struct DialogState {
 
 impl DialogState {
     pub(super) fn clear_open(&mut self) {
-        self.pending_ids.clear();
         self.pending.clear();
         self.in_flight = None;
         self.presented.clear();
@@ -24,7 +20,6 @@ impl DialogState {
         if !self.selected {
             return false;
         }
-        self.pending_ids.clear();
         self.pending.clear();
         self.in_flight = None;
         true
@@ -36,7 +31,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// Select native dialog command presentation (`showModal` / `close`) when the plan uses it,
+    /// Select native dialog presentation when the plan uses it,
     /// and enable `navigationBack` guard dispatch whenever the plan declares back guards.
     pub fn select_dialog_commands(&mut self) -> Result<bool, String> {
         let required = exact_core_plan::dialog_commands_required(&self.plan);
@@ -75,69 +70,78 @@ where
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        let commands =
-            session.drain_matching_commands(|name| matches!(name, "showModal" | "close"));
-        for (name, args) in commands {
-            if let Some(id) = args.first().and_then(exact_plan::Value::as_str) {
-                let action = if name == "showModal" {
-                    DialogAction::ShowModal
-                } else {
-                    DialogAction::Close
-                };
-                self.view.dialogs.pending_ids.push((action, id.to_owned()));
-            }
+        let commands = session.drain_command_overloads(|name, argc| {
+            matches!(name, "showModal" | "showPopover" | "hidePopover")
+                || (name == "close" && argc != 0)
+        });
+        if commands.is_empty() {
+            return;
         }
+        // Pin both mounts before a later input can reuse an authored name.
+        let reader = session.reader();
+        let styles = session.style_reader();
+        let mut by_id = std::collections::BTreeMap::new();
+        for (name, row) in reader.named_nodes(&self.view.sites.roots) {
+            let generation = styles
+                .list_generation(row.id)
+                .unwrap_or(row.mount_generation);
+            by_id.entry(name).or_insert((row.number, generation));
+        }
+        let resolve = |arg: &exact_plan::Value| by_id.get(arg.as_str()?).copied();
+        self.view
+            .dialogs
+            .pending
+            .extend(commands.into_iter().filter_map(|(name, args)| {
+                let (target, generation) = resolve(args.first()?)?;
+                let action = match name.as_str() {
+                    "showModal" => DialogAction::ShowModal,
+                    "showPopover" => DialogAction::Show,
+                    "hidePopover" => DialogAction::Hide,
+                    _ => DialogAction::Close,
+                };
+                let source = match args.get(1) {
+                    Some(arg) if action == DialogAction::Show && arg.as_str().is_some() => {
+                        Some(resolve(arg)?)
+                    }
+                    _ => None,
+                };
+                let popover = matches!(action, DialogAction::Show | DialogAction::Hide)
+                    .then_some(PopoverTarget { generation, source });
+                Some(DialogCommand {
+                    target,
+                    action,
+                    popover,
+                })
+            }));
     }
 
     pub(super) fn resolve_dialog_commands(
         &mut self,
         staged: Option<&exact_core::scene_names::NodeNumbers>,
     ) {
-        if !self.view.dialogs.selected {
-            return;
-        }
         self.collect_dialog_commands();
-        let commands = core::mem::take(&mut self.view.dialogs.pending_ids);
-        if commands.is_empty() {
+        if !self.has_pending_dialog_commands() {
             return;
         }
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
+        let session = self.session.as_ref().expect("mounted dialog target");
         let numbers = staged.unwrap_or(&self.view.numbers);
-        let reader = session.reader();
-        let mut by_id = std::collections::BTreeMap::new();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        while let Some(slot) = stack.pop() {
-            if let Some(row) = reader.get(slot) {
-                if let Ok(Some(id)) = row.properties.owned(StringProperty::Id) {
-                    if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                        by_id.insert(id, node);
-                    }
-                }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
+        let live = |(node, generation)| session.shown_target(numbers, node, generation).is_some();
         let dialogs = &mut self.view.dialogs;
-        for (action, id) in commands {
-            if let Some(&target) = by_id.get(&id) {
-                dialogs.pending.push(DialogCommand { target, action });
-            }
-        }
-        // The host reports its stack after acknowledgement. A close in this
-        // batch already sees the effect of every preceding command.
         let mut open: std::collections::BTreeSet<_> = dialogs.presented.iter().copied().collect();
         dialogs.pending.retain(|command| {
-            if command.action == DialogAction::Close {
-                open.remove(&command.target)
-            } else {
-                open.insert(command.target);
-                true
+            let id = command.target;
+            if let Some(p) = command.popover {
+                if !live((id, p.generation)) || !p.source.is_none_or(live) {
+                    return false;
+                }
+            }
+            match command.action {
+                DialogAction::Close | DialogAction::Hide => open.remove(&id),
+                DialogAction::Show => open.insert(id),
+                _ => {
+                    open.insert(id);
+                    true
+                }
             }
         });
     }
@@ -149,15 +153,10 @@ where
     }
 
     pub(super) fn pending_dialog_command_count(&self) -> usize {
-        self.view.dialogs.pending_ids.len() + self.view.dialogs.pending.len()
+        self.view.dialogs.pending.len()
     }
 
     pub(super) fn has_pending_dialog_commands(&self) -> bool {
-        self.view.dialogs.selected
-            && (!self.view.dialogs.pending_ids.is_empty() || !self.view.dialogs.pending.is_empty())
-    }
-
-    pub(super) fn has_resolved_dialog_commands(&self) -> bool {
         self.view.dialogs.selected && !self.view.dialogs.pending.is_empty()
     }
 
@@ -177,8 +176,7 @@ where
     pub fn has_pending_dialog_show(&self) -> bool {
         let (d, s) = (&self.view.dialogs, DialogAction::ShowModal);
         let fl = d.in_flight.as_ref().map_or(&[][..], |(_, c)| c);
-        d.pending_ids.iter().any(|(a, _)| *a == s)
-            || d.pending.iter().chain(fl).any(|c| c.action == s)
+        d.pending.iter().chain(fl).any(|c| c.action == s)
     }
 
     /// True when `Event::Back` on the live stack top will intercept through an active back guard.
@@ -210,3 +208,6 @@ where
         self.view.dialogs.presented = open.to_vec();
     }
 }
+
+#[cfg(all(test, exact_host_appkit))]
+mod tests;
