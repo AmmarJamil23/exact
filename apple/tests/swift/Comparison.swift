@@ -141,6 +141,15 @@ func comparePresentation(
   }
 }
 
+// UIKit draws a stronger Back button shadow in the key window. Keep that shadow inside
+// the bar during the page comparison. All page pixels and the separate bar checks remain.
+private func pagePixels(_ host: SessionView) -> Data {
+  let bars = host.navigation.values.map(\.navigationBar).filter { !$0.clipsToBounds }
+  bars.forEach { $0.clipsToBounds = true }
+  defer { bars.forEach { $0.clipsToBounds = false } }
+  return contentPixels(host)
+}
+
 func presentationChecks(_ host: SessionView, _ fresh: SessionView) -> [String] {
   guard let snapshot = host.snapshot else { return ["snapshot missing"] }
   var failures: [String] = []
@@ -189,8 +198,8 @@ func presentationChecks(_ host: SessionView, _ fresh: SessionView) -> [String] {
     let reached = platformTree(host)
     let mounted = platformTree(fresh)
     let mountedAX = windowAccessibility(fresh)
-    let reachedPixels = contentPixels(host)
-    let freshPixels = contentPixels(fresh)
+    let reachedPixels = pagePixels(host)
+    let freshPixels = pagePixels(fresh)
     if !samePixels(reachedPixels, freshPixels) {
       failures.append("settled content pixels differ below the bar")
       let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
