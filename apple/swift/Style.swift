@@ -28,6 +28,26 @@ final class SceneScroll: SceneScrollBase {
     super.layoutSubviews()
     if hasClipMask { host?.clip(UInt32(tag), self) }
   }
+  // A pop can place UIKit's edge below the retained rows. Move only scene layers,
+  // keeping their order, including backgrounds on wrappers without a view.
+  func lowerBarContent() {
+    guard let host, let snapshot = host.snapshot, let stack = layer.sublayers else { return }
+    var pending = snapshot.children(UInt32(tag))
+    var content = Set<CALayer>()
+    while let id = pending.popLast() {
+      content.formUnion(outerShadowLayers(host, id))
+      if let backing = host.layers[id] { content.insert(backing) }
+      if let view = host.views[id] {
+        content.insert(view.layer)
+      } else {
+        pending += snapshot.children(id)
+      }
+    }
+    if stack.prefix(while: content.contains).count == content.count { return }
+    for item in stack.reversed() where content.contains(item) {
+      layer.insertSublayer(item, at: 0)
+    }
+  }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
@@ -358,6 +378,7 @@ extension SessionView {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
     defer { paintGroupedLines(self, id) }
     defer { paintFitSheet(self, id) }
+    defer { paintInspectorSheet(self, id) }
     defer { syncGradient(self, id, snapshot) }
     defer { boxShadowFaceHook(self, id) }
     let z = applyPaintOrder(id, snapshot)
@@ -706,6 +727,7 @@ private func clipNativeViewCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) 
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
+@inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
@@ -714,6 +736,8 @@ private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}
 private func presentsTransforms<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func boxShadowFaceHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always)
+private func outerShadowLayers<T: UIView>(_: T, _: UInt32) -> [CALayer] { [] }
 @inline(__always)
 private func refreshBoxShadowAppearanceHook<T: UIView>(_: T) {}
 @inline(__always)

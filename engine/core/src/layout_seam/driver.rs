@@ -5,6 +5,29 @@ use super::{Constraints, LayoutKind, OwnedTextRun, Rect, TextSource};
 use crate::{style_ir::ComputedStyle, CoreFault, SlotId};
 use alloc::boxed::Box;
 
+/// Margins, corner-adapted margins, readable content and its corner variant
+/// in target coordinates. Each group of four bits selects physical edges.
+#[derive(Clone, Default)]
+pub struct ViewRegions {
+    pub edges: u16,
+    pub generation: u32,
+    pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+}
+
+impl ViewRegions {
+    pub fn changed(&self, old: Option<&[[i32; 4]; 4]>, next: Option<&[[i32; 4]; 4]>) -> bool {
+        match (old, next) {
+            (Some(a), Some(b)) => a
+                .iter()
+                .flatten()
+                .zip(b.iter().flatten())
+                .enumerate()
+                .any(|(i, (old, new))| self.edges & (1 << i) != 0 && old != new),
+            (a, b) => a.is_some() != b.is_some(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct OwnerBlock {
     pub size: Constraints,
@@ -295,6 +318,10 @@ pub trait LayoutDriver: core::any::Any {
     }
     /// One part of the text edit. While it answers `false`, repeat with the same arguments.
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
+    /// Whether the host measures a text leaf as rendered Markdown.
+    fn set_markdown(&mut self, _id: SlotId, _enabled: bool) -> Result<bool, CoreFault> {
+        Ok(false)
+    }
     /// Attach or clear multi-run styled spans on a Tier-1 text leaf (LLP 1186.005 D1).
     fn set_text_runs(
         &mut self,
@@ -334,6 +361,11 @@ pub trait LayoutDriver: core::any::Any {
     ) -> Result<(), CoreFault> {
         Ok(())
     }
+    /// Only mounted boxes whose current style reads view-local regions.
+    fn view_regions(&self) -> Option<&alloc::collections::BTreeMap<SlotId, ViewRegions>> {
+        None
+    }
+    fn set_view_regions(&mut self, _id: SlotId, _generation: u32, _bands: Option<[[i32; 4]; 4]>) {}
     /// Settled padding and matching math inset limits, in 1/64 px.
     /// A matching source remains present while its inset is zero.
     fn scroll_padding(&self, _id: SlotId) -> ([i32; 4], [Option<i32>; 4]) {

@@ -99,7 +99,11 @@ On the open dual display the system material became visible only after all three
 
 ### R12. Choosing a value and repeating a press
 
-A native segmented control gives two equal choices in a 370-point row. Its accessible items expose their titles but omit the individual button identifiers. A tap on the selected segment can leave the value unchanged without delivering the button’s action. Keep the two button actions for a tab list that permits repeated presses. A control that chooses a value would require a different contract.
+A UIKit segmented control with two titles divides 370 points equally by default. On the iOS 27.1 Duo simulator, assigning widths of 148 and 222 points and giving each segment a `UIAction` with its own accessibility identifier preserved both widths, both identifiers and the 44-point hit targets. Tapping the selected segment delivered no action, value change or primary action. Momentary tracking cleared selection. Keep the two button actions for a tab list that permits repeated presses. Use the published selection as the authority (LLP 1263.001 D1).
+
+The Info picker only assigns a value. In an iOS trial the app supplied a native segmented control, sent the key through `events.change` and read the selection back from a prop. On the same simulator the 248-point row split into 99 and 149 points. Folding with Activities selected transferred the panel to a sheet with a 342-point row split into 136 and 206 points. Both targets stayed 44 points high. Switching back to Map and reopening preserved the selected identifier and the visible panel. This measures the app-owned control. The shared tab list still needs each press and its individual test target.
+
+AppKit exposes a single-choice row through a segmented cell. On macOS, overriding the control’s child lookup prevented identifier assignments to the native segments, even when the override simply forwarded to AppKit. Filtering hidden children at the cell preserved the per-button identifiers and keyboard focus (LLP 1252 D3).
 
 ### R13. What belongs to a Mac grouped card?
 
@@ -351,6 +355,84 @@ Scroll to the end of the gallery at 900 by 420 points. Resize to 1250 by 960 and
 On a display with one pixel per point, the gallery clip began at y = 1108.21875 and returned at 1108. A separate flipped AppKit document with the same 52-point top inset and sizes gave the same three origins. The document grew from 580 by 1528.21875 to 930 by 2162.21875. The clip grew from 580 by 420 to 930 by 960. The reported distance from rest includes the top inset.
 
 In Favorites, begin at 900 by 700, scroll 91 points and repeat the resize. The horizontal offset stayed at 91. The four card images returned to their original 196 by 140 frames. Their layers retained 270 by 193 bitmaps after enlargement, up from 197 by 141. Compare positions separately from exact pixel equality. The instrumented builds produced the same final captures as the release app.
+
+### R52. A compact phone above the default split threshold
+
+On a 375 by 667 point phone simulator, open the mountain detail from the gallery and rotate. Width alone admitted a 320 point sidebar, leaving 347 points for the detail and removing Back. With the session’s compact horizontal trait, the detail took all 667 points. Its title began at x 26 and measured 589 points wide, matching the reference. Rotating back restored a 297 point title at x 26. Back returned to the gallery after a selection and to the root after a direct launch.
+
+The last location row remained reachable in the sheet in both orientations. On the dual-screen simulator the open inspector’s 280 point scroll view transferred to a 374 point sheet scroll view when folded and returned to 280 on reopening. These checks cover navigation and geometry. Picker height still differs.
+
+### R53. The name and footprint of Back
+
+In a 667 by 375 point phone simulator, Back named Landmarks after a gallery selection and Sections after direct launch. A title alone expanded the control to 138 points. Minimal display on the originating navigation item kept the 44 point square at (38, 24) for both paths. Each tap returned to the named page. The two apps matched on the dual-screen simulator as well. The vertical strip exposed a 38 point square system control with an empty automation label. Folding and reopening kept one such control. Tapping it restored the gallery. These observations establish geometry and destinations. Speech output and long-press menu contents remain unverified.
+
+### R54. Toolbar groups on two axes
+
+The detail header groups Favorite and Collections together, with Share and Info outside the group. Flattening all four actions placed Share 5.5 points too far right on a compact phone and Info 16 points too high on a vertical bar. Keeping the group boundaries with native fixed spaces reproduced the reference geometry on both axes without specifying widths.
+
+On the 375 point phone simulator, the four buttons began at 149, 205, 261.5 and 319 points. Toggling Favorite preserved the frames. Rotation moved each origin 270 points to the right. On the open dual-screen simulator the vertical origins were 189, 249, 301 and 361 points. The gap inside the group was 14 points and each outer gap was 22. Folding moved each origin down 50 points and reopening restored all four. These measurements describe the tested layouts. UIKit owns the distances.
+
+### R55. The status bar over a scrolling photo
+
+On a 375 point phone the document initially sat below the native scroll edge and indicators. Ordering every view again during navigation raised it above both. Restoring just the document's position changed the navigation controller's preferred status bar style from dark content to light content. Rebinding the scroll view and requesting another status bar update independently left it dark.
+
+With ordering limited to the outlet's siblings, UIKit chose light content above the photo, dark over the article and light again after returning to the top and presenting Info. The heading returned to y = 337.5. A repeated navigation layout test keeps an overlay above the outlet while preserving the sibling order inside the scroll view.
+
+On the open 951 point dual display the reference showed light icons on the detail photo. A standalone two-column UIKit split with the same photo and a 320 point sidebar reported the default style and showed dark icons both on direct display and after a push. The port matched that split. Leave the choice to UIKit when the page declares no style. These cases do not test an explicit status bar style.
+
+### R56. A system weight on two Apple hosts
+
+The detail heading requests weight 700. At 28 points the emphasized system role gave “Mount Fuji” a width of 132.996 points on the phone, matching UIKit semibold. UIKit bold measured 136.650 points. On the Mac the same role picked bold. A role alone cannot express a numeric weight on both hosts.
+
+Applying a weight trait to the system font matched the native advances for all nine named weights at 17, 28 and 44 points on each host, upright and italic. Between named weights the text engine uses the continuous Core Text trait. AppKit's system font convenience method can round to a named weight. The fallback check mixes the title with an emoji at weight 650 and keeps the title's face through resizing and a cache reset.
+
+### R57. WebKit can change an edge without a resize
+
+In a visible `WKWebView` with `viewport-fit=cover`, open a sheet and vary the bottom of the enclosing controller's `additionalSafeAreaInsets` from zero to 21, then 47 points. Hold the bounds fixed. The Duo simulator reported 34, 55 and 81 points in both UIKit and CSS. The SE simulator reported 0, 21 and 47. Neither delivered a window resize. A reader listening only for resize kept its first answer until a two-point width change. Observing the CSS band followed every change, including restoration (LLP 1263.000 D2).
+
+On the open Duo simulator, a 480-point web view at the left edge reported no right inset. At the right edge the same width reported 84 points. The bottom sheet kept that right inset and the 34-point bottom inset. A centered card at 951 points reported zero local insets while the document retained both bands. On SE the large sheet began at y = 32, clearing the 20-point status area and a 12-point gap. Its local top inset was zero.
+
+### R58. A resource can be the only safe area reader
+
+In a fixed-size AppKit window, a text label read all four edges through `exactViewport()`. The content view reported 11, 31, 23 and 17 points in top, right, bottom, left order while the label kept four zeroes. The plan had no fit or style dependency. Selecting the view observer and delivering its ordinary inset report through the resource turn lets the label follow the view (LLP 1245.000 S1). A second test sends 34⅓ points before open. Rebuilding that value from layout units gives 34.328125 points and changes a comparison against 34.332.
+
+In a release UIKit app, change the session fit from cover to contain and back. The open Duo simulator reported 84 points on the right and 34 at the bottom. The SE simulator reported 20 points at the top. Both cleared every edge on contain and restored the first readings on cover. The app linked the plain inset entry point without fold or keyboard tracking.
+
+### R59. A document edge can move without a change in total clearance
+
+Open a sheet in a visible `WKWebView` and read all four `exactViewport()` edges inside the sheet. The document field selection originally refused the top, right and left edges. With those fields admitted, move 14 points of additional clearance from right to left and then 12 from bottom to top. In a 951 × 669 Duo simulator view the document reported 11, 115, 57, 17 points in top, right, bottom, left order, then 11, 101, 57, 31 and finally 23, 101, 45, 31. The centered sheet kept zero local edges. In a 375 × 667 SE simulator view, the bottom sheet cleared the top band and kept the other three document edges.
+
+On Duo, UIKit reported 2⅔ points at the top of the web view. CSS supplied 2.6666667461395264 pixels. Reading the laid out box returned 2.65625. Using the box to observe changes and reading the CSS input directly preserved the CSS value (LLP 1263.000 D2).
+
+### R60. A local AppKit reader under an obstruction
+
+In a 130-point reader with a 40-point bottom safe area, WebKit reported no obscured content and a fixed footer ended at 130. Passing the reader’s inset to WebKit moved the footer to 90 without changing the frame. Placing the frame ten points above a window edge with 50 points of clearance gave the same result. After a width change, reducing the overlap from 40 to 20 gave a 20-point difference between `100lvh` and `100svh`.
+
+At an outer width of 800, side insets of 40 and 60 reduced the page width to 700. The same document’s media query changed its height from 312 to 145 points and back on withdrawal, in both direct and worker sessions. During a separate refused delivery, a side inset change made a queued height of 75 obsolete. Retrying it before the new 40-point measurement gave two heights for the same outer width. Cancel the stale delivery when the available width changes (LLP 1253.002 D6).
+
+### R61. Fixed content and full bleed on iOS
+
+With the WebView embed adapter mounted in a controller, adding 40 points of bottom clearance changed the scroll view’s adjusted inset. A fixed box still ended at 669 on the Duo simulator and 647 on the SE simulator. Supplying the local obstruction to WebKit gave heights of 635, 595 and 615 on Duo and 647, 607 and 627 on SE for additional insets of 0, 40 and 20. At the last step the large and small viewport heights still differed by 40.
+
+Applying that obstruction to a `viewport-fit=cover` page also shrank its box and erased the CSS safe-area values. Following WebKit’s scroll adjustment restored the whole 951 by 669 viewport on Duo. CSS reported 84 on the right and 74 at the bottom with the extra 40. The scroll delegate matters when navigating at fixed size. Layout alone left the old page’s clearance until the next resize. In-place edits of the viewport declaration did not always change WebKit’s adjustment immediately, even in a plain web view. Follow the native change when it arrives (LLP 1263.000 D2).
+
+### R62. The document can reflow at a fixed frame size
+
+Adding 60 points of left clearance narrowed the Duo reader from 867 to 807 points and the SE reader from 375 to 315. A media query changed the document height from 910 to 1234 CSS pixels on Duo and from 810 to 1155 on SE. The synchronous snapshot kept the first height. At 1.5× zoom the Duo scroll view reported 1851 points for the 1234 pixel document. Copying its height would have changed the unit.
+
+Across automatic, full-bleed, desktop-width, zoomed and short documents, the snapshot agreed with the rendered scroll height at 44 of 70 settled positions before following WebKit’s content size and all 70 afterward. The first desktop-width reading on SE could still arrive at 1743 before settling to 1691. Reading on the first visible frame gave 1691 directly in the repeat run. The `webview-embed` simulator probe checks both directions of reflow, document replacement and teardown (LLP 1263.000 D2).
+
+### R63. Separate the visible scroll region from travel
+
+In the expanded Duo detail, the title and description started at 331.7 and 367.7 points in both builds. The first dark rows of the two labels moved by one physical pixel in opposite directions. Moving the page cannot align both. A standalone UIKit split with a 320-point sidebar exposed the full 951 by 669 scroll view to accessibility. The mounted controller gave the detail 24 points of top clearance. The accessible frame in LLP 1245.000 S3 excludes that band as well as the sidebar, toolbar and home indicator.
+
+A separate 360 by 400 list with a controller and keyboard had a visible rectangle of (24, 64, 320, 196). Content margins of −14 at the top, −9 on the right, −21 at the bottom and −5 on the left enlarged the drop target to (19, 50, 334, 231). Compensate at the covered edges while keeping the native scroll range. The simulator checks the same target with and without the document paying the full clearance through padding (LLP 1263.000 D5.1).
+
+### R64. A heading can move under the Mac toolbar at an unchanged offset
+
+At 50 points of top clearance and 14 points of matching padding, applying a −3-point margin preserved the logical scroll position. The clip inset shrank from 36 to 33. The header used the padding alone to find the remaining clearance and pinned at 47. In a grouped list with a −12-point margin, the first header began at document coordinate 90 when the safe edge was 102.
+
+Keep the full clearance for visible placement while letting AppKit clamp the clip inset at zero. A nested reveal checks the row’s leading and trailing corners in the outer clip against the pane’s converted safe rectangle. The inner list gets no second copy of the band (LLP 1263.000 D5.1).
 
 ## Confidence and exit criteria
 

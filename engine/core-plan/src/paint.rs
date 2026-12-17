@@ -95,6 +95,33 @@ pub enum ScopeColor {
     Pair([u32; 2]),
 }
 
+/// Only declarations at this node. A pair is selected in the consuming view's scheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColourScope {
+    pub dark: Option<bool>,
+    pub accent: ScopeColor,
+    pub caret: ScopeColor,
+}
+
+impl PaintInputs<'_> {
+    pub fn colour_scope(&self) -> Option<ColourScope> {
+        let dark = match self.color_scheme {
+            Some(1) => Some(false),
+            Some(2) => Some(true),
+            _ => None,
+        };
+        let accent = self.accent_color.unwrap_or(ScopeColor::Inherit);
+        let caret = self.caret_color.unwrap_or(ScopeColor::Inherit);
+        (dark.is_some() || accent != ScopeColor::Inherit || caret != ScopeColor::Inherit).then_some(
+            ColourScope {
+                dark,
+                accent,
+                caret,
+            },
+        )
+    }
+}
+
 /// One to three light/dark RGBA pairs and their optional one-based platform roles.
 /// The linked declaration owns the storage, shared by repeated mounts.
 pub type Palette = alloc::sync::Arc<[[u32; 3]]>;
@@ -142,6 +169,8 @@ pub struct PaintInputs<'a> {
     pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
     pub skip_transition: [bool; 2],
+    /// The duration a mount's layout choice selects, in seconds.
+    pub layout_duration: Option<f32>,
     /// Position of the authored pivot relative to the centre of the mounted box.
     pub scale_origin: Option<[f32; 2]>,
     pub color_scheme: Option<u8>,
@@ -442,6 +471,13 @@ impl PaintOp {
             apply: |out, [layout, _], _, _| out.skip_transition[usize::from(layout != 0)] = true,
         }
     }
+    pub fn layout_duration(bits: u32) -> Self {
+        Self {
+            field: PaintField::Transition,
+            value: PaintValue::Points(bits),
+            apply: |out, [bits, _], _, _| out.layout_duration = Some(f32::from_bits(bits)),
+        }
+    }
     pub fn accent_color(accent: ScopeColor) -> Self {
         let (value, apply): (PaintValue, Apply) = match accent {
             ScopeColor::Auto => (PaintValue::None, |p, _, _, _| {
@@ -690,6 +726,7 @@ pub struct PaintRows {
     pub(crate) link_body: Option<fn(&PaintRows, &mut CoreSession, &[exact_plan::NodesId])>,
     /// A clear bit proves that the declaration has no paint. Collisions use the map.
     declarations: u64,
+    scoped: bool,
     entries: HashMap<u32, Box<[Source]>>,
     regional: Option<Box<Regional>>,
     dynamic: Option<Box<DynamicPaint>>,
@@ -1288,6 +1325,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     let mut rows = HashMap::new();
     let mut regional = None::<Box<Regional>>;
     let mut dynamic = None::<Box<DynamicPaint>>;
+    let mut scoped = false;
     for (i, node) in p.nodes.iter().enumerate() {
         let mut winners = BTreeMap::new();
         for id in node.bindings.iter() {
@@ -1297,6 +1335,8 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             if b.kind != BindingKind::Style || crate::support::unread_style::<ROWS>(b.id) {
                 continue;
             }
+            scoped |= b.id == crate::vocab::StyleId::ColorScheme as u16
+                || b.id == crate::vocab::StyleId::AccentColor as u16;
             let source = if let Some(v) = crate::literal_value(p, &b) {
                 let resolved = v
                     .as_str()
@@ -1373,6 +1413,7 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         } else {
             None
         },
+        scoped,
         declarations: rows.keys().fold(0, |bits, &id| bits | declaration_bit(id)),
         entries: rows,
         regional,
@@ -1395,6 +1436,10 @@ impl core::ops::Deref for Reader<'_> {
     }
 }
 impl<'a> Reader<'a> {
+    pub fn has_canvas_colour_scopes(&self) -> bool {
+        self.paint.is_some_and(|paint| paint.scoped)
+    }
+
     pub fn list_generation(&self, id: exact_core::SlotId) -> Option<u32> {
         self.windows?.generation(self.core, id)
     }

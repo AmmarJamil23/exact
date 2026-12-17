@@ -875,6 +875,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+                helpers::mount_view_reader(core, row.id, node, sides);
+            }
             if let Some(tables) = linked {
                 if let Some(viewport) = tables.viewport {
                     viewport(&row.properties, node, sides)?;
@@ -930,6 +933,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             )? {
                 side(sides, paint);
             }
+        }
+        #[cfg(any(exact_apple_world, test))]
+        if kind == Kind::Canvas {
+            side(sides, exact_scene::Site::new(node, site.declaration));
         }
         #[cfg(exact_native)]
         let presentation = self
@@ -1388,12 +1395,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                     let typography = extended.map_or_else(Default::default, |row| row.typography);
                     let whitespace = exact_schema::WhiteSpace::from_wire(typography.whitespace)
                         .ok_or("publish a valid white-space operand")?;
-                    let whitespace =
-                        if is_markdown && whitespace == exact_schema::WhiteSpace::Normal {
-                            exact_schema::WhiteSpace::PreWrap
-                        } else {
-                            whitespace
-                        };
                     TextStyle {
                         direction: text.direction,
                         clamp: typography.clamp,
@@ -1406,8 +1407,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                         slant: text.face.slant.into(),
                         numeric: text.face.numeric.into(),
                         family: text.face.family.into(),
-                        whitespace: crate::viewport::field_white_space(
+                        whitespace: crate::viewport::text_white_space(
                             site.node_type == NodeType::TextInput as u8,
+                            is_markdown,
                             whitespace,
                         ) as u32,
                         baseline: text.baseline,

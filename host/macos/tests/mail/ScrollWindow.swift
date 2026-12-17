@@ -508,6 +508,11 @@ extension ExactMacAppDelegate {
     press("reveal")
     waitForOffset("strip", 368)
     waitForOffset("rows", 1248)
+    press("nudge")
+    // The first move stops at 480 before the last one moves back 48 points.
+    waitForOffset("strip", 432)
+    waitForOffset("rows", 1232)
+    expect("page", "432:0:432:720:240")
     press("before")
     waitForOffset("rows", 468)
     press("after")
@@ -603,9 +608,14 @@ extension ExactMacAppDelegate {
     // The chapter spans 137...159 with margins. Within the visible 6...38
     // band, scroll padding (10% of 60 and 2) leaves 12...36.
     let chapters = host.views[find("chapters")!] as! SceneScrollView
-    chapters.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 12, right: 0)
-    chapters.scrollerInsets = NSEdgeInsets(top: 6, left: 0, bottom: 2, right: 0)
+    // The authored margins reduce travel insets, but the chapter must
+    // still clear both bands even with the track at the clip edges.
+    chapters.additionalSafeAreaInsets = NSEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
+    chapters.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
     chapters.layoutSubtreeIfNeeded()
+    let travel = chapters.contentView.contentInsets
+    precondition(travel.top == 8 && travel.bottom == 12, "chapter travel \(travel)")
+    precondition(chapters.scrollerInsets.top == -8 && chapters.scrollerInsets.bottom == -12)
     snap("chapters", 150, 125)
     press("advance")
     expect("stage", "1")

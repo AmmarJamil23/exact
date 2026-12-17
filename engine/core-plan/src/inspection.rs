@@ -95,7 +95,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             let sampled_host = !sampled_surface
                 && host_facts.is_some()
                 && exact_core_data::host_facts::is_host_resource(p.str(r.source));
-            let sampled = sampled_viewport || sampled_surface || sampled_host;
+            let geometry = matches!(p.str(r.source), "exactGeometry" | "exactNativeChain");
+            if geometry
+                && state::geometry::checked(p, r, links.data.and_then(|d| d.geometry)).is_none()
+            {
+                missing_resource("resources.geometry-fields");
+            }
+            let sampled = geometry || sampled_viewport || sampled_surface || sampled_host;
             if sampled_viewport
                 && (r.args.len != 0
                     || r.each.len != 0
@@ -891,7 +897,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
             }) {
-                if !is_leaf(i) || !sites::foreground_text(p, exact_plan::NodesId(i as u32)) {
+                if !is_leaf(i)
+                    || (n.node_type != vocab::NodeType::Image as u8
+                        && !sites::foreground_text(p, exact_plan::NodesId(i as u32)))
+                {
                     let key = "value.style.filter";
                     site(AdmissionSite::Binding(id), key);
                     mapped(key.into(), 1);
@@ -970,20 +979,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(exact_native)]
         if SELECT & PROPERTY_WORDS != 0 && name == Some("TextInput") {
             for id in n.bindings.iter() {
-                let b = p.binding(id);
-                if b.kind == BindingKind::Prop
-                    && b.id == crate::vocab::PropId::Type as u16
-                    && direct(p.code(b.expr), Opcode::Str).is_some_and(|s| {
-                        let word = p.str(exact_plan::StrId(s));
-                        !word.eq_ignore_ascii_case("password")
-                            && !catalog::KEYBOARDS
-                                .iter()
-                                .any(|k| k.eq_ignore_ascii_case(word))
-                    })
+                if bindings[id.0 as usize].literal.is_some()
+                    && native_tables::unsupported_field_type(p, &p.binding(id)).is_some()
                 {
-                    if bindings[id.0 as usize].literal.is_some() {
-                        mapped("value.prop.type".into(), 1);
-                    }
+                    mapped("value.prop.type".into(), 1);
                 }
             }
         }
@@ -1250,7 +1249,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(native_tables::uikit_scene(host, links.style_column)
                     && selectable_group(p, exact_plan::NodesId(i as u32), &b))
-                && !(host == AdmissionHost::AppKit && style_selection::outline_none(p, &b))
+                && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !((host == AdmissionHost::AppKit
                     || native_tables::uikit_scene(host, links.style_column))
                     && selection_binding(p, &b)
@@ -1312,33 +1311,25 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 } else {
                     box_style.fixed_border_colours |= 1 << side;
                 }
-            } else if SELECT & BOUND_STYLE != 0
-                && computed
-                && b.kind == BindingKind::Style
-                && styles.is_some_and(|unit| {
-                    StyleId::from_bit(u32::from(b.id))
-                        .and_then(|sid| paint::field(sid.name()))
-                        .is_some_and(|f| {
-                            if let paint::PaintField::Border(side) = f {
-                                let all_explicit = code::guarded_values::<SELECT>(p, &b, |v| {
-                                    matches!(
-                                        (unit.parse)(p, &b, &v),
-                                        Some(Declaration::Paint(op))
-                                            if !matches!(op.value, paint::PaintValue::Current)
-                                    )
-                                    .then_some(())
-                                })
-                                .is_some();
-                                if all_explicit {
-                                    box_style.fixed_border_colours |= 1 << side;
-                                }
-                                all_explicit
-                            } else {
-                                false
-                            }
-                        })
-                })
-            {
+            } else if SELECT & BOUND_STYLE != 0 && computed && b.kind == BindingKind::Style {
+                if let Some((unit, paint::PaintField::Border(side))) = styles.zip(
+                    StyleId::from_bit(u32::from(b.id)).and_then(|sid| paint::field(sid.name())),
+                ) {
+                    let all_explicit = code::guarded_values::<SELECT>(p, &b, |v| {
+                        matches!(
+                            (unit.parse)(p, &b, &v),
+                            Some(Declaration::Paint(op))
+                                if !matches!(op.value, paint::PaintValue::Current)
+                        )
+                        .then_some(())
+                    })
+                    .is_some()
+                        || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
+                            && unit.prepare(p, &b, true).is_some());
+                    if all_explicit {
+                        box_style.fixed_border_colours |= 1 << side;
+                    }
+                }
             }
             if SELECT & links.property_mask & HIDDEN_TEXT != 0 && visibility::declaration(&b) {
                 if !visibility::hidden_label(p, &n) || !is_leaf(i) {

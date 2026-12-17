@@ -146,7 +146,7 @@ pub(super) fn fetch(
         .map_err(detail)?
         .read_to_end(&mut data)
         .map_err(detail)?;
-    app.content(&data)?;
+    app.validate(&data)?;
     Ok(Some(Pending { store, before, id }))
 }
 

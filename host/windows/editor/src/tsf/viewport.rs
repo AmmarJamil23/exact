@@ -2,11 +2,11 @@
 //! breaker qualifies on Windows. A hard break bounds shaping context.
 use super::{line::Navigation, prepare::Key, require, Decoration, Line, Motion, Reveal, Store};
 use ropey::{Rope, RopeSlice};
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, rc::Rc};
 use windows::Win32::{
     Foundation::*,
     Graphics::{
-        Direct2D::{Common::D2D1_COLOR_F, ID2D1DCRenderTarget},
+        Direct2D::{Common::D2D1_COLOR_F, ID2D1DCRenderTarget, ID2D1SolidColorBrush},
         DirectWrite::*,
         Gdi::*,
     },
@@ -21,7 +21,7 @@ fn background(line: RopeSlice<'_>) -> bool {
     units >= 4096 || super::fallback::defer_layout(units, line.chunks().flat_map(str::encode_utf16))
 }
 
-fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
+pub(super) fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
     let mut tail = line.chars_at(line.len_chars());
     if tail.prev() != Some('\n') {
         return line;
@@ -69,12 +69,22 @@ pub(super) struct Hit {
     pub trailing: bool,
 }
 
+impl Decoration {
+    pub(super) fn color(&self) -> D2D1_COLOR_F {
+        let [r, g, b, a] = self.rgba.to_be_bytes().map(|n| n as f32 / 255.);
+        D2D1_COLOR_F { r, g, b, a }
+    }
+}
+
+type Effect = (Decoration, ID2D1SolidColorBrush);
+type Effects = Option<Rc<[Effect]>>;
+
 pub(super) struct Paragraph {
     number: usize,
     start: usize,
     next: usize,
     text: Text,
-    decorations: Vec<Decoration>,
+    effects: Effects,
     pub layout: IDWriteTextLayout,
     pub x: f32,
     pub y: f32,
@@ -82,6 +92,10 @@ pub(super) struct Paragraph {
 }
 
 impl Paragraph {
+    pub(super) fn effects(&self) -> &[Effect] {
+        self.effects.as_deref().unwrap_or_default()
+    }
+
     fn origin(&self) -> (usize, f32, f32) {
         (self.start, self.x, self.y)
     }
@@ -168,6 +182,7 @@ impl Paragraph {
 pub(super) struct Layout {
     pub revision: u64,
     pub bounds: RECT,
+    pub visible: RECT,
     pub paragraphs: VecDeque<Paragraph>,
     pub shaped: usize,
     line_count: usize,
@@ -188,6 +203,7 @@ struct Builder<'a> {
     width: f32,
     key: Key,
     navigation: Navigation,
+    queued_span: Option<usize>,
     shaped: usize,
 }
 
@@ -195,9 +211,12 @@ impl Builder<'_> {
     fn cached(
         &self,
         number: usize,
+        deferred: bool,
         accepts: impl Fn(&Paragraph, bool) -> bool,
     ) -> Option<&Paragraph> {
-        self.cache.into_iter().flatten().find_map(|l| {
+        let mut views = self.cache.into_iter().flatten();
+        let from_end = self.source.len_lines() - number;
+        let found = views.clone().find_map(|l| {
             // A splice leaves the prefix at its old index and the suffix
             // at its old distance from the end, even across hard breaks.
             let find = |index: usize| {
@@ -206,8 +225,20 @@ impl Builder<'_> {
                     .filter(|p| accepts(p, l.revision == self.key.revision && index == number))
             };
             find(number).or_else(|| {
-                let from_end = self.source.len_lines() - number;
-                find(l.line_count.checked_sub(from_end)?)
+                l.line_count
+                    .checked_sub(from_end)
+                    .filter(|&suffix| suffix != number)
+                    .and_then(find)
+            })
+        });
+        if found.is_some() || !deferred {
+            return found;
+        }
+        // A moved paragraph or a copy can miss both positions. Only
+        // the full text can establish a match at a different index.
+        views.find_map(|l| {
+            l.paragraphs.iter().find(|p| {
+                p.number != number && l.line_count - p.number != from_end && accepts(p, false)
             })
         })
     }
@@ -229,7 +260,7 @@ impl Builder<'_> {
         let line = content(self.source.line(number));
         !background(line)
             || self
-                .cached(number, |p, unchanged| {
+                .cached(number, true, |p, unchanged| {
                     unchanged || matches!(&p.text, Text::Deferred(saved) if saved.slice(..) == line)
                 })
                 .is_some()
@@ -248,28 +279,32 @@ impl Builder<'_> {
             let decorations = (self.renderer.decorate)(number, &text);
             (Text::Local(text), decorations)
         };
-        let cached = self.cached(number, |p, unchanged| {
-            p.decorations == decorations && (unchanged || p.text == text)
+        let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
+            (unchanged || p.text == text)
+                && p.effects().iter().map(|(span, _)| span).eq(&decorations)
         });
-        let (layout, height) = if let Some(p) = cached {
-            (p.layout.clone(), p.height)
+        let (layout, height, effects) = if let Some(p) = cached {
+            (p.layout.clone(), p.height, p.effects.clone())
         } else {
             self.shaped += 1;
             match &text {
-                Text::Deferred(source) => self
-                    .renderer
-                    .prepare
-                    .as_ref()
-                    .ok_or(E_UNEXPECTED)?
-                    .paragraph(
-                        self.key,
-                        number,
-                        source,
-                        &self.renderer.factory,
-                        &self.format,
-                        !matches!(self.navigation, Navigation::Immediate(_)),
-                    )?,
-                Text::Local(units) => self.local_layout(units, &decorations)?,
+                Text::Deferred(source) => {
+                    let (layout, height) = self
+                        .renderer
+                        .prepare
+                        .as_ref()
+                        .ok_or(E_UNEXPECTED)?
+                        .paragraph(
+                            self.key,
+                            number,
+                            source,
+                            &self.renderer.factory,
+                            &self.format,
+                            self.queued_span,
+                        )?;
+                    (layout, height, None)
+                }
+                Text::Local(units) => self.local_layout(units, decorations)?,
             }
         };
         Ok(Paragraph {
@@ -277,7 +312,7 @@ impl Builder<'_> {
             start,
             next,
             text,
-            decorations,
+            effects,
             layout,
             x: 0.,
             y: 0.,
@@ -288,13 +323,14 @@ impl Builder<'_> {
     fn local_layout(
         &self,
         text: &[u16],
-        decorations: &[Decoration],
-    ) -> Result<(IDWriteTextLayout, f32)> {
+        decorations: Vec<Decoration>,
+    ) -> Result<(IDWriteTextLayout, f32, Effects)> {
         unsafe {
             let layout =
                 self.renderer
                     .factory
                     .CreateTextLayout(text, &self.format, self.width, f32::MAX)?;
+            let mut effects = Vec::with_capacity(decorations.len());
             for span in decorations {
                 let boundary =
                     |i: usize| i <= text.len() && !matches!(text.get(i), Some(0xdc00..=0xdfff));
@@ -307,15 +343,15 @@ impl Builder<'_> {
                     startPosition: span.range.start as u32,
                     length: span.range.len() as u32,
                 };
-                let [r, g, b, a] = span.rgba.to_be_bytes().map(|n| n as f32 / 255.);
                 let brush = self
                     .renderer
                     .target
-                    .CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?;
+                    .CreateSolidColorBrush(&span.color(), None)?;
                 layout.SetDrawingEffect(&brush, range)?;
                 if span.italic {
                     layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
                 }
+                effects.push((span, brush));
             }
             let plain = if self.renderer.prepare.is_some() {
                 text
@@ -324,7 +360,8 @@ impl Builder<'_> {
             };
             let metrics = super::fallback::measure(&self.renderer.factory, &layout, plain, None)?;
             require(metrics.height > 0.)?;
-            Ok((layout, metrics.height))
+            let effects = (!effects.is_empty()).then(|| effects.into());
+            Ok((layout, metrics.height, effects))
         }
     }
 
@@ -346,9 +383,9 @@ impl Layout {
     pub fn build(
         renderer: &Line,
         store: &Store,
-        bounds: RECT,
+        (bounds, visible): (RECT, RECT),
         dpi: u32,
-        scroll: i32,
+        (turns, scroll): (&super::wheel::Wheel, i32),
         caret_width: i32,
         navigation: Navigation,
     ) -> Result<Self> {
@@ -357,14 +394,32 @@ impl Layout {
             (doc.text.clone(), doc.selection(), doc.revision())
         };
         let active_end = store.active_end(&selection);
-        let caret = match store.reveal.get() {
+        // Reflow can retire every layout while the reader is several
+        // screens away from the caret. Keys still need the caret's rows.
+        let requested = store.reveal.get();
+        let follow = matches!(
+            navigation,
+            Navigation::Paint
+                | Navigation::Immediate(
+                    Motion::ScreenPoint(_) | Motion::WordAt(_) | Motion::ExtendWord(..)
+                )
+        );
+        let reveal = match requested {
+            Reveal::Reading {
+                revision: saved,
+                at,
+            } if follow && saved == revision => Reveal::Text(at, true),
+            other => other,
+        };
+        let caret = match reveal {
             Reveal::Text(at, _) => at,
             _ => active_end,
         };
         let trailing = store.trailing.get();
         let width = (bounds.right - bounds.left) as f32;
         let height = (bounds.bottom - bounds.top) as f32;
-        let scale = dpi as f32 / 96.;
+        let display = dpi as f32 / 96.;
+        let scale = display * store.text_scale.get();
         let pitch = (22. * scale).round();
         let last = source.len_lines() - 1;
         require(store.multiline || last == 0)?;
@@ -394,7 +449,7 @@ impl Layout {
         // two window edges can otherwise move a word to another line.
         let wrap_width = store.multiline.then(|| {
             store.wrap_dips.get().map_or(width, |dips| {
-                (dips as f32 + exact_layout_unit::FIT_ALLOWANCE as f32) * scale
+                (dips as f32 + exact_layout_unit::FIT_ALLOWANCE as f32) * display
             })
         });
         // A leading-aligned, unwrapped line scrolls inside the viewport.
@@ -409,11 +464,12 @@ impl Layout {
             .as_ref()
             .map_or([None, None], |h| h.saved.clone());
         let [recent, older] = saved.each_ref().map(|l| l.as_deref().filter(compatible));
+        let scrolling = store.multiline
+            && follow
+            && matches!(requested, Reveal::Pinned | Reveal::Reading { .. });
         let pinned = old
             .filter(|l| {
-                store.multiline
-                    && matches!(navigation, Navigation::Paint)
-                    && matches!(store.reveal.get(), Reveal::Pinned)
+                scrolling
                     && l.revision == revision
                     && l.selection == selection
                     && l.trailing == trailing
@@ -430,6 +486,17 @@ impl Layout {
             format,
             width: wrap_width.unwrap_or(width),
             navigation,
+            queued_span: match navigation {
+                Navigation::Immediate(_) => None,
+                // Only another turn needs space in the pending list.
+                Navigation::Paint if scroll != 0 && turns.full() => None,
+                // Each hard paragraph occupies at least one row. Allow one
+                // extra row on either side of the field for movement.
+                Navigation::Paint if matches!(reveal, Reveal::Caret) => {
+                    Some(((height / pitch).ceil() + 2.) as usize)
+                }
+                _ => Some(usize::MAX),
+            },
             key: Key {
                 revision,
                 font_epoch: store.font_epoch.get(),
@@ -440,16 +507,16 @@ impl Layout {
         };
         let mut focus = builder.paragraph(number)?;
         if let Some(top) = pinned {
-            focus.y = top.y - (scroll as f32 * pitch).clamp(-height, height);
+            focus.y = top.y;
         } else {
-            let anchor = matches!(store.reveal.get(), Reveal::Text(..));
+            let anchor = matches!(reveal, Reveal::Text(..));
             let (x, y, _) = focus.position(caret, !anchor && trailing)?;
             if store.multiline {
                 // Font ascenders can put the hit box fractionally above the line.
                 let y = (y / pitch).round() * pitch;
                 let max = (height - pitch).max(0.);
                 let prior = old.and_then(|l| l.paragraphs.iter().find(|p| p.number == number));
-                let top = match store.reveal.get() {
+                let top = match reveal {
                     Reveal::Page(row) => row - y,
                     Reveal::Text(_, true) => -y,
                     Reveal::Text(_, false) => max - y,
@@ -471,16 +538,21 @@ impl Layout {
                     edge.left + edge.width
                 };
                 let limit = (right - extent).min(0.);
-                focus.x = match store.reveal.get() {
+                focus.x = match reveal {
                     Reveal::Text(_, true) => (-x).clamp(limit, 0.),
                     Reveal::Text(_, false) => (right - x).clamp(limit, 0.),
                     _ => prior.max(limit).max(-x).min(right - x),
                 };
             }
         }
+        let distance = |lines: i32| (lines as f32 * pitch).clamp(-height, height);
+        if scrolling && turns.is_empty() {
+            focus.y -= distance(scroll);
+        }
         let mut view = Self {
             revision,
             bounds,
+            visible,
             wrap_width,
             paragraphs: VecDeque::from([focus]),
             shaped: 0,
@@ -499,6 +571,19 @@ impl Layout {
                 store.ready_rows.replace(Some(view.into()));
             }
             return Err(e);
+        }
+        if scrolling && !turns.is_empty() {
+            // Resolve the new page before replay. A turn clipped at the
+            // document edge must not cancel a later turn back into it.
+            for turn in turns.steps().chain((scroll != 0).then_some(scroll)) {
+                let shift = distance(turn);
+                for row in &mut view.paragraphs {
+                    row.y -= shift;
+                }
+                view.fill(&mut builder)?;
+                view.paragraphs
+                    .retain(|row| row.y + row.height > -pitch && row.y < height + pitch);
+            }
         }
         view.shaped = builder.shaped;
         Ok(view)
@@ -585,9 +670,30 @@ impl Layout {
         )
     }
 
+    // Remember one text position across the entire resize. Sampling
+    // the start of each new row would drift backward on every rewrap.
+    pub(super) fn pin(&self, previous: Reveal, scrolled: bool) -> Result<Reveal> {
+        if !scrolled && !matches!(previous, Reveal::Text(..)) {
+            return Ok(match previous {
+                Reveal::Reading { revision, .. } if revision == self.revision => previous,
+                _ => Reveal::Pinned,
+            });
+        }
+        if self.wrap_width.is_none() || self.caret(self.active_end)?.is_some() {
+            return Ok(Reveal::Pinned);
+        }
+        let top = self.row(0.);
+        let (cluster, _, _) = top.probe(0., 0.)?;
+        Ok(Reveal::Reading {
+            revision: self.revision,
+            at: top.start + cluster.textPosition as usize,
+        })
+    }
+
     pub fn hit(&self, point: POINT, flags: u32) -> Result<Hit> {
         let r = self.bounds;
-        let inside = (r.left..r.right).contains(&point.x) && (r.top..r.bottom).contains(&point.y);
+        let inside = (r.left..r.right).contains(&point.x)
+            && (self.visible.top..self.visible.bottom).contains(&point.y);
         if !inside && flags & GXFPF_NEAREST == 0 {
             return Err(TS_E_INVALIDPOINT.into());
         }
@@ -790,15 +896,19 @@ impl Layout {
 
     pub(super) fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
         let w = (self.bounds.right - self.bounds.left) as f32;
-        let h = (self.bounds.bottom - self.bounds.top) as f32;
+        if self.visible == RECT::default() {
+            return Ok(std::iter::once(self.active_end..self.active_end).collect());
+        }
+        let top = (self.visible.top - self.bounds.top) as f32;
+        let bottom = (self.visible.bottom - self.bounds.top) as f32;
         let mut spans = Vec::new();
         for p in &self.paragraphs {
-            if p.y >= h || p.y + p.height <= 0. {
+            if p.y >= bottom || p.y + p.height <= top {
                 continue;
             }
             for run in p.runs(&(p.start..p.end()), self)?.0 {
-                if run.top >= h
-                    || run.top + run.height <= 0.
+                if run.top >= bottom
+                    || run.top + run.height <= top
                     || run.left >= w
                     || run.left + run.width <= 0.
                 {
@@ -821,7 +931,7 @@ impl Layout {
                     spans.push(p.start + start as usize..p.start + end as usize);
                 }
             }
-            if p.next > p.end() && p.y + p.height - self.pitch < h && p.y + p.height > 0. {
+            if p.next > p.end() && p.y + p.height - self.pitch < bottom && p.y + p.height > top {
                 spans.push(p.end()..p.next);
             }
         }
@@ -835,7 +945,7 @@ impl Layout {
             }
         }
         if joined.is_empty() {
-            let at = self.row(0.).start;
+            let at = self.row(top).start;
             joined.push(at..at);
         }
         Ok(joined)
@@ -859,7 +969,7 @@ impl Layout {
             let mut visible = RECT::default();
             unsafe {
                 OffsetRect(&mut rect, self.bounds.left, self.bounds.top).ok()?;
-                if !IntersectRect(&mut visible, &rect, &self.bounds).as_bool() {
+                if !IntersectRect(&mut visible, &rect, &self.visible).as_bool() {
                     continue;
                 }
             }
@@ -883,7 +993,7 @@ impl Layout {
             let previous = rect;
             unsafe {
                 OffsetRect(&mut ink, self.bounds.left, self.bounds.top).ok()?;
-                let _ = IntersectRect(&mut visible, &ink, &self.bounds);
+                let _ = IntersectRect(&mut visible, &ink, &self.visible);
                 let _ = UnionRect(&mut rect, &previous, &visible);
             }
             clipped |= ink != visible;
@@ -891,8 +1001,8 @@ impl Layout {
         Ok((rect, clipped.into()))
     }
 
-    // Navigation can borrow the undo slot for a long paragraph that
-    // just left the view. Keep the original size during a resize drag.
+    // Navigation can borrow free history slots for long paragraphs.
+    // Keep the original size during a resize drag.
     pub fn can_save(&self, next: &Self, saved: Option<&Self>) -> bool {
         let same_size = |a: &Self, b: &Self| a.dpi == b.dpi && a.wrap_width == b.wrap_width;
         let moving = self.revision == next.revision;
@@ -907,11 +1017,17 @@ impl Layout {
             }
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
-        let unchanged = moving && same_size(self, next);
+        let still_visible = |p: &Paragraph| {
+            moving
+                && same_size(self, next)
+                && (retained.contains(&p.number)
+                    || next.paragraphs.iter().any(|q| q.layout == p.layout))
+        };
         self.fits_with(None)
-            && self.paragraphs.iter().any(|p| {
-                (!unchanged || !retained.contains(&p.number)) && matches!(p.text, Text::Deferred(_))
-            })
+            && self
+                .paragraphs
+                .iter()
+                .any(|p| matches!(p.text, Text::Deferred(_)) && !still_visible(p))
     }
 
     pub fn fits_with(&self, other: Option<&Self>) -> bool {
@@ -975,6 +1091,7 @@ impl Layout {
     pub fn changed(&self, old: &Self) -> bool {
         self.revision != old.revision
             || self.bounds != old.bounds
+            || self.visible != old.visible
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
             || self.paragraphs[0].origin() != old.paragraphs[0].origin()
@@ -1076,17 +1193,22 @@ impl Store {
         collapse: Option<Range<usize>>,
     ) -> Result<Hit> {
         let layout = self.key_layout();
-        if layout.is_none() && self.preparing() && collapse.is_none() && !self.is_composing() {
-            return self
-                .early_arrow(at, right)
-                .ok_or_else(|| TS_E_NOLAYOUT.into());
-        }
-        if layout.is_none() && (self.moved.get() || self.preparing()) {
-            return Err(TS_E_NOLAYOUT.into());
-        }
-        if let Some(view) = layout {
-            let p = view.paragraph(at)?;
-            if let Some(range) = &collapse {
+        if let Some(range) = collapse {
+            let boundary = Hit {
+                at: if right { range.end } else { range.start },
+                trailing: false,
+            };
+            if self.multiline && self.preparing() && !self.is_composing() {
+                // Across a hard break, the two ends are on different rows
+                // even if the runs on both sides read right to left.
+                let doc = self.document.borrow();
+                let line = |i| doc.text.char_to_line(doc.text.utf16_cu_to_char(i));
+                if line(range.start) != line(range.end) {
+                    return Ok(boundary);
+                }
+            }
+            if let Some(view) = layout {
+                let p = view.paragraph(at)?;
                 if range.start >= p.start && range.end <= p.end() {
                     let (x1, y1, _) = p.position(range.start, false)?;
                     let (x2, y2, _) = p.position(range.end, true)?;
@@ -1096,26 +1218,40 @@ impl Store {
                         trailing: end,
                     });
                 }
-            } else {
-                return view.horizontal(self, at, right, anchor);
+            } else if self.moved.get() || self.preparing() {
+                return Err(TS_E_NOLAYOUT.into());
             }
+            return Ok(boundary);
         }
-        let at = if let Some(range) = collapse {
-            if right {
-                range.end
-            } else {
-                range.start
-            }
-        } else {
-            self.document
-                .borrow()
-                .adjacent(at, right)
-                .map_err(super::position)?
-        };
+        if let Some(view) = layout {
+            return view.horizontal(self, at, right, anchor);
+        }
+        if self.preparing() && !self.is_composing() {
+            return self
+                .early_arrow(at, right)
+                .ok_or_else(|| TS_E_NOLAYOUT.into());
+        }
+        if self.moved.get() || self.preparing() {
+            return Err(TS_E_NOLAYOUT.into());
+        }
+        let at = self
+            .document
+            .borrow()
+            .adjacent(at, right)
+            .map_err(super::position)?;
         Ok(Hit {
             at,
             trailing: false,
         })
+    }
+
+    /// A navigation hint only. Paint still checks the size, font and target.
+    pub fn caret_in_last_view(&self) -> bool {
+        !self.moved.get()
+            && self.layout.borrow().as_ref().is_some_and(|view| {
+                view.revision == self.document.borrow().revision()
+                    && view.paragraph(self.caret_offset()).is_ok()
+            })
     }
 
     /// Text services can move the selection during the layout notification.

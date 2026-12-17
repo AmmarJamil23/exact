@@ -1,13 +1,15 @@
 //! Signed content for Linux GTK (LLP 1231.000 D30).
 use super::*;
+use api::delivery::package::{self, SCHEMA};
 use exact_core_plan::host_facts::DeliveryFacts;
 use exact_delivery::{
     encode_hex,
     host::{HostConfig, HostSession, SignedUpdateMetadata, BUNDLE_JSON_LIMIT, METADATA_JSON_LIMIT},
     ActiveRelease, Blob, BundleManifest, Delivery, DeliveryBootstrap, EmbeddedBundle,
-    PriorTermination, ReleaseId, Schema, SignedUpdate,
+    PriorTermination, ReleaseId, SignedUpdate,
 };
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::{
     fs,
     os::unix::fs::MetadataExt,
@@ -16,26 +18,24 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+#[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+pub(super) mod drawing;
 mod health;
 #[cfg(feature = "signed-live")]
 pub(in crate::desktop) mod live;
 #[cfg(feature = "signed-network")]
 mod online;
-pub(super) use health::Witness;
 #[cfg(feature = "signed-live")]
-pub use live::EVOLUTION;
+pub use api::delivery::package::EVOLUTION;
+pub(super) use health::Witness;
 
 const ASSET: &str = "app.exact";
-const SCHEMA: Schema = Schema {
-    min_read: 1,
-    max_read: 1,
-    writes: 1,
-};
 
 /// A launcher supplies its own baked bootstrap and embedded file receipt.
 /// An update changes neither the presenter nor the installed binary identity.
 #[cfg_attr(feature = "signed-network", derive(Clone))]
 pub struct Installation {
+    entry: LaunchUrl,
     #[cfg(feature = "signed-network")]
     online: bool,
     #[cfg(feature = "signed-network")]
@@ -55,15 +55,7 @@ struct Content {
 }
 
 fn decode(bytes: &[u8], presenter: api::Provider, id: &str) -> Result<Content, String> {
-    let (app, plan) = match presenter {
-        api::Provider::Plain => api::decode_desktop::<false, false>(bytes)?,
-        #[cfg(feature = "signed-live")]
-        api::Provider::Live => api::delivery::decode_live(bytes)?,
-        _ => api::delivery::decode_for(bytes, presenter)?,
-    };
-    if app.id != id || app.dev || app.provider(&plan) != presenter {
-        return Err("Rebuild a Linux release for the installed application and presenter.".into());
-    }
+    let (app, plan) = package::decode(bytes, presenter, id)?;
     let catalogue = vector::decode(&app)?;
     vector::symbols(&app.images)?;
     let facts = api::delivery::installed(&app)
@@ -96,27 +88,10 @@ impl Installation {
         directory: &Path,
         private: &Path,
     ) -> Result<Self, String> {
-        let (boot, _) = DeliveryBootstrap::parse_for_launch(bootstrap).map_err(detail)?;
-        let presenter = [
-            api::Provider::Plain,
-            api::Provider::Facts,
-            #[cfg(feature = "signed-live")]
-            api::Provider::Live,
-        ]
-        .into_iter()
-        .find(|p| p.protocol() == boot.target)
-        .ok_or("Use a supported signed Linux presenter protocol.")?;
-        if boot.runtime_abi != 1
-            || boot.plan_format != exact_plan::FORMAT_VERSION
-            || boot.schema_version != SCHEMA.writes
-            || boot.min_schema_version.unwrap_or(SCHEMA.writes) != SCHEMA.writes
-            || !boot.grants.is_empty()
-            || !boot.linked_capabilities.is_empty()
-            || boot.embedded_bundle_id.as_deref() != Some(&encode_hex(embedded.sha256))
-            || embedded.bytes > BUNDLE_JSON_LIMIT as u64
-        {
-            return Err("Rebuild the Linux launcher with the embedded package receipt and matching update profile.".into());
-        }
+        Self::inspect(bootstrap, embedded, directory)?.bind(private)
+    }
+
+    fn bind(mut self, private: &Path) -> Result<Self, String> {
         let meta = private.symlink_metadata().map_err(detail)?;
         if !meta.is_dir()
             || meta.uid() != rustix::process::geteuid().as_raw()
@@ -127,18 +102,20 @@ impl Installation {
                 "Use an absolute, private Linux update directory owned by the current user.".into(),
             );
         }
-        let scope =
-            serde_json::to_vec(&(&boot.domain, &boot.channel, &boot.target)).map_err(detail)?;
-        let root = private.join(encode_hex(Sha256::digest(scope).into()));
-        let assets = [(ASSET.into(), embedded)].into();
-        #[cfg(feature = "signed-live")]
-        let assets = live::embedded(presenter, directory, assets)?;
-        let config = boot.into_host_config(root, directory.to_owned(), SCHEMA, assets);
+        self.config.store_root = private.join(&self.config.store_root);
+        Ok(self)
+    }
+
+    fn inspect(bootstrap: &[u8], embedded: Blob, directory: &Path) -> Result<Self, String> {
+        let (boot, _) = DeliveryBootstrap::parse_for_launch(bootstrap).map_err(detail)?;
+        let presenter = package::installed_profile(&boot, embedded)?;
+        let config = Self::configuration(&boot, embedded, directory, presenter)?;
         let data = read_embedded(&config)?;
         let embedded = decode(&data, presenter, &boot.domain)?;
         Ok(Self {
+            entry: LaunchUrl::default(),
             #[cfg(feature = "signed-network")]
-            origin: boot.origin.clone(),
+            origin: boot.origin,
             #[cfg(feature = "signed-network")]
             online: false,
             config,
@@ -147,6 +124,29 @@ impl Installation {
             #[cfg(feature = "signed-live")]
             name: embedded.app.name,
         })
+    }
+
+    fn configuration(
+        boot: &DeliveryBootstrap,
+        embedded: Blob,
+        directory: &Path,
+        _presenter: api::Provider,
+    ) -> Result<HostConfig, String> {
+        let scope =
+            serde_json::to_vec(&(&boot.domain, &boot.channel, &boot.target)).map_err(detail)?;
+        let root = std::path::PathBuf::from(encode_hex(Sha256::digest(scope).into()));
+        let assets = [(ASSET.into(), embedded)].into();
+        #[cfg(feature = "signed-live")]
+        let assets = live::embedded(&boot.target, directory, assets)?;
+        Ok(boot.into_host_config(root, directory.to_owned(), SCHEMA, assets))
+    }
+
+    fn validate(&self, bytes: &[u8]) -> Result<(), String> {
+        #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+        if self.presenter == api::Provider::DrawingActivities {
+            return self.drawing(bytes).map(drop);
+        }
+        self.content(bytes).map(drop)
     }
 
     fn content(&self, bytes: &[u8]) -> Result<Content, String> {
@@ -177,7 +177,7 @@ impl Installation {
         let mut store = self.store()?;
         let (id, blob) = self.stage(&mut store, metadata, now())?;
         exact_delivery::verify_blob(package, blob).map_err(detail)?;
-        self.content(package)?;
+        self.validate(package)?;
         store.stage_blob(id, blob.sha256, package).map_err(detail)?;
         store.activate_at(id, SCHEMA.writes, now).map_err(detail)?;
         Ok(id)
@@ -238,15 +238,43 @@ impl Installation {
             return Err("Linux update exceeds the package limit.".into());
         }
         #[cfg(feature = "signed-live")]
-        if self.presenter == api::Provider::Live {
+        if package::live_target(&self.config.envelope.target) {
             live::stage(cfg, &manifest, store, id)?;
         }
         Ok((id, blob))
     }
 
+    fn entry_plan(
+        &self,
+        generation: &exact_delivery::Generation,
+    ) -> Result<exact_plan::Plan, String> {
+        let mut bytes = Vec::new();
+        generation
+            .open_asset(ASSET)
+            .map_err(detail)?
+            .read_to_end(&mut bytes)
+            .map_err(detail)?;
+        #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+        if self.presenter == api::Provider::DrawingActivities {
+            return Ok(self.drawing(&bytes)?.session.plan);
+        }
+        Ok(self.content(&bytes)?.plan)
+    }
+
     fn launch(&self) -> Result<HostSession, String> {
-        let session =
-            HostSession::launch(self.config.clone(), PriorTermination::Unknown).map_err(detail)?;
+        let config = self.config.clone();
+        let prior = PriorTermination::Unknown;
+        let session = if self.entry.explicit() {
+            HostSession::launch_admitting(config, prior, |generation| {
+                // Only a valid release can refuse a caller's URL. Loading
+                // damaged content must still count as a failed launch.
+                self.entry_plan(generation)
+                    .map_or(true, |plan| self.entry.check(&plan).is_ok())
+            })
+        } else {
+            HostSession::launch(config, prior)
+        }
+        .map_err(detail)?;
         if matches!(session.active_release(), ActiveRelease::Staged(_))
             && session.boot_id().is_none()
         {
@@ -260,7 +288,7 @@ impl Installation {
 
     fn load(&self, session: &HostSession) -> Result<Content, String> {
         #[cfg(feature = "signed-live")]
-        if self.presenter == api::Provider::Live {
+        if package::live_target(&self.config.envelope.target) {
             live::verify(session)?;
         }
         self.mounted(
@@ -271,12 +299,18 @@ impl Installation {
 
     fn mounted(&self, bytes: &[u8], release: ActiveRelease) -> Result<Content, String> {
         let mut content = self.content(bytes)?;
-        let cfg = &self.config;
-        content.facts.stream = format!("{}/{}", cfg.bootstrap.channel, cfg.envelope.target);
-        if let ActiveRelease::Staged(id) = release {
-            content.facts.seq = id.sequence;
-        }
+        content.facts = self.release_facts(release);
         Ok(content)
+    }
+
+    fn release_facts(&self, release: ActiveRelease) -> DeliveryFacts {
+        let mut facts = self.installed.clone();
+        let cfg = &self.config;
+        facts.stream = format!("{}/{}", cfg.bootstrap.channel, cfg.envelope.target);
+        if let ActiveRelease::Staged(id) = release {
+            facts.seq = id.sequence;
+        }
+        facts
     }
 }
 
@@ -294,3 +328,63 @@ fn read_embedded(config: &HostConfig) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 #[path = "../../tests/desktop/updates.rs"]
 mod tests;
+
+/// The installed image is the authority for the bootstrap, including its origin.
+#[cfg(all(feature = "signed-live", feature = "signed-network"))]
+pub fn run_installed() -> Result<(), String> {
+    use std::env;
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let (entry, args) = LaunchUrl::split(&args)?;
+    let verify = match args {
+        [arg] if arg == "--protocol" => {
+            println!("{}", package::protocol());
+            return Ok(());
+        }
+        [arg] if arg == "--verify" => true,
+        [] => false,
+        _ => return Err("Launch the installed app without arguments.".into()),
+    };
+    let image = fs::File::open("/proc/self/exe")
+        .map_err(|e| format!("Cannot read the installed image at /proc/self/exe: {e}"))?;
+    let stamp = package::Stamp::read(image)?;
+    let path = env::current_exe().map_err(detail)?;
+    let mut installation = Installation::inspect(
+        &serde_json::to_vec(&stamp.bootstrap).map_err(detail)?,
+        stamp.embedded,
+        path.parent()
+            .ok_or("Missing Linux installation directory.")?,
+    )?;
+    if verify {
+        return Ok(());
+    }
+    installation.entry = entry;
+    installation.private()?.run_online()
+}
+
+#[cfg(all(
+    feature = "signed-network",
+    any(feature = "signed-live", feature = "vulkan-canvas")
+))]
+impl Installation {
+    fn private(self) -> Result<Self, String> {
+        use std::{env, os::unix::fs::DirBuilderExt, path::PathBuf};
+        let absolute = |key| {
+            env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
+        let state = absolute("XDG_STATE_HOME")
+            .or_else(|| absolute("HOME").map(|p| p.join(".local/state")))
+            .ok_or("Set an absolute XDG_STATE_HOME or HOME for Linux updates.")?;
+        // A replacement package must never boot a selection for a different fallback.
+        let private = state
+            .join("exact/updates")
+            .join(encode_hex(self.config.embedded_assets[ASSET].sha256));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&private)
+            .map_err(detail)?;
+        self.bind(&private)
+    }
+}
