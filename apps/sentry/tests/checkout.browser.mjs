@@ -33,7 +33,7 @@ function recipe(root) {
   ]);
   const lineno = contract.split('\n').findIndex(line => line.includes('mutation saved ')) + 1;
   assert.deepEqual(JSON.parse(location), { filename: 'app.contract', component: 'App', lineno, colno: 3 });
-  return app;
+  return { app, setup: ts[0] };
 }
 
 // serve the published assets and collect the real sdk's requests without opening a socket.
@@ -93,6 +93,50 @@ async function testFailure(browser, site) {
   }
 }
 
+async function testFirstAction(browser, root, setup) {
+  const app = join(root, 'automatic');
+  const site = join(root, 'instrumented');
+  mkdirSync(app);
+  for (const path of ['app.json', 'modules', 'report.ts', 'build-id.ts']) {
+    cpSync(join(sample, path), join(app, path), { recursive: true });
+  }
+  writeFileSync(join(app, 'operations.ts'), setup + `
+export async function saveOrder(): Promise<string> {
+  throw new Error('private order details');
+}
+`);
+  const source = join(app, 'app.contract');
+  writeFileSync(source, `component App:
+  mutation saved as shape string
+  action save:
+    send saved = saveOrder()
+  view:
+    column:
+      button("Save order", press=save)
+      if failed(saved):
+        text "Couldn’t save your order."
+`);
+  execFileSync('bun', [join(sample, 'instrument.mjs'), app, '--initialize', 'startReporting', '--breadcrumbs']);
+  execFileSync('exact', ['check', source, '--strict']);
+  execFileSync('contract', ['build', source, '--target', 'android', '-o', join(root, 'wrapped.plan')]);
+  compile(app, site);
+  const { page, reports, close } = await open(browser, site, 320, 'light');
+  assert.deepEqual(reports, []);
+  const sent = page.waitForResponse(r => r.request().postData()?.includes('ActionError'));
+  await page.getByRole('button', { name: 'Save order' }).click();
+  await sent;
+  await page.getByText('Couldn’t save your order.').waitFor();
+  await close();
+  assert.equal(reports.length, 1);
+  const { event } = reports[0];
+  const error = event.exception.values.at(-1);
+  assert.equal(error.type, 'ActionError');
+  assert.equal(error.value, 'saveOrder');
+  assert(error.stacktrace.frames.at(-1).lineno > 0);
+  assert.equal(event.breadcrumbs.at(-1).message, 'saveOrder');
+  assert.doesNotMatch(JSON.stringify(event), /private order details/);
+}
+
 async function testCheckout(browser, site, width, scheme) {
   const { page, reports, close } = await open(browser, site, width, scheme);
   async function press(name, type) {
@@ -141,8 +185,10 @@ let browser;
 try {
   browser = await chromium.launch();
   const failure = join(root, 'failure');
-  compile(recipe(root), failure);
+  const { app, setup } = recipe(root);
+  compile(app, failure);
   await testFailure(browser, failure);
+  await testFirstAction(browser, root, setup);
   const site = join(root, 'checkout');
   compile(sample, site);
   for (const [width, scheme] of [[320, 'light'], [440, 'dark'], [1120, 'light']]) {

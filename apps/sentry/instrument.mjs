@@ -21,7 +21,7 @@ function grantDeclaration(source) {
   return 'export const grants = ' + source.slice(literal.start, literal.end) + ';\n\n';
 }
 
-export function entryPoint(operations, skip = [], breadcrumbs = false) {
+export function entryPoint(operations, { skip = [], breadcrumbs, initialize } = {}) {
   const ts = new Bun.Transpiler({ loader: 'ts' });
   const exports = ts.scan(operations).exports;
   const grants = exports.includes('grants') ? grantDeclaration(operations) : '';
@@ -32,22 +32,28 @@ export function entryPoint(operations, skip = [], breadcrumbs = false) {
       throw new Error('Use reportAction directly for this entry point: ' + name);
     }
   }
-  for (const name of skip) {
+  const unwrapped = new Set(skip);
+  if (initialize !== undefined) unwrapped.add(initialize);
+  for (const name of unwrapped) {
     if (!names.includes(name)) throw new Error('Unknown operation: ' + name);
   }
-  if (names.every(name => skip.includes(name))) throw new Error('No operations selected');
+  if (names.every(name => unwrapped.has(name))) throw new Error('No operations selected');
 
   // named imports and ordinary functions work with both static web and native admission.
   const imports = names.map(name => '  ' + name + ' as $op_' + name + ',').join('\n');
-  const functions = names.map(name => {
+  const functions = names.filter(name => name !== initialize).map(name => {
     const call = '$op_' + name + '(...args)';
-    const body = skip.includes(name) ? call : "$record('" + name + "', () => " + call + ")";
+    const body = unwrapped.has(name) ? call : "$record('" + name + "', () => " + call + ")";
     return `export function ${name}(...args: Parameters<typeof $op_${name}>) {
   return ${body};
 }`;
   });
   const methods = ['beginTrace', 'captureException', 'finishTrace'];
   if (breadcrumbs) methods.push('addBreadcrumb', 'getBreadcrumbs');
+  const startup = initialize ? `
+  let enabled = false;
+  try { enabled = await $op_${initialize}(); } catch {}
+  if (enabled !== true) return run();` : '';
   const output = `// generated from operations.ts. edit the operations and regenerate for export changes.
 import {
 ${methods.map(name => '  ' + name + ' as $' + name + ',').join('\n')}
@@ -57,7 +63,7 @@ import {
 ${imports}
 } from './operations';
 
-${grants}function $record<T>(name: string, run: () => T | Promise<T>): Promise<T> {
+${grants}${initialize ? 'async ' : ''}function $record<T>(name: string, run: () => T | Promise<T>): Promise<T> {${startup}
   const recorder = {
 ${methods.map(name => '    ' + name + ': $' + name + ',').join('\n')}
   };
@@ -70,20 +76,22 @@ ${functions.join('\n\n')}
   return output;
 }
 
-export function instrument(app, skip, breadcrumbs) {
+export function instrument(app, options) {
   const input = join(app, 'operations.ts');
   if (!lstatSync(input).isFile()) throw new Error('Expected a regular operations.ts file');
-  const output = entryPoint(readFileSync(input, 'utf8'), skip, breadcrumbs);
+  const output = entryPoint(readFileSync(input, 'utf8'), options);
   writeFileSync(join(app, 'app.ts'), output, { flag: 'wx' });
 }
 
 if (import.meta.main) {
   const { positionals, values } = parseArgs({
     args: process.argv.slice(2), allowPositionals: true,
-    options: { skip: { type: 'string', multiple: true }, breadcrumbs: { type: 'boolean' } },
+    options: {
+      skip: { type: 'string', multiple: true }, breadcrumbs: { type: 'boolean' }, initialize: { type: 'string' },
+    },
   });
   if (positionals.length !== 1) {
-    throw new Error('Usage: bun instrument.mjs <app-directory> [--breadcrumbs] [--skip <name>]...');
+    throw new Error('Usage: bun instrument.mjs <app-directory> [--initialize <name>] [--breadcrumbs] [--skip <name>]...');
   }
-  instrument(positionals[0], values.skip, values.breadcrumbs);
+  instrument(positionals[0], values);
 }

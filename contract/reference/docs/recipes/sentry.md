@@ -71,8 +71,11 @@ by default.
 
 For several operations, the example's `instrument.mjs` generates
 `app.ts` from the named functions in `operations.ts` in a fresh build
-copy. Skip startup and operations you already report. The example's
-README covers the build steps and limitations.
+copy. With the reporting resource above, use `--skip startReporting`.
+For an app without that resource, use `--initialize startReporting`.
+The wrapper then waits for the function before each operation and
+reports only when it returns `true`. Skip operations you already
+report. The example's README covers the build steps and limitations.
 
 ## Report a request that failed in Contract
 

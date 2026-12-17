@@ -473,16 +473,30 @@ For an entry point with named source functions, the
 [instrumentation helper](instrument.mjs) can wrap them together. In a
 fresh build copy, keep your functions in `operations.ts` beside
 `report.ts`. Generate a new `app.ts` before building. For example, after
-[setup](#use-the-pattern-in-an-app) and adding `startReporting` to the
-entry point, make a fresh copy outside the app directory.
+[setup](#use-the-pattern-in-an-app), add the `startReporting` function
+above to your TypeScript entry point. For an app without a reporting
+resource, initialize on the first wrapped call.
 
 ```sh
 staged="$(mktemp -d)/app"
 cp -R "$app" "$staged"
 mv -n "$staged/app.ts" "$staged/operations.ts"
-bun apps/sentry/instrument.mjs "$staged" --skip startReporting
+bun apps/sentry/instrument.mjs "$staged" --initialize startReporting
 exact check "$staged/app.contract" --strict
 ```
+
+With `--initialize`, the generator keeps that function private to
+TypeScript. Each wrapped call awaits it before running the operation.
+Check permission there. Return `true` after calling `initialize` with
+the same settings each time. The reporter reuses the existing client.
+Returning `false` or throwing runs the operation once without tracing,
+capturing its error or adding a breadcrumb. This skips the wrapper's
+reporting only. If permission is withdrawn, also
+[shut down the SDK](#shut-down-reporting) to stop background collection.
+
+If your Contract already calls `startReporting()`, as the sample does,
+use `--skip startReporting` instead of `--initialize startReporting`.
+That keeps startup in the Contract and avoids a check on every call.
 
 The helper scans the exports without running your app and refuses to
 overwrite an entry point. It also preserves a standalone `export const
@@ -520,7 +534,7 @@ For a resource, mutation, collection or named write that has no
 TypeScript wrapper, see the [Contract example](../../contract/reference/docs/recipes/sentry.md#report-a-request-that-failed-in-contract).
 It uses `failure(saved)` and a `change` task to report each failed attempt
 once. Run `bun apps/sentry/tests/checkout.browser.mjs` with Chromium
-installed to compile both apps, test retries online and offline, and
+installed to test first-call initialization, retries online and offline, and
 check that feedback links to the correct checkout error.
 
 To find the declaration from a native report, use the `kind` and
