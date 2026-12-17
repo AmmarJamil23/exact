@@ -19,6 +19,12 @@ function values({ strings, flags, numbers }) {
   return fields([...strings, ...flags, ...numbers]);
 }
 
+function telemetryFields(attributes) {
+  const result = attributes ? values(attributes) : {};
+  for (const key of ['user.id', 'report.trace', 'report.span']) delete result[key];
+  return result;
+}
+
 function checkValue(value, unit) {
   if (!Number.isFinite(value) || (unit != null && !/^[a-z][a-z0-9_]{0,14}$/.test(unit))) {
     throw new Error('Invalid value or unit');
@@ -336,7 +342,7 @@ export function createReporter(transport, retryOffline = false, context) {
         const { span } = active.get(trace.spanId);
         cancelChildren(trace.spanId);
         active.delete(trace.spanId);
-        span.setAttributes(fields(attributes));
+        span.setAttributes(telemetryFields(attributes));
         if (httpStatus != null) setHttpStatus(span, httpStatus);
         else span.setStatus(failed ? { code: 2, message: 'internal_error' } : { code: 1 });
         span.end();
@@ -373,7 +379,7 @@ export function createReporter(transport, retryOffline = false, context) {
       if (!['trace', 'debug', 'info', 'warn', 'error', 'fatal'].includes(level)) {
         throw new Error('Unknown log level');
       }
-      inTrace(trace, scope => logger[level](message, fields(attributes), { scope }));
+      inTrace(trace, scope => logger[level](message, telemetryFields(attributes), { scope }));
     },
     async metric({ kind, name, value, unit, attributes, trace }) {
       checkValue(value, unit);
@@ -383,7 +389,9 @@ export function createReporter(transport, retryOffline = false, context) {
       if (kind === 'count' && (!Number.isSafeInteger(value) || value < 0)) {
         throw new Error('A count must be a nonnegative integer');
       }
-      inTrace(trace, scope => metrics[kind](name, value, { unit: unit ?? undefined, attributes: fields(attributes), scope }));
+      inTrace(trace, scope => metrics[kind](name, value, {
+        unit: unit ?? undefined, attributes: telemetryFields(attributes), scope,
+      }));
     },
     async feedback({ eventId, message, name, email, attachments = [] }) {
       if (!message.trim() || (eventId !== null && (!/^[0-9a-f]{32}$/.test(eventId) || /^0+$/.test(eventId)))) {

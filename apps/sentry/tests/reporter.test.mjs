@@ -125,7 +125,7 @@ test('event extras do not set user identity or persist on a shared trace', async
   await reportMessage(reporter, 'One', { trace, extra: reportFields(extra), userId: 'customer' });
   await reportMessage(reporter, 'Two', { trace, extra: reportFields(extra) });
   await reportMessage(reporter, 'Three', { trace });
-  await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await reporter.finishTrace({ trace, failed: false, attributes: null });
   await reporter.destroy();
   const [one, two, three] = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
   expect(one.user.id).toBe('customer');
@@ -188,7 +188,7 @@ test('attachments are copied into one event and excluded from the next capture o
   data.fill(1);
   const id = await sent;
   await reporter.captureMessage({ message: 'Two', details: { ...anonymous, trace } });
-  await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await reporter.finishTrace({ trace, failed: false, attributes: null });
   await reporter.destroy();
   expect(items[0][1].event_id).toBe(id);
   const files = items.filter(([header]) => header.type === 'attachment');
@@ -224,8 +224,8 @@ test('flushing drains buffered items and leaves the reporter available', async (
   }
   await reporter.flush({ timeoutMs: 500 });
   expect(items).toHaveLength(0);
-  await reporter.log({ level: 'info', message: 'Before update', attributes: [], trace: null });
-  await reporter.metric({ kind: 'count', name: 'update', value: 1, attributes: [], trace: null });
+  await reporter.log({ level: 'info', message: 'Before update', attributes: null, trace: null });
+  await reporter.metric({ kind: 'count', name: 'update', value: 1, attributes: null, trace: null });
   await reporter.flush({ timeoutMs: 500 });
   expect(items.map(([item]) => item.type).sort()).toEqual(['log', 'trace_metric']);
   const id = await reporter.captureMessage({ message: 'Restart pending', details: anonymous });
@@ -238,7 +238,7 @@ test('no operation can start reporting before initialization or after unmount', 
   async function inactive() {
     expect(await reporter.isEnabled()).toBe(false);
     const details = anonymous;
-    const fields = { name: 'Save', attributes: [], message: 'Early', details };
+    const fields = { name: 'Save', attributes: null, message: 'Early', details };
     await expect(reporter.beginTrace({ name: 'Save', operation: 'task' })).rejects.toThrow('inactive');
     await expect(reporter.captureMessage(fields)).rejects.toThrow('inactive');
     await expect(reporter.captureException({ ...fields, frames: [], causes: [] })).rejects.toThrow('inactive');
@@ -267,7 +267,7 @@ test('shutdown drains a mount once and rejects its old traces after restarting',
     ...defaults, release: 'shop@1', trackSessions: true, tags: [{ key: 'first', value: 'yes' }],
   } });
   const trace = await reporter.beginTrace({ name: 'Save', operation: 'task' });
-  await reporter.log({ level: 'info', message: 'Pending', trace, attributes: [] });
+  await reporter.log({ level: 'info', message: 'Pending', trace, attributes: null });
   const closed = reporter.shutdown();
   expect(await reporter.isEnabled()).toBe(false);
   await Promise.all([closed, reporter.shutdown()]);
@@ -414,7 +414,7 @@ test('screen timing uses the recorded frames and stays independent of an overlap
     ...launch, name: 'Detail', startedAt: epochAtZero + 250,
     initialAt: epochAtZero + 311, fullAt: epochAtZero + 587,
   });
-  await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await reporter.finishTrace({ trace, failed: false, attributes: null });
   await reporter.destroy();
   const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
   expect(spans).toHaveLength(7);
@@ -465,10 +465,10 @@ test('measurements belong to the root of the supplied span and metrics retain un
   }
   await reporter.setMeasurement(measurement);
   await reporter.setMeasurement({ name: 'cart.lines', value: 3, unit: null, trace: a });
-  const metric = { kind: 'distribution', name: 'cart.size', value: 997, unit: 'byte', attributes: [], trace: a };
+  const metric = { kind: 'distribution', name: 'cart.size', value: 997, unit: 'byte', attributes: null, trace: a };
   await expect(reporter.metric({ ...metric, unit: '' })).rejects.toThrow();
   await reporter.metric(metric);
-  for (const trace of [child, b, a]) await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  for (const trace of [child, b, a]) await reporter.finishTrace({ trace, failed: false, attributes: null });
   await expect(reporter.setMeasurement(measurement)).rejects.toThrow();
   await reporter.destroy();
   const sent = type => items.filter(([h]) => h.type === type).flatMap(([, data]) => data.items);
@@ -619,7 +619,10 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   expect(a.traceId).not.toBe(b.traceId);
   expect(getActiveSpan()).toBe(previous);
   expect(getClient()).toBe(client);
-  const attributes = [{ key: 'reason', value: 'expired' }];
+  const attributes = reportFields({
+    reason: 'expired', applied: false, attempt: 2.5,
+    'user.id': 'untrusted', 'report.trace': 'untrusted', 'report.span': 'untrusted',
+  });
   const featureFlags = [{ key: 'coupon', value: true }, { key: 'coupon', value: false }];
   const first = await reporter.captureException({
     name: 'CouponError', message: 'Expired', code: 42, frames: [], causes: [],
@@ -628,7 +631,7 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   const second = await reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: b } });
   await reporter.log({ level: 'warn', message: 'Rejected', attributes, trace: a });
   await reporter.metric({ kind: 'count', name: 'reject', value: 1, attributes, trace: a });
-  await reporter.finishTrace({ trace: b, failed: false, attributes: [] });
+  await reporter.finishTrace({ trace: b, failed: false, attributes: null });
   await reporter.finishTrace({ trace: a, failed: true, attributes });
   await expect(reporter.finishTrace({ trace: a, failed: true, attributes })).rejects.toThrow();
   await reporter.destroy();
@@ -645,14 +648,15 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   expect(spans).toHaveLength(2);
   const checkout = spans.find(span => span.span_id === a.spanId);
   expect(checkout).toMatchObject({ trace_id: a.traceId, status: 'error' });
-  expect(checkout.attributes.reason.value).toBe('expired');
+  for (const entry of [checkout, batch('log')[0], batch('trace_metric')[0]]) {
+    expect(entry.trace_id).toBe(a.traceId);
+    expect(entry.attributes.reason.value).toBe('expired');
+    expect(entry.attributes.applied.value).toBeFalse();
+    expect(entry.attributes.attempt.value).toBe(2.5);
+    for (const name of ['user.id', 'report.trace', 'report.span']) expect(entry.attributes[name]).toBeUndefined();
+  }
   expect(checkout.attributes['flag.evaluation.coupon'].value).toBeFalse();
   expect(spans.find(span => span.span_id === b.spanId).attributes['flag.evaluation.coupon']).toBeUndefined();
-  for (const type of ['log', 'trace_metric']) {
-    const [entry] = batch(type);
-    expect(entry.trace_id).toBe(a.traceId);
-    expect(entry.attributes['user.id']).toBeUndefined();
-  }
 });
 
 test('nested actions and requests keep their own span IDs in the same trace', async () => {
@@ -690,7 +694,7 @@ test('closing a parent cancels only its own unfinished descendants', async () =>
   const child = await begin(one);
   const nested = await begin(child);
   await expect(begin({ ...one, traceId: two.traceId })).rejects.toThrow();
-  await reporter.finishTrace({ trace: one, failed: false, attributes: [] });
+  await reporter.finishTrace({ trace: one, failed: false, attributes: null });
   for (const trace of [one, child, nested]) {
     await expect(reporter.traceHeaders({ trace })).rejects.toThrow();
     await expect(begin(trace)).rejects.toThrow();
@@ -708,7 +712,7 @@ test('unmounting one app closes its abandoned spans without affecting another ap
   const left = await readyReceiver();
   const right = await readyReceiver();
   const trace = await left.reporter.beginTrace({ name: 'Checkout', operation: 'task' });
-  await expect(right.reporter.finishTrace({ trace, failed: false, attributes: [] })).rejects.toThrow();
+  await expect(right.reporter.finishTrace({ trace, failed: false, attributes: null })).rejects.toThrow();
   await left.reporter.destroy();
   await right.reporter.destroy();
   expect(left.items.find(([item]) => item.type === 'span')[1].items[0].trace_id).toBe(trace.traceId);
@@ -999,7 +1003,7 @@ test('success, explicit recovery and transport failures preserve application con
 
 test('structured logs, counters, gauges and distributions reach their own transport', async () => {
   const { reporter, items } = await readyReceiver();
-  const attributes = [{ key: 'screen', value: 'cart' }];
+  const attributes = reportFields({ screen: 'cart' });
   await reporter.log({ level: 'warn', message: 'Retry', attributes });
   for (const kind of ['count', 'gauge', 'distribution']) {
     await reporter.metric({ kind, name: 'cart.items', value: 2, attributes });
@@ -1058,9 +1062,9 @@ test('invalid calls fail before queueing telemetry', async () => {
   await expect(reporter.initialize({
     deployment: { ...defaults, release: null, dist: null, tags: [], contexts: [], trackSessions: true },
   })).rejects.toThrow('Release health requires a release');
-  await expect(reporter.log({ level: 'constructor', message: 'Oops', attributes: [] })).rejects.toThrow();
+  await expect(reporter.log({ level: 'constructor', message: 'Oops', attributes: null })).rejects.toThrow();
   for (const [kind, value] of [['sum', 1], ['count', -1], ['count', 0.3], ['gauge', Infinity]]) {
-    await expect(reporter.metric({ kind, name: 'test', value, attributes: [] })).rejects.toThrow();
+    await expect(reporter.metric({ kind, name: 'test', value, attributes: null })).rejects.toThrow();
   }
   for (const eventId of ['not-an-id', '0'.repeat(32)]) {
     await expect(reporter.feedback({ eventId, message: 'Feedback' })).rejects.toThrow();

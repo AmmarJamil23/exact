@@ -27,9 +27,9 @@ import struct ExactModules.CallContext
 #endif
 
 private func values(_ strings: [ReportTag], _ flags: [ReportFlag], _ numbers: [ReportNumber])
-  -> [String: Any]
+  -> [String: any SentryAttributeValue]
 {
-  var result: [String: Any] = [:]
+  var result: [String: any SentryAttributeValue] = [:]
   for field in strings { result[field.key] = field.value }
   for field in flags { result[field.key] = field.value }
   for field in numbers { result[field.key] = field.value }
@@ -37,7 +37,13 @@ private func values(_ strings: [ReportTag], _ flags: [ReportFlag], _ numbers: [R
 }
 
 extension ReportFields {
-  fileprivate var fields: [String: Any] { values(strings, flags, numbers) }
+  fileprivate var fields: [String: any SentryAttributeValue] { values(strings, flags, numbers) }
+
+  fileprivate var telemetry: [String: any SentryAttributeValue] {
+    var result = fields
+    for key in ["user.id", "report.trace", "report.span"] { result[key] = nil }
+    return result
+  }
 }
 
 private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
@@ -384,7 +390,7 @@ final class ReporterModule: ExactModule {
   func finishTrace(context: CallContext, args: LocalReporter_FinishTraceArgs) async throws {
     let span = try running(args.trace)
     remove(span)
-    for field in args.attributes { span.setData(value: field.value, key: field.key) }
+    for (key, value) in args.attributes?.telemetry ?? [:] { span.setData(value: value, key: key) }
     guard let code = args.httpStatus else {
       span.finish(status: args.failed ? .internalError : .ok)
       return
@@ -562,7 +568,7 @@ final class ReporterModule: ExactModule {
 
   func log(context: CallContext, args: LocalReporter_LogArgs) async throws {
     try requireEnabled()
-    var fields = args.attributes.reduce(into: [String: Any]()) { $0[$1.key] = $1.value }
+    var fields: [String: Any] = args.attributes?.telemetry ?? [:]
     if let trace = args.trace {
       let span = try running(trace)
       fields["report.trace"] = span.traceId.sentryIdString
@@ -590,7 +596,7 @@ final class ReporterModule: ExactModule {
       scope.span = try running(trace)
       options.scope = scope
     }
-    for item in args.attributes { options.attributes[item.key] = item.value }
+    options.attributes = args.attributes?.telemetry ?? [:]
     switch args.kind {
     case "count":
       guard let count = UInt(exactly: args.value), count <= 9_007_199_254_740_991 else {

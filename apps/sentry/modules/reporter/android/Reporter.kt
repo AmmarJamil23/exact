@@ -127,6 +127,11 @@ private fun values(strings: List<ReportTag>, flags: List<ReportFlag>, numbers: L
 
 private fun ReportFields.values() = values(strings, flags, numbers)
 private fun ReportSection.values() = values(strings, flags, numbers)
+private fun ReportFields?.telemetry() = this?.values()?.toMutableMap()?.apply {
+    remove("user.id")
+    remove("report.trace")
+    remove("report.span")
+} ?: mutableMapOf()
 
 // recovered crashes have the previous deployment's tags but no persisted scope.
 private fun restoreUpdate(event: SentryEvent) {
@@ -441,11 +446,11 @@ suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): Repor
 }
 
 suspend fun finishTrace(
-    context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: List<ReportTag>,
+    context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: ReportFields?,
     httpStatus: Long?
 ) {
     val span = context.reporter().take(trace)
-    for (field in attributes) span.setData(field.key, field.value)
+    for ((key, value) in attributes.telemetry()) span.setData(key, value)
     val status = if (failed) SpanStatus.INTERNAL_ERROR else SpanStatus.OK
     if (httpStatus != null) span.setData("http.response.status_code", httpStatus)
     span.finish(SpanStatus.fromHttpStatusCode(httpStatus?.toInt(), status))
@@ -566,8 +571,8 @@ suspend fun captureMessage(
     it.message = Message().apply { formatted = message }
 })
 
-private fun ExactModuleContext.fields(attributes: List<ReportTag>, trace: ReportTrace?): SentryAttributes {
-    val fields = attributes.associateTo(mutableMapOf<String, Any>()) { it.key to it.value }
+private fun ExactModuleContext.fields(attributes: ReportFields?, trace: ReportTrace?): SentryAttributes {
+    val fields = attributes.telemetry()
     if (trace != null) {
         val live = reporter().running(trace).span.spanContext
         fields["report.trace"] = live.traceId.toString()
@@ -577,7 +582,7 @@ private fun ExactModuleContext.fields(attributes: List<ReportTag>, trace: Report
 }
 
 suspend fun log(
-    context: ExactModuleContext, level: String, message: String, attributes: List<ReportTag>,
+    context: ExactModuleContext, level: String, message: String, attributes: ReportFields?,
     trace: ReportTrace?
 ) {
     val severity = SentryLogLevel.values().first { it.name.lowercase() == level }
@@ -589,7 +594,7 @@ suspend fun log(
 
 suspend fun metric(
     context: ExactModuleContext, kind: String, name: String, value: Double, unit: String?,
-    attributes: List<ReportTag>, trace: ReportTrace?
+    attributes: ReportFields?, trace: ReportTrace?
 ) {
     checkValue(value, unit)
     check(context.reporter().enabled)

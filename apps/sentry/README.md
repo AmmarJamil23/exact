@@ -289,7 +289,9 @@ in CI. Letting the CLI derive one from the file would select another ID.
 ## Check the related reports
 
 The test error also records a warning log and increments
-`checkout.coupon_rejected`. Both include `reason=expired`. Leave the app
+`checkout.coupon_rejected`. The log, metric and action all carry the
+same attributes as the error's `coupon` context. Look for the string
+`expired`, the boolean `false` and the number `1`. Leave the app
 open for the SDK to flush these batches. Match the error's
 `contexts.trace.trace_id` to the `Apply coupon` trace, log and metric.
 The browser sends a span. The native SDKs send a transaction.
@@ -445,6 +447,11 @@ whole number for a count. Pass a unit such as `'millisecond'`, `'byte'`
 or `'percent'` on a metric or measurement, or `unit: null` for no unit.
 Custom units start with a lowercase letter and use at most 15 lowercase
 ASCII letters, digits or underscores.
+Use `attributes: reportFields({ reason: 'expired', applied: false, attempt: 1 })`
+on a log, metric or action, or pass `attributes: null` to the module for
+none. Inside `withTrace`, assign the fields to `outcome.attributes` before
+returning. The reporter ignores `user.id`, `report.trace` and `report.span`
+in these attributes so they cannot change the identity or trace.
 Keep customer IDs, free text and other high-cardinality values out of
 metric attributes.
 

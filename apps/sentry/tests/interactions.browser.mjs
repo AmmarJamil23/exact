@@ -44,7 +44,7 @@ export async function testInteractions(browser, script) {
     mount.querySelector('button').onclick = async () => {
       const trace = await reporter.beginTrace({ name: 'Save', operation: 'test' });
       slow();
-      await reporter.finishTrace({ trace, failed: false, attributes: [] });
+      await reporter.finishTrace({ trace, failed: false, attributes: null });
     };
     mount.querySelector('input').onkeydown = document.querySelector('aside button').onclick = slow;
   });

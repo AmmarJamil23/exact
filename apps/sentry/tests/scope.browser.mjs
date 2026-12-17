@@ -49,9 +49,9 @@ export async function testScopeIsolation(browser, reporterScript) {
       const eventId = await reporter.captureException({
         name: 'SaveError', message: 'Rejected', code: 1, frames: [], causes: [], details,
       });
-      await reporter.log({ level: 'info', message: 'Saved', attributes: [], trace });
-      await reporter.metric({ kind: 'count', name: 'save', value: 1, attributes: [], trace });
-      await reporter.finishTrace({ trace, failed: true, attributes: [] });
+      await reporter.log({ level: 'info', message: 'Saved', attributes: null, trace });
+      await reporter.metric({ kind: 'count', name: 'save', value: 1, attributes: null, trace });
+      await reporter.finishTrace({ trace, failed: true, attributes: null });
       await reporter.feedback({ eventId, message: 'Try again' });
       await reporter.destroy();
       return { outgoing, observed, users: hostScopes.map(scope => scope.getUser().id) };

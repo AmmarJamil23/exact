@@ -28,7 +28,7 @@ function rejectCoupon(): never {
 }
 
 export async function applyCoupon(): Promise<string> {
-  const attributes = [{ key: 'reason', value: 'expired' }];
+  const attributes = reportFields({ reason: 'expired', applied: false, attempt: 1 });
   const action = {
     name: 'Apply coupon', operation: 'checkout.coupon', attributes,
     error: { name: 'CheckoutError', code: 42, message: 'The coupon has expired.' },
@@ -37,7 +37,7 @@ export async function applyCoupon(): Promise<string> {
       tags: [{ key: 'screen', value: 'checkout' }],
       featureFlags: [{ key: 'new-coupon-flow', value: true }],
       fingerprint: ['{{ default }}', 'coupon-expired'],
-      contexts: [{ name: 'coupon', ...reportFields({ reason: 'expired', applied: false, attempt: 1 }) }],
+      contexts: [{ name: 'coupon', ...attributes }],
     },
   };
   const reporter = { beginTrace, finishTrace, captureException };

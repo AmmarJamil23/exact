@@ -17,7 +17,7 @@ export function reportingOptions(
 }
 
 type Span = { name: string; operation: string; parent?: ReportTrace | null; remote?: ReportParent | null };
-type Outcome = { failed: boolean; attributes: ReportTag[]; httpStatus: number | null };
+type Outcome = { failed: boolean; attributes: ReportFields | null; httpStatus: number | null };
 type Tracing = {
   beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null }): Promise<ReportTrace>;
   finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
@@ -51,7 +51,7 @@ export async function withTrace<T>(
   try {
     trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null, remote: span.remote ?? null });
   } catch {}
-  const outcome: Outcome = { failed: false, attributes: [], httpStatus: null };
+  const outcome: Outcome = { failed: false, attributes: null, httpStatus: null };
   try {
     return await run(trace, outcome);
   } catch (error) {
@@ -85,7 +85,7 @@ export function traceRequest<T extends { status: number }>(
   const name = valid ? method + ' ' + route : 'HTTP request';
   const span = { name, operation: 'http.client', parent: request.parent };
   return withTrace(recorder, span, async (trace, result) => {
-    if (valid) result.attributes = [{ key: 'http.request.method', value: method }];
+    if (valid) result.attributes = reportFields({ 'http.request.method': method });
     // match a complete authority. the transport must refuse redirects to another origin.
     const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
     const trusted = origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1]);
@@ -281,14 +281,14 @@ export async function reportMessage(
 
 export function reportAction<T>(
   recorder: Tracing & Exceptions,
-  action: Span & { error?: Description; details?: ReportDetails; attributes?: ReportTag[] },
+  action: Span & { error?: Description; details?: ReportDetails; attributes?: ReportFields },
   run: (trace: ReportTrace | null) => T | Promise<T>,
   recover?: (eventId: string, trace: ReportTrace | null) => T | Promise<T>,
 ): Promise<T> {
   const { name, operation, details } = action;
   return withTrace(recorder, action, (trace, result) => withErrorReporting<T>(
     () => {
-      result.attributes = action.attributes ?? [];
+      result.attributes = action.attributes ?? null;
       return run(trace);
     },
     (locations, causes, original) => {
