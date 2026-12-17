@@ -959,9 +959,10 @@ pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
 }
 
 fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Step>, String> {
+    // One exact allocation per body: count the instructions before keeping any.
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::new();
-    let mut jumps = Vec::new();
+    let count = core::iter::from_fn(|| (!r.is_empty()).then(|| instruction(&mut r).ok())?).count();
+    let (mut r, mut steps, mut jumps) = (Reader::new(bytes), Vec::with_capacity(count), Vec::new());
     while !r.is_empty() {
         let pc = r.position();
         let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
@@ -1012,9 +1013,7 @@ fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Ste
 
 /// Dynamic loading for the hostless plan adapter.
 pub fn lower(bytes: &[u8]) -> Result<Vec<Step>, String> {
-    let mut steps = resolve(bytes, |_| {})?;
-    steps.shrink_to_fit();
-    Ok(steps)
+    resolve(bytes, |_| {})
 }
 
 /// Append the selected steps to the product source without linking the resolver.

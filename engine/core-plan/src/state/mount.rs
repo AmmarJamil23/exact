@@ -622,9 +622,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
         state.graph.slots[i].value = value;
     }
-    for row in &p.actions {
-        state.actions.push(lower(p.code(row.body))?);
-    }
+    state.actions = Bodies::new(lower, p.actions.iter().map(|row| p.code(row.body)))?;
     if const { SELECT & crate::TIMERS != 0 } {
         timers::init::<DATA>(p, lower, &mut state, &questions)?;
     }
