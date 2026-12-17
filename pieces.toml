@@ -2973,6 +2973,7 @@ grow = [
   [7, "Revalidate the caller that places an absolute or fixed descendant across static parents (LLP 1186.001 W8D)."],
   [19, "Check that a fixed button supplies the width and local origin of a Tier 2 text caption (LLP 1186)."],
   [111, "Reuse independent block rows on height-only scrollport changes. LLP 1245.000."],
+  [136, "Match small sets of displaced fragments together and bound page work during wider receipt diffs (LLP 1186 E10)."],
 ]
 
 [[piece]]

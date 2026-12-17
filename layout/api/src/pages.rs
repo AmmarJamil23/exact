@@ -248,6 +248,10 @@ impl<V> Pages<V> {
         self.live == 0
     }
 
+    pub(crate) fn page_count(&self) -> usize {
+        self.pages
+    }
+
     #[cfg(test)]
     pub(crate) fn directory_chunks(&self) -> usize {
         self.index.dense.len() + self.index.sparse.as_deref().map_or(0, |s| s.chunks.len())
