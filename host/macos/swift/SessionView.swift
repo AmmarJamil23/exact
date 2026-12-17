@@ -49,6 +49,7 @@ final class SessionView: SessionViewBase {
   var workspaceStorage: AnyObject?
   var boxShadowHostStorage: AnyObject?
   var installedColourScopes: Set<UInt32> = []
+  var displayNoneHidden: Set<UInt32> = []
   var lastContextMenuItems:
     [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
   let appHandle: UnsafeMutableRawPointer?

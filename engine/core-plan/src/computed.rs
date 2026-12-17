@@ -346,10 +346,93 @@ fn open_colour(p: &Plan, raw: &str) -> Option<StyleValue> {
     exact_core::style_ir::literal::value_in(exact_core::style_ir::StylePropId::COLOR, lit, None)
 }
 
+fn open_pair(plan: &Plan, raw: &str) -> Option<[u32; 2]> {
+    match open_colour(plan, raw)? {
+        StyleValue::Color(c) => Some([c, c]),
+        StyleValue::ColorPair(pair) => Some(pair),
+        _ => None,
+    }
+}
+
+/// An empty value or a CSS-wide keyword that resets the property, or one of `also`.
+fn css_wide(raw: &str, also: &[&str]) -> bool {
+    raw.is_empty()
+        || ["unset", "inherit"]
+            .iter()
+            .chain(also)
+            .any(|kw| raw.eq_ignore_ascii_case(kw))
+}
+
+/// Splits at `sep` outside parentheses, so `rgb(…)` and `light-dark(…)` stay whole.
+fn split_top(raw: &str, sep: impl Fn(u8) -> bool) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (Vec::new(), 0usize, 0);
+    for (i, b) in raw.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b if depth == 0 && sep(b) => {
+                out.push(&raw[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&raw[start..]);
+    out
+}
+
+/// Up to eight layers of `[inset] <x> <y> [<blur> [<spread>]] [<colour>]`, in any order.
+fn parse_shadows_open(plan: &Plan, raw: &str) -> Option<Declaration> {
+    use crate::paint::{ShadowColour, ShadowLayer, ShadowList};
+    let raw = raw.trim();
+    if css_wide(raw, &["none"]) {
+        return Some(Declaration::EmptyShadow);
+    }
+    let mut layers = Vec::new();
+    for part in split_top(raw, |b| b == b',') {
+        let (mut inset, mut lengths, mut n, mut colour) = (false, [0f32; 4], 0, None);
+        for token in split_top(part, |b| b.is_ascii_whitespace()) {
+            if token.is_empty() {
+            } else if token.eq_ignore_ascii_case("inset") && !inset {
+                inset = true;
+            } else if let Some(px) = parse_pixel_length_open(token).filter(|_| n < 4) {
+                lengths[n] = px;
+                n += 1;
+            } else if colour.is_none() {
+                colour = Some(match open_colour(plan, token)? {
+                    StyleValue::Color(c) => ShadowColour::Fixed(c),
+                    StyleValue::ColorPair(p) => ShadowColour::Pair(p),
+                    _ => return None,
+                });
+            } else {
+                return None;
+            }
+        }
+        if n < 2 || lengths[2] < 0. || layers.len() == 8 {
+            return None;
+        }
+        layers.push(ShadowLayer {
+            colour: colour.unwrap_or(ShadowColour::Fixed(0x0000_00ff)),
+            geometry: lengths.map(f32::to_bits),
+            inset,
+        });
+    }
+    Some(Declaration::Shadows(ShadowList::new(
+        layers.into_boxed_slice(),
+    )))
+}
+
 /// Scalar-only parser for open style/paint bindings in generated products (`#![no_std]` safe).
 pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
     use exact_core::style_ir::{literal, StylePropId as P};
     if let Some(id) = crate::vocab::StyleId::from_bit(u32::from(b.id)) {
+        if id == crate::vocab::StyleId::PlaceholderColor {
+            let raw = value.as_str()?.trim();
+            if css_wide(raw, &[]) {
+                return Some(Declaration::Clear);
+            }
+            return open_pair(_p, raw).map(Declaration::PlaceholderColour);
+        }
         if let Some(field) = crate::paint::field(id.name()) {
             use crate::paint::{PaintField, PaintOp};
             match field {
@@ -442,49 +525,15 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                     };
                     return Some(Declaration::Paint(op));
                 }
-                PaintField::Shadows => {
-                    use crate::paint::{ShadowColour, ShadowLayer, ShadowList};
-                    let raw = value.as_str()?.trim();
-                    if raw.eq_ignore_ascii_case("none") {
-                        return Some(Declaration::EmptyShadow);
-                    }
-                    // The open form accepts up to eight outer shadows with fixed colors.
-                    let mut layers = alloc::vec::Vec::new();
-                    for layer in raw.split(',') {
-                        if layers.len() == 8 {
-                            return None;
-                        }
-                        let mut parts = layer.split_ascii_whitespace();
-                        let x = parse_pixel_length_open(parts.next()?)?;
-                        let y = parse_pixel_length_open(parts.next()?)?;
-                        let blur = parse_pixel_length_open(parts.next()?)?;
-                        let color = parts.next()?;
-                        if blur < 0. || parts.next().is_some() {
-                            return None;
-                        }
-                        let StyleValue::Color(c) =
-                            literal::value_in(P::COLOR, literal::Literal::Str(color), None)?
-                        else {
-                            return None;
-                        };
-                        layers.push(ShadowLayer {
-                            geometry: [x, y, blur, 0.].map(f32::to_bits),
-                            colour: ShadowColour::Fixed(c),
-                            inset: false,
-                        });
-                    }
-                    return Some(Declaration::Shadows(ShadowList::new(
-                        layers.into_boxed_slice(),
-                    )));
-                }
                 PaintField::Background
                 | PaintField::AccentColor
                 | PaintField::GlassTint
                 | PaintField::Tint
                 | PaintField::PressBackgroundColor
                 | PaintField::Border(_) => {
+                    use crate::paint::{ScopeColor, Tint};
                     let raw = value.as_str()?.trim();
-                    if raw.is_empty() {
+                    if css_wide(raw, &[]) {
                         return Some(match field {
                             PaintField::Border(i)
                                 if cfg!(any(target_os = "ios", exact_no_scene_colours)) =>
@@ -494,25 +543,13 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                             _ => Declaration::Clear,
                         });
                     }
-                    use crate::paint::{ScopeColor, Tint};
-                    if matches!(
-                        field,
-                        PaintField::AccentColor | PaintField::GlassTint | PaintField::Tint
-                    ) && raw.eq_ignore_ascii_case("unset")
-                    {
-                        return Some(Declaration::Clear);
-                    }
                     if field == PaintField::AccentColor && raw.eq_ignore_ascii_case("auto") {
                         return Some(Declaration::Paint(PaintOp::accent_color(ScopeColor::Auto)));
                     }
                     if field == PaintField::Tint && raw.eq_ignore_ascii_case("currentcolor") {
                         return Some(Declaration::Paint(PaintOp::tint(Tint::Current)));
                     }
-                    let pair = match open_colour(_p, raw)? {
-                        StyleValue::Color(c) => [c, c],
-                        StyleValue::ColorPair(p) => p,
-                        _ => return None,
-                    };
+                    let pair = open_pair(_p, raw)?;
                     return Some(Declaration::Paint(match field {
                         PaintField::Background => PaintOp::background(pair),
                         PaintField::AccentColor => PaintOp::accent_color(ScopeColor::Pair(pair)),
@@ -523,6 +560,41 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                         _ => unreachable!(),
                     }));
                 }
+                PaintField::Fill | PaintField::Stroke => {
+                    use crate::paint::VectorColor;
+                    let raw = value.as_str()?.trim();
+                    let colour = match raw.to_ascii_lowercase().as_str() {
+                        _ if css_wide(raw, &[]) => return Some(Declaration::Clear),
+                        "none" => VectorColor::None,
+                        "currentcolor" => VectorColor::Current,
+                        _ => VectorColor::Pair(open_pair(_p, raw)?),
+                    };
+                    return Some(Declaration::Paint(if field == PaintField::Fill {
+                        PaintOp::fill(colour)
+                    } else {
+                        PaintOp::stroke(colour)
+                    }));
+                }
+                PaintField::CaretColor => {
+                    let raw = value.as_str()?.trim();
+                    let pair = match css_wide(raw, &["auto"]) {
+                        true => None,
+                        false => Some(open_pair(_p, raw)?),
+                    };
+                    return Some(Declaration::Paint(PaintOp::caret_color(pair)));
+                }
+                PaintField::ColorScheme => {
+                    let raw = value.as_str()?.trim();
+                    let scheme = match raw.to_ascii_lowercase().as_str() {
+                        _ if css_wide(raw, &["normal"]) => 0,
+                        "light" => 1,
+                        "dark" => 2,
+                        "light dark" | "dark light" => 0,
+                        _ => return None,
+                    };
+                    return Some(Declaration::Paint(PaintOp::color_scheme(scheme)));
+                }
+                PaintField::Shadows => return parse_shadows_open(_p, value.as_str()?),
                 PaintField::ScrollEdgeEffect | PaintField::ScrollEdgeHidden => {
                     let trimmed = value.as_str()?.trim();
                     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unset") {
@@ -572,15 +644,19 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
     }
     if property == P::COLOR {
         let raw = value.as_str()?.trim();
-        if ["", "currentcolor", "inherit", "unset"]
-            .iter()
-            .any(|kw| raw.eq_ignore_ascii_case(kw))
-        {
+        if css_wide(raw, &["currentcolor"]) {
             return Some(Declaration::Clear);
         }
         return open_colour(_p, raw).map(Declaration::Set);
     }
     if property == P::FONT_FAMILY {
+        let wide = ["initial", "revert", "revert-layer"];
+        if value
+            .as_str()
+            .is_some_and(|raw| css_wide(raw.trim(), &wide))
+        {
+            return Some(Declaration::Clear);
+        }
         let idx = match value {
             Value::Number(n)
                 if n.is_finite()
