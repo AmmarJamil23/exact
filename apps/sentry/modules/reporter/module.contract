@@ -3,6 +3,23 @@ type ReportTag = {
   value: string,
 }
 
+type ReportFlag = {
+  key: string,
+  value: bool,
+}
+
+type ReportNumber = {
+  key: string,
+  value: number,
+}
+
+type ReportSection = {
+  name: string,
+  strings: ReportTag[],
+  flags: ReportFlag[],
+  numbers: ReportNumber[],
+}
+
 type ReportBreadcrumb = {
   category: string,
   message: string,
@@ -14,6 +31,7 @@ type ReportDeployment = {
   dist: string?,
   trackSessions: bool,
   tags: ReportTag[],
+  contexts: ReportSection[],
 }
 
 type ReportFrame = {
@@ -33,6 +51,8 @@ type ReportTrace = {
 
 type ReportContext = {
   tags: ReportTag[],
+  contexts: ReportSection[],
+  fingerprint: string[],
   breadcrumbs: ReportBreadcrumb[],
   userId: string?,
   trace: ReportTrace?,

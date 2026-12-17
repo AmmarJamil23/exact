@@ -17,7 +17,7 @@ function receiver() {
   return { reporter, items };
 }
 
-const anonymous = { tags: [], breadcrumbs: [], userId: null, trace: null };
+const anonymous = { tags: [], contexts: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null };
 
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
@@ -70,8 +70,13 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
   const previous = getClient();
   const { reporter, items } = receiver();
   const details = {
-    trace: null,
+    ...anonymous,
     userId: 'user-7',
+    fingerprint: ['{{ default }}', 'coupon-expired'],
+    contexts: [{
+      name: 'coupon', strings: [{ key: 'reason', value: 'expired' }],
+      flags: [{ key: 'applied', value: false }], numbers: [{ key: 'attempt', value: 1 }],
+    }],
     tags: [{ key: 'ota_updates.channel', value: 'preview' }, { key: 'screen', value: 'cart' }],
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
   };
@@ -87,12 +92,16 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
   const message = events.find(e => e.event_id === second);
   expect(error.exception.values[0]).toMatchObject({ type: 'CouponError', value: 'Expired' });
   expect(error.user).toEqual({ id: 'user-7' });
+  expect(error.fingerprint).toEqual(details.fingerprint);
+  expect(error.contexts.coupon).toEqual({ reason: 'expired', applied: false, attempt: 1 });
   expect(error.tags).toMatchObject({ screen: 'cart', 'ota_updates.channel': 'preview' });
   expect(error.breadcrumbs).toMatchObject(details.breadcrumbs);
   expect(message.message).toBe('Ready');
   expect(message.exception).toBeUndefined();
   expect(message.user?.id).toBeUndefined();
   expect(message.tags?.screen).toBeUndefined();
+  expect(message.contexts.coupon).toBeUndefined();
+  expect(message.fingerprint).toBeUndefined();
   expect(message.breadcrumbs ?? []).toHaveLength(0);
 });
 

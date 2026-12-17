@@ -4,16 +4,26 @@ import Foundation
 
 import struct ExactModules.CallContext
 
+private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
+  for section in sections {
+    var values: [String: Any] = [:]
+    for field in section.strings { values[field.key] = field.value }
+    for field in section.flags { values[field.key] = field.value }
+    for field in section.numbers { values[field.key] = field.value }
+    scope.setContext(value: values, key: section.name)
+  }
+}
+
 final class ReporterModule: ExactModule {
   private var active: [String: any Span] = [:]
-  private var tags: [ReportTag] = []
+  private var deployment: ReportDeployment?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     start(args.deployment)
   }
 
   private func start(_ deployment: ReportDeployment? = nil) {
-    if let deployment { tags = deployment.tags }
+    if let deployment { self.deployment = deployment }
     guard !SentrySDK.isEnabled else { return }
     SentrySDK.start { options in
       options.dsn = "http://public@127.0.0.1:48761/1"
@@ -30,6 +40,7 @@ final class ReporterModule: ExactModule {
       options.initialScope = { scope in
         scope.setUser(User())
         for tag in deployment?.tags ?? [] { scope.setTag(value: tag.value, key: tag.key) }
+        applyContexts(deployment?.contexts ?? [], to: scope)
         return scope
       }
       options.enableLogs = true
@@ -93,7 +104,10 @@ final class ReporterModule: ExactModule {
   private func scope(for details: ReportContext) throws -> Scope {
     start()
     let scope = Scope()
-    for tag in tags { scope.setTag(value: tag.value, key: tag.key) }
+    for tag in deployment?.tags ?? [] { scope.setTag(value: tag.value, key: tag.key) }
+    applyContexts(deployment?.contexts ?? [], to: scope)
+    applyContexts(details.contexts, to: scope)
+    if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }
     if let trace = details.trace { scope.span = try running(trace) }
     if let id = details.userId, !id.isEmpty {
       scope.setUser(User(userId: id))

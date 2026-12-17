@@ -8,6 +8,12 @@ function fields(attributes) {
   return Object.fromEntries(attributes.map(({ key, value }) => [key, value]));
 }
 
+function applyContexts(scope, contexts) {
+  for (const { name, strings, flags, numbers } of contexts) {
+    scope.setContext(name, fields([...strings, ...flags, ...numbers]));
+  }
+}
+
 export function implementation() {
   return createReporter(makeFetchTransport);
 }
@@ -16,6 +22,7 @@ export function createReporter(transport) {
   const active = new Map();
   let client;
   let tags;
+  let contexts;
   let session;
 
   function start(deployment) {
@@ -38,6 +45,7 @@ export function createReporter(transport) {
     });
     next.init();
     tags = fields(deployment?.tags ?? []);
+    contexts = deployment?.contexts ?? [];
     client = next;
     if (deployment?.trackSessions) {
       session = makeSession({ release: deployment.release, environment: deployment.environment });
@@ -50,6 +58,7 @@ export function createReporter(transport) {
     const scope = new Scope();
     scope.setClient(client);
     scope.setTags(tags);
+    applyContexts(scope, contexts);
     if (session) scope.setSession(session);
     return scope;
   }
@@ -62,9 +71,11 @@ export function createReporter(transport) {
     return withScope(running.scope.clone(), () => withActiveSpan(running.span, callback));
   }
 
-  function capture(scope, { userId, tags, breadcrumbs }, event) {
+  function capture(scope, { userId, tags, contexts, fingerprint, breadcrumbs }, event) {
     // setting a scope user would also copy its id to the session.
     if (userId) event.user = { id: userId };
+    if (fingerprint.length) event.fingerprint = fingerprint;
+    applyContexts(scope, contexts);
     for (const { key, value } of tags) scope.setTag(key, value);
     for (const crumb of breadcrumbs) scope.addBreadcrumb(crumb);
     return scope.captureEvent(event);

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import exact.android.ExactModuleContext
 import io.sentry.Breadcrumb
 import io.sentry.PropagationContext
+import io.sentry.ScopeType
 import io.sentry.Sentry
 import io.sentry.SentryAttributes
 import io.sentry.SentryEvent
@@ -29,6 +30,12 @@ import io.sentry.protocol.User
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
     start(context, deployment)
+}
+
+private fun ReportSection.values(): Map<String, Any> = buildMap {
+    for (field in strings) put(field.key, field.value)
+    for (field in flags) put(field.key, field.value)
+    for (field in numbers) put(field.key, field.value)
 }
 
 private fun start(context: ExactModuleContext, deployment: ReportDeployment? = null) {
@@ -111,6 +118,11 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                     metric
                 }
             }
+            if (deployment != null) {
+                Sentry.configureScope(ScopeType.GLOBAL) { scope ->
+                    for (section in deployment.contexts) scope.setContexts(section.name, section.values())
+                }
+            }
         }
     }
 }
@@ -145,6 +157,8 @@ suspend fun finishTrace(
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
     start(context)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
+    if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
+    for (section in details.contexts) event.contexts[section.name] = section.values()
     val id = Sentry.captureEvent(event) { scope ->
         val trace = details.trace
         if (trace != null) {

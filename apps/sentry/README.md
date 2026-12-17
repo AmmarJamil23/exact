@@ -272,6 +272,8 @@ export async function submit(): Promise<string> {
     details: {
       userId: null,
       trace: null,
+      contexts: [],
+      fingerprint: [],
       tags: [{ key: 'screen', value: 'checkout' }],
       breadcrumbs: [{ category: 'ui.action', message: 'Submit order' }],
     },
@@ -290,6 +292,13 @@ The helper keeps up to 32 code locations and omits the exception text,
 directories and URL parameters. The app supplies the public description.
 For a handled error without a stack, call `captureException` directly with
 `frames: []`.
+
+Use tags to filter events and `contexts` to describe the state at the
+time of the failure. For example, the sample's `coupon` context keeps
+the attempt number, a boolean and a short reason. Leave `fingerprint`
+empty for default grouping. Include `{{ default }}` and a stable value
+to separate one failure mode within a group. Avoid identifiers specific
+to a customer or request.
 
 Replace the provider's loopback DSN with the client DSN of a Sentry test
 project and rebuild. Keep authentication tokens out of the app. Report

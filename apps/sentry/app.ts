@@ -10,6 +10,7 @@ export async function startReporting(): Promise<boolean> {
       environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
       trackSessions: false,
       tags: [{ key: 'example', value: 'checkout' }],
+      contexts: [],
     },
   });
   return true;
@@ -25,6 +26,11 @@ export async function applyCoupon(): Promise<string> {
     trace,
     userId: 'demo-customer',
     tags: [{ key: 'screen', value: 'checkout' }],
+    fingerprint: ['{{ default }}', 'coupon-expired'],
+    contexts: [{
+      name: 'coupon', strings: [{ key: 'reason', value: 'expired' }],
+      flags: [{ key: 'applied', value: false }], numbers: [{ key: 'attempt', value: 1 }],
+    }],
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
   };
 
@@ -53,6 +59,6 @@ export async function sendFeedback(eventId: string, message: string): Promise<st
 export async function sendMessage(): Promise<string> {
   return captureMessage({
     message: 'Checkout opened',
-    details: { userId: null, tags: [], breadcrumbs: [], trace: null },
+    details: { userId: null, tags: [], contexts: [], fingerprint: [], breadcrumbs: [], trace: null },
   });
 }
