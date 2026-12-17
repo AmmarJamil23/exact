@@ -395,14 +395,10 @@ pub(crate) fn within_tracking<T>(
                 return within_tracking(rest, &mut frame, track_owned, f);
             }
             let mut item = super::Item {
-                region: Some(e.region),
-                value: e.value.as_ref(),
                 index: e.index,
-                outer: scope,
                 context: e.context.clone(),
-                initializing: Default::default(),
                 track_owned,
-                track: None,
+                ..super::Item::branch(scope, Some(e.region), e.value.as_ref())
             };
             within_tracking(rest, &mut item, track_owned, f)
         }
@@ -678,39 +674,52 @@ impl Template {
         })
     }
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
-        // The plan interns code. Lower each referenced range at boot, including cold arms.
+        fn store(steps: &mut Vec<Step>, selected: Vec<Step>) -> Result<Body, String> {
+            let start = steps.len();
+            steps.extend(selected);
+            let end = u32::try_from(steps.len()).map_err(|_| "regions.arm-bindings")?;
+            Ok(Body(start as u32, end))
+        }
+
+        // Key the admission cache by contents because equal code can occupy different ranges.
         let mut bodies = alloc::collections::BTreeMap::new();
         let mut steps = Vec::new();
-        let mut compile = |code: exact_plan::Code| {
-            use alloc::collections::btree_map::Entry;
-            match bodies.entry((code.offset, code.len)) {
-                Entry::Occupied(entry) => Ok::<_, String>(*entry.get()),
-                Entry::Vacant(entry) => {
-                    let start = steps.len();
-                    steps.extend(lower(p.code(code))?);
-                    let end = u32::try_from(steps.len()).map_err(|_| "regions.arm-bindings")?;
-                    Ok(*entry.insert(Body(start as u32, end)))
-                }
-            }
-        };
         let mut literal = None;
         let nodes = self.nodes.compile(|id| {
-            let code = p.binding(id).expr;
-            let bytes = p.code(code);
+            let bytes = p.code(p.binding(id).expr);
+            if let Some(&binding) = bodies.get(bytes) {
+                return Ok::<_, String>((id, binding));
+            }
+            let selected = lower(bytes)?;
             let string = matches!(*bytes, [op, _, _, _, _, end] if op == Opcode::Str as u8 && end == Opcode::Return as u8);
-            if let (true, Some(template)) = (string, literal) {
-                let selected = lower(bytes)?;
-                if let [load, _] = &selected[..] {
+            let binding = match (string, literal, selected.as_slice()) {
+                (true, Some(template), [load, _]) => {
                     let index = u32::try_from(load.operand).map_err(|_| "regions.arm-bindings")?;
-                    return Ok::<_, String>((id, Binding::String { template, index }));
+                    Binding::String { template, index }
                 }
-            }
-            let body = compile(code)?;
-            if string && body.1 - body.0 == 2 {
-                literal = Some(body.0);
-            }
-            Ok((id, Binding::Program(body)))
+                _ => {
+                    let body = store(&mut steps, selected)?;
+                    if string && body.1 - body.0 == 2 {
+                        literal = Some(body.0);
+                    }
+                    Binding::Program(body)
+                }
+            };
+            bodies.insert(bytes, binding);
+            Ok((id, binding))
         })?;
+        let mut compile = |code| {
+            let bytes = p.code(code);
+            let selected = match bodies.get(bytes) {
+                Some(Binding::Program(body)) => return Ok::<_, String>(*body),
+                // Subjects, keys and initializers borrow a contiguous slice.
+                Some(binding) => binding.steps(&steps, &mut None).to_vec(),
+                None => lower(bytes)?,
+            };
+            let body = store(&mut steps, selected)?;
+            bodies.insert(bytes, Binding::Program(body));
+            Ok(body)
+        };
         let regions = p
             .regions
             .iter()
@@ -742,7 +751,10 @@ impl Template {
         }
         // Slots of different owners can be interleaved. Each arm reads in slot order.
         initializers.sort_unstable_by_key(|&(arm, slot, _)| (arm, slot));
-        let calls = components::lower_calls(p, lower, &self.scopes)?;
+        let calls = components::lower_calls(p, &self.scopes, |bytes| match bodies.get(bytes) {
+            Some(binding) => Ok(binding.steps(&steps, &mut None).into()),
+            None => lower(bytes).map(Into::into),
+        })?;
         let stateful = !initializers.is_empty()
             || p.nodes
                 .iter()
@@ -1070,15 +1082,7 @@ impl Forest {
                 ScopePath::default(),
             )
         })();
-        let reads = match (scope.reads(), earlier) {
-            (Some(now), Some(mut earlier)) => {
-                let mine = core::mem::take(now);
-                earlier.extend(mine.iter().copied());
-                *now = earlier;
-                mine
-            }
-            _ => Default::default(),
-        };
+        let reads = crate::finish_reads(scope, earlier);
         result.map_err(|e| e.at(ReadSite::Region(region)))?;
         Ok(Rendered {
             nodes: rows,

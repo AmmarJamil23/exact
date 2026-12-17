@@ -289,16 +289,7 @@ impl Forest {
             out: &mut Vec<Value>,
         ) -> Result<bool, Trap> {
             if let Some((&branch_region, rest)) = branches.split_first() {
-                let mut inner = super::super::Item {
-                    region: Some(branch_region),
-                    value: None,
-                    index: None,
-                    outer: scope,
-                    context: Default::default(),
-                    initializing: Default::default(),
-                    track_owned: false,
-                    track: None,
-                };
+                let mut inner = super::super::Item::branch(scope, Some(branch_region), None);
                 return eval_nested_when(rest, plan, &mut inner, scratch, budget, out);
             }
             let (bindings, fields, p, steps) = plan;

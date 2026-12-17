@@ -90,9 +90,16 @@ impl<'a> Item<'a> {
 
     fn row(outer: &'a mut dyn Scope, region: Option<u32>, value: &'a Value, index: usize) -> Self {
         Self {
-            region,
-            value: Some(value),
             index: Some(index),
+            ..Self::branch(outer, region, Some(value))
+        }
+    }
+
+    fn branch(outer: &'a mut dyn Scope, region: Option<u32>, value: Option<&'a Value>) -> Self {
+        Self {
+            region,
+            value,
+            index: None,
             outer,
             context: Default::default(),
             initializing: BTreeMap::new(),
@@ -218,10 +225,21 @@ impl Scope for Item<'_> {
         }
     }
 }
+
+// A cached argument or a kept row records its own reads and contributes them to its caller.
+fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeSet<usize> {
+    let (Some(cells), Some(prior)) = (scope.reads(), prior) else {
+        return BTreeSet::new();
+    };
+    let reads = core::mem::replace(cells, prior);
+    cells.extend(&reads);
+    reads
+}
+
 pub(crate) enum Props<'a> {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
-        args: &'a [Vec<Step>],
+        args: &'a [alloc::rc::Rc<[Step]>],
         cache: Vec<Option<(Value, BTreeSet<usize>)>>,
     },
 }
@@ -272,14 +290,7 @@ impl Scope for ComponentFrame<'_> {
                     &mut Item::inputs(&self.context, self.outer, None),
                     depth + 1,
                 );
-                let reads = match (prior, self.outer.reads()) {
-                    (Some(prior), Some(cells)) => {
-                        let reads = core::mem::replace(cells, prior);
-                        cells.extend(&reads);
-                        reads
-                    }
-                    _ => BTreeSet::new(),
-                };
+                let reads = finish_reads(self.outer, prior);
                 let value = value?;
                 cache[index] = Some((value.clone(), reads));
                 Ok(Some(value))
@@ -432,16 +443,7 @@ impl Region<&[Step]> {
             return emit(
                 branch,
                 branch.to_string(),
-                &mut Item {
-                    region: Some(region),
-                    value,
-                    index: None,
-                    outer: scope,
-                    context: Default::default(),
-                    initializing: BTreeMap::new(),
-                    track_owned: false,
-                    track: None,
-                },
+                &mut Item::branch(scope, Some(region), value),
                 budget,
                 hook,
             );
