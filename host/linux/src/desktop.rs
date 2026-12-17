@@ -462,7 +462,7 @@ impl WindowState {
             if popup || reuse {
                 native.apply(&c, frame.edit);
             } else {
-                native.mount(self.container(c.parent, c.modal), &c, frame.edit);
+                native.put_in(self.container(c.parent, c.modal), &c, frame.edit);
             }
             #[cfg(feature = "providers")]
             if let Some(child) = &mut native.child {

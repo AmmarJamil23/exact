@@ -572,7 +572,7 @@ impl Native {
         })
     }
 
-    pub fn mount(&mut self, parent: &Fixed, c: &Control, ack: u64) {
+    pub fn put_in(&mut self, parent: &Fixed, c: &Control, ack: u64) {
         // Parenting publishes the button to GTK, including accessibility.
         if self.widget.is::<Button>() {
             self.apply(c, ack);

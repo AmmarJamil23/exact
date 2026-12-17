@@ -615,7 +615,7 @@ fn seeded_button_joins_the_parent_with_its_size_and_state() {
             )));
         }
     });
-    button.mount(&fixed, c, 0);
+    button.put_in(&fixed, c, 0);
     assert_eq!(first.get(), Some((c.rect.w, c.rect.h, false)));
     assert_eq!(
         fixed
