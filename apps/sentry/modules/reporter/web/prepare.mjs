@@ -24,6 +24,8 @@ const bundle = await build({
         closeSession, createEnvelope, getRootSpan, makeOfflineTransport, makeSession,
         parseEnvelope, serializeEnvelope, uuid4,
       } from '@sentry/core';
+      export { NodeType } from '@sentry/rrweb-snapshot';
+      export { EventType, IncrementalSource, MouseInteractions } from '@sentry/rrweb-types';
     `,
     resolveDir: import.meta.dir,
   },
@@ -41,4 +43,6 @@ const bundle = await build({
   }],
 });
 if (expected.size) throw new Error('Could not isolate the Sentry browser registry');
-await writeFile(join(import.meta.dir, 'sdk.generated.mjs'), bundle.outputFiles[0].contents);
+const sdk = bundle.outputFiles[0].contents;
+if (process.argv[2] === '--stdout') await Bun.write(Bun.stdout, sdk);
+else await writeFile(join(import.meta.dir, 'sdk.generated.mjs'), sdk);

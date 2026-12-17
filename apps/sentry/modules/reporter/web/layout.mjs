@@ -1,5 +1,4 @@
-import { NodeType } from '@sentry/rrweb-snapshot';
-import { EventType, IncrementalSource, MouseInteractions } from '@sentry/rrweb-types';
+import { EventType, IncrementalSource, MouseInteractions, NodeType } from './sdk.generated.mjs';
 
 // build a new, inert replay document. no source text, attributes, urls or identifiers enter it.
 function element(id, tagName, style, childNodes = []) {
