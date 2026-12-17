@@ -365,7 +365,7 @@ impl Layout {
         store: &Store,
         (bounds, visible): (RECT, RECT),
         dpi: u32,
-        (turns, scroll): (&[i32], i32),
+        (turns, scroll): (&super::wheel::Wheel, i32),
         caret_width: i32,
         navigation: Navigation,
     ) -> Result<Self> {
@@ -468,8 +468,8 @@ impl Layout {
             navigation,
             queued_span: match navigation {
                 Navigation::Immediate(_) => None,
-                // Finish on the 64th turn, as the form does for queued keys.
-                Navigation::Paint if scroll != 0 && turns.len() >= 63 => None,
+                // Only another turn needs space in the pending list.
+                Navigation::Paint if scroll != 0 && turns.full() => None,
                 // Each hard paragraph occupies at least one row. Allow one
                 // extra row on either side of the field for movement.
                 Navigation::Paint if matches!(reveal, Reveal::Caret) => {
@@ -555,7 +555,7 @@ impl Layout {
         if scrolling && !turns.is_empty() {
             // Resolve the new page before replay. A turn clipped at the
             // document edge must not cancel a later turn back into it.
-            for turn in turns.iter().copied().chain((scroll != 0).then_some(scroll)) {
+            for turn in turns.steps().chain((scroll != 0).then_some(scroll)) {
                 let shift = distance(turn);
                 for row in &mut view.paragraphs {
                     row.y -= shift;

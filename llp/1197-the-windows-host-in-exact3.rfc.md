@@ -106,6 +106,16 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+A text service can set the final selection after replacing text or
+ending composition. At the end of its write lock, save the range and
+active end for Redo on the last edit committed in that lock. A service
+can commit text it composed in an earlier lock without rewriting it.
+[Keep earlier undo steps intact](../host/windows/editor/tests/tsf.rs).
+A later move or rejected composition leaves Redo intact.
+[Replace 京 with 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note. Select both characters backwards and move away.
+Undo and redo the replacement. Shift+Right should leave 京 selected.
+
 A text service can replace just the base of an accented letter and
 leave the caret between the base and the accent. Keep that position
 until the next host edit. With no active composition, insert after
@@ -310,8 +320,20 @@ a font change. Apply each turn once at the new line height. Limit each
 turn to one page and stop at the document edges before applying the
 next turn. A turn toward the start when already there must leave the
 next downward turn intact. Retain only the view and its row margins
-between steps. Finish synchronously on the 64th turn, as for queued
-keys. Paint and publish only the final view.
+between steps. Paint and publish only the final view.
+
+Group equal turns in runs of up to eight. For equal step sizes a
+forward run, a retreat and another forward run can collapse into one
+when each forward run covers the retreat. This holds even at an edge
+and in either direction. Keep up to 64 runs so a repaint replays at
+most 512 pending turns. If another turn arrives with all 64 slots in
+use, finish synchronously. A repaint alone can still wait for the worker.
+
+On Windows 11 x64, change the width before each of 64 turns over
+65,536 UTF-16 units of mixed Latin, Hebrew and Arabic. With no layout
+ready, the median time to return from the last turn fell from 91.87 ms
+to 3.5 µs. Completing the paint still took 93.48 ms with the worker.
+These are ten warm trials after two practice runs at 96 DPI.
 
 Resolve pending scrolling before a pointer hit. A keyboard movement
 or edit needs the caret's rows and takes precedence over pending scroll.
@@ -325,8 +347,11 @@ the original insertion point. At 150% text size keep an empty row
 after emoji and CRLF. Compare a wheel turn during reflow with one
 afterward, including visible ranges, pixels and a click in mixed text.
 Repeat with three turns spanning more than a page, full pages and
-reversals at each document edge. Compare a burst of 64 turns with
-64 separate paints. Click during reflow, type and undo at that hit.
+reversals at each document edge. Compare bursts of 64 and 144 turns
+with separate paints. Force the bound with 65 distinct turns. Check
+[every six-turn sequence of one or two lines in either direction](../host/windows/editor/tests/document.rs)
+from each possible starting position in three small views.
+Click during reflow, type and undo at that hit.
 Without the click, typing must return to the original insertion point.
 
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
@@ -617,6 +642,17 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   hits. Han and Hangul can touch within the same run. If Han and
   another label script occur together, also try the same rule with
   just the two Han ranges as labels. Keep the counts separate.
+  Also count halfwidth katakana and Hangul (U+FF66–FFDC) and the
+  [Unicode scripts](../text/tables/src/lib.rs) Bopomofo, Braille,
+  Canadian Aboriginal, Cherokee, Ethiopic, Han, Vai and Yi. This
+  includes compatibility ideographs. For Han outside the Basic
+  Multilingual Plane, sample runs of surrogate pairs separately.
+  Count a run if its first scalar is Han. Keep both units of every
+  pair in the key. All label samples also recognize a zero-width
+  space, line separator or paragraph separator before a label.
+  An ordinary space, digit or nonbreaking space alone does not
+  qualify. In numbered districts Windows can request a different
+  suffix for every character.
   Discard the samples before measurement. Only a matching whole request
   can supply a font.
 - On a worker, also reuse whole requests for recurring pairs of short
@@ -821,6 +857,23 @@ of four tab-terminated names (東京, 新宿, 品川, 北区), first paint fell
 from 22.75 to 10.21 ms and typing from 21.89 to 9.19 ms. Compare
 the caret, text service hit, selection and pixels with fresh layout
 after Undo and Redo. These times exclude presentation.
+
+[Compare both caret edges](../host/windows/editor/tests/shaping/reference.rs)
+at every UTF-16 position before and after inserting a letter and emoji.
+For numbered stations include U+200B, U+2028 and U+2029. Check
+ordinary spaces, nonbreaking spaces, distinct names and emoji as
+controls. Verify each reused face, length and scale against a direct
+system request in a separate run.
+
+In a 406 × 110 field, run the [two-keystroke check](../host/windows/tests/multiline/reflow/dense.rs)
+with 14 samples of 6,080 to 7,124 units at 96 and 192 DPI. Use four
+optimized build pairs and reverse order for the middle two. Discard
+one trial per sample, scale and build, then keep two. On Windows 11
+x64 the median through local flush across 224 pairs fell from 9.88
+to 6.01 ms. The 213th sorted time fell from 16.17 to 9.51 ms. With
+420 copies of three numbered stations separated from their numbers
+by U+200B, median time fell from 15.88 to 9.49 ms. These times
+exclude keyboard hardware and display refresh.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the
@@ -1329,6 +1382,22 @@ input after moving left from the end and selecting カ with Shift+Left.
 Keep the preceding word fixed and the field start clipped. One undo restores
 the selection and pixels. Redo restores か.
 
+Follow the [composition range](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-getrange)
+when a service [moves its start](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-shiftstart).
+Typing at either edge extends the mark. Adjacent replacements stay
+outside it. Move endpoints beyond a splice by its change in length.
+An endpoint inside the replaced text keeps its UTF-16 position up
+to the new end. Preserve that position across edits. If it splits
+a surrogate pair, expose only whole scalars inside the mark.
+[Check the offsets](../host/windows/editor/tests/document.rs) when an
+emoji covers an endpoint and when the next edit uncovers it.
+
+[Convert 京 to 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note and narrow the mark to 京. Edit both neighbors,
+then replace text across the mark. Compare the range with Windows
+and hit the glyph. Ending the composition removes only its underline.
+One Undo restores the original note.
+
 After F7, focus a private input before Enter. End the mark, apply the private
 input guard and keep further typing out of the original field. On return
 with a one-unit limit, read the glyph through TSF and undo it as one group.
@@ -1590,7 +1659,9 @@ dismissal against the picker window itself.
     for the final marked text on Enter and an empty string after
     canceling new input or rejecting a commit. A reconversion that
     restores existing text reports that text on dismissal and adds no
-    Undo step. Exclude text outside the composition.
+    Undo step. Compare only the [marked parts of each splice](../host/windows/editor/tests/tsf.rs)
+    before and after the edit. Report a deletion as an empty change.
+    Send no composition event for a change outside the mark.
   - Keep [range endpoints](../host/windows/editor/src/tsf/span.rs) in
     UTF-16 units. Each splice updates live endpoints, including on undo.
     The document grows at either end. An insertion at the edge of other

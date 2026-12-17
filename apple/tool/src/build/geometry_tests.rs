@@ -2,6 +2,37 @@ use super::owner_policy;
 use crate::selection;
 
 #[test]
+fn viewport_edges_use_the_plain_inset_report_on_both_apple_hosts() {
+    let compile = |field: &str| {
+        let source = r#"
+type V = { FIELD: number }
+component App:
+  resource v = exactViewport() as shape V
+  view:
+    text v.FIELD.toString()
+"#
+        .replace("FIELD", field);
+        contract::compile(&source).unwrap()
+    };
+    for edge in [
+        "safeAreaTop",
+        "safeAreaRight",
+        "safeAreaBottom",
+        "safeAreaLeft",
+    ] {
+        let plan = compile(edge);
+        assert!(selection::appkit_viewport(&plan), "{edge}");
+        assert!(selection::viewport(&plan), "{edge}");
+        assert!(!owner_policy(&plan).enabled);
+        assert!(!selection::fold_env(&plan));
+    }
+    let width = compile("width");
+    assert!(!selection::viewport(&width));
+    assert!(!selection::appkit_viewport(&width));
+    assert!(selection::fold_env(&compile("keyboardHeight")));
+}
+
+#[test]
 fn geometry_resource_selects_controller_and_document_observations() {
     for (field, needs_insets) in [("observations: Observed?", true), ("frame: Rect?", false)] {
         let source = r#"
@@ -214,4 +245,126 @@ component App
         );
         assert!(!out.contains("class GeometryScroll:"));
     }
+}
+
+#[test]
+fn authored_view_margins_select_the_writer_only_on_demand() {
+    for (decl, enabled) in [
+        ("", false),
+        ("padding=8", false),
+        (r#"-exact-layout-margins="2px 5 0 9.25""#, true),
+        (r#"-exact-directional-layout-margins="0 30 0 5""#, true),
+        (r#"-exact-preserves-superview-layout-margins="true""#, true),
+        (
+            r#"-exact-insets-layout-margins-from-safe-area="false""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column {decl}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(out.contains("ExactSceneViewMargins"), enabled);
+        assert!(!out.contains("exact_session_update_view_geometry("));
+    }
+    for decl in [
+        r#"-exact-layout-margins="nan""#,
+        r#"-exact-layout-margins="0 1 2 3 4""#,
+        r#"-exact-directional-layout-margins="8%""#,
+        r#"-exact-directional-layout-margins="8" -exact-layout-margins="9""#,
+        r#"-exact-preserves-superview-layout-margins="auto""#,
+        r#"-exact-insets-layout-margins-from-safe-area="1""#,
+    ] {
+        assert!(
+            contract::compile(&format!("component App\n  view\n    column {decl}\n")).is_err(),
+            "{decl}"
+        );
+    }
+}
+
+#[test]
+fn view_region_styles_request_measurements_without_geometry_resources() {
+    for (value, enabled) in [
+        ("var(--exact-layout-margins-inset-left, 4px)", true),
+        ("var(--exact-layout-margins-corners-inset-left, 4px)", true),
+        (
+            "max(10px, var(--exact-readable-content-inset-left, 1px))",
+            true,
+        ),
+        (
+            "var(--exact-readable-content-corners-inset-left, 1px)",
+            true,
+        ),
+        ("env(-exact-layout-margins-inset-left)", false),
+        ("var(--exact-safe-area-corners-inset-left, 1px)", false),
+        ("8px", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column padding-left=\"{value}\"\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("exact_session_next_view_geometry("),
+            enabled,
+            "{value}"
+        );
+        if enabled {
+            assert!(selection::appearance(&plan));
+        }
+        assert!(!out.contains("ExactSceneViewMargins"));
+    }
+}
+
+#[test]
+fn controller_minimum_selects_only_the_controller_writer() {
+    for (input, enabled) in [
+        ("", false),
+        (r#"-exact-layout-margins="2""#, false),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="false""#,
+            true,
+        ),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="true""#,
+            true,
+        ),
+        (
+            r#"-exact-respects-system-minimum-layout-margins="unset""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column {input}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            window_host: true,
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("viewRespectsSystemMinimumLayoutMargins"),
+            enabled,
+            "{input}"
+        );
+        if enabled {
+            assert!(!out.contains("ExactSceneViewMargins"));
+            assert!(!out.contains("exact_session_update_view_geometry("));
+        }
+    }
+    assert!(contract::compile("component App\n  view\n    column -exact-respects-system-minimum-layout-margins=\"auto\"\n").is_err());
 }

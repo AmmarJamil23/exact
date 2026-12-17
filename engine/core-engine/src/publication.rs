@@ -875,6 +875,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                     exact_scene::FieldInsets::new(node, top, right, bottom, left),
                 );
             }
+            if kind == Kind::Box && SELECT & exact_core_plan::STYLED != 0 {
+                helpers::mount_view_reader(core, row.id, node, sides);
+            }
             if let Some(tables) = linked {
                 if let Some(viewport) = tables.viewport {
                     viewport(&row.properties, node, sides)?;
@@ -930,6 +933,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             )? {
                 side(sides, paint);
             }
+        }
+        #[cfg(any(exact_apple_world, test))]
+        if kind == Kind::Canvas {
+            side(sides, exact_scene::Site::new(node, site.declaration));
         }
         #[cfg(exact_native)]
         let presentation = self
