@@ -85,7 +85,8 @@ public final class IbexCarrierHost: @unchecked Sendable {
 
   public func close() { queue.sync { retire() } }
 
-  deinit { close() }
+  // The last async call can release self on the queue, where sync would trap.
+  deinit { retire() }
 
   private func invoke(_ source: String, args: Data) throws -> Data {
     guard let handle = raw else {
@@ -99,14 +100,8 @@ public final class IbexCarrierHost: @unchecked Sendable {
     let ok = srcCopy.withUTF8 { src -> Bool in
       args.withUnsafeBytes { argBuf in
         exact_ibex_carrier_call(
-          handle,
-          src.baseAddress,
-          src.count,
-          argBuf.bindMemory(to: UInt8.self).baseAddress,
-          argBuf.count,
-          &outPtr,
-          &outLen
-        )
+          handle, src.baseAddress, src.count, argBuf.bindMemory(to: UInt8.self).baseAddress,
+          argBuf.count, &outPtr, &outLen)
       }
     }
     if ok {
