@@ -484,3 +484,55 @@ MainActor.assumeIsolated {
     }
   }
 }
+
+// A relative scroll starts at the live clip, including a previous command.
+// Only the part of a safe edge left to AppKit extends the native range.
+MainActor.assumeIsolated {
+  let rect = NSMakeRect(0, 0, 400, 300)
+  let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: rect)
+  window.contentView = pane
+  let scroll = SceneScrollView(nodeId: 7, frame: rect)
+  pane.addSubview(scroll)
+  scroll.updateExtent(CGSize(width: 900, height: 700))
+  let host = SessionView()
+  host.window = window
+  host.views[7] = scroll
+  host.snapshot?.frames[7] = rect
+  let clip = scroll.contentView
+  var commands = MacReveal()
+  @MainActor func move(_ x: Float, _ y: Float, id: UInt32 = 7) {
+    commands.apply(host, id, 54)
+    commands.apply(host, x.bitPattern, 55)
+    commands.apply(host, y.bitPattern, 56)
+  }
+  let safe = NSEdgeInsets(top: 40, left: 20, bottom: 30, right: 10)
+  pane.additionalSafeAreaInsets = safe
+  for paid in [false, true] {
+    let credit = paid ? NSEdgeInsets(top: 12, left: 4, bottom: 8, right: 6) : NSEdgeInsets()
+    scroll.setNavigationInsets(
+      primary: true, creditLimit: credit, padding: credit, readsInset: paid)
+    pane.layoutSubtreeIfNeeded()
+    precondition(scroll.automaticallyAdjustsContentInsets == !paid)
+    let rest = CGPoint(x: credit.left - safe.left, y: credit.top - safe.top)
+    let end = CGPoint(x: 500 + safe.right - credit.right, y: 400 + safe.bottom - credit.bottom)
+    clip.scroll(to: CGPoint(x: 90, y: 70))
+    move(18, -24)
+    move(-8, 36)
+    precondition(clip.bounds.origin == CGPoint(x: 100, y: 82), "lost relative movement")
+    move(3000, 3000)
+    precondition(clip.bounds.origin == end, "trailing clearance counted twice")
+    move(-3000, -3000)
+    precondition(clip.bounds.origin == rest, "leading clearance lost")
+    move(100, .nan)
+    move(.infinity, 100)
+    move(30, 40, id: 8)
+    commands.apply(host, 7, 54)
+    commands.apply(host, Float(40).bitPattern, 56)
+    scroll.isHidden = true
+    move(40, 40)
+    scroll.isHidden = false
+    precondition(clip.bounds.origin == rest, "an invalid command moved the document")
+    precondition(NSEdgeInsetsEqual(scroll.scrollerInsets, credit))
+  }
+}

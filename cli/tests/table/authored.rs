@@ -445,6 +445,30 @@ fn preview_locates_only_the_refused_literal_link_properties() {
         })
         .collect();
     assert_eq!(ranges, [(6, 12), (8, 12)]);
+    let text = exact_cli::render::envelope(&check);
+    for entry in [
+        finding.message.as_str(),
+        "app.contract:6:12",
+        "app.contract:8:12",
+    ] {
+        assert_eq!(text.matches(entry).count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn check_prints_each_compiler_diagnostic_once_with_its_fix() {
+    for source in [
+        include_str!("../../../diag/fixtures/check.warning/input/app.contract"),
+        include_str!("../../../diag/fixtures/check.finding/input/app.contract"),
+    ] {
+        let (check, _) = run("exact check", &[("app.contract", source.as_bytes())]);
+        let [finding] = check.findings.as_slice() else {
+            panic!("{:?}", check.findings)
+        };
+        let text = exact_cli::render::envelope(&check);
+        assert_eq!(text.matches(&finding.message).count(), 1, "{text}");
+        assert!(text.contains(&finding.fixes[0].title), "{text}");
+    }
 }
 
 #[test]
@@ -562,9 +586,7 @@ component App:
     let (stream, _) = run("exact check linux", &files);
     assert_ne!(stream.exit_code, 0);
     assert!(
-        stream.findings[0]
-            .message
-            .contains("unsupported Linux module surface"),
+        stream.findings[0].message.contains("Linux has no streams"),
         "{:?}",
         stream.findings
     );
@@ -996,7 +1018,7 @@ fn seeded_live_rust_queries_cannot_be_repaired_by_generating_a_snapshot() {
     );
 }
 
-fn live_files<'a>(contract: &'a [u8], app: &'a [u8]) -> Vec<(&'a str, &'a [u8])> {
+pub(super) fn live_files<'a>(contract: &'a [u8], app: &'a [u8]) -> Vec<(&'a str, &'a [u8])> {
     let logic = br#"[package]
 name="sample-logic"
 version="0.1.0"
@@ -1306,8 +1328,7 @@ component App:
     }
 }
 
-#[test]
-fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
+pub(super) fn drawing_sample() -> (String, String, &'static [u8]) {
     let source=include_str!("../../../host/linux/trials/gtk/departure/app.contract")
         .replace("component App:", "component App:\n  resource train = twice(55) as shape number")
         .replace("train=101", "train=train")
@@ -1317,6 +1338,14 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
         "\"live_activities\":",
         r#""rust":{"module":{"package":"sample-logic"}},"host":{"linux":{"drawing":{"drawers":["chart"],"projector":"deck"}}},"live_activities":"#,
     );
+    (source, app, placement)
+}
+
+#[test]
+fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
+    let (source, app, placement) = drawing_sample();
+    let boot =
+        super::mobile::linux_bootstrap(&mut super::mobile::common::Fixture::new()).to_string();
     let logic=b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries); exact_logic_abi::export_draw!(sample_data::Queries);";
     let projector = (
         "projector/src/lib.rs",
@@ -1359,6 +1388,34 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
             assert!(!host["debian_depends"].as_str().unwrap().contains("webkit"));
             assert_eq!(out.result["signed"], false);
         }
+        let sky = source.replace(
+            "canvas surface=deck(train) width=120 height=80",
+            "canvas surface=deck(train) width=120 height=80\n      canvas surface=sky(delay, train) width=120 height=80:\n        scroll width=120 height=80:\n          text \"Weather\"",
+        );
+        let art = app.replace("\"projector\":", r#""artwork":"sky","projector":"#);
+        let mut wrapped = files.clone();
+        wrapped[0].1 = sky.as_bytes();
+        wrapped[1].1 = art.as_bytes();
+        let (result, dir) = run(command, &wrapped);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert!(!dir.0.join("target").exists());
+        if command.contains("build") {
+            assert_eq!(
+                result.result["host"]["drawing"]["artwork"],
+                serde_json::json!(["sky", 2])
+            );
+        }
+        let invalid_child =
+            sky.replace("scroll width=120 height=80:", "column width=120 height=80:");
+        let mut invalid = wrapped.clone();
+        invalid[0].1 = invalid_child.as_bytes();
+        assert_ne!(run(command, &invalid).0.exit_code, 0);
+        for invalid in [art.replace("\"sky\"", "\"deck\""), app.clone()] {
+            let mut variant = wrapped.clone();
+            variant[1].1 = invalid.as_bytes();
+            assert_ne!(run(command, &variant).0.exit_code, 0);
+        }
+
         assert_ne!(run(command, &missing).0.exit_code, 0);
         missing = files.clone();
         missing.pop();
@@ -1380,6 +1437,29 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
         let mut script = files.clone();
         script.push(("projector/build.rs", b"fn main(){}"));
         assert_ne!(run(command, &script).0.exit_code, 0);
+        if !command.contains("build") || command.contains("--release") {
+            let signed = app.replace("org.example.departure", "test.app").replace(
+                "\"drawing\":",
+                r#""updates":{"mode":"nextLaunch"},"drawing":"#,
+            );
+            let mut signed_files = files.clone();
+            signed_files[1].1 = signed.as_bytes();
+            assert_ne!(run(command, &signed_files).0.exit_code, 0);
+            signed_files.push(("delivery.json", boot.as_bytes()));
+            let (out, dir) = run(command, &signed_files);
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+            assert!(!dir.0.join("target").exists());
+            if command.contains("build") {
+                let host = &out.result["host"];
+                assert_eq!(host["runner"], "exact-linux-drawing-activities");
+                assert_eq!(host["updates"]["mode"], "nextLaunch");
+                assert!(host["updates"]["target"].is_null());
+                assert!(host["updates"]["embedded_bundle_id"].is_null());
+            }
+            let live = signed.replace(r#""nextLaunch""#, r#""live","slots":{}"#);
+            signed_files[1].1 = live.as_bytes();
+            assert_ne!(run(command, &signed_files).0.exit_code, 0);
+        }
         let page = app.replace(
             r#""projector":"deck""#,
             r#""projector":"deck","page":["deck/index.html"]"#,
@@ -1397,6 +1477,17 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
                 .as_str()
                 .unwrap()
                 .contains("libwebkitgtk-6.0"));
+        }
+        if !command.contains("build") || command.contains("--release") {
+            web.push(("delivery.json", boot.as_bytes()));
+            assert_ne!(run(command, &web).0.exit_code, 0);
+            let signed = page.replace("org.example.departure", "test.app").replace(
+                "\"drawing\":",
+                r#""updates":{"mode":"nextLaunch"},"drawing":"#,
+            );
+            web[1].1 = signed.as_bytes();
+            let (out, _) = run(command, &web);
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
         }
     }
 }

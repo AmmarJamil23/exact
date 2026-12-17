@@ -488,6 +488,86 @@ unsafe fn press_key(
     Ok(())
 }
 
+#[test]
+#[ignore = "run alone on Windows with TSF, an English keyboard and its spelling dictionary"]
+fn seeded_spelling_replaces_only_the_menu_selection() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("Weekend plans", "speling")
+        .replace("A walk by the river?", "A speling test.");
+    run(&source, Trial::Spelling)
+}
+
+pub(super) unsafe fn check_spelling(window: &Window, events: &Receiver<Event>) -> Result<()> {
+    let fields = &window.children().fields;
+    struct Layout(HKL);
+    impl Drop for Layout {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = ActivateKeyboardLayout(self.0, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0));
+            }
+        }
+    }
+    let mut layouts = vec![HKL::default(); GetKeyboardLayoutList(None) as usize];
+    let count = GetKeyboardLayoutList(Some(&mut layouts));
+    let english = layouts[..count as usize]
+        .iter()
+        .find(|h| h.0 as u16 == 0x0409)
+        .expect("US English keyboard is not loaded");
+    let _restore = Layout(ActivateKeyboardLayout(
+        *english,
+        ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0),
+    )?);
+    let correction = |menu| {
+        (0..GetMenuItemCount(Some(menu))).find_map(|i| {
+            let mut name = [0; 128];
+            let n = GetMenuStringW(menu, i as u32, Some(&mut name), MF_BYPOSITION);
+            (String::from_utf16_lossy(&name[..n as usize]) == "spelling")
+                .then(|| GetMenuItemID(menu, i))
+        })
+    };
+    window.activate(0);
+    fields[0].store().select_span(0..7)?;
+    let no_suggestions = |menu, _| {
+        assert_eq!(correction(menu), None);
+        0
+    };
+    fields[0].menu_with(window, LPARAM(-1), no_suggestions)?;
+    window.activate(1);
+    let note = &fields[1];
+    let store = note.store();
+    store.select_span(0..9)?;
+    note.menu_with(window, LPARAM(-1), no_suggestions)?;
+    store.select_span(2..9)?;
+    store.set_limit("A speling test.".len());
+    note.menu_with(window, LPARAM(-1), no_suggestions)?;
+    store.set_limit("A spelling test.".len());
+    note.menu_with(window, LPARAM(-1), |menu, _| {
+        let id = correction(menu).expect("English spelling suggestion");
+        store.select_span(0..1).unwrap();
+        id
+    })?;
+    assert_eq!(store.selected_text()?, "A");
+    assert!(events.try_iter().all(|e| !matches!(e, Event::Edit(_))));
+    let expect_edit = |range, word| {
+        let mut edits = events.try_iter().filter_map(|event| match event {
+            Event::Edit(edit) => Some(edit),
+            _ => None,
+        });
+        let edit = edits.next().expect("one spelling edit");
+        assert_eq!(edit.replaced, range);
+        assert_eq!(edit.inserted, word);
+        assert!(edits.next().is_none());
+    };
+    store.select_span(2..9)?;
+    note.menu_with(window, LPARAM(-1), |menu, _| correction(menu).unwrap())?;
+    expect_edit(2..9, "spelling");
+    press_key(window, note, VK_Z, true, false, 1)?;
+    expect_edit(2..10, "speling");
+    press_key(window, note, VK_Y, true, false, 1)?;
+    expect_edit(2..9, "spelling");
+    Ok(())
+}
+
 pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) -> Result<()> {
     let fields = &window.children().fields;
     let note = &fields[1];
@@ -560,7 +640,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
 pub(super) unsafe fn check(
     window: &Window,
     form: &mut Form,
-    events: &Receiver<Event>,
+    events: Receiver<Event>,
 ) -> Result<()> {
     // A pending paint anywhere on this thread would keep the wait for
     // the editor's next layout awake.
@@ -599,6 +679,26 @@ pub(super) unsafe fn check(
     };
     let long = "Latin עברית كتب ".repeat(4096);
     let expected = long.encode_utf16().count();
+    // Type before the paste is drawn. Backspace should restore WX
+    // immediately and report just the deletion to the app.
+    paste(form, &long)?;
+    assert!(note.store().preparing());
+    let mut carets = Vec::new();
+    for (i, &ch) in b"WXY".iter().enumerate() {
+        let at = expected + i;
+        note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, char::from(ch).to_string())]);
+        carets.push(settle(hwnd)?);
+    }
+    press(VK_BACK, false, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, carets[1]);
+    assert_eq!(
+        drain(form, None),
+        [(expected + 2..expected + 3, String::new())]
+    );
+    assert_eq!(note.store().value()?, format!("{long}WX"));
+
     let mut late = Vec::new();
     for tail in [" ", "🦊", "👩‍🚒", "e\u{301}", "🇬🇧"] {
         let text = format!("{long}{tail}");
@@ -627,6 +727,73 @@ pub(super) unsafe fn check(
         assert_eq!(drain(form, None), [(expected..expected, "X".into())]);
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
+
+    // A selection crossing a hard break has a known left and right end
+    // even when the paragraphs on either side contain reversed runs.
+    for (i, (key, reverse)) in [
+        (VK_LEFT, false),
+        (VK_RIGHT, false),
+        (VK_LEFT, true),
+        (VK_RIGHT, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = "Latin עברית كتب ".repeat(256);
+        let text = format!("אבג{i}{body}\n🦊{body}{i} كتب");
+        let end = text.encode_utf16().count();
+        let at = if key == VK_LEFT { 0 } else { end };
+        paste(form, &text)?;
+        let select = || {
+            if reverse {
+                press_key(window, note, VK_HOME, true, true, 1)
+            } else {
+                press(VK_A, true, 1)
+            }
+        };
+        assert!(note.store().preparing());
+        select()?;
+        assert_eq!(note.store().selection(), 0..end);
+        press(key, false, 1)?;
+        assert_eq!(
+            note.store().selection(),
+            at..at,
+            "waiting for {key:?}, reversed={reverse}"
+        );
+        assert!(note.store().preparing());
+        assert_eq!(
+            note.store().selection_bounds().unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        assert_eq!(drain(form, None), [(at..at, "X".into())]);
+        let placed = settle(hwnd)?;
+        assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+        settle(hwnd)?;
+        assert_eq!(drain(form, None), [(at..at + 1, String::new())]);
+        press(VK_END, true, 1)?;
+        settle(hwnd)?;
+        select()?;
+        while note.store().preparing() {
+            paint(hwnd)?;
+        }
+        assert_eq!(note.store().painted_selection().unwrap().0, 0..end);
+        press(key, false, 1)?;
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        assert_eq!(settle(hwnd)?, placed);
+        assert_eq!(drain(form, None), [(at..at, "X".into())]);
+    }
+    // The break before a selected paragraph is outside the selection.
+    // Its endpoints may be in visual order only after layout.
+    let text = format!("first\nאבג{long}");
+    paste(form, &text)?;
+    press_key(window, note, VK_UP, true, true, 1)?;
+    let selected = note.store().selection();
+    assert_eq!(selected, 6..text.encode_utf16().count());
+    press(VK_LEFT, false, 1)?;
+    assert_eq!(note.store().selection(), selected);
+    settle(hwnd)?;
+    assert_eq!(note.store().selection(), 6..6);
 
     let mut early = Vec::new();
     let mut times = Vec::new();
@@ -813,7 +980,8 @@ pub(super) unsafe fn check(
     note.set_limit(None);
     let manager: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
     manager.Activate()?;
-    let replay = |field: &Control, reply, mask| -> Result<()> {
+    type Drain<'a> = Option<&'a dyn Fn() -> Result<()>>;
+    let replay = |field: &Control, reply, mask, run_pump: Drain| -> Result<()> {
         let document = manager.GetFocus()?;
         let context = document.GetTop()?;
         let text = field.store().to_interface::<ITextStoreACP>();
@@ -827,6 +995,9 @@ pub(super) unsafe fn check(
         let sink = service.to_interface::<ITextStoreACPSink>();
         text.AdviseSink(&ITextStoreACPSink::IID, &sink, mask)?;
         let wait = || -> Result<()> {
+            if let Some(run) = run_pump {
+                return run();
+            }
             if !matches!(reply, Reply::SelectAll) {
                 return settle(field.hwnd).map(|_| ());
             }
@@ -874,7 +1045,7 @@ pub(super) unsafe fn check(
             note.handle(window, WM_CHAR, WPARAM(b'Z' as usize), LPARAM(1))?;
         }
         assert!(edits().next().is_none());
-        replay(note, reply, mask)?;
+        replay(note, reply, mask, None)?;
         let delivered = drain(form, None);
         assert_eq!(delivered.len(), expected.len(), "splices for {sample}");
         let typed: String = delivered.iter().map(|(_, s)| s.as_str()).collect();
@@ -907,7 +1078,7 @@ pub(super) unsafe fn check(
             subject.handle(window, WM_CHAR, WPARAM(*unit as usize), LPARAM(1))?;
         }
         assert!(edits().next().is_none());
-        replay(subject, reply, TS_AS_TEXT_CHANGE)?;
+        replay(subject, reply, TS_AS_TEXT_CHANGE, None)?;
         let expected = if matches!(reply, Reply::Replace) {
             (0..end + 1, "Trip".to_owned())
         } else {
@@ -918,11 +1089,70 @@ pub(super) unsafe fn check(
             [(end - 1..end - 1, "X".to_owned()), expected]
         );
     }
-    manager.Deactivate()
+
+    // Home needs the last wrapped row. The following surrogate pair
+    // belongs in the draft even if the window closes before that paint.
+    window.activate(1);
+    paste(form, &"Q".repeat(16384))?;
+    press(VK_HOME, false, 1)?;
+    let character = |unit: u16| MSG {
+        hwnd,
+        message: WM_CHAR,
+        wParam: WPARAM(unit as usize),
+        lParam: LPARAM(1),
+        ..Default::default()
+    };
+    let mut fox = "🦊".encode_utf16().map(character);
+    note.characters(window, fox.next().unwrap(), || None)?;
+    let mut late = Some(character(b'!' as u16));
+    let following = note.characters(window, fox.next().unwrap(), || {
+        SendMessageW(window.hwnd, WM_CLOSE, None, None);
+        late.take()
+    })?;
+    assert_eq!(
+        following.expect("read beyond close").wParam.0,
+        b'!' as usize
+    );
+    assert!(edits().next().is_none());
+
+    // Exit without posting a final message to the window.
+    let worker = thread::spawn(move || {
+        let mut inserted = None;
+        loop {
+            match events
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+            {
+                Event::Paint(_) => (),
+                Event::Edit(edit) => {
+                    assert!(inserted.replace(edit).is_none());
+                }
+                Event::Close => break,
+                _ => panic!("unexpected form action"),
+            }
+        }
+        (inserted, events)
+    });
+    let close = || pump(window, &worker);
+    replay(
+        note,
+        Reply::Close(window.hwnd),
+        TS_AS_TEXT_CHANGE,
+        Some(&close),
+    )?;
+    manager.Deactivate()?;
+    let (edit, events) = worker.join().unwrap();
+    let edit = edit.expect("close overtook the queued character");
+    assert_eq!(edit.inserted, "🦊");
+    assert!(edit.replaced.is_empty() && edit.replaced.start < 16384);
+    form.edit(edit).unwrap();
+    assert!(events.try_recv().is_err());
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
 enum Reply {
+    Close(HWND),
     Read,
     Repeat,
     Move,
@@ -973,6 +1203,10 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
         // is notifying its sink, outside a TSF write lock.
         unsafe {
             match self.reply {
+                Reply::Close(root) => {
+                    SendMessageW(root, WM_CLOSE, None, None);
+                    Ok(())
+                }
                 Reply::SelectAll | Reply::SelectCaret => {
                     let text: ITextProvider2 = self
                         .provider

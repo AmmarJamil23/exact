@@ -60,6 +60,7 @@ exact-scene={path="sdk/scene"}
 pub(super) struct Setting {
     drawers: Vec<String>,
     projector: Option<String>,
+    artwork: Option<String>,
     page: Option<Vec<String>>,
 }
 
@@ -101,6 +102,7 @@ impl Setting {
                 .map(bind)
                 .collect::<Result<_, _>>()?,
             projector: self.projector.map(bind).transpose()?,
+            artwork: self.artwork.map(bind).transpose()?,
         };
         let app = match self.page {
             Some(names) => roles.product_with_page(
@@ -112,7 +114,7 @@ impl Setting {
             )?,
             None => roles.product(root, plan, name, release)?,
         };
-        sources(root, roles.projector.is_some())?;
+        sources(root, roles.needs_projector_crate())?;
         Ok(app)
     }
 }
@@ -160,6 +162,34 @@ fn sources(root: &Path, projector: bool) -> Result<Sources, String> {
         collect(&root, &dir, &mut files).map_err(|e| e.to_string())?;
     }
     Ok(files)
+}
+
+fn source_digest(inputs: &Sources, unit: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(Sha256::digest(unit.as_bytes()));
+    for (path, bytes) in inputs {
+        hash.update(Sha256::digest(path.as_os_str().as_encoded_bytes()));
+        hash.update(Sha256::digest(bytes));
+    }
+    hash.finalize().into()
+}
+
+pub(super) fn check_sources(
+    root: &Path,
+    app: &api::App,
+    native: &api::delivery::linked::Native,
+) -> Result<(), String> {
+    let receipt = api::live::receipt(app).ok_or("Missing drawing worker")?;
+    let (roles, _) = api::live::drawing(app).ok_or("Missing drawing roles")?;
+    let selection = live::selection(root, &receipt.package)?;
+    let inputs = sources(root, roles.needs_projector_crate())?;
+    if source_digest(&inputs, &selection.constructor) != native.sources {
+        return Err(
+            "The Linux data or projector sources changed. Make a new native release.".into(),
+        );
+    }
+    Ok(())
 }
 
 fn io(error: impl std::fmt::Display) -> String {
@@ -302,6 +332,7 @@ pub(super) fn link(
     plan: &exact_plan::Plan,
     release: bool,
     out: &Path,
+    updates: Option<(&mut updates::Package, &str)>,
 ) -> Result<(), String> {
     let receipt = api::live::receipt(app).ok_or("Missing drawing worker")?;
     let (roles, page) = api::live::drawing(app).ok_or("Missing drawing roles")?;
@@ -309,7 +340,7 @@ pub(super) fn link(
     if !selected.drawing {
         return Err("Restore the declared drawing export.".into());
     }
-    let projector = roles.projector.is_some();
+    let projector = roles.needs_projector_crate();
     let inputs = sources(root, projector)?;
     let sdk = selected.sdk.canonicalize().map_err(io)?;
     let (lock, feature, launch) = if page {
@@ -321,7 +352,21 @@ pub(super) fn link(
     } else {
         ("Drawing.lock", "vulkan-canvas", "installed_vulkan")
     };
-    let lock = fs::read(sdk.join(lock))
+    let (lock, feature, launch) = if let Some((update, _)) = &updates {
+        let features = if update.live() {
+            format!(r#"{feature}","signed-network","signed-live"#)
+        } else {
+            format!(r#"{feature}","signed-network"#)
+        };
+        (
+            lock.replace(".lock", "Updates.lock"),
+            features,
+            "updated_vulkan",
+        )
+    } else {
+        (lock.to_owned(), feature.to_owned(), launch)
+    };
+    let lock = fs::read(sdk.join(&lock))
         .map_err(|e| format!("Install a matching Linux SDK with {lock}: {e}"))?;
     if fs::read(sdk.join("rust-toolchain.toml")).map_err(io)?
         != include_bytes!("../../../../rust-toolchain.toml")
@@ -338,22 +383,35 @@ pub(super) fn link(
     guard.lock().map_err(io)?;
     let tmp = tempfile::tempdir().map_err(io)?;
     let dir = tmp.path();
-    workspace(dir, &sdk, &inputs, feature, projector)?;
+    workspace(dir, &sdk, &inputs, &feature, projector)?;
     fs::write(dir.join("Cargo.lock"), lock).map_err(io)?;
     let unit = &selected.constructor;
     let queries = format!("fn main() {{ exact_engine_carrier::serve(app_data::{unit}); }}");
     fs::write(dir.join("queries.rs"), queries).map_err(io)?;
-    let projection = if projector {
+    let projection = if roles.projector.is_some() {
         "Some(Box::new(projector::Projection))"
     } else {
         "None"
+    };
+    let (launch, hosts) = if roles.artwork.is_some() {
+        let hosts = format!(
+            "canvas::Hosts{{projector:{projection},artwork:Some(Box::new(projector::Composition))}}"
+        );
+        (format!("{launch}_with_hosts"), hosts)
+    } else {
+        (launch.to_owned(), projection.to_owned())
+    };
+    let checksum = if updates.is_some() {
+        ""
+    } else {
+        r#"include_bytes!("checksum.bin"),"#
     };
     let launcher = format!(
         r#"
 use exact_linux::desktop::canvas;
 fn main()->Result<(),String>{{
-    canvas::{launch}::<_,canvas::Motion>(include_bytes!("checksum.bin"),canvas::BackingScale::Window,||{{
-        (app_data::{unit},{projection})
+    canvas::{launch}::<_,canvas::Motion>({checksum}canvas::BackingScale::Window,||{{
+        (app_data::{unit},{hosts})
     }})
 }}
 "#
@@ -368,12 +426,28 @@ fn main()->Result<(),String>{{
         projector,
     };
     build.compile("queries", out.join(api::live::FILE))?;
-    let mut bound = app.clone();
-    api::live::seal(&mut bound, plan, &out.join(api::live::FILE))?;
-    let bytes = api::encode(&bound, plan)?;
-    fs::write(dir.join("checksum.bin"), &bytes[..32]).map_err(io)?;
-    fs::write(out.join("app.exact"), bytes).map_err(io)?;
+    if updates.is_none() {
+        let mut bound = app.clone();
+        api::live::seal(&mut bound, plan, &out.join(api::live::FILE))?;
+        let bytes = api::encode(&bound, plan)?;
+        fs::write(dir.join("checksum.bin"), &bytes[..32]).map_err(io)?;
+        fs::write(out.join("app.exact"), bytes).map_err(io)?;
+    }
     build.compile("presenter", out.join("app"))?;
+    if let Some((package, version)) = updates {
+        use api::delivery::linked::{measure, Native};
+        package.bind(
+            out,
+            app,
+            plan,
+            Native {
+                sources: source_digest(&inputs, unit),
+                version: version.to_owned(),
+                presenter: measure(fs::File::open(out.join("app")).map_err(io)?)?,
+                worker: measure(fs::File::open(out.join(api::live::FILE)).map_err(io)?)?,
+            },
+        )?;
+    }
     if live::selection(root, &receipt.package)? != selected
         || sources(root, projector)? != inputs
         || providers::sdk_identity(&sdk).map_err(io)? != sdk_id

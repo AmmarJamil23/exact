@@ -363,6 +363,13 @@ places the caret there. Select **Delete** to remove the selection.
 The private code menu offers only Paste, Delete and Select All. Changing
 focus or the selection while the menu is open cancels the command.
 
+In **Letter**, type `speling` in **Message** with a US English keyboard
+and dictionary. Select the word, press **Shift+F10** and choose
+**spelling**. **Ctrl+Z** restores the original word. The preview asks
+Windows for suggestions when you open the menu on one selected word.
+Set `spellcheck=true` to enable this in an editable text field.
+Read-only fields and passwords always skip the lookup.
+
 If the active input method supports reconversion of the exact
 selection, the menu also offers **Reconvert**. To try it with the
 Microsoft Japanese IME in hiragana mode, select just `カ` in `Z🦊カ🦉`.

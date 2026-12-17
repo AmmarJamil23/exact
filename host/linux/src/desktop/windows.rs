@@ -20,11 +20,16 @@ pub(super) struct Port {
     updates: UnboundedSender<Event>,
 }
 
-pub(super) fn start(
-    port: Option<&Port>,
+pub(super) fn start<'a>(
+    port: Option<&'a Port>,
     focused: bool,
-) -> (u64, &str, impl FnOnce(&mut exact_core_engine::CoreEngine)) {
-    let (id, url) = port.map_or((1, "/"), |p| (p.id, p.url.as_str()));
+    entry: &'a str,
+) -> (
+    u64,
+    &'a str,
+    impl FnOnce(&mut exact_core_engine::CoreEngine),
+) {
+    let (id, url) = port.map_or((1, entry), |p| (p.id, p.url.as_str()));
     let page = port.is_some_and(|p| p.page);
     (id, url, move |engine| {
         engine.set_rooted(id != 1);
@@ -116,13 +121,14 @@ fn request(
 pub(super) fn run<C: crate::Calls + 'static>(
     app: api::App,
     plan: Plan,
+    entry: LaunchUrl,
     dev: bool,
     open: impl Fn(&Plan) -> Result<C, String> + Send + Sync + 'static,
 ) -> Result<(), String> {
     gtk4::init().map_err(|e| e.to_string())?;
     let catalogue = vector::decode(&app)?;
     let routes = if exact_core_link::plan_uses_open_window(&plan) {
-        Some((exact_core_plan::ROUTES.launch)(&plan, "/")?.0)
+        Some((exact_core_plan::ROUTES.launch)(&plan, entry.url())?.0)
     } else {
         None
     };
@@ -152,7 +158,7 @@ pub(super) fn run<C: crate::Calls + 'static>(
         let mut tasks = FuturesUnordered::new();
         let mut live = BTreeMap::new();
         let mut next = 0;
-        let mut launch = vec![String::from("/")];
+        let mut launch = vec![entry.url().to_owned()];
         let mut stopping = false;
         let mut status = Ok(());
         loop {
@@ -236,7 +242,7 @@ fn seeded_focus_and_window_intents_never_cross_sessions_or_replay() {
     let open = |port: &Port| {
         let mut host: Host = Host::start_measured(
             plan.clone(),
-            start(Some(port), false),
+            start(Some(port), false, "/"),
             (),
             (),
             (540, 480),

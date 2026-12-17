@@ -28,6 +28,23 @@ fn now() -> u64 {
         .as_secs()
 }
 
+pub(super) fn linux_bootstrap(f: &mut Fixture) -> serde_json::Value {
+    let now = now();
+    f.root.issued_at = now - 15;
+    f.root.expires_at = now + 3600;
+    serde_json::json!({
+        "domain": f.root.domain,
+        "channel": f.root.channel,
+        "origin": "https://updates.example/app",
+        "root_version": f.root.version,
+        "root_text": String::from_utf8(f.bootstrap().root_bytes).unwrap(),
+        "target": "linux",
+        "runtime_abi": 1,
+        "plan_format": exact_plan::FORMAT_VERSION,
+        "schema_version": SCHEMA
+    })
+}
+
 impl Pair {
     fn at(
         now: u64,

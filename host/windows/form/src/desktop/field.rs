@@ -99,6 +99,7 @@ pub(super) struct Control {
     store: RefCell<ComObject<Store>>,
     multiline: bool,
     submit: bool,
+    spellcheck: bool,
     pending: Cell<Option<Pending>>,
     wheel: Cell<i32>,
     drag_point: Cell<Option<LPARAM>>,
@@ -170,6 +171,7 @@ impl Control {
             store: RefCell::new(store),
             multiline: face.multiline,
             submit: face.submit,
+            spellcheck: face.spellcheck,
             pending: Cell::default(),
             wheel: Cell::default(),
             drag_point: Cell::default(),
@@ -738,13 +740,17 @@ impl Control {
             changed |= self.character(window, unit, count)?;
             // Each edit belongs to the frame shown before this input.
             window.install()?;
-            if units >= remaining || self.private.is_some() || window.closing.get() {
+            if units >= remaining || self.private.is_some() || window.closing() {
                 break None;
             }
             remaining -= units;
             let Some(peeked) = next() else { break None };
-            // Peeking can dispatch a synchronous focus change.
-            if peeked.hwnd != self.hwnd || peeked.message != WM_CHAR || GetFocus() != self.hwnd {
+            // A sent close or focus change can run inside PeekMessage.
+            if window.closing()
+                || peeked.hwnd != self.hwnd
+                || peeked.message != WM_CHAR
+                || GetFocus() != self.hwnd
+            {
                 break Some(peeked);
             }
             msg = peeked;
@@ -752,9 +758,13 @@ impl Control {
         Ok((following, changed))
     }
 
-    pub(super) unsafe fn prepare_back(&self, window: &Window) -> Result<bool> {
+    pub(super) unsafe fn finish_input(&self, window: &Window) -> Result<()> {
         self.resume(window, true)?;
-        self.flush(window)?;
+        self.flush(window)
+    }
+
+    pub(super) unsafe fn prepare_back(&self, window: &Window) -> Result<bool> {
+        self.finish_input(window)?;
         let store = self.store();
         if GetFocus() != self.hwnd || store.edit_target().is_none() {
             return Ok(false);

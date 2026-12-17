@@ -4,6 +4,7 @@ use exact_engine_api::{
 };
 
 mod keyboard;
+mod window;
 
 fn inset_points(edges: [i32; 4]) -> SafeAreaInsets {
     let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.);
@@ -72,6 +73,8 @@ pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::L
         fold: to_core_fold(sample.fold),
         keyboard_height: sample.keyboard_height,
         keyboard_gap: 0.,
+        window_content: None,
+        screen: None,
     }
 }
 
@@ -282,11 +285,10 @@ where
             return Verdict::AppRefused;
         };
         let snapshot = self.view.scene.snapshot();
-        let mounted = matches!(
-            row.properties
-                .owned(exact_core::scene_delta::StringProperty::NavigationKey),
-            Ok(Some(_))
-        );
+        let mounted = row
+            .properties
+            .string(exact_core::scene_delta::StringProperty::NavigationKey)
+            .is_some();
         #[cfg(exact_native)]
         let mounted = mounted
             || (next.is_none() && session.has_content_owner(slot))
@@ -295,15 +297,12 @@ where
             return Verdict::AppRefused;
         }
         let epoch = reader.epoch();
-        let modal_route = snapshot
-            .rows::<exact_scene::Entry>()
-            .values()
-            .find(|(entry, _)| {
-                entry.node == owner.node
-                    && entry.modal_group != 0
-                    && entry.presentation != exact_scene::Presentation::FullScreen as u32
-            })
-            .map(|(entry, _)| entry.route);
+        let modal_route = self.view.owner_modal_route(
+            &snapshot,
+            owner.node,
+            #[cfg(all(test, not(exact_native)))]
+            &self.tests.entries_read,
+        );
         // A transparent bar lets its content scroll underneath it. The sheet
         // still reserves the controller's sides and bottom independently.
         #[cfg(exact_native)]
@@ -314,7 +313,7 @@ where
         #[cfg(not(exact_native))]
         let sheet_bar = None;
         match session.update_owner(slot, next, modal_route, resize_content, sheet_bar) {
-            Ok(true) if session.reader().epoch() != epoch => {
+            Ok(true) if session.reader().epoch() != epoch || session.reads_geometry() => {
                 self.view.status.changed(false);
                 Verdict::Accepted
             }
@@ -607,7 +606,8 @@ where
                 }
                 return (Verdict::CommitRefused, None);
             }
-            published = epoch != session.reader().epoch();
+            published = epoch != session.reader().epoch()
+                || (insets.is_some() && session.reads_safe_geometry());
             let width_changed = ROUTES
                 && (routing::width_class(next) != routing::width_class(self.window.viewport)
                     || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
@@ -677,13 +677,14 @@ where
 
     /// Commit the host measurement and the clearance already supplied by placement together.
     pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
-        self.resize_placed_at::<true>(sample_in, gap)
+        self.resize_placed_at::<true>(sample_in, gap, None)
     }
 
     fn resize_placed_at<const DRAIN: bool>(
         &mut self,
         sample_in: ViewportSample,
         gap: f32,
+        window: Option<exact_engine_api::WindowInsets>,
     ) -> Verdict {
         self.log.resize_refused = None;
         if !gap.is_finite() || gap < 0. || sample_in.validate().is_err() {
@@ -704,6 +705,17 @@ where
             return Verdict::AppRefused;
         };
         let prev_env = self.window.layout_env();
+        if let Some(window) = window {
+            let points = |v: SafeAreaInsets| [v.top, v.right, v.bottom, v.left];
+            core_env.window_content = window.content.map(points);
+            core_env.screen = window.screen.map(points);
+            if core_env.validate().is_err() {
+                return Verdict::AppRefused;
+            }
+        } else {
+            core_env.window_content = prev_env.window_content;
+            core_env.screen = prev_env.screen;
+        }
         let points = [sample_in.width, sample_in.height];
         let viewport_changed = next != self.window.viewport
             || body != self.window.body
@@ -711,7 +723,8 @@ where
         let env_changed = core_env != prev_env
             || next_insets != self.window.insets
             || sample_in.preferences != self.window.preferences();
-        let next_split_geom = routing::viewport_geometry_from_fold(next, &core_env.fold);
+        let next_split_geom =
+            routing::viewport_geometry_from_fold(next, &core_env.fold, sample_in.preferences);
         let prev_split_geom = self.window.split_geometry();
         let split_changed = ROUTES
             && (next_split_geom != prev_split_geom
@@ -786,7 +799,10 @@ where
                 }
                 return Verdict::CommitRefused;
             }
-            published = epoch != session.reader().epoch();
+            published = epoch != session.reader().epoch()
+                || ((core_env.safe_area != prev_env.safe_area
+                    || core_env.regions != prev_env.regions)
+                    && session.reads_safe_geometry());
             if split_changed {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
@@ -811,7 +827,9 @@ where
         self.window.body = body;
         self.window.insets = next_insets;
         let default_fold = exact_core::layout_seam::ViewportFold::continuous();
-        if core_env.regions.present
+        if core_env.window_content.is_some()
+            || core_env.screen.is_some()
+            || core_env.regions.present
             || core_env.fold != default_fold
             || core_env.keyboard_height != 0.0
             || sample_in.preferences != 0
@@ -911,40 +929,6 @@ where
 {
     fn resize_with_sample(&mut self, sample: ViewportSample) -> Verdict {
         CoreEngine::resize_with_sample(self, sample)
-    }
-}
-
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> InsetViewport
-    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
-where
-    Self: DataPath,
-{
-    fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        if self.window.env.is_some() {
-            let mut next = self.viewport_sample();
-            next.width = viewport.width;
-            next.height = viewport.height;
-            next.font = viewport.font;
-            next.safe_area = insets;
-            return self.resize_with_sample(next);
-        }
-        self.log.resize_refused = None;
-        let mut values = [0; 4];
-        for (out, points) in
-            values
-                .iter_mut()
-                .zip([insets.top, insets.right, insets.bottom, insets.left])
-        {
-            #[cfg(not(exact_core_no_std))]
-            let units = (f64::from(points) * 64.).round();
-            #[cfg(exact_core_no_std)]
-            let units = libm::round(f64::from(points) * 64.);
-            if points < 0. || !(0. ..=f64::from(i32::MAX)).contains(&units) {
-                return Verdict::AppRefused;
-            }
-            *out = units as i32;
-        }
-        self.resize_viewport::<true>(viewport, Some(values))
     }
 }
 

@@ -367,6 +367,41 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         slot: SlotId,
         document: Option<OwnerBlock>,
     ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
+        let OwnerFrame {
+            owner,
+            rect: [x, y, width, height],
+            consumed,
+        } = self.owner_frame(slot, document)?;
+        let owner = owner?;
+        if consumed {
+            return Some(([0; 4], [0; 4], i64::MAX, None));
+        }
+        let overlap = owner.overlap(x, y, width, height);
+        let gaps = [
+            y,
+            i64::from(owner.size.width) - x - width,
+            i64::from(owner.size.height) - y - height,
+            x,
+        ];
+        let mut reach = [0; 4];
+        for (i, gap) in gaps.into_iter().enumerate() {
+            if !owner.cover && gap == i64::from(owner.band[i]) {
+                reach[i] = owner.band[i];
+            }
+        }
+        Some((
+            overlap,
+            reach,
+            (gaps[2] - i64::from(reach[2])).max(0),
+            owner.keyboard,
+        ))
+    }
+
+    pub(super) fn owner_frame(
+        &self,
+        slot: SlotId,
+        document: Option<OwnerBlock>,
+    ) -> Option<OwnerFrame> {
         let saved = &self.state.as_ref()?.split_saved_styles.saved;
         let mut id = slot;
         let mut layout = self.core.layout_output(id)?;
@@ -377,29 +412,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             x += i64::from(layout.rect.x);
             y += i64::from(layout.rect.y);
             let reported = saved.get(&id).and_then(|pane| pane.owner);
-            if let Some(owner) = reported.or_else(|| document.filter(|_| layout.parent.is_none())) {
-                if consumed {
-                    return Some(([0; 4], [0; 4], i64::MAX, None));
-                }
-                let overlap = owner.overlap(x, y, width, height);
-                let gaps = [
-                    y,
-                    i64::from(owner.size.width) - x - width,
-                    i64::from(owner.size.height) - y - height,
-                    x,
-                ];
-                let mut reach = [0; 4];
-                for (i, gap) in gaps.into_iter().enumerate() {
-                    if !owner.cover && gap == i64::from(owner.band[i]) {
-                        reach[i] = owner.band[i];
-                    }
-                }
-                return Some((
-                    overlap,
-                    reach,
-                    (gaps[2] - i64::from(reach[2])).max(0),
-                    owner.keyboard,
-                ));
+            if reported.is_some() || layout.parent.is_none() {
+                return Some(OwnerFrame {
+                    owner: reported.or(document),
+                    rect: [x, y, width, height],
+                    consumed,
+                });
             }
             id = layout.parent?;
             layout = self.core.layout_output(id)?;
@@ -409,6 +427,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 .is_some_and(|e| e.scroll().is_some());
         }
     }
+}
+
+pub(super) struct OwnerFrame {
+    pub(super) owner: Option<OwnerBlock>,
+    pub(super) rect: [i64; 4],
+    pub(super) consumed: bool,
 }
 
 fn retain_edges(depths: &mut [i32; 4], mask: u8) {

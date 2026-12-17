@@ -14,5 +14,5 @@ component Letter:
         ::placeholder:
           color="#246d63"
       text "Message" color="-exact-label" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
-      textarea value=body input=edit aria-label="Message" placeholder="Write a message" flex=1 min-height=100
+      textarea value=body input=edit aria-label="Message" spellcheck=true placeholder="Write a message" flex=1 min-height=100
       text (body == "" ? "Empty message" : "Draft only. Nothing is saved or sent.") color="-exact-secondary-label" font-size="0.9375rem" flex-shrink=0 white-space="pre-wrap" min-height="1.5rem"

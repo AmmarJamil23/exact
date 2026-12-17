@@ -7,6 +7,7 @@ pub const TIME_SOURCE: &str = "exactTime";
 pub const RUNNER_OWNED_SOURCES: &[&str] = &[
     "exactDelivery",
     "exactViewport",
+    "exactGeometry",
     "exactPage",
     "exactSurface",
     "exactCanvasPerformance",

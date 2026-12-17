@@ -218,11 +218,12 @@ fn stamp(
     app: &api::App,
     plan: &exact_plan::Plan,
     release: Option<(&str, &str)>,
-    updates: Option<&updates::Package>,
+    updates: Option<&mut updates::Package>,
 ) -> Result<Product, String> {
     let drawing = app.provider(plan) == api::Provider::DrawingActivities;
     let linked = drawing || app.provider(plan) == api::Provider::Providers;
-    let host = if updates.is_some() {
+    let signed = updates.is_some();
+    let host = if signed && !drawing {
         Some(probe_runner(
             api::Provider::Live.runner(),
             &api::delivery::package::protocol(),
@@ -239,12 +240,15 @@ fn stamp(
         fs::create_dir_all(output)?;
         let dir = tempfile::Builder::new().prefix("app-").tempdir_in(output)?;
         let Some(host) = host else {
-            let link = if drawing {
-                drawing::link
+            if drawing {
+                let signed = updates
+                    .zip(release)
+                    .map(|(updates, (version, _))| (updates, version));
+                drawing::link(root, app, plan, release.is_some(), dir.path(), signed)
             } else {
-                providers::link
-            };
-            link(root, app, plan, release.is_some(), dir.path()).map_err(std::io::Error::other)?;
+                providers::link(root, app, plan, release.is_some(), dir.path())
+            }
+            .map_err(std::io::Error::other)?;
             return Ok(dir);
         };
         fs::copy(&host, dir.path().join("app"))?;
@@ -282,7 +286,7 @@ fn stamp(
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
     if drawing
-        || updates.is_some()
+        || signed
         || app.world.is_some()
         || app.regions.is_some()
         || matches!(
@@ -460,7 +464,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         return Err("use --release --version with a dotted numeric Debian version".into());
     }
     let build_number = r.string("build-number");
-    let (app, plan, updates) = compile(
+    let (app, plan, mut updates) = compile(
         &r.cwd,
         false,
         release.then_some(api::delivery::Release {
@@ -499,13 +503,18 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         result["host"]["drawing"] = json!({
             "drawers": roles.drawers,
             "projector": roles.projector,
+            "artwork": roles.artwork,
             "bundled_page": page,
             "registration": if r.flag("plan") { "declared" } else { "verified" },
         });
     }
     if let Some(package) = &updates {
-        result["host"]["runner"] = json!(api::Provider::Live.runner());
-        result["host"]["protocol"] = json!(api::delivery::package::protocol());
+        if provider != api::Provider::DrawingActivities {
+            result["host"]["runner"] = json!(api::Provider::Live.runner());
+            result["host"]["protocol"] = json!(api::delivery::package::protocol());
+        } else if package.content().is_some() {
+            result["build_mode"] = json!("content");
+        }
         result["host"]["updates"] = package.report();
     }
     if let Some(identity) = installed {
@@ -548,14 +557,46 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         .string("out")
         .map(|v| r.cwd.join(v))
         .unwrap_or_else(|| r.cwd.join("target/exact-linux/build"));
+    if provider == api::Provider::DrawingActivities {
+        if let Some((package, bytes)) = updates
+            .as_ref()
+            .and_then(|u| u.content().map(|bytes| (u, bytes)))
+        {
+            let write = || -> std::io::Result<_> {
+                fs::create_dir_all(&dir)?;
+                let folder = tempfile::Builder::new()
+                    .prefix("content-")
+                    .tempdir_in(&dir)?;
+                fs::write(folder.path().join("app.exact"), bytes)?;
+                if package.live() {
+                    fs::write(
+                        folder.path().join("evolution.json"),
+                        api::delivery::package::EVOLUTION,
+                    )?;
+                }
+                Ok(folder.keep())
+            };
+            let bundle = write().map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = bundle.join("app.exact");
+            result["bundle"] = json!(bundle);
+            result["product_path"] = json!(path);
+            return Ok(Outcome::new(
+                result,
+                format!("Sign {} for the installed Linux target.", path.display()),
+            ));
+        }
+    }
     let product = stamp(
         &r.cwd,
         &dir,
         &app,
         &plan,
         release.then_some((version, depends.as_str())),
-        updates.as_ref(),
+        updates.as_mut(),
     )?;
+    if let Some(package) = &updates {
+        result["host"]["updates"] = package.report();
+    }
     let executable = product.executable();
     let mut text = format!("Run {}", executable.display());
     if let Some(profile) = app.regions {
@@ -598,14 +639,14 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
     }
     let root = &r.cwd;
     let build = || {
-        let (app, plan, updates) = compile(root, true, None)?;
+        let (app, plan, mut updates) = compile(root, true, None)?;
         stamp(
             root,
             &root.join("target/exact-linux/dev"),
             &app,
             &plan,
             None,
-            updates.as_ref(),
+            updates.as_mut(),
         )
     };
     let mut inputs = InputWatch::new(root);
