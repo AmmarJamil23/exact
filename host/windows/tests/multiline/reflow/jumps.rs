@@ -719,3 +719,141 @@ fn seeded_three_way_jumps_respect_the_shared_limit() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_wrapped_reading_position_survives_reflow() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text: String = (0..640).map(|i| format!("Word{i} ")).collect();
+    let (store, binding, line) = shown(hwnd, &text)?;
+    for _ in 0..3 {
+        assert_eq!(line.draw(&store, RECTANGLE, 96, 4)?, 0);
+    }
+    let at = store.visible_spans()?[0].start;
+    assert!(at > 2);
+    let original = pixels_across(hwnd, RECTANGLE, 406)?;
+    let initial_hit = query(&binding, at as i32)?;
+    assert_eq!(initial_hit.2, Some(at as i32));
+    for (right, dpi) in [(313, 96), (256, 144), (367, 120), (420, 96)] {
+        let area = RECT { right, ..RECTANGLE };
+        store.invalidate_geometry();
+        assert!(store.painted_selection().is_none());
+        let count = draw_at(hwnd, &line, &store, area, dpi)?;
+        assert_eq!(store.painted_selection(), Some((2..2, 2)));
+        assert_eq!(store.owned_caret()?, None);
+        let hit = query(&binding, at as i32)?;
+        assert_eq!((hit.1, hit.2), (false, Some(at as i32)));
+        assert_eq!(hit.0.top, initial_hit.0.top);
+        assert_eq!(query(&binding, 2)?, (RECT::default(), true, None));
+        if right == RECTANGLE.right {
+            assert_eq!(count, 0);
+            assert_eq!(hit, initial_hit);
+            assert!(pixels_across(hwnd, area, 406)? == original);
+        }
+    }
+    store.invalidate_layout();
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    assert_eq!(query(&binding, at as i32)?, initial_hit);
+    binding.character(u16::from(b'X'))?;
+    draw(hwnd, &line, &store)?;
+    assert!(store.value()?.starts_with("WoXrd0 "));
+    assert_eq!(store.selection(), 3..3);
+    assert!(store.owned_caret()?.is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_scrolling_keeps_the_selection_across_text_size_changes() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let prefix = "🦊\r\none\r\ntwo\r\n";
+    let text = format!("{prefix}\r\n{}", "word\r\n".repeat(30));
+    let mut doc = Document::new(FIELD, 1, &text).unwrap();
+    doc.select(0..2).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    let binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    draw(hwnd, &line, &store)?;
+    line.draw(&store, RECTANGLE, 96, 3)?;
+    let blank = prefix.encode_utf16().count();
+    assert_eq!(store.visible_spans()?[0].start, blank);
+    store.set_text_scale(1.5)?;
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.visible_spans()?[0].start, blank);
+    let word = blank + 2;
+    let below = query(&binding, word as i32)?;
+    assert_eq!(below.2, Some(word as i32));
+    line.draw(&store, RECTANGLE, 96, 1)?;
+    assert_eq!(query(&binding, word as i32)?.0.top, below.0.top - 33);
+    store.set_text_scale(1.)?;
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.visible_spans()?[0].start, word);
+    assert_eq!(store.painted_selection(), Some((0..2, 2)));
+    store.reveal_span(word + 60..word + 60, true)?;
+    draw(hwnd, &line, &store)?;
+    store.set_wrap_width(234)?;
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.visible_spans()?[0].start, word + 60);
+    store.navigate(Motion::Home, false)?;
+    draw(hwnd, &line, &store)?;
+    assert_eq!(store.visible_spans()?[0].start, 0);
+    assert_eq!(store.selection(), 0..0);
+    assert!(store.owned_caret()?.is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_wheel_turn_during_reflow_moves_the_new_rows() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let (store, binding, line) = shown(hwnd, &"Latin עברית كتب ".repeat(512))?;
+    let area = RECT {
+        right: 340,
+        ..RECTANGLE
+    };
+    store.invalidate_geometry();
+    assert_eq!(
+        line.paint(&store, area, 96).unwrap_err().code(),
+        TS_E_NOLAYOUT
+    );
+    assert_eq!(
+        line.draw(&store, area, 96, 3).unwrap_err().code(),
+        TS_E_NOLAYOUT
+    );
+    finish(hwnd, &line, &store, area, 96)?;
+    let scrolled = store.visible_spans()?;
+    assert!(scrolled[0].start > 2);
+    let pixels = pixels_across(hwnd, area, 326)?;
+    // Compare with a wheel turn after the new rows have been drawn.
+    store.navigate(Motion::Home, false)?;
+    line.paint(&store, area, 96)?;
+    line.draw(&store, area, 96, 3)?;
+    assert_eq!(store.visible_spans()?, scrolled);
+    assert!(pixels_across(hwnd, area, 326)? == pixels);
+
+    let at = scrolled
+        .into_iter()
+        .flatten()
+        .find(|i| i % 16 == 2)
+        .unwrap();
+    let (rect, _, hit) = query(&binding, at as i32)?;
+    assert_eq!(hit, Some(at as i32));
+    let click = Motion::ScreenPoint(POINT {
+        x: rect.left + 1,
+        y: rect.top + 5,
+    });
+    store.invalidate_layout();
+    line.paint_for_navigation(&store, area, 96, click)?;
+    store.navigate(click, false)?;
+    assert_eq!(store.selection(), at..at);
+    Ok(())
+}

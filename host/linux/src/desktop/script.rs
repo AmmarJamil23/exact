@@ -114,10 +114,10 @@ impl<const DURABLE: bool> Calls for Worker<DURABLE> {
 }
 
 pub fn run() -> Result<(), String> {
-    let Some((bytes, dev, entry)) = package(api::Provider::Script)? else {
+    let Some((bundle, dev, entry)) = package(api::Provider::Script)? else {
         return Ok(());
     };
-    let (mut app, plan) = api::script::decode(&bytes)?;
+    let (mut app, plan) = bundle.decode(api::script::decode)?;
     if dev && !app.dev {
         return Err("Use a development build for --dev".into());
     }

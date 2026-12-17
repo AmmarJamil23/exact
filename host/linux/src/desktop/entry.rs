@@ -56,9 +56,20 @@ impl LaunchUrl {
     }
 }
 
+pub(super) struct Package<B = Vec<u8>>(B);
+
+impl<B: AsRef<[u8]>> Package<B> {
+    pub(super) fn decode<T>(
+        self,
+        read: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, String> {
+        read(self.0.as_ref())
+    }
+}
+
 pub(super) fn package(
     provider: api::Provider,
-) -> Result<Option<(Vec<u8>, bool, LaunchUrl)>, String> {
+) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (entry, args) = LaunchUrl::split(&args)?;
     if args.len() == 1 && args[0] == "--protocol" {
@@ -107,12 +118,12 @@ pub(super) fn package(
     }
     #[cfg(feature = "providers")]
     if provider == api::Provider::Providers && args.len() == 1 && args[0] == "--verify" {
-        return Ok(Some((bytes, false, entry)));
+        return Ok(Some((Package(bytes), false, entry)));
     }
     if !args.is_empty() && !dev {
         return Err("unexpected Linux host arguments".into());
     }
-    Ok(Some((bytes, dev, entry)))
+    Ok(Some((Package(bytes), dev, entry)))
 }
 
 #[cfg(test)]
