@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { reportingOptions, reportLog, reportMessage, reportMetric, withScope, withTrace } from '../report.ts';
+import { formatLog, reportingOptions, reportLog, reportMessage, reportMetric, withScope, withTrace } from '../report.ts';
 import { defaults, receiver } from './receiver.mjs';
 
 test('collection switches are independent and take effect again after shutdown', async () => {
@@ -81,4 +81,35 @@ test('discarded logs and metrics stay in the app even when a filter or provider 
   await reportLog({ log: record }, log);
   await reportMetric({ metric: record }, metric);
   expect(calls).toHaveLength(2);
+});
+
+test('log templates escape percent signs, type values and disappear when the message changes', async () => {
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: defaults });
+  const attributes = { 'sentry.message.parameter.4': 'private', 'sentry.message.template': 'private' };
+  const message = formatLog`Discount 20% ${'expired'} x${3}, paid=${false}`;
+  await reportLog(reporter, { level: 'info', message, attributes });
+  await reportLog({
+    ...reporter, beforeSendLog(item) {
+      item.message = 'Replaced';
+      return item;
+    },
+  }, { level: 'warn', message: formatLog`Debug ${'private'}`, attributes });
+  await reportLog(reporter, { level: 'debug', message: formatLog`Plain` });
+  await reportMetric(reporter, { kind: 'count', name: 'queue', value: 1, attributes });
+  await reporter.destroy();
+  const logs = items.find(([h]) => h.type === 'log')[1].items;
+  expect(logs).toHaveLength(3);
+  expect(logs[0]).toMatchObject({
+    body: 'Discount 20% expired x3, paid=false',
+    attributes: {
+      'sentry.message.template': { value: 'Discount 20%% %s x%s, paid=%s' },
+      'sentry.message.parameter.0': { type: 'string', value: 'expired' },
+      'sentry.message.parameter.1': { type: 'integer', value: 3 },
+      'sentry.message.parameter.2': { type: 'boolean', value: false },
+    },
+  });
+  expect(logs[1].body).toBe('Replaced');
+  for (const log of logs.slice(1)) expect(JSON.stringify(log)).not.toContain('sentry.message.');
+  expect(JSON.stringify(items)).not.toContain('private');
 });

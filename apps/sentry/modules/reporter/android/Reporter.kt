@@ -146,7 +146,10 @@ suspend fun replayId(context: ExactModuleContext): String? {
 private fun values(strings: List<ReportTag>, flags: List<ReportFlag>, numbers: List<ReportNumber>): Map<String, Any> = buildMap {
     for (field in strings) put(field.key, field.value)
     for (field in flags) put(field.key, field.value)
-    for (field in numbers) put(field.key, field.value)
+    for ((key, value) in numbers) {
+        if (kotlin.math.abs(value) <= 9_007_199_254_740_991.0 && value % 1.0 == 0.0) put(key, value.toLong())
+        else put(key, value)
+    }
 }
 
 private fun ReportFields.values() = values(strings, flags, numbers)
@@ -154,8 +157,9 @@ private fun ReportSection.values() = values(strings, flags, numbers)
 private fun reserved(key: String) = key.startsWith("sentry.") || key.startsWith("thread.") ||
     key == "user.id" || key == "report.trace" || key == "report.span"
 
-private fun ReportFields?.telemetry() = this?.values()?.toMutableMap()?.apply {
-    keys.removeAll(::reserved)
+private val logParameter = Regex("""sentry\.message\.parameter\.[0-9]+""")
+private fun ReportFields?.telemetry(log: Boolean = false) = this?.values()?.toMutableMap()?.apply {
+    keys.removeAll { reserved(it) && !(log && (it == "sentry.message.template" || logParameter.matches(it))) }
 } ?: mutableMapOf()
 
 // recovered crashes have the previous deployment's tags but no persisted scope.
@@ -693,8 +697,8 @@ suspend fun captureMessage(
     return capture(context, details, event, caller)
 }
 
-private fun ExactModuleContext.fields(attributes: ReportFields?, trace: ReportTrace?): SentryAttributes {
-    val fields = attributes.telemetry()
+private fun ExactModuleContext.fields(attributes: ReportFields?, trace: ReportTrace?, log: Boolean = false): SentryAttributes {
+    val fields = attributes.telemetry(log)
     if (trace != null) {
         val live = reporter().running(trace).span.spanContext
         fields["report.trace"] = live.traceId.toString()
@@ -710,7 +714,7 @@ suspend fun log(
     val severity = SentryLogLevel.values().first { it.name.lowercase() == level }
     // the sdk switches control automatic integrations. direct calls always record.
     if (!context.reporter().settings().enableLogs) return
-    val params = SentryLogParameters.create(context.fields(attributes, trace))
+    val params = SentryLogParameters.create(context.fields(attributes, trace, log = true))
     params.isMessageAlreadyFormatted = true
     Sentry.logger().log(severity, params, message)
 }

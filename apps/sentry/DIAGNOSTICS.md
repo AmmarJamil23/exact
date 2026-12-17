@@ -224,6 +224,20 @@ item. Pass `trace` on the entry to link it to the current action.
 These helpers ignore delivery errors. The direct `log` and `metric`
 calls take typed fields and bypass the app filters.
 
+To search for retries across different attempt numbers, import
+`formatLog` from [report.ts](report.ts). Inside the example above, use
+a tagged template for the message.
+
+```ts
+await reportLog(scoped, { level: 'info', message: formatLog`Retry ${attempt}` });
+```
+
+The log includes the rendered text, `sentry.message.template` with
+`Retry %s` and the numeric `sentry.message.parameter.0`. Strings,
+booleans, safe integers and fractions keep their types. Only use
+parameters you can send. The filter receives the rendered message.
+Replacing it drops the original template and parameters.
+
 Feedback includes `contexts.feedback.associated_event_id`. Compare it with
 the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued

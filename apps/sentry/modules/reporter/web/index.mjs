@@ -24,9 +24,12 @@ function reserved(key) {
     key === 'user.id' || key === 'report.trace' || key === 'report.span';
 }
 
-function telemetryFields(attributes) {
+function telemetryFields(attributes, log = false) {
   const result = attributes ? values(attributes) : {};
-  for (const key of Object.keys(result)) if (reserved(key)) delete result[key];
+  for (const key of Object.keys(result)) {
+    if (log && (key === 'sentry.message.template' || /^sentry\.message\.parameter\.[0-9]+$/.test(key))) continue;
+    if (reserved(key)) delete result[key];
+  }
   return result;
 }
 
@@ -489,7 +492,7 @@ export function createReporter(transport, retryOffline = false, context) {
         throw new Error('Unknown log level');
       }
       inTrace(trace, scope => {
-        if (logsEnabled) logger[level](message, telemetryFields(attributes), { scope });
+        if (logsEnabled) logger[level](message, telemetryFields(attributes, true), { scope });
       });
     },
     async metric({ kind, name, value, unit, attributes, trace }) {

@@ -448,19 +448,35 @@ export type MetricReport = {
 type Reading<T> = Omit<T, 'attributes'> & { attributes?: Attributes; trace?: ReportTrace | null };
 type Before<T> = (item: T) => T | null | Promise<T | null>;
 
+export function formatLog(strings: TemplateStringsArray, ...values: (string | number | boolean)[]) {
+  const parts = strings.map((text, index) => text ?? strings.raw.at(index) ?? '');
+  const message = values.reduce<string>((body, value, index) => body + String(value) + parts.at(index + 1), parts[0]);
+  const template = parts.map(part => part.replace(/%/g, '%%')).join('%s');
+  return Object.freeze({ message, template, values: Object.freeze(values) });
+}
+type LogInput = Omit<LogReport, 'message'> & { message: string | ReturnType<typeof formatLog> };
+
 // filters can edit the new item without changing the scope or redirecting the active trace.
 export async function reportLog(
   recorder: Scoped & {
     log(input: { level: string; message: string; attributes: ReportFields; trace: ReportTrace | null }): Promise<void>;
     beforeSendLog?: Before<LogReport>;
   },
-  { level, message, attributes, trace = null }: Reading<LogReport>,
+  { level, message, attributes, trace = null }: Reading<LogInput>,
 ): Promise<void> {
   try {
-    const item = { level, message, attributes: { ...recorder.scope?.attributes(), ...attributes } };
+    const body = typeof message === 'string' ? message : message.message;
+    const item = { level, message: body, attributes: { ...recorder.scope?.attributes(), ...attributes } };
     const approved = recorder.beforeSendLog ? await recorder.beforeSendLog(item) : item;
-    if (approved) await recorder.log({
-      level: approved.level, message: approved.message, attributes: reportFields(approved.attributes), trace,
+    if (!approved) return;
+    const fields = new Map(Object.entries(approved.attributes).filter(([key]) => !key.startsWith('sentry.message.')));
+    // replacing the rendered message must also remove every original parameter.
+    if (typeof message !== 'string' && approved.message === body && message.values.length) {
+      fields.set('sentry.message.template', message.template);
+      message.values.forEach((value, index) => fields.set('sentry.message.parameter.' + index, value));
+    }
+    await recorder.log({
+      level: approved.level, message: approved.message, attributes: reportFields(Object.fromEntries(fields)), trace,
     });
   } catch {}
 }

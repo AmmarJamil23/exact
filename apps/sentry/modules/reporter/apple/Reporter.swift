@@ -32,7 +32,13 @@ private func values(_ strings: [ReportTag], _ flags: [ReportFlag], _ numbers: [R
   var result: [String: any SentryAttributeValue] = [:]
   for field in strings { result[field.key] = field.value }
   for field in flags { result[field.key] = field.value }
-  for field in numbers { result[field.key] = field.value }
+  for field in numbers {
+    if let integer = Int(exactly: field.value), abs(field.value) <= 9_007_199_254_740_991 {
+      result[field.key] = integer
+    } else {
+      result[field.key] = field.value
+    }
+  }
   return result
 }
 
@@ -46,6 +52,14 @@ extension ReportFields {
 
   fileprivate var telemetry: [String: any SentryAttributeValue] {
     fields.filter { !reserved($0.key) }
+  }
+
+  fileprivate var logFields: [String: any SentryAttributeValue] {
+    fields.filter { key, _ in
+      !reserved(key) || key == "sentry.message.template"
+        || key.range(of: #"^sentry\.message\.parameter\.[0-9]+\z"#, options: .regularExpression)
+          != nil
+    }
   }
 }
 
@@ -705,7 +719,7 @@ final class ReporterModule: ExactModule {
     try requireEnabled()
     // the sdk still records direct calls when automatic collection is disabled.
     guard deployment?.enableLogs == true else { return }
-    var fields: [String: Any] = args.attributes?.telemetry ?? [:]
+    var fields: [String: Any] = args.attributes?.logFields ?? [:]
     if let trace = args.trace {
       let span = try running(trace)
       fields["report.trace"] = span.traceId.sentryIdString
