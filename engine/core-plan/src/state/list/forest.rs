@@ -148,10 +148,7 @@ impl Sole for Sites<'_> {
                 continue;
             }
             self.landing.retiring.insert(id);
-            if let Some(pending) = self.landing.scheduled.remove(&id) {
-                self.landing.budget.uncharge(pending.bytes());
-            }
-            self.release(id, window.list.bytes);
+            self.released(&[id]);
         }
     }
 
@@ -375,6 +372,7 @@ impl<'a> Sites<'a> {
         #[cfg(not(test))]
         let previews = false;
         if !(previews || (panels && site.node.is_empty()))
+            && !(update_site && old.list.options.follow_reader.is_some())
             && !refresh_keys
             && !refresh_rows
             && !local
@@ -960,6 +958,7 @@ impl Registry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Windows {
     regions: BTreeSet<u32>,
     registry: Registry,
@@ -1017,26 +1016,9 @@ impl Windows {
     ) -> Self {
         Self {
             regions,
-            registry: Registry::default(),
             readers: vec![Directory::default(); sources],
-            budget: Budget::default(),
-            panels: None,
             select,
-            selection_cells: BTreeSet::new(),
-            #[cfg(test)]
-            scan_ports: false,
-            #[cfg(test)]
-            copy_port_indexes: false,
-            #[cfg(test)]
-            rescan_schedule: false,
-            #[cfg(test)]
-            preview_panels: false,
-            #[cfg(test)]
-            previewed: Default::default(),
-            #[cfg(test)]
-            forget_cells: false,
-            #[cfg(test)]
-            scan_measured: false,
+            ..Self::default()
         }
     }
 
@@ -1215,6 +1197,9 @@ impl Subscriptions {
         let mut cells = BTreeSet::new();
         for list in [old, new].into_iter().flatten() {
             cells.extend(&list.subject);
+            if let Some(reader) = &list.options.follow_reader {
+                cells.extend(&reader.reads);
+            }
             cells.extend(&list.body_reads);
         }
         #[cfg(test)]
