@@ -298,6 +298,24 @@ reuse line layouts at the same width and scale. Publish the new TSF
 bounds after painting. The system caret moves independently. A change
 of height can require more paragraphs.
 
+When scrolling or an automation request takes the active end of the
+selection out of view, remember the document revision and the UTF-16
+position of the cluster at the upper left of the field. If wrapping,
+scale or fonts change, put the row containing that position at the
+top when space permits. Keep the original position through successive
+resizes to avoid drifting backward by part of a row each time. Apply
+any wheel movement waiting for reflow to the new rows once. A pointer
+hit needs the displayed passage. A keyboard movement needs the caret's
+rows. Leave the selection unchanged until the user or a service moves it.
+
+[Scroll twelve rows](../host/windows/tests/multiline/reflow/jumps.rs)
+and resize at 96, 144 and 120 DPI. Check the same text service hit
+on the first row. Return to the original dimensions and require the
+same pixels without measuring again. Invalidate fonts, type and check
+the original insertion point. At 150% text size keep an empty row
+after emoji and CRLF. Compare a wheel turn during reflow with one
+afterward, including visible ranges, pixels and a click in mixed text.
+
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
 Draw the existing layouts once more in those colors for a visible
 selection. Copy only the selected rectangles. Bound the temporary

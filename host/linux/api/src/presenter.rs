@@ -71,9 +71,9 @@ impl Provider {
             Self::Local => "local-v1",
             Self::Reads => "reads-v1",
             Self::Sends => "sends-v1",
-            Self::LocalCommands => "local-commands-v1",
-            Self::ReadsCommands => "reads-commands-v1",
-            Self::SendsCommands => "sends-commands-v1",
+            Self::LocalCommands => "local-commands-v2",
+            Self::ReadsCommands => "reads-commands-v2",
+            Self::SendsCommands => "sends-commands-v2",
         };
         format!(
             "linux-x86_64/gtk4-v12/{}/{:016x}/{:016x}/{flavor}",
