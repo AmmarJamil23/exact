@@ -106,12 +106,16 @@ pub(crate) fn emit_optional_host_links(
             } else {
                 selected.captured.map_or("exact_session_", |c| c.prefix())
             };
+            header.push_str(
+                "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
+                 typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"
+            );
             header.push_str(&format!(
-                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets);\n"
+                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *);\n"
             ));
             swift.push_str(&format!(
-                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\n",
-                selected.window_content_insets, selected.screen_insets
+                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
+                selected.window_content_insets, selected.screen_insets, selected.native_chain
             ));
             swift.push_str(include_str!("../swift/WindowInsets.swift"));
         } else {

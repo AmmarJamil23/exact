@@ -26,3 +26,27 @@ component App
         assert_eq!(owner_policy(&margins).regions, needs_insets);
     }
 }
+
+#[test]
+fn geometry_resource_selects_native_chain_only_for_an_explicit_reader() {
+    let plan = contract::compile(
+        r#"
+type Chain = { available: bool }
+component Child
+  resource chain = exactNativeChain("target") as shape Chain
+  view
+    text `${chain.available}` id="target"
+component App
+  view
+    Child()
+"#,
+    )
+    .unwrap();
+    assert!(owner_policy(&plan).chain);
+    assert!(owner_policy(&plan).enabled);
+    assert!(!owner_policy(&plan).regions);
+    assert_eq!(selection::appkit_window_insets(&plan), (true, true));
+    let plain = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
+    assert!(!owner_policy(&plain).chain);
+    assert_eq!(selection::appkit_window_insets(&plain), (false, false));
+}

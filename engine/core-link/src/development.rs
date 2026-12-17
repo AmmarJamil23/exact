@@ -14,7 +14,9 @@ pub(super) fn layout_readers(selectors: &mut String, admission: &exact_core_plan
     if admission.used.contains_key("resource.exactViewport") {
         selectors.push_str(".with_viewport()");
     }
-    if admission.used.contains_key("resource.exactGeometry") {
+    if admission.used.contains_key("resource.exactGeometry")
+        || admission.used.contains_key("resource.exactNativeChain")
+    {
         selectors.push_str(".with_geometry()");
     }
 }

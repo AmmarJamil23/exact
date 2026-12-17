@@ -10,6 +10,7 @@ use super::*;
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
+    pub(super) frames: Option<exact_engine_api::WindowFrames>,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
     pub(super) env: exact_core::layout_seam::LayoutEnv,

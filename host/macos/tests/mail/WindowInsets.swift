@@ -14,14 +14,19 @@ extension ExactMacAppDelegate {
       while true {
         let top = max(
           0, content.convert(content.bounds, to: nil).maxY - window.contentLayoutRect.maxY)
-        let screen = window.screen?.safeAreaInsets.top ?? 1
+        let displayTop = window.screen?.safeAreaInsets.top
+        let screen = displayTop ?? 1
         let safe = host.safeAreaInsets.top
         let readout = find("readout").flatMap { host.snapshot?.text($0) } ?? ""
+        let native = find("native").flatMap { host.snapshot?.text($0) } ?? ""
         let expectedReadout = "\(Int(top.rounded())),\(Int(screen.rounded()))"
+        let nativeExpected = [top, displayTop ?? -1, safe].map { String(Int($0.rounded())) }.joined(
+          separator: ",")
         if window.styleMask.contains(.fullSizeContentView) == cover,
           cover ? top > 0 : top == 0,
           height("content") == Float(top), height("screen") == Float(screen),
-          readout == expectedReadout, height("view") == Float(safe), find("toggle") != nil
+          native == nativeExpected, readout == expectedReadout,
+          height("view") == Float(safe), find("toggle") != nil
         {
           guard let badge = find("badge").flatMap({ host.views[$0] }),
             let sample = find("sample"), host.performAccessiblePress(sample)
@@ -38,7 +43,7 @@ extension ExactMacAppDelegate {
         }
         if Date() > deadline {
           fatalError(
-            "cover \(cover), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
+            "cover \(cover), native \(native), readout \(readout), expected \(top), \(screen), \(safe), got \(height("content")), \(height("screen")), \(height("view"))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
