@@ -78,23 +78,26 @@ text in its [private maps](../../web/README.md#private-typescript-source-maps).
 
 ### Stage web artifacts for a hosted project
 
-Use a fresh build ID for the web bundle. Prepare a temporary app with
-that ID in place of the sample's empty [build-id.ts](build-id.ts).
+Run the [release helper](release.py) on the sample or an app that
+[uses the reporter](#use-the-pattern-in-an-app). It makes a private copy
+with a fresh debug ID, builds the site and prepares a JavaScript and
+map pair in `upload`. The original app keeps its empty [build-id.ts](build-id.ts).
 
 ```sh
-mkdir "$work/site"
-cp -R apps/sentry/{app.json,app.contract,app.ts,report.ts,modules,package.json,bun.lock} "$work/site/"
-bun apps/sentry/symbols.mjs create "$work/site/build-id.ts"
-(cd "$work/site" && bun install --frozen-lockfile)
-exact --static-web build "$work/site" --out "$work/dist" --map --json > "$work/dist.json"
-bun apps/sentry/symbols.mjs stage-web "$work/site/build-id.ts" "$work/dist.json" "$work/dist"/assets/app.*.mjs "$work/web-upload"
-bunx sentry@4.8.0 sourcemaps resolve "$work/web-upload" --json
+uv run --no-project python -B apps/sentry/release.py web apps/sentry "$work/site"
+bunx sentry@4.8.0 sourcemaps resolve "$work/site/upload" --json
 ```
 
 Match the resolved ID to the `sourcemap` image under
-`debug_meta.images` in the browser event. Publish only `dist`. Review
-the JavaScript and source paths before sending the private upload
+`debug_meta.images` in the browser event. Publish only `$work/site/dist`.
+Review the JavaScript and source paths before sending the private upload
 directory to Sentry. These commands send no artifacts.
+
+Use a new private directory outside the app for each release. The helper
+copies the prepared app and links its local `node_modules`. Keep the same
+dependencies available until the build finishes. For hoisted packages,
+stage under the same workspace. The copy can include private source and
+assets. Keep credentials outside the app and the release directory.
 
 ## Run on Android
 
@@ -205,25 +208,24 @@ map. This procedure leaves the original event in Sentry unchanged.
 ### Prepare source maps for a hosted project
 
 Give each distinct native TypeScript bundle a fresh debug ID, including
-each update. After preparing the temporary app above, set `src` to
-`"$work/sentry"` for Apple or `"$work/android"` for Android. Run these
-steps **before** building the app. Start with a fresh work directory.
+each update. After preparing the SDKs, run this **before** building the
+app. Use `"$work/sentry"` for the Apple example or `"$work/android"` for
+Android. For an R8 release, [use the Android mode](#android) to generate
+a second UUID for the mapping.
 
 ```sh
-bun apps/sentry/symbols.mjs create "$work/build-id.ts"
-cp "$work/build-id.ts" "$src/build-id.ts"
-mkdir "$work/symbols"
-contract build "$src/app.contract" --map -o "$work/symbols/app.plan"
+release="$work/native"
+uv run --no-project python -B apps/sentry/release.py native "$work/sentry" "$release"
 ```
 
-Build that copy, then set `bytecode` as above. Check that the installed
-bytecode matches and that the bundle contains the debug ID. The helper
-stages a private upload directory with the map and a copy of the bundle.
-It appends the linking comments after the code to preserve frame positions.
+Build **`$release/app`** with your native builder, then set `bytecode`
+as above. Check that the installed bytecode matches. The helper stages
+a private upload directory with the map and a copy of the bundle.
+It appends linking comments after the code to preserve frame positions.
 
 ```sh
-bun apps/sentry/symbols.mjs stage "$work/build-id.ts" "$work/symbols" "$bytecode" "$work/upload"
-bunx sentry@4.8.0 sourcemaps resolve "$work/upload" --json
+cmp "$bytecode" "$release/symbols/app.ibc"
+bunx sentry@4.8.0 sourcemaps resolve "$release/upload" --json
 ```
 
 Expect one resolved map with a debug ID. Compare it to the
@@ -268,14 +270,16 @@ builder with R8 installed. The example stops at the Play inputs before
 signing. The Rust profile setting keeps line tables in the private copy.
 
 ```sh
-uv run --no-project python apps/sentry/prepare_android.py "$work/release-android" --mapping-id "$work/mapping.uuid"
+release="$work/release-android"
+uv run --no-project python -B apps/sentry/release.py android "$work/android" "$release"
 play="$work/play"
-CARGO_PROFILE_RELEASE_DEBUG=line-tables-only android/hybrid/build.sh "$work/release-android" --core --profile release --play-input "$play"
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only android/hybrid/build.sh "$release/app" --core --profile release --play-input "$play"
+cmp "$play/assets/app.ibc" "$release/symbols/app.ibc"
 symbols="$play/unstripped/libexact_android.so"
 bun apps/sentry/native-symbols.mjs check "$play/lib/arm64-v8a/libexact_android.so" "$symbols"
 bunx sentry@4.8.0 debug-files upload --no-upload --no-sources "$symbols"
 mapping="$play/unstripped/mapping.txt"
-uuid=$(bun apps/sentry/native-symbols.mjs r8 "$work/mapping.uuid" "$mapping" "$play/dex/classes.dex") || exit 1
+uuid=$(bun apps/sentry/native-symbols.mjs r8 "$release/mapping.uuid" "$mapping" "$play/dex/classes.dex") || exit 1
 bunx sentry@4.8.0 debug-files proguard upload --no-upload --require-one --uuid "$uuid" "$mapping"
 ```
 
