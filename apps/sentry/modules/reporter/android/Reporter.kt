@@ -28,6 +28,8 @@ import io.sentry.SpanContext
 import io.sentry.SpanId
 import io.sentry.SpanStatus
 import io.sentry.TransactionOptions
+import io.sentry.android.core.ContextUtils
+import io.sentry.android.core.CurrentActivityHolder
 import io.sentry.android.core.SentryAndroid
 import io.sentry.cache.EnvelopeCache
 import io.sentry.logger.SentryLogParameters
@@ -154,6 +156,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.isTombstoneEnabled = true
                 options.isAttachRawTombstone = false
                 options.isAttachAnrThreadDump = false
+                // the sdk's screenshot masks do not cover text drawn on the exact canvas.
+                options.isAttachScreenshot = false
+                options.isAttachViewHierarchy = deployment.mobileViewHierarchy
                 deployment.androidAnr?.let { anr ->
                     options.nonFatalAnrSampleRate = anr.nonFatalSampleRate
                     options.anrProfilingSampleRate = anr.profileSampleRate
@@ -241,6 +246,17 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 }
             }
             check(Sentry.isEnabled())
+            if (host is Activity && deployment.mobileViewHierarchy) {
+                // manual startup can miss the first onresume. the sdk clears its weak reference on pause.
+                Handler(Looper.getMainLooper()).post {
+                    val holder = CurrentActivityHolder.getInstance()
+                    if (!host.isDestroyed && !host.isFinishing && ContextUtils.isForegroundImportance() &&
+                        holder.activity == null && Sentry.isEnabled()
+                    ) {
+                        holder.setActivity(host)
+                    }
+                }
+            }
             Sentry.configureScope(ScopeType.GLOBAL) { scope ->
                 scope.setTag("exact.module", "local/reporter")
                 for (section in deployment.contexts) scope.setContexts(section.name, section.values())

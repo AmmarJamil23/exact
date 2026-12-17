@@ -553,6 +553,29 @@ drops other scripts and removes the site origin. A private web map
 links these frames to the original TypeScript functions. Unsupported
 browsers and pages without permission still send errors and traces.
 
+### Inspect a mobile error's screen
+
+For a test app with synthetic data, set `mobileViewHierarchy: true` in
+[app.ts](app.ts) and rebuild. On iOS or Android, send the test error.
+Look for an attachment named `view-hierarchy.json` with type
+`event.view_hierarchy`. The anonymous message should have none.
+The SDK reports native view types, positions and dimensions. iOS omits
+accessibility identifiers. Android can include resource identifiers.
+Many controls drawn on one `ExactCanvasView` appear as a single view.
+
+On iOS, `iosScreenshots: true` also enables the SDK's
+[error screenshots](https://docs.sentry.io/platforms/apple/guides/ios/enriching-events/screenshots/).
+Look for `screenshot.png`. Check the actual image for every renderer and
+sensitive screen. The configuration masks text, images and Exact's
+custom glyph and canvas views. Custom drawing can still show private
+information. Android's standard error screenshot mask misses text drawn
+on Exact's canvas, so the Android provider keeps screenshots disabled.
+
+Both settings default to off. They apply to the native SDK across the
+app and can include other windows and recovered crashes. They work
+independently of replay and its pause controls. Review the contents,
+consent and storage policy before enabling either one.
+
 ### Record a masked mobile replay
 
 The sample leaves recording off. To try it with synthetic data, set

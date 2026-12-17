@@ -54,6 +54,8 @@ type ReportDeployment = {
   trackSessions: bool,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,
+  mobileViewHierarchy: bool,
+  iosScreenshots: bool,
   appleMetricKit: bool,
   androidAnr: ReportAnr?,
   webProfile: ReportWebProfile?,

@@ -175,6 +175,14 @@ final class ReporterModule: ExactModule {
       options.enableCaptureFailedRequests = false
       options.tracePropagationTargets = []
       #if os(iOS)
+        options.attachViewHierarchy = deployment.mobileViewHierarchy
+        options.reportAccessibilityIdentifier = false
+        if deployment.iosScreenshots {
+          options.attachScreenshot = true
+          options.screenshot.maskAllText = true
+          options.screenshot.maskAllImages = true
+          options.screenshot.maskedViewClasses = customDrawingViews()
+        }
         if let replay = deployment.mobileReplay {
           options.sessionReplay.maskAllText = true
           options.sessionReplay.maskAllImages = true
