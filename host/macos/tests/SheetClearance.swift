@@ -284,6 +284,60 @@ MainActor.assumeIsolated {
   }
 }
 
+// A page can expand under fixed controls. Its top padding still reads
+// the same safe edge, so the engine has no new credit to publish.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 830, 240)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  pane.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: 84, right: 84)
+  for layoutFirst in [true, false] {
+    for start in [CGPoint(x: 91, y: 91), CGPoint(x: 288, y: 138), .zero] {
+      let owner = SessionView()
+      let page = SceneScrollView(nodeId: 33, frame: NSMakeRect(0, 100, 580, 140))
+      owner.views[33] = page
+      page.host = owner
+      pane.addSubview(page)
+      defer { page.removeFromSuperview() }
+      let size = CGSize(width: 868, height: 278)
+      page.updateExtent(size)
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      let clip = page.contentView
+      precondition(clip.scrollRange.size == CGSize(width: 288, height: 138))
+      clip.scrollToPosition(start)
+      owner.enqueueMacScroll(page, allowQuiet: false, interactive: false)
+      owner.flushMacScrollReports()
+      owner.ends.removeAll()
+      let count = owner.scrollReports.postedCount
+      updateAppScrollExtent(page, size, paneSize: frame.size) { page.frame = frame }
+      if layoutFirst { pane.layoutSubtreeIfNeeded() }
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      let expected = CGPoint(x: min(start.x, 122), y: min(start.y, 122))
+      precondition(
+        clip.scrollRange.size == CGSize(width: 122, height: 122),
+        "unexpected pane range \(clip.scrollRange)")
+      precondition(
+        clip.scrollPosition == expected,
+        "layout first \(layoutFirst), pane moved \(start) to \(clip.scrollPosition), expected \(expected)"
+      )
+      owner.flushMacScrollReports()
+      precondition(owner.scrollReports.postedCount == count + 1 && owner.ends.isEmpty)
+      precondition(
+        owner.lastStrip?.0 == expected.y && owner.lastStrip?.1 == 122, "reported the interim clip")
+      let writes = page.insetWrites
+      page.updateExtent(CGSize(width: size.width + 90, height: size.height + 90))
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      precondition(
+        clip.scrollPosition == expected, "an append moved the reader to \(clip.scrollPosition)")
+      precondition(page.insetWrites == writes, "unchanged clearance rewrote insets")
+    }
+  }
+}
+
 // The cards and the pane grow together. Compare the mounted clip with
 // the same AppKit document at its new size before the pane widens.
 MainActor.assumeIsolated {

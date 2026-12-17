@@ -271,6 +271,10 @@ final class KeyboardField: UITextField {
   override var isFirstResponder: Bool { mockEditing }
 }
 
+final class ActiveNote: UITextView {
+  override var isFirstResponder: Bool { true }
+}
+
 final class KeyboardWindow: UIWindow {
   var current = true
   override var isKeyWindow: Bool { current }
@@ -906,6 +910,59 @@ struct KeyboardResizeMain {
       splitWindow.rootViewController = nil
     }
 
+    #if SCROLL
+      // A tall editor can straddle both edges. UIKit owns the insertion point.
+      let noteController = ScreenController()
+      let panel = FakeRootView(frame: root.bounds)
+      noteController.view = panel
+      KeyboardHost.ensure(on: noteController)
+      let phone = KeyboardWindow(frame: panel.bounds)
+      phone.rootViewController = noteController
+      phone.isHidden = false
+      let body = SessionView(frame: panel.bounds, identity: 4)
+      panel.addSubview(body)
+      noteController.sessions = [body]
+      let list = UIScrollView(frame: panel.bounds)
+      list.contentInsetAdjustmentBehavior = .never
+      list.contentSize = CGSize(width: 390, height: 1200)
+      body.addSubview(list)
+      let note = ActiveNote(frame: CGRect(x: 16, y: 570, width: 358, height: 160))
+      note.text = "Visible insertion point"
+      note.selectedRange = NSRange(location: 7, length: 0)
+      list.addSubview(note)
+      panel.layoutIfNeeded()
+      func caretVisible() -> Bool {
+        let caret = note.caretRect(for: note.selectedTextRange!.end)
+        return !caret.isEmpty && list.bounds.inset(by: list.adjustedContentInset)
+          .contains(note.convert(caret, to: list))
+      }
+      check(caretVisible(), "the editor must start visible")
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+      // The native keyboard can settle before the port receives its inset.
+      list.contentInset = UIEdgeInsets(top: 78, left: 0, bottom: 336, right: 0)
+      check(!caretVisible(), "the new inset must cover the caret")
+      KeyboardHost.revealCaret(in: list, owner: body, previous: nil, clearance: 336)
+      check(caretVisible(), "docked keyboard left the insertion point covered")
+      let visible = list.bounds.inset(by: list.adjustedContentInset)
+      check(visible.contains(note.frame), "a short editor must fit above the keyboard")
+      list.contentOffset = .zero
+      list.contentInset.bottom = 662
+      KeyboardHost.revealCaret(in: list, owner: body, previous: 336, clearance: 662)
+      let clip = list.bounds.inset(by: list.adjustedContentInset)
+      check(caretVisible() && note.frame.intersection(clip).height == clip.height,
+        "a tall editor must expose its caret and fill the available height")
+      list.contentOffset = .zero
+      panel.setNeedsLayout()
+      panel.layoutIfNeeded()
+      postKeyboard(UIResponder.keyboardWillChangeFrameNotification, screenRect: openRect)
+      postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
+      KeyboardHost.revealCaret(in: list, owner: body, previous: 662, clearance: 662)
+      check(list.contentOffset == .zero, "unchanged keyboard reclaimed a manual scroll")
+      phone.isHidden = true
+      phone.rootViewController = nil
+    #endif
+
     // 9. Releasing a ScreenController deallocates both controller and associated KeyboardHost
     //    without retain cycles and removes keyboard observers cleanly.
     weak var weakController: ScreenController?
@@ -986,6 +1043,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
                 "-D",
                 "FIELD",
                 "-D",
+                "SCROLL",
+                "-D",
                 "REFERENCE",
                 app_path.to_str().unwrap(),
                 kb_path.to_str().unwrap(),
@@ -1061,6 +1120,23 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     let bin = compile_full(tmp.path(), &kb_src, "ios_keyboard_resize");
+
+    let clipped = kb_src.replace(
+        "scroll.scrollRectToVisible(target, animated: false)",
+        "scroll.scrollRectToVisible(caret, animated: false)",
+    );
+    assert_ne!(clipped, kb_src);
+    let clipped_bin = compile_full(tmp.path(), &clipped, "keyboard_clipped_editor");
+    let covered = kb_src.replace(
+        "scroll.scrollRectToVisible(target, animated: false)",
+        "_ = target",
+    );
+    assert_ne!(covered, kb_src);
+    let covered_bin = compile_full(tmp.path(), &covered, "keyboard_covered_caret");
+    let duplicate_layout = kb_src.replace("previous != clearance", "true");
+    assert_ne!(duplicate_layout, kb_src);
+    let duplicate_layout_bin =
+        compile_full(tmp.path(), &duplicate_layout, "keyboard_duplicate_layout");
 
     // W1 negative control 1: dropping keyboard notification observer registration MUST fail.
     let no_observers_src = kb_src.replacen(
@@ -1197,6 +1273,15 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
 
     for (binary, failure) in [
+        (&clipped_bin, "a short editor must fit above the keyboard"),
+        (
+            &covered_bin,
+            "docked keyboard left the insertion point covered",
+        ),
+        (
+            &duplicate_layout_bin,
+            "unchanged keyboard reclaimed a manual scroll",
+        ),
         (&selection_bin, "replacement field lost the selection"),
         (&steal_bin, "sidebar took focus from another editor"),
         (&missed_bin, "moving the sidebar ended an active edit"),

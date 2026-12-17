@@ -619,7 +619,10 @@ mod local {
         assert!(Table::for_text(&text[..16_383], Some(&stop)).is_none());
         for s in [
             "עברית كتب ".repeat(2048),
-            "Μόνο עברית ".repeat(2048),
+            "١٢ مرحبا 42 ".repeat(2048),
+            "\u{200e} עברית ".repeat(2048),
+            "ܫܠܡܐ مرحبا ".repeat(2048),
+            (0..2048).map(|n| format!("К{n:04} עברית ")).collect(),
             "Notes on the platform ".repeat(1024),
             (0..2048).map(|n| format!("L{n:04} עברית كتب ")).collect(),
             (0..4096)
@@ -630,9 +633,20 @@ mod local {
             assert!(Table::for_text(&collect(&s), Some(&stop)).is_none());
         }
         compare_measured(&text, Some(&stop))?;
-        let arabic = collect(&"Visit بيروت  ".repeat(1500));
-        assert!(Table::for_text(&arabic, Some(&stop)).is_some_and(|t| t.reuse));
-        compare_measured(&arabic, Some(&stop))
+        for (phrase, count) in [
+            ("Visit بيروت  ", 1500),
+            ("Μόνο עברית ", 2048),
+            ("Київ بيروت ", 1500),
+            ("𐐀 עברית ", 2048),
+            ("ქალაქი עיר ", 1500),
+        ] {
+            let text = collect(&phrase.repeat(count));
+            assert!(Table::for_text(&text, None).is_none());
+            let table = Table::for_text(&text, Some(&stop)).expect(phrase);
+            assert!(table.reuse && Arc::ptr_eq(table.stop.as_ref().unwrap(), &stop));
+            compare_measured(&text, Some(&stop))?;
+        }
+        Ok(())
     }
 
     fn compare_layout(text: &[u16]) -> Result<()> {

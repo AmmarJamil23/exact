@@ -564,13 +564,18 @@ pub struct Rendered {
 /// (`u.arm.is_none()`) enter the common interval so component-only and mixed plans mount
 /// through the same keyed forest (`LLP 1243.002` D2).
 pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
+    outer_interval(p, &p.component_regions())
+}
+
+fn outer_interval(
+    p: &Plan,
+    skip: &[bool],
+) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
     let regions = p
         .regions
         .iter()
         .enumerate()
-        .filter(|(i, r)| {
-            r.arm.is_none() && !p.is_component_region(exact_plan::RegionsId(*i as u32))
-        })
+        .filter(|(i, r)| r.arm.is_none() && !skip[*i])
         .map(|(_, r)| (r.parent, r.order));
     let uses = p
         .component_uses
@@ -587,26 +592,7 @@ pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesI
 /// directly to the enclosing region's parent. For a node inside a compiled-once
 /// component def carrier arm, returns the parent of the first use site (or `None`).
 pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
-    let mut arm = n.arm;
-    let mut parent = n.parent;
-    while parent.is_none() {
-        let arm_id = arm?;
-        let region_id = p.arm(arm_id).region;
-        if p.is_component_region(region_id) {
-            let def_idx = p.component_defs.iter().position(|d| d.arm == arm_id)?;
-            let u = p
-                .component_uses
-                .iter()
-                .find(|u| u.def.0 as usize == def_idx)?;
-            parent = u.parent;
-            arm = u.arm;
-            continue;
-        }
-        let region = p.region(region_id);
-        parent = region.parent;
-        arm = region.arm;
-    }
-    parent
+    p.layout_parent(n)
 }
 
 impl Template {
@@ -619,7 +605,10 @@ impl Template {
         if scopes.len() != p.component_uses.len() {
             return Err("components.unlinked");
         }
-        let span = interval(p).ok_or("regions.container")?.map(|id| id.0);
+        let skip_regions = p.component_regions();
+        let span = outer_interval(p, &skip_regions)
+            .ok_or("regions.container")?
+            .map(|id| id.0);
         let root = p.node(NodesId(span.parent));
         use LayoutKind as K;
         const CONTAINERS: &[K] = &[
@@ -654,9 +643,6 @@ impl Template {
                     .collect::<Vec<_>>()
             };
         }
-        let skip_regions = (0..p.regions.len())
-            .map(|i| p.is_component_region(exact_plan::RegionsId(i as u32)))
-            .collect::<Vec<_>>();
         let tree = Topology::with_uses(
             span,
             &places!(p.nodes),
