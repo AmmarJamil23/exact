@@ -414,6 +414,38 @@ new steps in `details`. Returning `null` or throwing drops that step.
 Previously stored steps are not filtered again. The low-level
 `addBreadcrumb` call bypasses this TypeScript filter.
 
+### Share context for one operation
+
+Use [scopes](https://docs.sentry.io/platforms/react-native/enriching-events/scopes/)
+when several reports need the same data. Pass the scoped recorder to
+the helpers inside the callback.
+
+```ts
+import { captureMessage } from 'local/reporter';
+import { reportMessage, withScope } from './report';
+
+export async function checkCart(): Promise<string> {
+  return withScope({ captureMessage }, async scoped => {
+    scoped.scope.setTag('screen', 'checkout');
+    scoped.scope.setContext('cart', { items: 2 });
+    await reportMessage(scoped, 'Checkout opened');
+    return reportMessage(scoped, 'Cart ready');
+  });
+}
+```
+
+Each call to `withScope` copies its parent's settings, so overlapping
+actions can use different users. Set a user explicitly with `setUser`,
+or clear it with `setUser(null)`. Other setters include `setTags`,
+`setExtra`, `setExtras`, `setLevel`, `setFeatureFlag` and `setFingerprint`.
+Event details override the scope by key or context name. A nested
+callback can remove a context with `setContext(name, null)`.
+
+Only reports made through that recorder inherit these values. Pass
+it as `captureFailures` for HTTP errors. The original recorder, SDK
+crash handler, logs, and metrics stay independent. Do not retain the
+scoped recorder after the operation.
+
 ### Cover several TypeScript operations
 
 If your entry point exports only named source functions, the

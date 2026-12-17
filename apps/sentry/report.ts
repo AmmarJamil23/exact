@@ -188,7 +188,7 @@ export function traceRequest<T extends { status: number }>(
           name: 'HttpClientError', code: code ?? 0,
           message: (code === null ? 'Network failure' : 'HTTP ' + code) + ' for ' + name,
           request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
-          details: context({
+          details: context(captureFailures, {
             trace,
             fingerprint: ['http.client', method, route, ...(graph ? [graph.operation] : []), code === null ? 'network' : String(code)],
             contexts: code === null ? [] : [{ name: 'response', ...reportFields({ status_code: code }) }],
@@ -342,7 +342,7 @@ export type ExceptionReport = MessageReport & Description & {
   causes: ReportCause[]; request: ReportRequest | null;
 };
 type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
-type History = BreadcrumbPolicy & { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
+type History = Scoped & BreadcrumbPolicy & { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
 type Exceptions = History & {
   captureException(input: ExceptionReport): Promise<string>;
   beforeSend?: Filter<ExceptionReport>;
@@ -374,7 +374,84 @@ export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs' | 'user'>
   user?: Partial<ReportUser> | null;
 };
 
-function context(details?: ReportDetails): ReportContext {
+type Attributes = Record<string, string | boolean | number>;
+type Scoped = { scope?: ReturnType<typeof createScope> };
+type ScopeData = {
+  user: Partial<ReportUser> | null;
+  level: string | null;
+  fingerprint: string[];
+  tags: Map<string, string>;
+  flags: Map<string, boolean>;
+  contexts: Map<string, Attributes>;
+  extras: Map<string, string | boolean | number>;
+};
+
+function copyUser(user: Partial<ReportUser> | null) {
+  return user ? { ...user, data: (user.data ?? []).map(item => ({ ...item })) } : null;
+}
+
+// an action owns its scope. no ambient user is installed on the native sdk or the page.
+function createScope(parent?: ScopeData) {
+  const data: ScopeData = parent ?? {
+    user: null, level: null, fingerprint: [],
+    tags: new Map(), flags: new Map(), contexts: new Map(), extras: new Map(),
+  };
+  return {
+    setUser(user: Partial<ReportUser> | null) { data.user = copyUser(user); },
+    setLevel(level: string | null) { data.level = level; },
+    setFingerprint(parts: string[]) { data.fingerprint = [...parts]; },
+    setTag(key: string, value: string) { data.tags.set(key, value); },
+    setTags(tags: Record<string, string>) {
+      for (const [key, value] of Object.entries(tags)) data.tags.set(key, value);
+    },
+    setFeatureFlag(key: string, value: boolean) { data.flags.set(key, value); },
+    setExtra(key: string, value: string | boolean | number) { data.extras.set(key, value); },
+    setExtras(values: Attributes) {
+      for (const [key, value] of Object.entries(values)) data.extras.set(key, value);
+    },
+    setContext(name: string, values: Attributes | null) {
+      if (values) data.contexts.set(name, Object.freeze({ ...values }));
+      else data.contexts.delete(name);
+    },
+    snapshot(): ScopeData {
+      return {
+        user: copyUser(data.user), level: data.level, fingerprint: [...data.fingerprint],
+        tags: new Map(data.tags), flags: new Map(data.flags),
+        contexts: new Map(data.contexts), extras: new Map(data.extras),
+      };
+    },
+  };
+}
+
+export function withScope<R extends object, T>(
+  recorder: R, run: (scoped: R & { scope: ReturnType<typeof createScope> }) => T,
+): T {
+  return run({ ...recorder, scope: createScope((recorder as Scoped).scope?.snapshot()) });
+}
+
+function applyScope(scope: ScopeData, event: ReportDetails): ReportDetails {
+  const { tags, flags, extras } = scope;
+  for (const { key, value } of event.tags ?? []) tags.set(key, value);
+  for (const { key, value } of event.featureFlags ?? []) flags.set(key, value);
+  const contexts = new Map<string, ReportFields>();
+  for (const [name, values] of scope.contexts) contexts.set(name, reportFields(values));
+  for (const item of event.contexts ?? []) contexts.set(item.name, item);
+  if (event.extra) {
+    for (const { key, value } of [...event.extra.strings, ...event.extra.flags, ...event.extra.numbers]) {
+      extras.set(key, value);
+    }
+  }
+  return {
+    level: scope.level, fingerprint: scope.fingerprint, user: scope.user, ...event,
+    tags: Array.from(tags, ([key, value]) => ({ key, value })),
+    featureFlags: Array.from(flags, ([key, value]) => ({ key, value })),
+    contexts: Array.from(contexts, ([name, fields]) => ({ name, ...fields })),
+    extra: event.extra === null || !extras.size ? null : reportFields(Object.fromEntries(extras)),
+  };
+}
+
+function context(recorder: Scoped, supplied: ReportDetails = {}): ReportContext {
+  const details = recorder.scope ? applyScope(recorder.scope.snapshot(), supplied) : supplied;
   const user = details?.user;
   const breadcrumbs = (details?.breadcrumbs ?? []).slice(-100).map(reportBreadcrumb);
   return {
@@ -414,7 +491,7 @@ export async function reportException(
   const { name, message, code } = options.error ?? { name: errorType(original), message: 'Handled application error', code: 0 };
   return captureFailure(recorder, {
     name, message, code, frames: framesOf(original), causes: causesOf(original), bundleDebugId, request: null,
-    details: context(options.details),
+    details: context(recorder, options.details),
   }, original);
 }
 
@@ -435,7 +512,7 @@ export async function reportContractFailure(
   return captureFailure(recorder, {
     name: 'ContractFailure', message: kind + ' ' + subject + ' failed (' + code + ')',
     code: 0, request: null, frames: [], causes: [], bundleDebugId: null,
-    details: context({
+    details: context(recorder, {
       fingerprint: ['exact.contract', kind, subject, code], ...details,
       tags: [...(details?.tags ?? []), { key: 'exact.failure', value: code }],
       contexts: [...(details?.contexts ?? []), { name: 'contract', ...reportFields({ kind, subject, code }) }],
@@ -454,7 +531,7 @@ export function reportMessage(recorder: Messages, message: string, details?: Rep
   // keep this synchronous so ibex and the browser both add just this one frame.
   const frames = recorder.attachStacktrace ? framesOf(new Error()).slice(0, -1) : [];
   return captureNote(recorder, {
-    message, details: context(details), frames, bundleDebugId: frames.length ? bundleDebugId : null,
+    message, details: context(recorder, details), frames, bundleDebugId: frames.length ? bundleDebugId : null,
   });
 }
 
@@ -477,7 +554,7 @@ export function reportAction<T>(
       const failure = action.error ?? { name: 'ActionError', message: name, code: 0 };
       return captureFailure(recorder, {
         ...failure, frames: locations, causes, bundleDebugId, request: null,
-        details: context({
+        details: context(recorder, {
           ...details, trace,
           breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],
         }),
