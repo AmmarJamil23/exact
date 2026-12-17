@@ -24,6 +24,7 @@ import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
 import io.sentry.SentryLongDate
+import io.sentry.SentryOptions
 import io.sentry.SentryReplayOptions.SentryReplayQuality
 import io.sentry.SpanContext
 import io.sentry.SpanId
@@ -176,11 +177,33 @@ private fun restoreUpdate(event: SentryEvent) {
     }
 }
 
+// the callback belongs to the process sdk and survives recreation of an activity.
+private class ReporterFilter(val deployment: ReportDeployment) : SentryOptions.BeforeSendCallback {
+    override fun execute(event: SentryEvent, hint: Hint): SentryEvent {
+        restoreUpdate(event)
+        if (hint.get("report.handled") == true) {
+            val caller = hint.get("report.caller") as? SentryThread
+            val host = event.threads.orEmpty()
+            for (thread in host) {
+                // the reporter worker did not crash. these are snapshots of the host.
+                thread.isCrashed = false
+                if (caller != null) thread.isCurrent = false
+                thread.stacktrace?.frames?.forEach { if (it.platform == null) it.platform = "java" }
+            }
+            if (caller != null) event.threads = listOf(caller) + host
+        }
+        // the android event processor adds an installation id to events without a user.
+        event.user = hint.get("report.user") as? User
+        event.contexts.device?.id = null
+        return event
+    }
+}
+
 private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
     synchronized(Sentry::class.java) {
         val reporter = context.reporter()
         if (reporter.enabled) {
-            check(globalScope()?.options?.dsn == deployment.dsn)
+            check(reporter.settings() == deployment) { "Different reporting settings are already active" }
             return
         }
         if (!Sentry.isEnabled()) {
@@ -265,24 +288,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.profileSessionSampleRate = profileRate
                     options.profileLifecycle = if (deployment.manualProfiling) ProfileLifecycle.MANUAL else ProfileLifecycle.TRACE
                 }
-                // the android event processor adds an installation id to events without a user.
-                options.setBeforeSend { event, hint ->
-                    restoreUpdate(event)
-                    if (hint.get("report.handled") == true) {
-                        val caller = hint.get("report.caller") as? SentryThread
-                        val host = event.threads.orEmpty()
-                        for (thread in host) {
-                            // the reporter worker did not crash. these are snapshots of the host.
-                            thread.isCrashed = false
-                            if (caller != null) thread.isCurrent = false
-                            thread.stacktrace?.frames?.forEach { if (it.platform == null) it.platform = "java" }
-                        }
-                        if (caller != null) event.threads = listOf(caller) + host
-                    }
-                    event.user = hint.get("report.user") as? User
-                    event.contexts.device?.id = null
-                    event
-                }
+                options.setBeforeSend(ReporterFilter(deployment))
                 options.setBeforeSendFeedback { event, _ ->
                     event.user = null
                     event.contexts.device?.id = null
@@ -327,12 +333,13 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 }
             }
             Sentry.configureScope(ScopeType.GLOBAL) { scope ->
-                scope.setTag("exact.module", "local/reporter")
                 for (section in deployment.contexts) scope.setContexts(section.name, section.values())
             }
         }
         val scope = checkNotNull(globalScope())
-        check(scope.tags["exact.module"] == "local/reporter" && scope.options.dsn == deployment.dsn)
+        check((scope.options.beforeSend as? ReporterFilter)?.deployment == deployment) {
+            "Different reporting settings are already active"
+        }
         reporter.enable(scope, deployment)
     }
 }

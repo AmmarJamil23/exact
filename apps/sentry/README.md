@@ -616,9 +616,12 @@ offer feedback or other actions that depend on the SDK. This reports
 local readiness even when the receiver is offline.
 
 Each web mount owns its client. Native windows share the app's SDK.
-Each new window calls `initialize` before reporting. The module checks
-the `exact.module` scope tag before joining a running native SDK.
-Reserve that tag and keep one native SDK configuration per app.
+Each new window calls `initialize` before reporting. Repeating the
+same settings is safe. Changing any setting, including a collection
+switch, rejects the call and leaves the original settings in force.
+To apply a change, wait for `shutdown()`, then start again. A native
+window can only join an SDK started by this reporter with the same
+settings.
 
 ### Shut down reporting
 

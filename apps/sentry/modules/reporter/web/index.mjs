@@ -136,6 +136,14 @@ function validate(deployment) {
   }
 }
 
+// module records have named fields. their property order can differ between callers.
+function sameSettings(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameSettings(a[key], b[key]));
+}
+
 export function implementation(context) {
   return createReporter(makeFetchTransport, true, context);
 }
@@ -147,28 +155,26 @@ export function createReporter(transport, retryOffline = false, context) {
   let closing;
   let destroyed = false;
   let client;
-  let logsEnabled;
-  let metricsEnabled;
+  let settings;
   let tags;
-  let contexts;
   let session;
   let lastId = null;
   let profiler;
   let replay;
   let interactions;
 
-  function start(deployment) {
+  function start(input) {
     if (destroyed) throw new Error('Reporter destroyed');
     if (closing) throw new Error('Reporter is closing');
-    const { dsn } = deployment;
     if (client) {
-      if (client.getOptions().dsn !== dsn) throw new Error('A different DSN is already active');
+      if (!sameSettings(settings, input)) throw new Error('Different reporting settings are already active');
       return;
     }
+    const deployment = structuredClone(input);
     validate(deployment);
     lifetime = new AbortController();
     const next = new BrowserClient({
-      dsn,
+      dsn: deployment.dsn,
       environment: deployment.environment,
       release: deployment.release ?? undefined,
       dist: deployment.dist ?? undefined,
@@ -185,10 +191,8 @@ export function createReporter(transport, retryOffline = false, context) {
       tracesSampleRate: deployment.tracesSampleRate,
     });
     next.init();
-    logsEnabled = deployment.enableLogs !== false;
-    metricsEnabled = deployment.enableMetrics !== false;
+    settings = deployment;
     tags = fields(deployment.tags ?? []);
-    contexts = deployment.contexts ?? [];
     client = next;
     profiler = webProfiler(client, { ...deployment.webProfile, manual: deployment.manualProfiling });
     if (deployment.webReplay || deployment.webInteractions) {
@@ -229,7 +233,7 @@ export function createReporter(transport, retryOffline = false, context) {
     const scope = new Scope();
     scope.setClient(client);
     scope.setTags(tags);
-    applyContexts(scope, contexts);
+    applyContexts(scope, settings.contexts ?? []);
     return scope;
   }
 
@@ -327,7 +331,7 @@ export function createReporter(transport, retryOffline = false, context) {
       session = undefined;
     }
     tags = undefined;
-    contexts = undefined;
+    settings = undefined;
     return previous.close(2000);
   }
 
@@ -492,7 +496,7 @@ export function createReporter(transport, retryOffline = false, context) {
         throw new Error('Unknown log level');
       }
       inTrace(trace, scope => {
-        if (logsEnabled) logger[level](message, telemetryFields(attributes, true), { scope });
+        if (settings.enableLogs !== false) logger[level](message, telemetryFields(attributes, true), { scope });
       });
     },
     async metric({ kind, name, value, unit, attributes, trace }) {
@@ -504,7 +508,7 @@ export function createReporter(transport, retryOffline = false, context) {
         throw new Error('A count must be a nonnegative integer');
       }
       inTrace(trace, scope => {
-        if (metricsEnabled) metrics[kind](name, value, {
+        if (settings.enableMetrics !== false) metrics[kind](name, value, {
           unit: unit ?? undefined, attributes: telemetryFields(attributes), scope,
         });
       });

@@ -113,3 +113,27 @@ test('log templates escape percent signs, type values and disappear when the mes
   for (const log of logs.slice(1)) expect(JSON.stringify(log)).not.toContain('sentry.message.');
   expect(JSON.stringify(items)).not.toContain('private');
 });
+
+test('startup snapshots settings and refuses a silent change to collection on the same project', async () => {
+  const { reporter, items } = receiver();
+  const deployment = reportingOptions({
+    ...defaults, enableLogs: false,
+    contexts: [{ name: 'stage', strings: [{ key: 'track', value: 'beta' }], numbers: [], flags: [] }],
+  });
+  const again = Object.fromEntries(Object.entries(structuredClone(deployment)).reverse());
+  await reporter.initialize({ deployment });
+  await reporter.initialize({ deployment: again });
+  deployment.contexts[0].strings[0].value = 'changed';
+  await expect(reporter.initialize({ deployment })).rejects.toThrow('already active');
+  const enabled = { ...again, enableLogs: true };
+  await expect(reporter.initialize({ deployment: enabled })).rejects.toThrow('already active');
+  await reporter.log({ level: 'info', message: 'skipped' });
+  await reportMessage(reporter, 'First');
+  await reporter.shutdown();
+  await reporter.initialize({ deployment: enabled });
+  await reporter.log({ level: 'info', message: 'accepted' });
+  await reporter.destroy();
+  expect(items.map(([h]) => h.type)).toEqual(['event', 'log']);
+  expect(items[0][1].contexts.stage.track).toBe('beta');
+  expect(items[1][1].items.map(item => item.body)).toEqual(['accepted']);
+});

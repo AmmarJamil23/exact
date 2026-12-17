@@ -1,4 +1,3 @@
-import CryptoKit
 import ExactAppModules
 import Foundation
 @preconcurrency import Sentry
@@ -68,6 +67,11 @@ private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
     scope.setContext(
       value: values(section.strings, section.flags, section.numbers), key: section.name)
   }
+}
+
+// keep ownership information on the app's sdk scope, out of event tags and crash reports.
+private final class ReporterScope: Scope {
+  var deployment: ReportDeployment?
 }
 
 // the sdk only collects host stacks and debug images when the corresponding fields are empty.
@@ -148,17 +152,17 @@ final class ReporterModule: ExactModule {
       }
     #endif
     if enabled {
-      guard deployment?.dsn == dsn else { throw ReportError.sdkInUse }
+      guard deployment == args.deployment else { throw ReportError.sdkInUse }
       return
     }
     active.removeAll()
     history.removeAll()
     lastId = nil
-    // the process sdk can outlive a window. identify the destination without tagging its url.
-    let owner = "local/reporter/" + Data(SHA256.hash(data: Data(dsn.utf8))).base64EncodedString()
-    if !SentrySDK.isEnabled { start(args.deployment, owner: owner) }
+    if !SentrySDK.isEnabled { start(args.deployment) }
     guard let scope = currentScope else { throw ReportError.inactive }
-    guard scope.tags["exact.module"] == owner else { throw ReportError.sdkInUse }
+    guard (scope as? ReporterScope)?.deployment == args.deployment else {
+      throw ReportError.sdkInUse
+    }
     boundScope = scope
     deployment = args.deployment
     requestedProfile = false
@@ -290,7 +294,7 @@ final class ReporterModule: ExactModule {
     #endif
   }
 
-  private func start(_ deployment: ReportDeployment, owner: String) {
+  private func start(_ deployment: ReportDeployment) {
     SentrySDK.start { options in
       options.dsn = deployment.dsn
       options.environment = deployment.environment
@@ -362,10 +366,11 @@ final class ReporterModule: ExactModule {
       }
       options.sendDefaultPii = false
       // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
-      options.initialScope = { scope in
+      options.initialScope = { initial in
+        let scope = ReporterScope(scope: initial)
+        scope.deployment = deployment
         scope.setUser(User())
         for tag in deployment.tags { scope.setTag(value: tag.value, key: tag.key) }
-        scope.setTag(value: owner, key: "exact.module")
         applyContexts(deployment.contexts, to: scope)
         return scope
       }
