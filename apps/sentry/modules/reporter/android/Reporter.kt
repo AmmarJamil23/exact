@@ -46,6 +46,7 @@ import io.sentry.protocol.SentryException
 import io.sentry.protocol.SentryId
 import io.sentry.protocol.SentryStackFrame
 import io.sentry.protocol.SentryStackTrace
+import io.sentry.protocol.SentryThread
 import io.sentry.protocol.User
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
@@ -190,6 +191,8 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.isTombstoneEnabled = true
                 options.isAttachRawTombstone = false
                 options.isAttachAnrThreadDump = false
+                // prefer the message caller over a stack of the provider's worker.
+                options.isAttachStacktrace = false
                 // the sdk's screenshot masks do not cover text drawn on the exact canvas.
                 options.isAttachScreenshot = false
                 options.isAttachViewHierarchy = deployment.mobileViewHierarchy
@@ -579,22 +582,33 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     return reporter.receipt(id)
 }
 
+private fun SentryEvent.linkSourceMap(bundleDebugId: String?): DebugImage? {
+    if (bundleDebugId == null) return null
+    val image = DebugImage().apply {
+        type = "sourcemap"
+        codeFile = "app:///app.bundle.mjs"
+        debugId = bundleDebugId
+    }
+    debugMeta = DebugMeta().apply { images = mutableListOf(image) }
+    return image
+}
+
+private fun scriptStack(frames: List<ReportFrame>, image: DebugImage?) = SentryStackTrace(frames.map { frame ->
+    SentryStackFrame().apply {
+        platform = "javascript"
+        filename = frame.file
+        if (frame.file == "app.bundle.mjs") absPath = image?.codeFile
+        function = frame.functionName.ifEmpty { null }
+        lineno = Math.toIntExact(frame.line)
+        colno = Math.toIntExact(frame.column)
+        setInApp(true)
+    }
+})
+
 private fun exception(name: String, message: String, frames: List<ReportFrame>, image: DebugImage?) = SentryException().apply {
     type = name
     value = message
-    if (frames.isNotEmpty()) {
-        stacktrace = SentryStackTrace(frames.map { frame ->
-            SentryStackFrame().apply {
-                platform = "javascript"
-                filename = frame.file
-                if (frame.file == "app.bundle.mjs") absPath = image?.codeFile
-                function = frame.functionName.ifEmpty { null }
-                lineno = Math.toIntExact(frame.line)
-                colno = Math.toIntExact(frame.column)
-                setInApp(true)
-            }
-        })
-    }
+    if (frames.isNotEmpty()) stacktrace = scriptStack(frames, image)
 }
 
 suspend fun captureException(
@@ -603,14 +617,7 @@ suspend fun captureException(
 ): String = capture(context, details, SentryEvent().apply {
     level = SentryLevel.ERROR
     platform = "javascript"
-    val image = bundleDebugId?.let {
-        DebugImage().apply {
-            type = "sourcemap"
-            codeFile = "app:///app.bundle.mjs"
-            debugId = it
-        }
-    }
-    if (image != null) debugMeta = DebugMeta().apply { images = mutableListOf(image) }
+    val image = linkSourceMap(bundleDebugId)
     val failure = exception(name, message, frames, image)
     failure.mechanism = Mechanism().apply {
         type = if (request == null) "generic" else "auto.http.client.exact"
@@ -628,10 +635,21 @@ suspend fun captureException(
 })
 
 suspend fun captureMessage(
-    context: ExactModuleContext, message: String, details: ReportContext
-): String = capture(context, details, SentryEvent().also {
-    it.level = SentryLevel.INFO
-    it.message = Message().apply { formatted = message }
+    context: ExactModuleContext, message: String, details: ReportContext, frames: List<ReportFrame>, bundleDebugId: String?
+): String = capture(context, details, SentryEvent().apply {
+    level = SentryLevel.INFO
+    this.message = Message().apply { formatted = message }
+    if (frames.isNotEmpty()) {
+        platform = "javascript"
+        val image = linkSourceMap(bundleDebugId)
+        threads = listOf(SentryThread().apply {
+            id = 0L
+            name = "Ibex"
+            isCurrent = true
+            isCrashed = false
+            stacktrace = scriptStack(frames, image)
+        })
+    }
 })
 
 private fun ExactModuleContext.fields(attributes: ReportFields?, trace: ReportTrace?): SentryAttributes {

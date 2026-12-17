@@ -289,15 +289,22 @@ export async function withErrorReporting<T>(
 }
 
 type Description = { name: string; message: string; code: number };
-export type MessageReport = { message: string; details: ReportContext };
+export type MessageReport = {
+  message: string; details: ReportContext; frames: ReportFrame[]; bundleDebugId: string | null;
+};
 export type ExceptionReport = MessageReport & Description & {
-  frames: ReportFrame[]; causes: ReportCause[]; bundleDebugId: string | null; request: ReportRequest | null;
+  causes: ReportCause[]; request: ReportRequest | null;
 };
 type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
 type History = { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
 type Exceptions = History & {
   captureException(input: ExceptionReport): Promise<string>;
   beforeSend?: Filter<ExceptionReport>;
+};
+type Messages = History & {
+  captureMessage(event: MessageReport): Promise<string>;
+  beforeSend?: Filter<MessageReport>;
+  attachStacktrace?: boolean;
 };
 
 export function reportFields(values: Record<string, string | boolean | number>): ReportFields {
@@ -381,15 +388,19 @@ export async function reportContractFailure(
   });
 }
 
-export async function reportMessage(
-  recorder: History & { captureMessage(event: MessageReport): Promise<string>; beforeSend?: Filter<MessageReport> },
-  message: string, details?: ReportDetails,
-): Promise<string> {
-  const event = { message, details: context(details) };
+async function captureNote(recorder: Messages, event: MessageReport): Promise<string> {
   await includeHistory(recorder, event.details);
   const approved = recorder.beforeSend ? await recorder.beforeSend(event, undefined) : event;
   if (!approved) throw new Error('Report filtered');
   return recorder.captureMessage(approved);
+}
+
+export function reportMessage(recorder: Messages, message: string, details?: ReportDetails): Promise<string> {
+  // keep this synchronous so ibex and the browser both add just this one frame.
+  const frames = recorder.attachStacktrace ? framesOf(new Error()).slice(0, -1) : [];
+  return captureNote(recorder, {
+    message, details: context(details), frames, bundleDebugId: frames.length ? bundleDebugId : null,
+  });
 }
 
 export function reportAction<T>(

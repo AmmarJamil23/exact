@@ -256,6 +256,8 @@ final class ReporterModule: ExactModule {
         ]
       }
       options.enableAutoBreadcrumbTracking = false
+      // a host message stack points to this provider after the javascript call has returned.
+      options.attachStacktrace = false
       options.enableAutoPerformanceTracing = false
       options.enableNetworkTracking = false
       options.enableNetworkBreadcrumbs = false
@@ -573,23 +575,38 @@ final class ReporterModule: ExactModule {
     return id.sentryIdString
   }
 
+  private func linkSourceMap(_ event: Event, _ debugID: String?) -> DebugMeta? {
+    let image = debugID.map { id in
+      let info = DebugMeta()
+      info.type = "sourcemap"
+      info.codeFile = "app:///app.bundle.mjs"
+      info.debugID = id
+      return info
+    }
+    if let image { event.debugMeta = [image] }
+    return image
+  }
+
+  private func stacktrace(_ locations: [ReportFrame], _ image: DebugMeta?) -> SentryStacktrace? {
+    guard !locations.isEmpty else { return nil }
+    let frames = locations.map { item in
+      let frame = Frame()
+      frame.platform = "javascript"
+      frame.fileName = item.file == "app.bundle.mjs" ? image?.codeFile ?? item.file : item.file
+      frame.function = item.functionName.isEmpty ? nil : item.functionName
+      frame.lineNumber = NSNumber(value: item.line)
+      frame.columnNumber = NSNumber(value: item.column)
+      frame.inApp = true
+      return frame
+    }
+    return SentryStacktrace(frames: frames, registers: [:])
+  }
+
   private func exception(
     _ name: String, _ message: String, _ locations: [ReportFrame], _ image: DebugMeta?
   ) -> Exception {
     let exception = Exception(value: message, type: name)
-    if !locations.isEmpty {
-      let frames = locations.map { item in
-        let frame = Frame()
-        frame.platform = "javascript"
-        frame.fileName = item.file == "app.bundle.mjs" ? image?.codeFile ?? item.file : item.file
-        frame.function = item.functionName.isEmpty ? nil : item.functionName
-        frame.lineNumber = NSNumber(value: item.line)
-        frame.columnNumber = NSNumber(value: item.column)
-        frame.inApp = true
-        return frame
-      }
-      exception.stacktrace = SentryStacktrace(frames: frames, registers: [:])
-    }
+    exception.stacktrace = stacktrace(locations, image)
     return exception
   }
 
@@ -599,14 +616,7 @@ final class ReporterModule: ExactModule {
     let scope = try scope(for: args.details)
     // nserror capture replaces a stackless javascript exception's description with its code.
     let event = Event(level: .error)
-    let image = args.bundleDebugId.map { id in
-      let info = DebugMeta()
-      info.type = "sourcemap"
-      info.codeFile = "app:///app.bundle.mjs"
-      info.debugID = id
-      return info
-    }
-    if let image { event.debugMeta = [image] }
+    let image = linkSourceMap(event, args.bundleDebugId)
     let failure = exception(args.name, args.message, args.frames, image)
     let mechanism = Mechanism(type: args.request == nil ? "generic" : "auto.http.client.exact")
     mechanism.handled = true
@@ -628,7 +638,17 @@ final class ReporterModule: ExactModule {
   func captureMessage(context: CallContext, args: LocalReporter_CaptureMessageArgs) async throws
     -> String
   {
-    try eventId(SentrySDK.capture(message: args.message, block: scope(for: args.details)))
+    let event = Event(level: .info)
+    event.message = SentryMessage(formatted: args.message)
+    if !args.frames.isEmpty {
+      let thread = SentryThread(threadId: 0)
+      thread.name = "Ibex"
+      thread.current = true
+      thread.crashed = false
+      thread.stacktrace = stacktrace(args.frames, linkSourceMap(event, args.bundleDebugId))
+      event.threads = [thread]
+    }
+    return try eventId(SentrySDK.capture(event: event, block: scope(for: args.details)))
   }
 
   func log(context: CallContext, args: LocalReporter_LogArgs) async throws {

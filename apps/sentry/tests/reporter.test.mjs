@@ -140,6 +140,45 @@ test('beforeSend can redact the final report without transmitting the original e
   expect(JSON.stringify(items)).not.toContain('private');
 });
 
+test('a message stack identifies its caller and leaves the session healthy', async () => {
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: { ...defaults, release: 'local', trackSessions: true } });
+  const record = { ...reporter, attachStacktrace: true };
+  async function purchase() { return await reportMessage(record, 'Received'); }
+  const id = await purchase();
+  await reportMessage({ ...record, beforeSend: event => ({ ...event, frames: [] }) }, 'Stripped');
+  await reportMessage(reporter, 'Next');
+  await reporter.destroy();
+  const events = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
+  expect(events).toHaveLength(3);
+  expect(events[0]).toMatchObject({ message: 'Received', level: 'info', event_id: id });
+  expect(events[0].exception).toBeUndefined();
+  const [thread] = events[0].threads.values;
+  expect(thread).toMatchObject({ id: 0, current: true, crashed: false });
+  expect(thread.stacktrace.frames.at(-1)).toMatchObject({ filename: 'reporter.test.mjs', function: 'purchase' });
+  expect(events[1].threads).toBeUndefined();
+  expect(events[2].threads).toBeUndefined();
+  const sessions = items.filter(([h]) => h.type === 'session');
+  expect(sessions.length).toBeGreaterThan(0);
+  for (const [, session] of sessions) expect(session.errors).toBe(0);
+});
+
+test('a message links the private map only when it has a matching bundle frame', async () => {
+  const { reporter, items } = await readyReceiver();
+  const bundleDebugId = '58d1405b-46c5-4b00-b2df-815584510a3f';
+  const frame = { file: 'app.92ff012a4431.mjs', functionName: 'buy', line: 3, column: 9 };
+  for (const frames of [[frame], [], [{ ...frame, file: 'unrelated.js' }]]) {
+    await reporter.captureMessage({ message: 'Order', details: anonymous, frames, bundleDebugId });
+  }
+  await reporter.destroy();
+  const events = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
+  const path = 'app:///' + frame.file;
+  expect(events[0].threads.values[0].stacktrace.frames[0].abs_path).toBe(path);
+  expect(events[0].debug_meta.images).toEqual([{ type: 'sourcemap', code_file: path, debug_id: bundleDebugId }]);
+  expect(events[1].debug_meta).toBeUndefined();
+  expect(events[2].debug_meta).toBeUndefined();
+});
+
 test('a dropped report or a broken filter cannot trigger recovery or change the original result', async () => {
   const { reporter, items } = await readyReceiver();
   const failure = new Error('original');

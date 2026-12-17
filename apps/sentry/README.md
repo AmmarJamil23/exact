@@ -1260,6 +1260,10 @@ A returned response passes `undefined` and the app still receives its response.
 Use `reportMessage({ captureMessage, beforeSend }, message, details)` for
 messages. Its filter accepts a `MessageReport` and a dropped message
 rejects without an ID. Omit `details` for an anonymous message.
+To include the TypeScript caller, pass `attachStacktrace: true` next to
+`captureMessage`. The stack appears on the current thread and uses the
+same private maps as errors. An informational message leaves the session
+error count unchanged. A filter can remove the stack by clearing `frames`.
 
 This filter runs in the app before the module call. Direct SDK calls,
 deployment context, traces, logs, feedback, replay and native crashes

@@ -53,17 +53,29 @@ function breadcrumb({ category, message, kind, level, timestampMs, data }) {
   return result;
 }
 
+function stacktrace(frames) {
+  return {
+    frames: frames.map(frame => ({
+      filename: frame.file, function: frame.functionName || undefined,
+      lineno: frame.line, colno: frame.column, in_app: true,
+    })),
+  };
+}
+
 function exception({ name, frames }, message) {
   const value = { type: name, value: message };
-  if (frames.length) {
-    value.stacktrace = {
-      frames: frames.map(frame => ({
-        filename: frame.file, function: frame.functionName || undefined,
-        lineno: frame.line, colno: frame.column, in_app: true,
-      })),
-    };
-  }
+  if (frames.length) value.stacktrace = stacktrace(frames);
   return value;
+}
+
+function linkSourceMap(event, values, bundleDebugId) {
+  if (!bundleDebugId) return;
+  const appFrames = values.flatMap(value => value.stacktrace?.frames ?? [])
+    .filter(frame => /^app\.[0-9a-f]{12}\.mjs$/.test(frame.filename));
+  if (new Set(appFrames.map(frame => frame.filename)).size !== 1) return;
+  const codeFile = 'app:///' + appFrames[0].filename;
+  for (const frame of appFrames) frame.abs_path = codeFile;
+  event.debug_meta = { images: [{ type: 'sourcemap', code_file: codeFile, debug_id: bundleDebugId }] };
 }
 
 function validate(deployment) {
@@ -414,23 +426,20 @@ export function createReporter(transport, retryOffline = false, context) {
       values.push({ ...exception({ name, frames }, message), mechanism });
       const event = { level: 'error', exception: { values } };
       if (request) event.request = { method: request.method, url: request.route };
-      if (bundleDebugId) {
-        const appFrames = values.flatMap(value => value.stacktrace?.frames ?? [])
-          .filter(frame => /^app\.[0-9a-f]{12}\.mjs$/.test(frame.filename));
-        const files = new Set(appFrames.map(frame => frame.filename));
-        if (files.size === 1) {
-          const codeFile = 'app:///' + appFrames[0].filename;
-          for (const frame of appFrames) frame.abs_path = codeFile;
-          event.debug_meta = { images: [{ type: 'sourcemap', code_file: codeFile, debug_id: bundleDebugId }] };
-        }
-      }
+      linkSourceMap(event, values, bundleDebugId);
       return inTrace(details.trace, scope => {
         scope.setContext('error', { code });
         return capture(scope, details, event);
       });
     },
-    async captureMessage({ message, details }) {
-      return inTrace(details.trace, scope => capture(scope, details, { message, level: 'info' }));
+    async captureMessage({ message, details, frames = [], bundleDebugId }) {
+      const event = { message, level: 'info' };
+      if (frames.length) {
+        // a synthetic exception for this message would register a release health error.
+        event.threads = { values: [{ id: 0, name: 'JavaScript', current: true, crashed: false, stacktrace: stacktrace(frames) }] };
+        linkSourceMap(event, event.threads.values, bundleDebugId);
+      }
+      return inTrace(details.trace, scope => capture(scope, details, event));
     },
     async log({ level, message, attributes, trace }) {
       if (!['trace', 'debug', 'info', 'warn', 'error', 'fatal'].includes(level)) {

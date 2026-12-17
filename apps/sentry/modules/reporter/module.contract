@@ -170,7 +170,7 @@ module:
   async traceHeaders(trace: ReportTrace) -> ReportHeaders
   async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportFields?, httpStatus: int?) -> unit
   async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[], causes: ReportCause[], bundleDebugId: string?, request: ReportRequest?) -> string
-  async captureMessage(message: string, details: ReportContext) -> string
+  async captureMessage(message: string, details: ReportContext, frames: ReportFrame[], bundleDebugId: string?) -> string
   async log(level: string, message: string, attributes: ReportFields?, trace: ReportTrace?) -> unit
   async metric(kind: string, name: string, value: number, unit: string?, attributes: ReportFields?, trace: ReportTrace?) -> unit
   async feedback(eventId: string?, message: string, name: string?, email: string?, attachments: ReportAttachment[]) -> unit
