@@ -1094,6 +1094,13 @@ pub fn typography(plan: &exact_plan::Plan) -> bool {
             .expect("scene schema");
     plan.nodes.iter().any(|n| {
         n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            if n.node_type == NodeType::Text as u8
+                && b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::Markup as u16
+            {
+                return literal_string(plan, b.expr)
+                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
+            }
             b.kind == exact_plan::BindingKind::Style
                 && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
                     !(r.2 && !b.written && has_heading(plan, &n))

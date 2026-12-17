@@ -625,6 +625,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [7, "Select paragraph styles for Markdown labels even without font declarations (LLP 1186.005 D1)."],
   [133, "Keep tab taps and stacking in sync, render optional image effects, report VoiceOver changes and link app SDKs (LLPs 1172.007, 1172.008.003, 1240.003 and 1245.000)."],
   [31, "Keep the UIKit reader across simultaneous top padding and bar changes and a temporary clamp when the bar returns (LLP 1245.000 S3)."],
   [7, "Hide UIKit bars before dropping the large title so the safe top returns at the scroll origin (LLP 1172.007 E7)."],
@@ -1391,6 +1392,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [40, "Measure Markdown labels with the displayed text and line breaks when markup changes (LLP 1186.005 D1)."],
   [125, "Carry local color declarations with a revision and resolve neutral drawing inputs at request and reply (LLP 1231.000 D30)."],
   [68, "Publish fixed hit areas and bundled tab icons and read state colours, shadows and screen reader status (LLPs 1172.007, 1245.000 and 1258.003)."],
   [18, "Apply natural image sizes against the acknowledged drawing revision (LLP 1231.000 D30)."],

@@ -898,11 +898,14 @@ pub(super) fn paragraph_hyphens(value: u8) -> exact_schema::Hyphens {
 }
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn field_white_space(
+pub(super) fn text_white_space(
     field: bool,
+    markdown: bool,
     authored: exact_schema::WhiteSpace,
 ) -> exact_schema::WhiteSpace {
-    if field && !authored.preserves() {
+    if (field && !authored.preserves())
+        || (markdown && authored == exact_schema::WhiteSpace::Normal)
+    {
         exact_schema::WhiteSpace::PreWrap
     } else {
         authored
@@ -945,7 +948,12 @@ pub(super) fn measure_points(
         let single_run;
         let multi_runs;
         let runs: &[TextRun<'_>] = if r.runs.is_empty() {
-            let shown = hyphens.shown(alloc::borrow::Cow::Borrowed(r.text));
+            let displayed = if r.markdown {
+                alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text))
+            } else {
+                alloc::borrow::Cow::Borrowed(r.text)
+            };
+            let shown = hyphens.shown(displayed);
             single_run = [TextRun::new(shown, style)];
             &single_run
         } else {
@@ -992,8 +1000,9 @@ pub(super) fn measure_points(
                 text_wrap_style: TextWrapStyle::from_wire(r.typography.text_wrap_style)
                     .unwrap_or_default(),
                 hyphens,
-                white_space: field_white_space(
+                white_space: text_white_space(
                     r.field,
+                    r.markdown,
                     if r.typography.whitespace != 0 {
                         WhiteSpace::from_wire(r.typography.whitespace).unwrap_or_default()
                     } else {
@@ -1259,6 +1268,7 @@ mod tests {
             alignment: 0,
             field: false,
             single_line_field: false,
+            markdown: false,
             white_space: 0,
             text_overflow: 0,
             face: TextFace::default(),
