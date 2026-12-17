@@ -18,7 +18,13 @@ export function reportingOptions(
 }
 
 type Span = { name: string; operation: string; parent?: ReportTrace | null; remote?: ReportParent | null };
-type Outcome = { failed: boolean; attributes: ReportFields | null; httpStatus: number | null };
+const statuses = Object.freeze([
+  'ok', 'deadline_exceeded', 'unauthenticated', 'permission_denied', 'not_found',
+  'resource_exhausted', 'invalid_argument', 'unimplemented', 'unavailable', 'internal_error',
+  'unknown_error', 'cancelled', 'already_exists', 'failed_precondition', 'aborted', 'out_of_range', 'data_loss',
+] as const);
+export type ReportStatus = typeof statuses[number];
+type Outcome = { status: ReportStatus; attributes: ReportFields | null };
 type Tracing = {
   beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null }): Promise<ReportTrace>;
   finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
@@ -52,15 +58,18 @@ export async function withTrace<T>(
   try {
     trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null, remote: span.remote ?? null });
   } catch {}
-  const outcome: Outcome = { failed: false, attributes: null, httpStatus: null };
+  const outcome: Outcome = { status: 'ok', attributes: null };
   try {
     return await run(trace, outcome);
   } catch (error) {
-    outcome.failed = true;
+    if (outcome.status === 'ok') outcome.status = 'internal_error';
     throw error;
   } finally {
     if (trace) {
-      try { await recorder.finishTrace({ trace, ...outcome }); } catch {}
+      try {
+        const status = statuses.includes(outcome.status) ? outcome.status : 'internal_error';
+        await recorder.finishTrace({ trace, status, attributes: outcome.attributes });
+      } catch {}
     }
   }
 }
@@ -76,6 +85,24 @@ function matchesStatus(config: FailedRequests, status: number): boolean {
   if (!config.statusCodes) return status >= 500;
   return config.statusCodes.some(code => typeof code === 'number'
     ? status === code : status >= code[0] && status <= code[1]);
+}
+
+// use the browser sdk's http mapping on every host, including android's unmapped 4xx codes.
+function responseStatus(code: number): ReportStatus {
+  if (code < 400) return 'ok';
+  switch (code) {
+    case 401: return 'unauthenticated';
+    case 403: return 'permission_denied';
+    case 404: return 'not_found';
+    case 409: return 'already_exists';
+    case 413: return 'failed_precondition';
+    case 429: return 'resource_exhausted';
+    case 499: return 'cancelled';
+    case 501: return 'unimplemented';
+    case 503: return 'unavailable';
+    case 504: return 'deadline_exceeded';
+    default: return code < 500 ? 'invalid_argument' : 'internal_error';
+  }
 }
 
 type GraphQL =
@@ -163,9 +190,13 @@ export function traceRequest<T extends { status: number }>(
       throw error;
     }
     const { status } = response;
-    result.httpStatus = status === 0 ? null : status;
-    result.failed = status < 100 || status >= 400;
-    if (observe) await report(result.httpStatus);
+    const code = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+    result.status = code === null ? 'internal_error' : responseStatus(code);
+    if (code !== null) {
+      result.attributes ??= reportFields({});
+      result.attributes.numbers.push({ key: 'http.response.status_code', value: code });
+    }
+    if (observe && (code !== null || status === 0)) await report(code);
     return response;
   });
 }
@@ -419,7 +450,7 @@ export function reportAction<T>(
       return value;
     },
     (locations, causes, original) => {
-      result.failed = true;
+      result.status = 'internal_error';
       const failure = action.error ?? { name: 'ActionError', message: name, code: 0 };
       return captureFailure(recorder, {
         ...failure, frames: locations, causes, bundleDebugId, request: null,

@@ -464,29 +464,18 @@ final class ReporterModule: ExactModule {
   }
 
   func finishTrace(context: CallContext, args: LocalReporter_FinishTraceArgs) async throws {
+    let statuses: [SentrySpanStatus] = [
+      .ok, .deadlineExceeded, .unauthenticated, .permissionDenied, .notFound, .resourceExhausted,
+      .invalidArgument, .unimplemented, .unavailable, .internalError, .unknownError, .cancelled,
+      .alreadyExists, .failedPrecondition, .aborted, .outOfRange, .dataLoss,
+    ]
+    guard let status = statuses.first(where: { $0.name == args.status }) else {
+      throw ReportError.invalidTrace
+    }
     let span = try running(args.trace)
     remove(span)
     for (key, value) in args.attributes?.telemetry ?? [:] { span.setData(value: value, key: key) }
-    guard let code = args.httpStatus else {
-      span.finish(status: args.failed ? .internalError : .ok)
-      return
-    }
-    span.setData(value: code, key: "http.response.status_code")
-    switch code {
-    case 100...399: span.finish(status: .ok)
-    case 401: span.finish(status: .unauthenticated)
-    case 403: span.finish(status: .permissionDenied)
-    case 404: span.finish(status: .notFound)
-    case 409: span.finish(status: .alreadyExists)
-    case 413: span.finish(status: .failedPrecondition)
-    case 429: span.finish(status: .resourceExhausted)
-    case 499: span.finish(status: .cancelled)
-    case 400...499: span.finish(status: .invalidArgument)
-    case 501: span.finish(status: .unimplemented)
-    case 503: span.finish(status: .unavailable)
-    case 504: span.finish(status: .deadlineExceeded)
-    default: span.finish(status: .internalError)
-    }
+    span.finish(status: status)
   }
 
   private func detach() {

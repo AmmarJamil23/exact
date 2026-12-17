@@ -512,14 +512,12 @@ suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): Repor
 }
 
 suspend fun finishTrace(
-    context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: ReportFields?,
-    httpStatus: Long?
+    context: ExactModuleContext, trace: ReportTrace, status: String, attributes: ReportFields?
 ) {
+    val outcome = SpanStatus.values().first { it != SpanStatus.UNKNOWN && it.name.lowercase() == status }
     val span = context.reporter().take(trace)
     for ((key, value) in attributes.telemetry()) span.setData(key, value)
-    val status = if (failed) SpanStatus.INTERNAL_ERROR else SpanStatus.OK
-    if (httpStatus != null) span.setData("http.response.status_code", httpStatus)
-    span.finish(SpanStatus.fromHttpStatusCode(httpStatus?.toInt(), status))
+    span.finish(outcome)
 }
 
 private fun checkedFiles(files: List<ReportAttachment>): List<Attachment> {

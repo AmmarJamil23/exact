@@ -223,7 +223,7 @@ test('event extras do not set user identity or persist on a shared trace', async
   await reportMessage(reporter, 'One', { trace, extra: reportFields(extra), user: { id: 'customer' } });
   await reportMessage(reporter, 'Two', { trace, extra: reportFields(extra) });
   await reportMessage(reporter, 'Three', { trace });
-  await reporter.finishTrace({ trace, failed: false, attributes: null });
+  await reporter.finishTrace({ trace, status: 'ok', attributes: null });
   await reporter.destroy();
   const [one, two, three] = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
   expect(one.user.id).toBe('customer');
@@ -371,7 +371,7 @@ test('attachments are copied into one event and excluded from the next capture o
   data.fill(1);
   const id = await sent;
   await reporter.captureMessage({ message: 'Two', details: { ...anonymous, trace } });
-  await reporter.finishTrace({ trace, failed: false, attributes: null });
+  await reporter.finishTrace({ trace, status: 'ok', attributes: null });
   await reporter.destroy();
   expect(items[0][1].event_id).toBe(id);
   const files = items.filter(([header]) => header.type === 'attachment');
@@ -597,7 +597,7 @@ test('screen timing uses the recorded frames and stays independent of an overlap
     ...launch, name: 'Detail', startedAt: epochAtZero + 250,
     initialAt: epochAtZero + 311, fullAt: epochAtZero + 587,
   });
-  await reporter.finishTrace({ trace, failed: false, attributes: null });
+  await reporter.finishTrace({ trace, status: 'ok', attributes: null });
   await reporter.destroy();
   const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
   expect(spans).toHaveLength(7);
@@ -651,7 +651,7 @@ test('measurements belong to the root of the supplied span and metrics retain un
   const metric = { kind: 'distribution', name: 'cart.size', value: 997, unit: 'byte', attributes: null, trace: a };
   await expect(reporter.metric({ ...metric, unit: '' })).rejects.toThrow();
   await reporter.metric(metric);
-  for (const trace of [child, b, a]) await reporter.finishTrace({ trace, failed: false, attributes: null });
+  for (const trace of [child, b, a]) await reporter.finishTrace({ trace, status: 'ok', attributes: null });
   await expect(reporter.setMeasurement(measurement)).rejects.toThrow();
   await reporter.destroy();
   const sent = type => items.filter(([h]) => h.type === type).flatMap(([, data]) => data.items);
@@ -780,7 +780,7 @@ test('only an opted-in mount rotates health sessions and an open trace uses the 
   visible(true);
   visible(true);
   await reportException(app.reporter, new Error(), { details: { trace } });
-  await app.reporter.finishTrace({ trace, failed: true });
+  await app.reporter.finishTrace({ trace, status: 'internal_error' });
   await app.reporter.shutdown();
   visible(false);
   visible(true);
@@ -859,9 +859,9 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   const second = await reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: b } });
   await reporter.log({ level: 'warn', message: 'Rejected', attributes, trace: a });
   await reporter.metric({ kind: 'count', name: 'reject', value: 1, attributes, trace: a });
-  await reporter.finishTrace({ trace: b, failed: false, attributes: null });
-  await reporter.finishTrace({ trace: a, failed: true, attributes });
-  await expect(reporter.finishTrace({ trace: a, failed: true, attributes })).rejects.toThrow();
+  await reporter.finishTrace({ trace: b, status: 'ok', attributes: null });
+  await reporter.finishTrace({ trace: a, status: 'internal_error', attributes });
+  await expect(reporter.finishTrace({ trace: a, status: 'internal_error', attributes })).rejects.toThrow();
   await reporter.destroy();
   expect(getActiveSpan()).toBe(previous);
   expect(getClient()).toBe(client);
@@ -922,7 +922,7 @@ test('closing a parent cancels only its own unfinished descendants', async () =>
   const child = await begin(one);
   const nested = await begin(child);
   await expect(begin({ ...one, traceId: two.traceId })).rejects.toThrow();
-  await reporter.finishTrace({ trace: one, failed: false, attributes: null });
+  await reporter.finishTrace({ trace: one, status: 'ok', attributes: null });
   for (const trace of [one, child, nested]) {
     await expect(reporter.traceHeaders({ trace })).rejects.toThrow();
     await expect(begin(trace)).rejects.toThrow();
@@ -940,7 +940,7 @@ test('unmounting one app closes its abandoned spans without affecting another ap
   const left = await readyReceiver();
   const right = await readyReceiver();
   const trace = await left.reporter.beginTrace({ name: 'Checkout', operation: 'task' });
-  await expect(right.reporter.finishTrace({ trace, failed: false, attributes: null })).rejects.toThrow();
+  await expect(right.reporter.finishTrace({ trace, status: 'ok', attributes: null })).rejects.toThrow();
   await left.reporter.destroy();
   await right.reporter.destroy();
   expect(left.items.find(([item]) => item.type === 'span')[1].items[0].trace_id).toBe(trace.traceId);
@@ -1023,9 +1023,9 @@ test('telemetry failures do not mask application results or change the thrown er
     expect(headers).toBeNull();
     throw problem;
   })).rejects.toBe(problem);
-  expect(finished).toMatchObject({ failed: true, httpStatus: null });
+  expect(finished).toMatchObject({ status: 'internal_error' });
   expect(await withTrace(recorder, span, () => 7)).toBe(7);
-  expect(finished.failed).toBe(false);
+  expect(finished.status).toBe('ok');
 });
 
 test('one action reports a rejected promise with safe linked causes and a failed trace', async () => {

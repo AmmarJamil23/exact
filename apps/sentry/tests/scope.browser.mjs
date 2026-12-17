@@ -51,7 +51,7 @@ export async function testScopeIsolation(browser, reporterScript) {
       });
       await reporter.log({ level: 'info', message: 'Saved', attributes: null, trace });
       await reporter.metric({ kind: 'count', name: 'save', value: 1, attributes: null, trace });
-      await reporter.finishTrace({ trace, failed: true, attributes: null });
+      await reporter.finishTrace({ trace, status: 'internal_error', attributes: null });
       await reporter.feedback({ eventId, message: 'Try again' });
       await reporter.destroy();
       return { outgoing, observed, users: hostScopes.map(scope => scope.getUser().id) };

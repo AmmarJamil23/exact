@@ -17,11 +17,11 @@ const bundle = await build({
     contents: `
       export {
         BrowserClient, Scope, captureFeedback, defaultStackParser, featureFlagsIntegration, logger,
-        makeFetchTransport, metrics, setHttpStatus, spanToBaggageHeader, spanToTraceHeader,
+        makeFetchTransport, metrics, spanToBaggageHeader, spanToTraceHeader,
         startInactiveSpan, withActiveSpan, withScope,
       } from '@sentry/browser';
       export {
-        closeSession, createEnvelope, getRootSpan, makeOfflineTransport, makeSession,
+        closeSession, createEnvelope, getRootSpan, isStatusErrorMessageValid, makeOfflineTransport, makeSession,
         parseEnvelope, serializeEnvelope, updateSession, uuid4,
       } from '@sentry/core';
       export { NodeType } from '@sentry/rrweb-snapshot';

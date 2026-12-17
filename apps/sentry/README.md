@@ -486,6 +486,13 @@ Later writes, including `outcome.attributes`, replace matching keys.
 Declare a new span for a child operation. Avoid the reserved `sentry.`
 and `thread.` prefixes. Keep app logic independent of recording.
 
+Set `outcome.status` to a `ReportStatus` such as `'cancelled'` or
+`'deadline_exceeded'` when you know why the action ended. A thrown error
+changes `'ok'` to `'internal_error'` and preserves a more specific reason.
+The browser records cancellation as `ok` with `sentry.status.message`
+set to `cancelled`. Native spans keep the status directly. `traceRequest`
+maps HTTP responses to the same statuses on all four targets.
+
 Use `setMeasurement` from `local/reporter` before finishing a trace.
 For example, pass the size of the response body after a request.
 

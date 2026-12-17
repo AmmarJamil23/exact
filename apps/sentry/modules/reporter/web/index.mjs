@@ -1,6 +1,6 @@
 import {
   BrowserClient, Scope, captureFeedback, closeSession, defaultStackParser, featureFlagsIntegration,
-  getRootSpan, logger, makeFetchTransport, makeSession, metrics, setHttpStatus, spanToBaggageHeader,
+  getRootSpan, isStatusErrorMessageValid, logger, makeFetchTransport, makeSession, metrics, spanToBaggageHeader,
   spanToTraceHeader, startInactiveSpan, updateSession, withActiveSpan, withScope,
 } from './sdk.generated.mjs';
 import { offlineTransport } from './outbox.mjs';
@@ -28,6 +28,12 @@ function telemetryFields(attributes) {
   const result = attributes ? values(attributes) : {};
   for (const key of Object.keys(result)) if (reserved(key)) delete result[key];
   return result;
+}
+
+function applyStatus(span, status) {
+  span.setStatus(status === 'ok' ? { code: 1 } : { code: 2, message: status });
+  // streamed spans treat cancellation as ok and drop the reason unless set explicitly.
+  if (status === 'cancelled') span.setAttribute('sentry.status.message', status);
 }
 
 function checkValue(value, unit) {
@@ -222,9 +228,7 @@ export function createReporter(transport, retryOffline = false, context) {
       if (current.parentId !== parentId) continue;
       cancelChildren(id);
       active.delete(id);
-      current.span.setStatus({ code: 2, message: 'cancelled' });
-      // streamed spans treat cancellation as ok and drop the reason unless set explicitly.
-      current.span.setAttribute('sentry.status.message', 'cancelled');
+      applyStatus(current.span, 'cancelled');
       withScope(current.scope, () => current.span.end());
     }
   }
@@ -420,14 +424,14 @@ export function createReporter(transport, retryOffline = false, context) {
         return { sentryTrace: spanToTraceHeader(span), baggage: spanToBaggageHeader(span) ?? null };
       });
     },
-    async finishTrace({ trace, failed, attributes, httpStatus }) {
+    async finishTrace({ trace, status, attributes }) {
+      if (status !== 'ok' && !isStatusErrorMessageValid(status)) throw new Error('Invalid span status');
       inTrace(trace, () => {
         const { span } = active.get(trace.spanId);
         cancelChildren(trace.spanId);
         active.delete(trace.spanId);
         span.setAttributes(telemetryFields(attributes));
-        if (httpStatus != null) setHttpStatus(span, httpStatus);
-        else span.setStatus(failed ? { code: 2, message: 'internal_error' } : { code: 1 });
+        applyStatus(span, status);
         span.end();
       });
       await profiler?.end(trace.spanId);

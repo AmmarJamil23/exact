@@ -60,7 +60,7 @@ try {
       const trace = await reporter.beginTrace({ name: 'Test', operation: 'test' });
       const details = { user: { id: 'buyer' }, tags: [], contexts: [], attachments: [], featureFlags: [], fingerprint: [], breadcrumbs: [], trace };
       const id = await reporter.captureException({ name: 'Test', message: 'Test', details, code: 42, frames: [], causes: [] });
-      await reporter.finishTrace({ trace, failed: true, attributes: null });
+      await reporter.finishTrace({ trace, status: 'internal_error', attributes: null });
       await reporter.flush({ timeoutMs: 1000 });
       return id;
     });

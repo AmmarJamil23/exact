@@ -1,9 +1,66 @@
 import { expect, test } from 'bun:test';
-import { reportFields, withTrace } from '../report.ts';
+import { getSpanStatusFromHttpCode } from '@sentry/core';
+import { reportFields, traceRequest, withTrace } from '../report.ts';
 import { readyReceiver } from './receiver.mjs';
 
 const root = { name: 'Cart', operation: 'checkout' };
 const spans = items => items.filter(([header]) => header.type === 'span').flatMap(([, data]) => data.items);
+
+test('every HTTP response maps to the same status as the pinned Sentry SDK', async () => {
+  let result;
+  const recorder = {
+    async beginTrace() { return {}; },
+    async finishTrace(value) { result = value; },
+  };
+  const request = { method: 'GET', route: '/cart', url: 'https://example.test/cart', trustedOrigins: [] };
+  for (let status = 100; status < 600; status++) {
+    await traceRequest(recorder, request, async () => ({ status }));
+    expect(result.status).toBe(getSpanStatusFromHttpCode(status).message ?? 'ok');
+    expect(result.attributes.numbers).toEqual([{ key: 'http.response.status_code', value: status }]);
+  }
+  for (const status of [0, 99, 600, 401.25, NaN, Infinity]) {
+    await traceRequest(recorder, request, async () => ({ status }));
+    expect(result.status).toBe('internal_error');
+    expect(result.attributes.numbers).toEqual([]);
+  }
+});
+
+test('explicit statuses preserve cancellation, timeouts and errors without arbitrary messages', async () => {
+  const { reporter, items } = await readyReceiver();
+  const statuses = ['cancelled', 'deadline_exceeded', 'unauthenticated', 'permission_denied', 'not_found',
+    'resource_exhausted', 'invalid_argument', 'unimplemented', 'unavailable', 'internal_error', 'unknown_error',
+    'already_exists', 'failed_precondition', 'aborted', 'out_of_range', 'data_loss'];
+  for (const status of statuses) {
+    const result = await withTrace(reporter, { ...root, name: status }, (_, outcome) => {
+      outcome.status = status;
+      return 7;
+    });
+    expect(result).toBe(7);
+  }
+  const trace = await reporter.beginTrace(root);
+  await expect(reporter.finishTrace({ trace, status: 'private' })).rejects.toThrow('Invalid span status');
+  await reporter.finishTrace({ trace, status: 'ok' });
+  const error = new Error('never serialized');
+  for (const [name, status] of [['Unexpected', 'ok'], ['Cancel', 'cancelled'], ['Invalid', 'private']]) {
+    await expect(withTrace(reporter, { ...root, name }, (_, outcome) => {
+      outcome.status = status;
+      throw error;
+    })).rejects.toBe(error);
+  }
+  await reporter.destroy();
+  const all = spans(items);
+  expect(all).toHaveLength(statuses.length + 4);
+  expect(JSON.stringify(all)).not.toMatch(/private|never serialized/);
+  const byName = name => all.find(s => s.name === name);
+  const reason = name => byName(name).attributes['sentry.status.message'].value;
+  for (const status of statuses) {
+    expect(reason(status)).toBe(status);
+    expect(byName(status).status).toBe(status === 'cancelled' ? 'ok' : 'error');
+  }
+  expect(reason('Unexpected')).toBe('internal_error');
+  expect(reason('Cancel')).toBe('cancelled');
+  expect(reason('Invalid')).toBe('internal_error');
+});
 
 test('attributes stay on the selected span and cannot change sdk attribution', async () => {
   const { reporter, items } = await readyReceiver();
@@ -20,9 +77,9 @@ test('attributes stay on the selected span and cannot change sdk attribution', a
   for (const name of ['thread.id', 'user.id', 'sentry.op', 'report.span', 'report.trace']) {
     await expect(reporter.setMeasurement({ trace, name, value: 9 })).rejects.toThrow();
   }
-  await reporter.finishTrace({ trace, failed: false, attributes: reportFields({ stage: 'done' }) });
+  await reporter.finishTrace({ trace, status: 'ok', attributes: reportFields({ stage: 'done' }) });
   await expect(update({ price: 0 })).rejects.toThrow();
-  await reporter.finishTrace({ trace: parent, failed: false });
+  await reporter.finishTrace({ trace: parent, status: 'ok' });
   await reporter.destroy();
   const all = spans(items);
   expect(all).toHaveLength(2);
