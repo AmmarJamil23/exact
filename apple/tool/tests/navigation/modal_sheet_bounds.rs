@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 //! Automated iOS Simulator regression test for modal sheet container bounds propagation
 //! (`apple/swift/Navigation.swift`, `apple/swift/ModalPresent.swift`, `apple/swift/App.swift`).
 //!
