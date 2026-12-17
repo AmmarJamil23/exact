@@ -70,7 +70,7 @@ def stage_app(app, work, *, android):
 def build(platform, app, work):
     source = stage_app(app, work, android=platform == "android")
     if platform == "web":
-        with (work / "web.json").open("xb") as report:
+        with (work / "dist.json").open("xb") as report:
             subprocess.run(["exact", "--static-web", "build", source, "--map", "--out", work / "dist",
                             "--json"], env=local_env(), stdout=report, check=True)
         bytecode = None
@@ -84,7 +84,7 @@ def build(platform, app, work):
 
 
 def web_asset(work):
-    maps = json.loads(regular(work / "web.json").read_bytes())["result"].get("app_source_maps", {})
+    maps = json.loads(regular(work / "dist.json").read_bytes())["result"].get("app_source_maps", {})
     assets = list((work / "dist/assets").glob("app.*.mjs"))
     if len(assets) != 1 or list(maps) != ["assets/" + assets[0].name]:
         raise ValueError("expected exactly one mapped app asset in dist")
@@ -94,7 +94,7 @@ def web_asset(work):
 def stage_maps(work, out, bytecode):
     identifier = regular(work / "app/build-id.ts")
     if bytecode is None:
-        args = ["stage-web", identifier, work / "web.json", web_asset(work)]
+        args = ["stage-web", identifier, work / "dist.json", web_asset(work)]
     else:
         args = ["stage", identifier, work / "symbols", regular(bytecode)]
     subprocess.run(["bun", SOURCE / "symbols.mjs", *args, out], env=local_env(), check=True)

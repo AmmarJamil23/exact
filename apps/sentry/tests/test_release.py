@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import UUID
@@ -69,7 +70,10 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(UUID(identifier).version, 4)
         self.assertIn(identifier, asset.read_text())
         self.assertFalse(list((self.build / "dist").rglob("*.map")))
-        report = json.loads((self.build / "web.json").read_bytes())
+        # the static server requires a matching build record adjacent to the publication.
+        script = 'import {staticPublication} from "./web/serve/serve.mjs"; staticPublication(process.argv[1]);'
+        subprocess.run(["bun", "-e", script, self.build / "dist"], cwd=SOURCE.parents[1], check=True)
+        report = json.loads((self.build / "dist.json").read_bytes())
         record = report["result"]["app_source_maps"]["assets/" + asset.name]
         self.assertNotIn("sourcesContent", record["map"])
         private_map = json.loads((self.build / "upload" / (asset.name + ".map")).read_bytes())
