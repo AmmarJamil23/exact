@@ -11,7 +11,7 @@ const map = new SourceMap(nativeSymbols(directory, bytecode).map);
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
   const event = JSON.parse(line);
-  if (event.filename === 'app.bundle.mjs' && event.lineno > 0 && event.colno > 0) {
+  if (['app.bundle.mjs', 'app:///app.bundle.mjs'].includes(event.filename) && event.lineno > 0 && event.colno > 0) {
     const entry = map.findEntry(event.lineno - 1, event.colno - 1);
     if (entry?.originalSource && entry.generatedLine === event.lineno - 1) {
       event.original = {

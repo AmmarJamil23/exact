@@ -2,6 +2,7 @@ import type {
   ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
   ReportTag, ReportTrace,
 } from 'local/reporter';
+import { bundleDebugId } from './build-id';
 
 type Span = { name: string; operation: string };
 type Outcome = { failed: boolean; attributes: ReportTag[]; httpStatus: number | null };
@@ -120,7 +121,7 @@ export async function withErrorReporting<T>(
 type Description = { name: string; message: string; code: number };
 type Exceptions = {
   captureException(input: Description & {
-    details: ReportContext; frames: ReportFrame[]; causes: ReportCause[];
+    details: ReportContext; frames: ReportFrame[]; causes: ReportCause[]; bundleDebugId: string | null;
   }): Promise<string>;
 };
 
@@ -140,7 +141,7 @@ export function reportAction<T>(
       result.failed = true;
       const failure = action.error ?? { name: 'ActionError', message: name, code: 0 };
       return recorder.captureException({
-        ...failure, frames: locations, causes,
+        ...failure, frames: locations, causes, bundleDebugId,
         details: {
           userId: null, tags: [], contexts: [], fingerprint: [], ...details, trace,
           breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],

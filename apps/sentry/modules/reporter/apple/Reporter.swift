@@ -204,14 +204,15 @@ final class ReporterModule: ExactModule {
     return id.sentryIdString
   }
 
-  private func exception(_ name: String, _ message: String, _ locations: [ReportFrame]) -> Exception
-  {
+  private func exception(
+    _ name: String, _ message: String, _ locations: [ReportFrame], _ image: DebugMeta?
+  ) -> Exception {
     let exception = Exception(value: message, type: name)
     if !locations.isEmpty {
       let frames = locations.map { item in
         let frame = Frame()
         frame.platform = "javascript"
-        frame.fileName = item.file
+        frame.fileName = item.file == "app.bundle.mjs" ? image?.codeFile ?? item.file : item.file
         frame.function = item.functionName.isEmpty ? nil : item.functionName
         frame.lineNumber = NSNumber(value: item.line)
         frame.columnNumber = NSNumber(value: item.column)
@@ -229,9 +230,17 @@ final class ReporterModule: ExactModule {
     let scope = try scope(for: args.details)
     if !args.frames.isEmpty || !args.causes.isEmpty {
       let event = Event(level: .error)
+      let image = args.bundleDebugId.map { id in
+        let info = DebugMeta()
+        info.type = "sourcemap"
+        info.codeFile = "app:///app.bundle.mjs"
+        info.debugID = id
+        return info
+      }
+      if let image { event.debugMeta = [image] }
       event.exceptions =
-        args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames) }
-        + [exception(args.name, args.message, args.frames)]
+        args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames, image) }
+        + [exception(args.name, args.message, args.frames, image)]
       event.extra = ["code": args.code]
       return try eventId(SentrySDK.capture(event: event, scope: scope))
     }

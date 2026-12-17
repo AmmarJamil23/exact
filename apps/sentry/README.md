@@ -99,7 +99,7 @@ framework slice for each Apple target.
 ```sh
 unzip -q "$work/sentry.zip" -d "$work"
 mkdir -p "$work/sentry"
-cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/app.ts apps/sentry/report.ts apps/sentry/modules "$work/sentry/"
+cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/app.ts apps/sentry/report.ts apps/sentry/build-id.ts apps/sentry/modules "$work/sentry/"
 sdk="$work/Sentry-Dynamic.xcframework"
 reporter="$work/sentry/modules/reporter"
 ditto "$sdk/ios-arm64_x86_64-simulator/Sentry.framework" "$reporter/ios/Frameworks/iphonesimulator/Sentry.framework"
@@ -169,6 +169,37 @@ bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json | bun 
 The map omits source text and generated lines changed by dependency
 rewrites. If admission changes the line count, the builder withholds the
 map. This procedure leaves the original event in Sentry unchanged.
+
+### Prepare source maps for a hosted project
+
+Give each distinct native TypeScript bundle a fresh debug ID, including
+each update. After preparing the temporary app above, set `src` to
+`"$work/sentry"` for Apple or `"$work/android"` for Android. Run these
+steps **before** building the app. Start with a fresh work directory.
+
+```sh
+bun apps/sentry/symbols.mjs create "$work/build-id.ts"
+cp "$work/build-id.ts" "$src/build-id.ts"
+mkdir "$work/symbols"
+contract build "$src/app.contract" --map -o "$work/symbols/app.plan"
+```
+
+Build that copy, then set `bytecode` as above. Check that the installed
+bytecode matches and that the bundle contains the debug ID. The helper
+stages a private upload directory with the map and a copy of the bundle.
+It appends the linking comments after the code to preserve frame positions.
+
+```sh
+bun apps/sentry/symbols.mjs stage "$work/build-id.ts" "$work/symbols" "$bytecode" "$work/upload"
+bunx sentry@4.8.0 sourcemaps resolve "$work/upload" --json
+```
+
+Expect one resolved map with a debug ID. Compare it to the
+`sourcemap` image in the exception's `debug_meta.images` for
+`app:///app.bundle.mjs`. The check is local. For a hosted project,
+review the staged JavaScript and source paths before using
+[Sentry's upload command](https://docs.sentry.io/platforms/javascript/sourcemaps/uploading/cli/)
+in CI. Keep credentials and the upload directory outside the app.
 
 ## Check the related reports
 
@@ -365,7 +396,7 @@ check that the crash appears only once. Reinstall an unmodified build.
 
 ## Use the pattern in an app
 
-Copy `modules/reporter` and [report.ts](report.ts). List `local/reporter`
+Copy `modules/reporter`, [report.ts](report.ts) and [build-id.ts](build-id.ts). List `local/reporter`
 in the app's `packages`.
 The [module declaration](modules/reporter/module.contract) supplies the
 TypeScript argument types. Each call gets a fresh scope. Use a short,
@@ -393,7 +424,7 @@ fourth argument to recover with the event ID so you can inspect it on screen.
 The helper follows up to five linked causes. It keeps up to 32 code
 locations per error and omits exception text, directories and URL
 parameters. Use a static action name. For a handled error without a stack,
-call `captureException` directly with `frames: [], causes: []`.
+call `captureException` directly with `frames: [], causes: [], bundleDebugId: null`.
 
 Use tags to filter events and `contexts` to describe the state at the
 time of the failure. For example, the sample's `coupon` context keeps

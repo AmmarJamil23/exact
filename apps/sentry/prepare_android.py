@@ -90,7 +90,7 @@ def prepare(destination, *, replay=False):
         )
         files[REPLAY] = stage_library(data, replay=True)
     destination.mkdir()
-    for name in ("app.contract", "app.json", "app.ts", "report.ts"):
+    for name in ("app.contract", "app.json", "app.ts", "report.ts", "build-id.ts"):
         shutil.copyfile(source / name, destination / name)
     shutil.copytree(source / "modules", destination / "modules")
     folder = destination / "modules/reporter/android"

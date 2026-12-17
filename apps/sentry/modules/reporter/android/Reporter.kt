@@ -19,6 +19,8 @@ import io.sentry.android.core.SentryAndroid
 import io.sentry.cache.EnvelopeCache
 import io.sentry.logger.SentryLogParameters
 import io.sentry.metrics.SentryMetricsParameters
+import io.sentry.protocol.DebugImage
+import io.sentry.protocol.DebugMeta
 import io.sentry.protocol.Feedback
 import io.sentry.protocol.Message
 import io.sentry.protocol.SentryException
@@ -245,7 +247,7 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     return id.toString()
 }
 
-private fun exception(name: String, message: String, frames: List<ReportFrame>) = SentryException().apply {
+private fun exception(name: String, message: String, frames: List<ReportFrame>, image: DebugImage?) = SentryException().apply {
     type = name
     value = message
     if (frames.isNotEmpty()) {
@@ -253,6 +255,7 @@ private fun exception(name: String, message: String, frames: List<ReportFrame>) 
             SentryStackFrame().apply {
                 platform = "javascript"
                 filename = frame.file
+                if (frame.file == "app.bundle.mjs") absPath = image?.codeFile
                 function = frame.functionName.ifEmpty { null }
                 lineno = Math.toIntExact(frame.line)
                 colno = Math.toIntExact(frame.column)
@@ -264,12 +267,20 @@ private fun exception(name: String, message: String, frames: List<ReportFrame>) 
 
 suspend fun captureException(
     context: ExactModuleContext, name: String, message: String, code: Long, details: ReportContext,
-    frames: List<ReportFrame>, causes: List<ReportCause>
+    frames: List<ReportFrame>, causes: List<ReportCause>, bundleDebugId: String?
 ): String = capture(context, details, SentryEvent().apply {
     level = SentryLevel.ERROR
     platform = "javascript"
-    exceptions = causes.map { exception(it.name, "Caused by ${it.name}", it.frames) } +
-        exception(name, message, frames)
+    val image = bundleDebugId?.let {
+        DebugImage().apply {
+            type = "sourcemap"
+            codeFile = "app:///app.bundle.mjs"
+            debugId = it
+        }
+    }
+    if (image != null) debugMeta = DebugMeta().apply { images = mutableListOf(image) }
+    exceptions = causes.map { exception(it.name, "Caused by ${it.name}", it.frames, image) } +
+        exception(name, message, frames, image)
     setExtra("code", code)
 })
 
