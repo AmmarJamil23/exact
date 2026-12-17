@@ -2228,6 +2228,7 @@ dependencies = [
  "ibex-bc",
  "ibex-compile",
  "ibex-heap",
+ "ibex-inspect",
  "ibex-seam",
  "ibex-value",
  "ibex-vm",
@@ -4761,6 +4762,16 @@ dependencies = [
  "ibex-value",
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ibex-inspect"
+version = "0.1.0"
+source = "git+https://github.com/expo/ibex3?branch=main#ea13edd8ace83c268509ce80d0f3b60bddeb408a"
+dependencies = [
+ "ibex-heap",
+ "ibex-value",
+ "ibex-vm",
 ]
 
 [[package]]

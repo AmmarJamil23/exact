@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[[example]]
+name = "profile_call"
+test = true
+
 [features]
 default = []
 intl = ["dep:exact-js-intl-catalogue"]
@@ -31,6 +35,7 @@ getrandom = "0.4"
 
 [dev-dependencies]
 ibex-compile.workspace = true
+ibex-inspect.workspace = true
 exact-js-ibex-compile = { path = "../ibex-compile" }
 exact-js-intl-pack = { path = "../intl-pack" }
 serde = { version = "1", features = ["derive"] }

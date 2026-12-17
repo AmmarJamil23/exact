@@ -110,7 +110,24 @@ struct Invocation {
 
 impl IbexAppCarrier {
     pub fn start_local_call(&self, source: &str, args: &[u8]) -> LocalCall {
-        let mut call = match Invocation::start(self, source, args) {
+        self.start(source, args, |_| {})
+    }
+
+    /// observe just this invocation, including turns after a provider replies.
+    /// the profiler is attached after realm preparation and dies with the call.
+    pub fn start_profiled_local_call(
+        &self,
+        source: &str,
+        args: &[u8],
+        profiler: Box<dyn ibex_vm::inspect_hooks::ProfilerSink>,
+    ) -> LocalCall {
+        self.start(source, args, |vm| {
+            vm.set_profiler(Some(profiler));
+        })
+    }
+
+    fn start(&self, source: &str, args: &[u8], observe: impl FnOnce(&mut Vm)) -> LocalCall {
+        let mut call = match Invocation::start(self, source, args, observe) {
             Ok(invocation) => LocalCall {
                 running: Some(Box::new(invocation)),
                 reply: None,
@@ -172,7 +189,12 @@ impl LocalCall {
 }
 
 impl Invocation {
-    fn start(carrier: &IbexAppCarrier, source: &str, args: &[u8]) -> Result<Self, RuntimeFault> {
+    fn start(
+        carrier: &IbexAppCarrier,
+        source: &str,
+        args: &[u8],
+        observe: impl FnOnce(&mut Vm),
+    ) -> Result<Self, RuntimeFault> {
         let spec = carrier
             .sources
             .get(source)
@@ -209,6 +231,7 @@ impl Invocation {
             });
         }
         let args: Vec<_> = roots.into_iter().map(|r| vm.root_at(r)).collect();
+        observe(vm);
         let ret = vm
             .call_value(callee, JsValue::UNDEFINED, &args)
             .map_err(|e| thrown(vm, e, &engine.config))?;

@@ -231,6 +231,7 @@ license = "MIT"
 #   ibex-bc = { path = "../ibex3/crates/ibex-bc" }
 #   ibex-compile = { path = "../ibex3/crates/ibex-compile" }
 #   ibex-heap = { path = "../ibex3/crates/ibex-heap" }
+#   ibex-inspect = { path = "../ibex3/crates/ibex-inspect" }
 #   ibex-seam = { path = "../ibex3/crates/ibex-seam" }
 #   ibex-standalone = { path = "../ibex3/crates/ibex-standalone" }
 #   ibex-ts = { path = "../ibex3/crates/ibex-ts" }
@@ -240,6 +241,7 @@ license = "MIT"
 ibex-bc = { git = "https://github.com/expo/ibex3", branch = "main" }
 ibex-compile = { git = "https://github.com/expo/ibex3", branch = "main" }
 ibex-heap = { git = "https://github.com/expo/ibex3", branch = "main" }
+ibex-inspect = { git = "https://github.com/expo/ibex3", branch = "main" }
 ibex-seam = { git = "https://github.com/expo/ibex3", branch = "main" }
 ibex-standalone = { git = "https://github.com/expo/ibex3", branch = "main", default-features = false }
 ibex-ts = { git = "https://github.com/expo/ibex3", branch = "main" }

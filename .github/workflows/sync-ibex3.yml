@@ -79,6 +79,7 @@ jobs:
             -p ibex-bc \
             -p ibex-compile \
             -p ibex-heap \
+            -p ibex-inspect \
             -p ibex-seam \
             -p ibex-standalone \
             -p ibex-ts \
