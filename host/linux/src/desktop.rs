@@ -20,6 +20,8 @@ pub mod camera;
 pub mod canvas;
 #[cfg(feature = "commands")]
 mod commands;
+#[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
+pub mod data;
 #[cfg(feature = "drag-trial")]
 mod drag;
 #[cfg(feature = "providers")]
@@ -725,17 +727,8 @@ pub fn run_sends() -> Result<(), String> {
         return Err("wrong Linux host or launch mode".into());
     }
     let catalogue = vector::decode(&app)?;
-    with_sends(
-        app,
-        plan,
-        (),
-        catalogue,
-        Options {
-            entry,
-            dev,
-            ..Default::default()
-        },
-    )
+    let options = Options::single(&app, &plan, entry, dev);
+    with_sends(app, plan, (), catalogue, options)
 }
 
 #[cfg(feature = "sends")]
@@ -926,14 +919,9 @@ fn show<const MOTION: bool, H: Http + 'static>(
     window(
         app.name.clone(),
         Options {
-            entry,
-            dev,
             gesture,
             reorder,
-            #[cfg(feature = "commands")]
-            commands: (app.provider(&plan) == api::Provider::Commands)
-                .then(|| commands::Policy::read(&plan)),
-            ..Default::default()
+            ..Options::single(&app, &plan, entry, dev)
         },
         move |font, channels| {
             let http = open(&app)?;
@@ -989,6 +977,22 @@ struct Options {
     game: Option<(world::Transport, Sender<world::Prompt>)>,
     #[cfg(feature = "commands")]
     commands: Option<commands::Policy>,
+}
+
+impl Options {
+    fn single(app: &api::App, _plan: &exact_plan::Plan, entry: LaunchUrl, dev: bool) -> Self {
+        #[cfg(feature = "commands")]
+        let provider = app.provider(_plan);
+        Self {
+            entry,
+            dev,
+            drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
+            #[cfg(feature = "commands")]
+            commands: (provider == api::Provider::Commands || provider.data_commands())
+                .then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
 }
 
 fn window(
@@ -1228,6 +1232,7 @@ async fn session(
     let system = appearance::current(&window);
     let observer = std::cell::OnceCell::new();
     let channels = worker::Channels {
+        drain_on_close,
         system,
         entry,
         #[cfg(feature = "commands")]
@@ -1298,7 +1303,7 @@ async fn session(
     #[cfg(feature = "sends")]
     let submitting = notices.is_some();
     #[cfg(feature = "sends")]
-    if let Some(mut notices) = notices {
+    let warning = notices.map(|mut notices| {
         let parent = window.clone();
         let input = state.input.clone();
         glib::MainContext::default().spawn_local(async move {
@@ -1307,15 +1312,15 @@ async fn session(
                     .message("Submission outcome unknown")
                     .detail(notice.detail)
                     .buttons(["I understand"])
-                    .cancel_button(0)
                     .build();
-                if alert.choose_future(Some(&parent)).await.is_ok() {
+                if alert.choose_future(Some(&parent)).await == Ok(0) {
                     let _ = notice.acknowledge.send(());
-                    let _ = input.send(Action::Wake);
                 }
+                drop(notice.acknowledge);
+                let _ = input.send(Action::Wake);
             }
-        });
-    }
+        })
+    });
     #[cfg(feature = "providers")]
     let mut presentation = Box::pin(editor::serve(presentations, &window, state.card.clone()));
     window.present();
@@ -1395,6 +1400,10 @@ async fn session(
     }
     #[cfg(feature = "providers")]
     drop(presentation);
+    #[cfg(feature = "sends")]
+    if let Some(task) = warning {
+        task.abort();
+    }
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     if drain_on_close {

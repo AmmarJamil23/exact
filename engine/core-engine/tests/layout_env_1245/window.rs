@@ -138,6 +138,97 @@ component App
 }
 
 #[test]
+fn geometry_resource_tracks_adjustment_only_on_the_mounted_scroll() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type ScrollFact = { adjustedContentInset: Insets }
+type Box = { scroll: ScrollFact? }
+fn edges(b: Box) -> string = match b.scroll { case some(s) => `${s.adjustedContentInset.top} ${s.adjustedContentInset.right} ${s.adjustedContentInset.bottom} ${s.adjustedContentInset.left}`, case none => "absent" }
+component App
+  state visible = true
+  action toggle
+    visible = !visible
+  resource port = exactGeometry("port") as shape Box
+  resource child = exactGeometry("child") as shape Box
+  view
+    column
+      if visible
+        scroll id="port" testId="port" width=200 height=120
+          column id="child" testId="child" height=400
+      text edges(port) testId="answer"
+      text edges(child) testId="inside"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let port = mounted(&mut engine, &scene, "port");
+    let child = mounted(&mut engine, &scene, "child");
+    let revision = scene.header.revision;
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
+    let mut cursor = 0;
+    let first = engine.next_scroll_geometry(&mut cursor).unwrap();
+    assert_eq!((first.node, first.generation), (port.node, port.generation));
+    assert!(engine.next_scroll_geometry(&mut cursor).is_none());
+    let edges = Some(SafeAreaInsets {
+        top: 58.5,
+        right: -3.,
+        bottom: 21.,
+        left: 4.25,
+    });
+    let stale = ContentOwnerId {
+        generation: port.generation + 1,
+        ..port
+    };
+    for (rev, target) in [(revision + 1, port), (revision, stale), (revision, child)] {
+        assert_ne!(
+            engine.update_scroll_geometry(rev, target, edges),
+            Verdict::Accepted
+        );
+    }
+    assert_eq!(
+        engine.update_scroll_geometry(revision, port, Some(insets(f32::NAN))),
+        Verdict::AppRefused
+    );
+    assert!(engine.take_revision().unwrap().is_none());
+    for (value, answer) in [
+        (edges, "58.5 -3 21 4.25"),
+        (None, "absent"),
+        (Some(insets(0.)), "0 0 0 0"),
+    ] {
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, port, value),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
+        assert_eq!(node_text(&mut engine, &scene, "inside"), "absent");
+        let pass = engine.viewport_layout_pass();
+        assert_eq!(
+            engine.update_scroll_geometry(scene.header.revision, port, value),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+        assert_eq!(engine.viewport_layout_pass(), pass);
+    }
+    for visible in [false, true] {
+        let node = node_id(&mut engine, "toggle");
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
+        assert_eq!(engine.next_scroll_geometry(&mut 0).is_some(), visible);
+        assert_ne!(
+            engine.update_scroll_geometry(scene.header.revision, port, edges),
+            Verdict::Accepted
+        );
+    }
+}
+
+#[test]
 fn geometry_resource_reads_owner_layout_before_scroll_and_transform() {
     let source = r#"
 type Rect = { x: number, y: number, width: number, height: number }
@@ -314,18 +405,165 @@ component App
     assert!(engine.take_revision().unwrap().is_none());
 }
 
+// Duo Lab's complete Box declaration in current Contract syntax. Optional
+// families can be absent independently even when the measured box is present.
+const BOX_FACTS: &str = r#"
+type Rect = { x: number, y: number, width: number, height: number }
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Edges = { top: bool, right: bool, bottom: bool, left: bool }
+type Observed = { safeArea: Insets?, safeAreaCorners: Insets?, layoutMargins: Insets?, layoutMarginsCorners: Insets?, readableContent: Insets?, readableContentGuide: Insets?, systemMinimumLayoutMargins: Insets?, keyboard: Insets?, keyboardUndocked: Insets?, bar: Insets? }
+type KeyboardFact = { guide: Rect?, occupancy: Rect?, docked: bool?, near: Edges?, away: Edges? }
+type ScrollFact = { adjustedContentInset: Insets }
+type Chrome = { verticalBarEdge: string?, sidebarAvailable: bool?, overscan: string? }
+type Box = { available: bool, generation: number, frame: Rect?, observations: Observed?, keyboard: KeyboardFact?, scroll: ScrollFact?, chrome: Chrome? }
+fn depth(b: Box) -> number = match b.observations { case some(o) => match o.keyboard { case some(i) => i.bottom, case none => -1 }, case none => -2 }
+fn left(b: Box) -> number = match b.observations { case some(o) => match o.systemMinimumLayoutMargins { case some(i) => i.left, case none => -1 }, case none => -2 }
+fn docked(b: Box) -> string = match b.keyboard { case some(k) => match k.docked { case some(d) => (d ? "up" : "down"), case none => "unknown" }, case none => "absent" }
+fn top(b: Box) -> number = match b.keyboard { case some(k) => match k.occupancy { case some(r) => r.y, case none => -1 }, case none => -2 }
+fn size(b: Box) -> string = match b.keyboard { case some(k) => match k.occupancy { case some(r) => `${r.x},${r.width},${r.height}`, case none => "none" }, case none => "absent" }
+routes nav
+  home "/"
+component App
+  resource foot = exactGeometry("foot") as shape Box
+  resource row = exactGeometry("row") as shape Box
+  view
+    main width="100%" height="100%" viewport-fit="cover" interactive-widget="overlays-content"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          column id="foot" position="absolute" bottom=10 left=4 width=40 height=1
+          scroll position="absolute" inset=0
+            column id="row" height=920
+          text `${docked(foot)} ${top(foot)} ${size(foot)} ${depth(foot)} ${left(foot)}` testId="answer"
+          text `${depth(row)} ${left(row)} ${top(row)}` testId="scroll"
+          text `${foot.generation}` testId="generation"
+"#;
+
+#[test]
+fn geometry_resource_tracks_docked_keyboard_by_owner_and_document() {
+    let plan = compile(BOX_FACTS);
+    let mut viewport = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    assert_eq!(
+        node_text(&mut engine, &scene, "answer"),
+        "absent -2 absent -1 -1"
+    );
+    assert_eq!(engine.resize_with_sample(viewport), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "answer"),
+        "down 874 0,402,0 0 -1"
+    );
+    viewport.keyboard_height = 302.;
+    assert_eq!(engine.resize_placed(viewport, 34.), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "answer"),
+        "up 606 0,402,268 258 -1"
+    );
+    let sample = OwnerSample {
+        width: 280.,
+        height: 516.,
+        cover: 1,
+        safe_area: insets(20.),
+    };
+    for (depth, expected, scroll) in [
+        (Some(132.5), "up 383.5 0,280,132.5 122.5 12", "0 0 383.5"),
+        (Some(0.), "down 516 0,280,0 0 12", "0 0 516"),
+        (None, "absent -2 absent -1 12", "-1 0 -2"),
+    ] {
+        assert_eq!(
+            engine.update_controller(owner, sample, depth, [16., 22.]),
+            Verdict::Accepted
+        );
+        engine.prepare_list_viewports().unwrap();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), expected);
+        assert_eq!(node_text(&mut engine, &scene, "scroll"), scroll);
+        let generation = node_text(&mut engine, &scene, "generation");
+        assert_eq!(
+            engine.update_controller(owner, sample, depth, [16., 22.]),
+            Verdict::Idle
+        );
+        assert!(engine.take_revision().unwrap().is_none());
+        assert_eq!(node_text(&mut engine, &scene, "generation"), generation);
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_text(&mut engine, &scene, "answer"),
+        "up 606 0,402,268 258 -1"
+    );
+}
+
+#[test]
+fn geometry_resource_reads_keyboard_only_after_a_complete_sample() {
+    let plan = compile(
+        r#"
+type Rect = { height: number }
+type Keys = { occupancy: Rect? }
+type Box = { keyboard: Keys? }
+component App
+  resource box = exactGeometry("target") as shape Box
+  view
+    column id="target" width=80 height=50
+      text (match box.keyboard { case some(k) => match k.occupancy { case some(r) => `${r.height}`, case none => "none" }, case none => "absent" }) testId="answer"
+"#,
+    );
+    for before_open in [false, true] {
+        let mut viewport = sample_at(402., 874.);
+        let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+        if before_open {
+            assert_eq!(engine.resize_with_sample(viewport), Verdict::Accepted);
+        }
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        if !before_open {
+            engine.resize_with_insets(viewport.viewport(), insets(20.));
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(node_text(&mut engine, &scene, "answer"), "absent");
+            viewport.safe_area = insets(20.);
+            assert_eq!(engine.resize_with_sample(viewport), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        assert_eq!(node_text(&mut engine, &scene, "answer"), "0");
+        viewport.keyboard_height = 300.;
+        for gap in [0., 34., 300.] {
+            assert_eq!(engine.resize_placed(viewport, gap), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                node_text(&mut engine, &scene, "answer"),
+                (300. - gap).to_string()
+            );
+        }
+    }
+}
+
 #[test]
 fn geometry_resource_rejects_unguarded_or_unknown_measurements() {
     for fields in [
         "frame: Rect",
         "size: number?",
         "other: number?",
+        "keyboard: Rect?",
+        "scroll: Rect?",
+        "chrome: Rect?",
+        "chrome: BadChrome?",
+        "keyboard: BadKeys?",
+        "observations: BadObservation?",
         "observations: Observation?",
     ] {
         let plan = compile(&format!(
             r#"
 type Rect = {{ height: number }}
 type Observation = {{ safeArea: Rect }}
+type BadChrome = {{ verticalBarEdge: bool? }}
+type BadKeys = {{ near: number? }}
+type BadObservation = {{ keyboardUndocked: number? }}
 type Box = {{ available: bool, {fields} }}
 component App
   resource probe = exactGeometry("target") as shape Box

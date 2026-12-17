@@ -17,7 +17,7 @@ where
         next.font = viewport.font;
         next.safe_area = insets;
         let gap = self.window.layout_env().keyboard_gap;
-        self.resize_placed_at::<true>(next, gap, Some(window), None)
+        self.resize_placed_at::<true>(next, gap, Some(window), None, false)
     }
 
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
@@ -27,7 +27,8 @@ where
             next.height = viewport.height;
             next.font = viewport.font;
             next.safe_area = insets;
-            return self.resize_with_sample(next);
+            let gap = self.window.layout_env().keyboard_gap;
+            return self.resize_placed_at::<true>(next, gap, None, None, false);
         }
         self.log.resize_refused = None;
         let mut values = [0; 4];
@@ -69,10 +70,12 @@ impl WindowState {
     ) -> (
         exact_core::layout_seam::LayoutEnv,
         Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+        bool,
     ) {
         (
             self.layout_env(),
             self.env.as_deref().and_then(|e| e.chain.clone()),
+            self.env.as_deref().is_some_and(|e| e.keyboard_reported),
         )
     }
 }

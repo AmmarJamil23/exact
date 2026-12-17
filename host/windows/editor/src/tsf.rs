@@ -64,6 +64,10 @@ pub enum Motion {
 enum Reveal {
     #[default]
     Pinned,
+    Reading {
+        revision: u64,
+        at: usize,
+    },
     Caret,
     Page(f32),
     Text(usize, bool),

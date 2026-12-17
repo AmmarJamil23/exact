@@ -94,6 +94,7 @@ selected_plan! {
     visual_effects: true,
     snap: true,
     scroll_indicators: true,
+    scroll_policy: true,
     scroll: true,
     virtual_lists: true,
     pinned_headers: true,
@@ -526,7 +527,11 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
+        .iter()
+        .any(|&key| plan_uses_prop(plan, key));
     let native_hints = native_views
+        || scroll_policy
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -694,6 +699,7 @@ pub(crate) fn select_with_modules(
         visual_effects,
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
+        scroll_policy,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings

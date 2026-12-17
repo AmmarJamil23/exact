@@ -540,7 +540,7 @@ where
 
     /// Commit the host measurement and the clearance already supplied by placement together.
     pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
-        self.resize_placed_at::<true>(sample_in, gap, None, None)
+        self.resize_placed_at::<true>(sample_in, gap, None, None, true)
     }
 
     /// Install the document's native targets and viewport as a single sample.
@@ -553,7 +553,7 @@ where
         if !exact_core_plan::NativeBand::valid_chain(bands) {
             return Verdict::AppRefused;
         }
-        self.resize_placed_at::<true>(sample, gap, None, Some(bands))
+        self.resize_placed_at::<true>(sample, gap, None, Some(bands), true)
     }
 
     fn resize_placed_at<const DRAIN: bool>(
@@ -562,6 +562,7 @@ where
         gap: f32,
         window: Option<exact_engine_api::WindowInsets>,
         document: Option<&[exact_core_plan::NativeBand]>,
+        reports_keyboard: bool,
     ) -> Verdict {
         self.log.resize_refused = None;
         if !gap.is_finite() || gap < 0. || sample_in.validate().is_err() {
@@ -610,6 +611,22 @@ where
             previous.map(|p| p.as_ref())
         };
         let chain_changed = previous.map(|p| p.as_ref()) != bands;
+        let had_keyboard = self
+            .window
+            .env
+            .as_deref()
+            .is_some_and(|e| e.keyboard_reported);
+        let keyboard_reported = had_keyboard
+            || (reports_keyboard
+                && DATA
+                && self.session.as_ref().map_or_else(
+                    || exact_core_plan::geometry_keyboard(&self.plan),
+                    |s| s.reads_keyboard_geometry(),
+                ));
+        let keyboard_changed = keyboard_reported
+            && (!had_keyboard
+                || core_env.keyboard_height != prev_env.keyboard_height
+                || core_env.keyboard_gap != prev_env.keyboard_gap);
         let chain = if chain_changed {
             bands.map(Into::into)
         } else {
@@ -630,7 +647,7 @@ where
                 || routing::width_class(next) != routing::width_class(self.window.viewport)
                 || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
         if !viewport_changed && !env_changed && !split_changed {
-            if !chain_changed {
+            if !chain_changed && !keyboard_changed {
                 return Verdict::Idle;
             }
             // An ancestor can move without changing any layout constraints.
@@ -638,11 +655,14 @@ where
                 if DRAIN {
                     self.drain();
                 }
-                self.window.env.as_deref_mut().unwrap().chain = chain;
-                if self
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.reads_native_chain())
+                let env = self.window.env.as_deref_mut().unwrap();
+                env.chain = chain;
+                env.keyboard_reported = keyboard_reported;
+                if keyboard_changed
+                    || self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.reads_native_chain())
                 {
                     self.view.status.changed(false);
                     return Verdict::Accepted;
@@ -717,6 +737,7 @@ where
                 return Verdict::CommitRefused;
             }
             published = epoch != session.reader().epoch()
+                || keyboard_changed
                 || (session.reads_native_chain() && chain_changed)
                 || ((core_env.safe_area != prev_env.safe_area
                     || core_env.regions != prev_env.regions)
@@ -746,6 +767,7 @@ where
         self.window.insets = next_insets;
         let default_fold = exact_core::layout_seam::ViewportFold::continuous();
         if chain.is_some()
+            || keyboard_reported
             || core_env.window_content.is_some()
             || core_env.screen.is_some()
             || core_env.regions.present
@@ -756,6 +778,7 @@ where
         {
             self.window.env = Some(Box::new(state::BoxedEnv {
                 chain,
+                keyboard_reported,
                 announced_keyboard: self
                     .window
                     .env
@@ -875,11 +898,14 @@ pub(super) fn paragraph_hyphens(value: u8) -> exact_schema::Hyphens {
 }
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn field_white_space(
+pub(super) fn text_white_space(
     field: bool,
+    markdown: bool,
     authored: exact_schema::WhiteSpace,
 ) -> exact_schema::WhiteSpace {
-    if field && !authored.preserves() {
+    if (field && !authored.preserves())
+        || (markdown && authored == exact_schema::WhiteSpace::Normal)
+    {
         exact_schema::WhiteSpace::PreWrap
     } else {
         authored
@@ -922,7 +948,12 @@ pub(super) fn measure_points(
         let single_run;
         let multi_runs;
         let runs: &[TextRun<'_>] = if r.runs.is_empty() {
-            let shown = hyphens.shown(alloc::borrow::Cow::Borrowed(r.text));
+            let displayed = if r.markdown {
+                alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text))
+            } else {
+                alloc::borrow::Cow::Borrowed(r.text)
+            };
+            let shown = hyphens.shown(displayed);
             single_run = [TextRun::new(shown, style)];
             &single_run
         } else {
@@ -969,8 +1000,9 @@ pub(super) fn measure_points(
                 text_wrap_style: TextWrapStyle::from_wire(r.typography.text_wrap_style)
                     .unwrap_or_default(),
                 hyphens,
-                white_space: field_white_space(
+                white_space: text_white_space(
                     r.field,
+                    r.markdown,
                     if r.typography.whitespace != 0 {
                         WhiteSpace::from_wire(r.typography.whitespace).unwrap_or_default()
                     } else {
@@ -1236,6 +1268,7 @@ mod tests {
             alignment: 0,
             field: false,
             single_line_field: false,
+            markdown: false,
             white_space: 0,
             text_overflow: 0,
             face: TextFace::default(),
