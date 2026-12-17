@@ -22,7 +22,7 @@
 | `1252/package-target` | The builder and checker use the macOS package target (D2). | `cargo test -p exact-cli --test table macos_checks_keyboard_overlay_support_for_the_window_host` | holds |
 | `1252/check-scroll` | The checker accepts AppKit scroll padding and margins (D2). | `cargo test -p exact-cli --test table macos_check_recognizes_native_scroll_padding_and_margins` | holds |
 | `1252/scale-origin` | D3 places a view around its literal pivot. Select playback separately from immediate transforms. | `cargo test -p exact-macos --test select mac_scale_pivot` | holds |
-| `1252/opacity-keyframes` | D3 keeps a fade continuous through a safe-area change and removes the interactive view before its exit finishes. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
+| `1252/opacity-keyframes` | D3 keeps a fade continuous through a safe-area change, turns a keyframe rotation about the view centre, plays a keyframe translation from the static translation and removes the interactive view before its exit finishes. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
 | `1252/layout-motion` | D3 moves retained cards with a native spring. Reversing during scale preserves their presented edges. Safe-area changes place the grid immediately. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
 | `1252/transition` | D3 keeps the scaled corner fixed on presented frames, reverses from the displayed pose, runs independent translation, opacity and background color clocks, and stops at the model values on `none`. | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
 | `1252/collection-sides` | A change to the safe sides of a covering window changes column count while preserving the vertical reading position, zero horizontal travel and the cover’s drawing and hit area (D3). | `cargo test -p exact-macos --test appkit_hardware mail::collection_sides -- --ignored --test-threads=1` | holds |
@@ -537,8 +537,12 @@ These offscreen checks do not establish frontmost VoiceOver behavior.
 #### Opacity keyframes
 
 Select the shared Apple track builder only for a plan that uses keyframes.
-AppKit accepts opacity tracks. Check every choice of each entry and exit
-animation. Report the authored binding if any choice uses an unsupported
+AppKit accepts opacity, translation and planar rotation tracks. Check every
+choice of each entry and exit animation. Placement already applies the
+static transform, so a transform track adds its difference from it. A
+rotation turns about the layer centre, although AppKit anchors the layer
+at its origin. When several animations drive one transform channel, the
+last one wins. Report the authored binding if any choice uses an unsupported
 track. Keep the clock with the mounted layer and generation across a move,
 a change of exit instructions or a new safe area. Removing the declaration clears
 the track. Reduce Motion skips playback and retains a requested final fill.
