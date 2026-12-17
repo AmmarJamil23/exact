@@ -90,6 +90,11 @@ function validate(deployment) {
   if (interval != null && (!Number.isSafeInteger(interval) || interval < 0)) {
     throw new Error('Invalid session interval');
   }
+  for (const limit of [deployment.maxCacheItems, deployment.maxQueueSize]) {
+    if (limit != null && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+      throw new Error('Invalid envelope limit');
+    }
+  }
   const rates = [deployment.errorSampleRate ?? 1, deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
   if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
   if (deployment.androidAnr) {
@@ -137,7 +142,8 @@ export function createReporter(transport, retryOffline = false, context) {
       environment: deployment.environment,
       release: deployment.release ?? undefined,
       dist: deployment.dist ?? undefined,
-      transport: retryOffline ? offlineTransport(transport, dsn, lifetime.signal) : transport,
+      transport: retryOffline ? offlineTransport(transport, deployment, lifetime.signal) : transport,
+      transportOptions: { bufferSize: deployment.maxQueueSize ?? undefined },
       stackParser: defaultStackParser,
       integrations: [],
       dataCollection: {

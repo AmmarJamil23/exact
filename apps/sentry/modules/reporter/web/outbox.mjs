@@ -30,7 +30,7 @@ function update(database, name, change) {
   }).catch(() => undefined);
 }
 
-export function outbox(database, dsn, signal) {
+export function outbox(database, dsn, signal, limit = 30) {
   const name = 'sentry:' + dsn;
   const deadlines = new WeakMap();
   async function save(envelope, first) {
@@ -39,9 +39,13 @@ export function outbox(database, dsn, signal) {
     if (size > 256 * 1024) return;
     const expires = deadlines.get(envelope) ?? Date.now() + 24 * 60 * 60 * 1000;
     return update(database, name, pending => {
-      if (pending.length >= 30) return;
-      if (first) pending.unshift({ bytes, expires });
-      else pending.push({ bytes, expires });
+      if (first) {
+        // a retry was older than any entries queued while its request was in flight.
+        if (pending.length < limit) pending.unshift({ bytes, expires });
+      } else {
+        pending.push({ bytes, expires });
+        if (pending.length > limit) pending.splice(0, pending.length - limit);
+      }
     });
   }
   return {
@@ -65,14 +69,16 @@ export function outbox(database, dsn, signal) {
   };
 }
 
-export function offlineTransport(transport, dsn, signal, platform = globalThis) {
+export function offlineTransport(transport, deployment, signal, platform = globalThis) {
+  const { dsn, maxCacheItems, webOfflineCache } = deployment;
+  if (webOfflineCache === false) return transport;
   return options => {
     let database;
     try { database = platform.indexedDB; } catch {}
     if (!database) return transport(options);
     const online = transport(options);
     const retry = makeOfflineTransport(() => online)({
-      ...options, createStore: () => outbox(database, dsn, signal), flushAtStartup: true,
+      ...options, createStore: () => outbox(database, dsn, signal, maxCacheItems ?? 30), flushAtStartup: true,
     });
     platform.addEventListener('online', () => retry.flush(), { signal });
     return {

@@ -59,6 +59,8 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     require(dsn.length <= 512 && destination.matches(dsn) && java.net.URI(dsn).port <= 65535)
     require(deployment.errorSampleRate in 0.0..1.0)
     deployment.sessionTrackingIntervalMillis?.let { require(it in 0..9_007_199_254_740_991L) }
+    deployment.maxCacheItems?.let { require(it in 1L..100L) }
+    deployment.maxQueueSize?.let { require(it in 1L..100L) }
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
     deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
     deployment.androidAnr?.let {
@@ -201,6 +203,8 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.anrProfilingSampleRate = anr.profileSampleRate
                 }
                 options.isEnableAutoSessionTracking = deployment.trackSessions
+                deployment.maxCacheItems?.let { options.maxCacheItems = it.toInt() }
+                deployment.maxQueueSize?.let { options.maxQueueSize = it.toInt() }
                 deployment.sessionTrackingIntervalMillis?.let { options.sessionTrackingIntervalMillis = it }
                 if (options.isEnableAutoSessionTracking) {
                     // the sdk moves the old session on its executor. wait on the module worker

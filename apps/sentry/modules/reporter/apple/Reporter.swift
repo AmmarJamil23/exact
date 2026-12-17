@@ -75,6 +75,9 @@ final class ReporterModule: ExactModule {
     {
       throw ReportError.invalidTimeout
     }
+    for limit in [args.deployment.maxCacheItems, args.deployment.maxQueueSize].compactMap({ $0 }) {
+      guard (1...100).contains(limit) else { throw ReportError.invalidLimit }
+    }
     guard (0...1).contains(args.deployment.errorSampleRate),
       (0...1).contains(args.deployment.tracesSampleRate),
       (0...1).contains(args.deployment.nativeProfileSampleRate),
@@ -238,6 +241,7 @@ final class ReporterModule: ExactModule {
       if let release = deployment.release { options.releaseName = release }
       if let dist = deployment.dist { options.dist = dist }
       options.enableAutoSessionTracking = deployment.trackSessions
+      if let limit = deployment.maxCacheItems { options.maxCacheItems = UInt(limit) }
       if let interval = deployment.sessionTrackingIntervalMillis {
         options.sessionTrackingIntervalMillis = UInt(interval)
       }
@@ -713,7 +717,7 @@ final class ReporterModule: ExactModule {
   }
 
   private enum ReportError: Error {
-    case inactive, sdkInUse, invalidDestination
+    case inactive, sdkInUse, invalidDestination, invalidLimit
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
       replayRequiresSessions, invalidTimeout, invalidAttachment, invalidTimestamp
   }

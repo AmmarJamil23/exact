@@ -1,8 +1,49 @@
 import { expect, setSystemTime, test } from 'bun:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { offlineTransport, outbox } from '../modules/reporter/web/outbox.mjs';
+import { createReporter } from '../modules/reporter/web/index.mjs';
+import { defaults } from './receiver.mjs';
 
 const event = id => [{ event_id: id }, [[{ type: 'event' }, { message: id }]]];
+
+test('queue and cache limits are validated before the web transport starts', async () => {
+  const sizes = [];
+  const reporter = createReporter(options => {
+    sizes.push(options.bufferSize);
+    return { send: async () => ({}), flush: async () => true };
+  });
+  for (const key of ['maxCacheItems', 'maxQueueSize']) {
+    for (const limit of [0, -1, 0.5, 101, NaN]) {
+      await expect(reporter.initialize({ deployment: { ...defaults, [key]: limit } })).rejects.toThrow('limit');
+    }
+  }
+  expect(sizes).toEqual([]);
+  await reporter.initialize({ deployment: { ...defaults, maxQueueSize: 5, maxCacheItems: 1 } });
+  expect(sizes).toEqual([5]);
+  await reporter.destroy();
+});
+
+test('a disabled browser cache never opens storage or retries old reports', () => {
+  const send = () => {};
+  const deployment = { dsn: 'sample', webOfflineCache: false };
+  expect(offlineTransport(send, deployment, new AbortController().signal)).toBe(send);
+});
+
+test('a failed retry cannot evict a newer envelope when another tab fills the cache', async () => {
+  const db = new IDBFactory();
+  const signal = new AbortController().signal;
+  const a = outbox(db, 'shop', signal, 2);
+  const b = outbox(db, 'shop', signal, 2);
+  await a.push(event('old'));
+  const retry = await a.shift();
+  await b.push(event('one'));
+  await b.push(event('two'));
+  await b.push(event('three'));
+  await a.unshift(retry);
+  expect(await a.shift()).toEqual(event('two'));
+  expect(await b.shift()).toEqual(event('three'));
+  expect(await a.shift()).toBeUndefined();
+});
 
 test('replays go directly to the receiver without being persisted on failure', async () => {
   const platform = Object.assign(new EventTarget(), { indexedDB: new IDBFactory() });
@@ -13,7 +54,7 @@ test('replays go directly to the receiver without being persisted on failure', a
       sent.push(envelope);
       throw new Error('offline');
     },
-  }), 'sample', lifetime.signal, platform)({});
+  }), { dsn: 'sample' }, lifetime.signal, platform)({});
   const replay = [{}, [[{ type: 'replay_event' }, {}], [{ type: 'replay_recording' }, new Uint8Array([1])]]];
   await expect(transport.send(replay)).rejects.toThrow('offline');
   expect(sent).toEqual([replay]);
@@ -72,8 +113,9 @@ test('storage limits bound offline retries without blocking reporting', async ()
   const signal = new AbortController().signal;
   const store = outbox(new IDBFactory(), 'sample', signal);
   await store.push(event('ø'.repeat(128 * 1024)));
+  expect(await store.shift()).toBeUndefined();
   for (let id = 0; id < 31; id++) await store.push(event(String(id)));
-  for (let id = 0; id < 30; id++) expect(await store.shift()).toEqual(event(String(id)));
+  for (let id = 1; id <= 30; id++) expect(await store.shift()).toEqual(event(String(id)));
   expect(await store.shift()).toBeUndefined();
   const denied = outbox({ open() { throw new Error('blocked'); } }, 'sample', signal);
   await denied.push(event('denied'));

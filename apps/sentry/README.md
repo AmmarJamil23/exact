@@ -861,15 +861,20 @@ Stop the receiver, send a message and copy the ID. Give the SDK time
 to persist the failed request. Restart the receiver and relaunch the app
 or reload the page. Look for the original ID without pressing a button.
 
-The native SDKs manage their own disk caches. On the web, the
-[outbox](modules/reporter/web/outbox.mjs) stores up to 30 envelopes per
-DSN in IndexedDB, each at most 256 KiB. It skips expired entries after
-24 hours and removes them on the next access. Retries are best effort.
+Set `maxCacheItems` in `reportingOptions` to keep 1 through 100 envelopes
+per DSN. The default is 30. New arrivals displace the oldest. The native
+SDKs manage their own disk caches. The [web outbox](modules/reporter/web/outbox.mjs)
+uses IndexedDB and skips envelopes over 256 KiB. It removes expired items
+on the first access after 24 hours. On web and Android, `maxQueueSize`
+sets a separate limit of 1 through 100 pending sends in memory.
+
+Retries are best effort.
 Closing a page mid-request, a full queue or blocked storage can lose a
 report. On Android a startup cache scan can resend an envelope that is
 still in flight. Compare event IDs when counting reports at a test receiver.
-Feedback and customer IDs can remain on disk. To skip the web
-cache, remove the second argument to `createReporter` in `implementation`.
+Feedback and customer IDs can remain on disk. Set `webOfflineCache: false`
+at startup to skip reading and writing the web cache. Previously stored
+data remains until a later access or the user clears site data.
 
 ### Before restarting for an update
 
