@@ -2,6 +2,32 @@ use super::*;
 use std::fs;
 
 #[test]
+fn ios_encodes_every_field_of_records_with_options() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let dir = root.join("modules/meter");
+    fs::create_dir_all(dir.join("ios")).unwrap();
+    fs::write(dir.join("ios/Provider.swift"), "").unwrap();
+    fs::write(root.join("app.json"), r#"{"packages":["local/meter"]}"#).unwrap();
+    fs::write(
+        dir.join("module.contract"),
+        format!("{READING_TYPES}module:\n  async report() -> Report\n"),
+    )
+    .unwrap();
+    let schema = local::load(root, "local/meter", Target::Ios).unwrap();
+    let mut bindings = String::new();
+    super::super::calls::adapter(&schema, "LocalMeter", "Meter", &mut bindings);
+    for key in [
+        "value", "id", "label", "flag", "reading", "samples", "values",
+    ] {
+        assert!(
+            bindings.contains(&format!("encode(self.{key}, forKey: .{key})")),
+            "{bindings}"
+        );
+    }
+}
+
+#[test]
 fn selects_a_live_provider_and_emits_an_ordered_subscription() {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();

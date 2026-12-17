@@ -1,5 +1,9 @@
-//! Immutable direct-install facts for the engine's exactDelivery resource (LLP 1231.000 D30).
+//! Linux installation and delivery facts for the engine's exactDelivery resource (LLP 1231.000 D30).
 use super::*;
+#[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+pub mod linked;
+#[cfg(feature = "signed-updates")]
+pub mod package;
 use exact_core_plan::host_facts::{self, DeliveryFacts};
 use std::collections::BTreeSet;
 
@@ -119,6 +123,8 @@ impl Identity {
 pub fn installed(app: &App) -> Option<&Identity> {
     match &app.payload {
         Some(Payload::Facts(id)) => id.as_ref(),
+        #[cfg(feature = "signed-live")]
+        Some(Payload::Live(handoff)) => handoff.installed.as_ref(),
         #[cfg(feature = "queries")]
         _ => live::receipt(app).and_then(|r| r.installed.as_ref()),
         #[cfg(not(feature = "queries"))]
@@ -131,6 +137,20 @@ pub(super) fn status(name: &str, clock: bool) -> bool {
 }
 
 pub(super) fn unavailable<'p>(
+    p: &'p Plan,
+    identity: Option<&Identity>,
+    clock: bool,
+) -> Result<BTreeSet<&'p str>, String> {
+    let mut missing = unavailable_fields(p, identity, clock)?;
+    if exact_core_plan::any_command(p, |name, _| {
+        matches!(name, "deliveryActivate" | "deliveryCheck")
+    }) {
+        missing.insert("delivery commands");
+    }
+    Ok(missing)
+}
+
+pub(super) fn unavailable_fields<'p>(
     p: &'p Plan,
     identity: Option<&Identity>,
     clock: bool,
@@ -155,15 +175,10 @@ pub(super) fn unavailable<'p>(
             missing.insert(name);
         }
     }
-    if exact_core_plan::any_command(p, |name, _| {
-        matches!(name, "deliveryActivate" | "deliveryCheck")
-    }) {
-        missing.insert("delivery commands");
-    }
     Ok(missing)
 }
 
-fn requested(p: &Plan) -> bool {
+pub(super) fn requested(p: &Plan) -> bool {
     p.resources.iter().any(|r| status(p.str(r.source), false))
 }
 
@@ -173,16 +188,20 @@ pub fn product(
     dev: bool,
     release: Option<Release<'_>>,
 ) -> Result<App, String> {
-    if !requested(p) {
+    #[cfg(feature = "wall-clock")]
+    let timed = services::needs_clock(p);
+    #[cfg(not(feature = "wall-clock"))]
+    let timed = false;
+    if !timed && !requested(p) {
         return super::describe(root, p, dev);
     }
     let installed = read(root, p, release)?;
     describe_inner(root, p, dev, Some(Payload::Facts(installed)))
 }
 
-pub(super) fn standalone(p: &Plan, identity: Option<&Identity>) -> Result<(), String> {
-    let allowed = |name: &str| name == "exactViewport" || status(name, false);
-    if !requested(p)
+pub(super) fn standalone(p: &Plan, identity: Option<&Identity>, timed: bool) -> Result<(), String> {
+    let allowed = |name: &str| name == "exactViewport" || status(name, timed);
+    if (!timed && !requested(p))
         || p.sources.iter().any(|s| !allowed(p.str(s.name)))
         || p.resources.iter().any(|r| !allowed(p.str(r.source)))
         || !p.mutations.is_empty()
@@ -191,7 +210,7 @@ pub(super) fn standalone(p: &Plan, identity: Option<&Identity>) -> Result<(), St
     {
         return Err("Linux embedded status requires an app without other services".into());
     }
-    let missing = unavailable(p, identity, false)?;
+    let missing = unavailable(p, identity, timed)?;
     if !missing.is_empty() {
         return Err(format!(
             "unsupported Linux embedded status: {}",
@@ -202,8 +221,12 @@ pub(super) fn standalone(p: &Plan, identity: Option<&Identity>) -> Result<(), St
 }
 
 pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
+    decode_for(bytes, Provider::Facts)
+}
+
+pub fn decode_for(bytes: &[u8], presenter: Provider) -> Result<(App, Plan), String> {
     let (mut header, body) = unpack(bytes)?;
-    if header.protocol != Provider::Facts.protocol() {
+    if !presenter.is_facts() || header.protocol != presenter.protocol() {
         return Err("expected Linux facts presenter".into());
     }
     let split = body
@@ -214,4 +237,16 @@ pub fn decode(bytes: &[u8]) -> Result<(App, Plan), String> {
     let plan = Plan::decode(&body[split + 1..]).map_err(|e| format!("{e:?}"))?;
     header.app.payload = Some(Payload::Facts(installed));
     Ok((validate_header::<false, true>(header, &plan)?, plan))
+}
+#[cfg(feature = "signed-live")]
+mod handoff;
+#[cfg(feature = "signed-live")]
+pub use handoff::{compatible, decode_live, live_product, Handoff};
+
+#[cfg(feature = "signed-live")]
+pub fn live_links() -> exact_core_plan::Links {
+    exact_core_plan::Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::GTK_LIVE),
+        ..desktop_links()
+    }
 }

@@ -49,6 +49,8 @@ fn inspected_pair(
     let panel = entries.rows.get(&info.id)?.0;
     (base.modal_group == 0
         && base.column > 0
+        && (panel.presentation == Presentation::Sheet as u32
+            || panel.presentation == Presentation::Inspector as u32)
         && plan
             .route_inspectors
             .binary_search_by_key(&panel.route, |r| r.route.0 + 1)
@@ -85,11 +87,15 @@ fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
 pub(super) fn viewport_geometry_from_fold(
     viewport: Constraints,
     fold: &exact_core::layout_seam::ViewportFold,
+    preferences: u32,
 ) -> exact_route::ViewportGeometry {
     let width_px = u32::try_from((viewport.width / 64).max(0)).unwrap_or(0);
     let dual_screen = fold.cols >= 2;
     if !dual_screen {
-        return exact_route::ViewportGeometry::new(width_px, false);
+        return exact_route::ViewportGeometry {
+            compact_split: preferences & (1 << 30) != 0,
+            ..exact_route::ViewportGeometry::new(width_px, false)
+        };
     }
     let vp_width = viewport.width as f32 / 64.0;
     if let Some((left_w, right_x, _right_w)) = fold.vertical_split_bounds(vp_width) {
@@ -211,12 +217,13 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
         .routes
         .iter()
         .position(|r| r.tab && r.name == router.tab);
-    let projected = exact_route::project_stacks_for_viewport(
+    let projected = exact_route::project_stacks_with_presentation_requests(
         &routes.table,
         &router,
         routes.presentations(),
         routes.splits(),
         geom,
+        |visit| session.presentation_request(visit),
     );
     #[cfg(exact_native)]
     let mut modal_group_counts: alloc::collections::BTreeMap<u32, u32> =

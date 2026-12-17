@@ -120,17 +120,19 @@ impl Store {
         {
             return Err(TS_E_SYNCHRONOUS.into());
         }
-        let before = self.selection();
-        self.document
-            .borrow_mut()
-            .select(range.clone())
-            .map_err(position)?;
-        self.stop_group();
-        self.style.set(caret());
-        self.trailing.set(false);
-        self.column.take();
-        self.reveal.set(Reveal::Caret);
-        self.notify(None, before != range)
+        self.service_write(|| {
+            let before = self.selection();
+            self.document
+                .borrow_mut()
+                .select(range.clone())
+                .map_err(position)?;
+            self.stop_group();
+            self.style.set(caret());
+            self.trailing.set(false);
+            self.column.take();
+            self.reveal.set(Reveal::Caret);
+            self.notify(None, before != range)
+        })
     }
 
     pub fn reveal_span(&self, range: Range<usize>, top: bool) -> Result<()> {
@@ -145,6 +147,16 @@ impl Store {
         Ok(())
     }
 
+    /// Return the UTF-16 position and the signed number of graphemes moved.
+    /// Set expand when the destination must still contain a character.
+    pub fn span_characters(&self, at: usize, count: i32, expand: bool) -> Result<(usize, i32)> {
+        self.document
+            .try_borrow()
+            .map_err(|_| TS_E_SYNCHRONOUS)?
+            .characters(at, count, expand)
+            .map_err(position)
+    }
+
     pub fn span_step(&self, at: usize, unit: SpanUnit, forward: bool) -> Result<usize> {
         let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
         let ch = doc.chars(&(at..at)).map_err(position)?.start;
@@ -155,7 +167,7 @@ impl Store {
             SpanUnit::Character => doc.adjacent(at, forward).map_err(position),
             SpanUnit::Word => {
                 drop(doc);
-                self.word(at, forward)
+                self.word_steps(at, forward, 1)
             }
             SpanUnit::Line | SpanUnit::Paragraph => {
                 let line = doc.text.char_to_line(if forward { ch } else { ch - 1 });
@@ -178,13 +190,18 @@ impl Store {
     }
 
     pub fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
-        self.with_layout(|l| l.visible_spans())
+        let Some(view) = self.painted_layout().filter(|_| self.visible()) else {
+            let at = self.caret_offset();
+            return Ok(std::iter::once(at..at).collect());
+        };
+        view.visible_spans()
     }
 
     pub fn span_rects(&self, range: Range<usize>) -> Result<Vec<RECT>> {
         if range.is_empty() || !self.visible() {
             return Ok(Vec::new());
         }
-        self.with_layout(|l| l.span_rects(range))
+        self.painted_layout()
+            .map_or_else(|| Ok(Vec::new()), |view| view.span_rects(range))
     }
 }
