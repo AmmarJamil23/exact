@@ -395,6 +395,18 @@ sheet with 17 and 13 points of side clearance, keep the vertical reader
 at 160 with zero horizontal travel in both modes. Check the scroll
 indicators, the button’s accessibility frame and its native hit target.
 
+When only the pane changes size, AppKit can constrain the clip before
+it receives the new insets. For a primary scroll view that supplies
+clearance through padding, sample its position and attached edges
+before placing the pane, just as for a document resize. Leave live
+scrolling and automatic inset adjustment to AppKit.
+
+Repeat the nested fit change with only 31 points of top clearance and
+nine at the bottom. The document stays the same size. A reader at
+1000 stays there throughout. A reader at the end follows it from
+1004 to 1035 and back. The temporary limit of 995 on return must
+not turn the first reader into one following the end.
+
 #### Presentation and return
 
 After scene acknowledgement, reconcile the selected modal groups with

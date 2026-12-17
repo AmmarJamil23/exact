@@ -984,7 +984,7 @@ impl ITextStoreACP_Impl for Store_Impl {
         if !self.visible() {
             return Ok(RECT::default());
         }
-        self.with_layout(|l| Ok(l.bounds))
+        self.with_layout(|l| Ok(l.visible))
     }
     fn GetTextExt(
         &self,

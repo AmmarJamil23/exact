@@ -167,6 +167,11 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             ("uncover", "chrome-bar", "bar presence"),
             ("uncover", "chrome-scroll", "authored navigationScroll"),
             ("uncover", "chrome-large", "large title preference"),
+            (
+                "uncover",
+                "collapse-before-hide",
+                "stage 4 expanded title clearance",
+            ),
             ("uncover", "viewport-cover", "viewport frame"),
             (
                 "uncover",
@@ -204,9 +209,9 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                 }
                 // Each of six stages also holds the two outlet comparisons.
                 let counts = if reset == "direct" {
-                    (69, 11)
+                    (72, 11)
                 } else {
-                    (70, 12)
+                    (73, 12)
                 };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
@@ -323,7 +328,30 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 "apple-navigation",
             )?;
             device.install(&product)?;
-            let row = read_navigation(&mut device, &product, &["--scroll-inset-limit", "yes"])?;
+            for (sample, count) in [
+                ("reader", 12),
+                ("near", 11),
+                ("end", 12),
+                ("sheet-reader", 22),
+                ("sheet-end", 23),
+                ("sheet-clear", 31),
+                ("sheet-covered", 32),
+                ("sheet-late", 12),
+            ] {
+                // A restored sheet can obscure the home controls on the next launch.
+                let row = read_navigation(
+                    &mut device,
+                    &product,
+                    &["--url", "exact3:///", "--scroll-inset-limit", sample],
+                )?;
+                assert_eq!(row["comparisons"], count, "{sample}: {row}");
+                assert_eq!(row["failures"], serde_json::json!([]), "{sample}: {row}");
+            }
+            let row = read_navigation(
+                &mut device,
+                &product,
+                &["--url", "exact3:///", "--scroll-inset-limit", "yes"],
+            )?;
             assert_eq!(row["comparisons"], 5, "{row}");
             assert_eq!(row["failures"], serde_json::json!([]), "{row}");
             let sequence = row["geometry"].as_array().ok_or("missing inset sequence")?;

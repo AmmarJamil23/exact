@@ -458,8 +458,14 @@ import UIKit
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          if shift.y == 0 && followsNative(old.content.top, content.top, padding.top) {
-            shift.y = position.leading.y - before.top
+          // When a list extends under a bar, UIKit can move its origin
+          // in the same pass that the document gains top padding.
+          let followTop =
+            shift.y == 0
+            ? followsNative(old.content.top, content.top, padding.top)
+            : scroll.contentInsetAdjustmentBehavior == .automatic
+          if followTop {
+            shift.y += position.leading.y - before.top
           }
         }
         restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
@@ -532,6 +538,14 @@ import UIKit
         operationWork["scroll-inset-writes", default: 0] += 1
       #endif
       return previous
+    }
+    func restoreBarReader(_ scroll: UIScrollView, _ prior: ViewportScrollInsets.Position) {
+      guard prior.height == scroll.contentSize.height else { return }
+      let live = ViewportScrollInsets.Position(scroll)
+      let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
+      if prior.bottom ? !live.bottom : lost > 0.5 {
+        restoreScrollOrigin(scroll, prior, rebase: true)
+      }
     }
     private func restoreScrollOrigin(
       _ scroll: UIScrollView, _ position: ViewportScrollInsets.Position,

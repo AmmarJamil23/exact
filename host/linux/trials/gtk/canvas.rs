@@ -247,7 +247,13 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         #[cfg(feature = "drawing-activities")]
         commands: None,
     };
-    present(ready, data, scale, move || Ok(Box::new(painter)), projector)
+    present(
+        ready,
+        data,
+        scale.into(),
+        move || Ok(Box::new(painter)),
+        projector,
+    )
 }
 
 struct Ready {
@@ -277,24 +283,82 @@ pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
 ) -> Result<(), String> {
     installed_with(
         checksum,
-        scale,
+        scale.into(),
         make,
         api::activity::Drawing::decode,
         move || Ok(Box::new(painter)),
     )
 }
 
+/// Installed applications follow their window. A fixed scale also supports
+/// callers that supply their own backing dimensions.
+#[derive(Clone, Copy)]
+pub enum BackingScale {
+    Window,
+    Fixed(f64),
+}
+
+impl From<f64> for BackingScale {
+    fn from(scale: f64) -> Self {
+        Self::Fixed(scale)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct WindowSample {
+    w: i32,
+    h: i32,
+    scale: f64,
+}
+
+pub(super) fn watch_window(window: &Window, port: &gtk4::ScrolledWindow, input: Sender<Action>) {
+    let weak = window.downgrade();
+    let last = Cell::new(None);
+    let report = scroll::watch_size(port, move |w, h| {
+        let Some(surface) = weak
+            .upgrade()
+            .filter(|win| win.is_mapped())
+            .and_then(|win| win.surface())
+        else {
+            return;
+        };
+        let sample = WindowSample {
+            w,
+            h,
+            scale: surface.scale(),
+        };
+        if last.replace(Some(sample)) != Some(sample) {
+            let _ = input.send(Action::CanvasSize(sample));
+        }
+    });
+    let signal = Rc::new(Cell::new(None));
+    let mapped = signal.clone();
+    window.connect_map(move |win| {
+        if let Some(surface) = win.surface() {
+            let changed = report.clone();
+            let id = surface.connect_scale_notify(move |_| changed());
+            mapped.set(Some((surface, id)));
+            report();
+        }
+    });
+    window.connect_unmap(move |_| {
+        if let Some((surface, id)) = signal.take() {
+            surface.disconnect(id);
+        }
+    });
+}
+
 /// Use one offscreen Vulkan device for the session's Canvas 2D recordings.
 #[cfg(feature = "vulkan-canvas")]
 pub fn installed_vulkan<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     checksum: &[u8; 32],
-    scale: f64,
+    scale: impl Into<BackingScale>,
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
 ) -> Result<(), String> {
     vulkan::verify()?;
     installed_with(
         checksum,
-        scale,
+        scale.into(),
         make,
         api::activity::Drawing::decode,
         vulkan::factory,
@@ -305,13 +369,13 @@ pub fn installed_vulkan<D: DrawingSource + Send + 'static, P: Into<Motion> + 'st
 #[cfg(feature = "page-activities")]
 pub fn installed_vulkan_page<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     checksum: &[u8; 32],
-    scale: f64,
+    scale: impl Into<BackingScale>,
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
 ) -> Result<(), String> {
     vulkan::verify()?;
     installed_with(
         checksum,
-        scale,
+        scale.into(),
         make,
         api::activity::Drawing::decode_page,
         vulkan::factory,
@@ -321,7 +385,7 @@ pub fn installed_vulkan_page<D: DrawingSource + Send + 'static, P: Into<Motion> 
 #[cfg(feature = "drawing-activities")]
 fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     checksum: &[u8; 32],
-    scale: f64,
+    scale: BackingScale,
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
     decode: fn(
         &api::activity::Drawing,
@@ -399,7 +463,7 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
 fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     ready: Ready,
     data: D,
-    scale: f64,
+    scale: BackingScale,
     painter: impl FnOnce() -> Result<Factory, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
 ) -> Result<Exit, String> {
@@ -424,6 +488,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     let options = Options {
         dev,
         canvas_exit: Some(exit.clone()),
+        follow_canvas_scale: matches!(scale, BackingScale::Window),
         #[cfg(feature = "drawing-activities")]
         commands,
         #[cfg(feature = "activity-queries")]
@@ -432,8 +497,11 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     };
     let (queries, supervisor) = crate::live::Queries::start(file)?;
     let result = window(name, options, move |font, channels| {
-        let size = match channels.events.recv() {
-            Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
+        let (size, scale) = match (scale, channels.events.recv()) {
+            (BackingScale::Fixed(s), Ok(Action::Size(w, h))) => (worker::dimensions(w, h)?, s),
+            (BackingScale::Window, Ok(Action::CanvasSize(sample))) => {
+                (worker::dimensions(sample.w, sample.h)?, sample.scale)
+            }
             _ => return Ok(()),
         };
         let clock = wall::Clock::new(&plan)?;
@@ -543,29 +611,31 @@ type Backings = HashMap<(u32, u32), (Render, Arc<api::Raster>)>;
 fn update(
     layers: &mut Backings,
     painter: &mut dyn FnMut([u32; 2]) -> Result<Render, String>,
-    drawing: &CanvasDrawing,
+    drawings: &[CanvasDrawing],
 ) -> Result<(), String> {
-    let key = (drawing.identity.node, drawing.identity.generation);
-    if drawing.reset {
-        layers.remove(&key);
+    // Release the whole retiring set before charging any new Vulkan targets
+    // to the pixel budget. GTK holds independent references to the old pixels.
+    for drawing in drawings.iter().filter(|d| d.reset) {
+        layers.remove(&(drawing.identity.node, drawing.identity.generation));
     }
-    if drawing.list.lists.is_empty() {
-        return Ok(());
+    for drawing in drawings.iter().filter(|d| !d.list.lists.is_empty()) {
+        let key = (drawing.identity.node, drawing.identity.generation);
+        let pixels = |side| (f64::from(side) * drawing.scale).round() as i32;
+        let size = worker::dimensions(
+            pixels(drawing.content.width),
+            pixels(drawing.content.height),
+        )?;
+        let mut paint = match layers.remove(&key) {
+            Some((paint, _)) => paint,
+            None => painter([size.0, size.1])?,
+        };
+        let image = paint(drawing)?;
+        if (image.width, image.height) != size || image.rgba.len() != (size.0 * size.1 * 4) as usize
+        {
+            return Err("canvas pixels do not match the requested backing".into());
+        }
+        layers.insert(key, (paint, Arc::new(image)));
     }
-    let pixels = |side| (f64::from(side) * drawing.scale).round() as i32;
-    let size = worker::dimensions(
-        pixels(drawing.content.width),
-        pixels(drawing.content.height),
-    )?;
-    let mut paint = match layers.remove(&key) {
-        Some((paint, _)) => paint,
-        None => painter([size.0, size.1])?,
-    };
-    let image = paint(drawing)?;
-    if (image.width, image.height) != size || image.rgba.len() != (size.0 * size.1 * 4) as usize {
-        return Err("canvas pixels do not match the requested backing".into());
-    }
-    layers.insert(key, (paint, Arc::new(image)));
     Ok(())
 }
 
@@ -595,6 +665,18 @@ fn run_turns(engine: &mut CoreDrawing) -> Result<(), String> {
 }
 
 impl<P: Into<Motion> + 'static> Session<P> {
+    fn resize(&mut self, w: i32, h: i32) -> Result<(), String> {
+        let size = worker::dimensions(w, h)?;
+        if size != self.size {
+            if self.engine.resize(viewport(size)) != Verdict::Accepted {
+                return Err("canvas resize refused".into());
+            }
+            self.size = size;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
     fn post(&mut self, target: Target, event: Event) {
         let identity = self.engine.shown_identity();
         self.engine
@@ -676,7 +758,7 @@ impl<P: Into<Motion> + 'static> Session<P> {
                 .item(node)
                 .is_some_and(|item| item.node.generation == generation)
         });
-        for drawing in frame.drawings {
+        for drawing in &frame.drawings {
             let id = &drawing.identity;
             if let Some(failure) = self.engine.draw_failure(id.node) {
                 return Err(format!("canvas drawing failed with {failure:?}"));
@@ -690,8 +772,8 @@ impl<P: Into<Motion> + 'static> Session<P> {
             {
                 return Err("expected a full, event-driven canvas".into());
             }
-            update(&mut self.backings, &mut self.painter, &drawing)?;
         }
+        update(&mut self.backings, &mut self.painter, &frame.drawings)?;
         self.nav = Navigation::read(&self.scene, &self.display, None);
         self.ack = Some(frame.acknowledgement);
         self.dirty = true;
@@ -839,12 +921,10 @@ impl<P: Into<Motion> + 'static> Backend for Session<P> {
                     service.event(event, &mut self.engine)?;
                 }
             }
-            Action::Size(w, h) => {
-                self.size = worker::dimensions(w, h)?;
-                if self.engine.resize(viewport(self.size)) != Verdict::Accepted {
-                    return Err("canvas resize refused".into());
-                }
-                self.dirty = true;
+            Action::Size(w, h) => self.resize(w, h)?,
+            Action::CanvasSize(sample) => {
+                self.resize(sample.w, sample.h)?;
+                self.engine.set_backing_scale(sample.scale)?;
             }
             #[cfg(feature = "guest-trial")]
             Action::Measured(value) => {

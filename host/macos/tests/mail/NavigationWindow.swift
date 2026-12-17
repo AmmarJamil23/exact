@@ -671,6 +671,38 @@ extension ExactMacAppDelegate {
       precondition(button.accessibilityFrame() == screenFrame)
       precondition(hit === button)
     }
+    // With no side clearance, only the viewport resizes. The document
+    // stays the same size, even while the legal end moves twice.
+    child.additionalSafeAreaInsets = NSEdgeInsets(top: 31, left: 0, bottom: 9, right: 0)
+    let reader = mounted("options-list") as! SceneScrollView
+    let clip = reader.contentView
+    until("vertical sheet clearance") {
+      options.layoutIfNeeded()
+      return reader.scrollerInsets.left == 0 && clip.scrollRange.width == 0
+        && reader.documentView?.frame.width == child.bounds.width
+    }
+    let document = reader.documentView!.frame.size
+    let end = clip.scrollRange.maxY
+    for start in [end - 4, end] {
+      clip.scroll(to: CGPoint(x: 0, y: start))
+      reader.reflectScrolledClipView(clip)
+      precondition(clip.bounds.minY == start)
+      for cover in [false, true] {
+        precondition(host.performAccessiblePress(find("options-fit")!))
+        until("vertical fit \(cover)") {
+          options.layoutIfNeeded()
+          return reader.frame.size == (cover ? child.bounds : child.safeAreaRect).size
+            && reader.contentInsets.bottom == (cover ? 9 : 0)
+        }
+        precondition(
+          mounted("options-list") === reader && reader.documentView!.frame.size == document)
+        precondition(clip.scrollRange.maxY == (cover ? end : end + 31))
+        let expected = start == end ? clip.scrollRange.maxY : start
+        precondition(
+          clip.bounds.minY == expected,
+          "fit moved \(start) to \(clip.bounds.minY), expected \(expected)")
+      }
+    }
     options.cancelOperation(nil)
     until("proof page restored") {
       options.sheetParent == nil && macInputWindow(host) === paneWindow

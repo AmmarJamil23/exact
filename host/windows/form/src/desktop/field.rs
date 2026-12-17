@@ -226,7 +226,11 @@ impl Control {
 
     fn post(&self, window: &Window, mut edit: Edit) -> Result<()> {
         edit.displayed = self.revision.get();
-        window.post(Event::Edit(edit))
+        window.post(Event::Edit(edit))?;
+        if self.active.borrow().is_some() {
+            unsafe { window.reveal_area(self.area.get(), None)? };
+        }
+        Ok(())
     }
 
     fn flush(&self, window: &Window) -> Result<()> {
@@ -503,6 +507,9 @@ impl Control {
     }
 
     pub unsafe fn invalidate(&self, msg: u32) -> Result<()> {
+        if self.active.borrow().is_some() {
+            self.store().clear_caret()?;
+        }
         if matches!(msg, WM_FONTCHANGE | WM_SETTINGCHANGE) {
             self.store().invalidate_layout();
         } else {
@@ -865,6 +872,7 @@ impl Control {
                     VK_END => Motion::End,
                     _ => return Ok(false),
                 };
+                window.reveal_area(self.area.get(), None)?;
                 if !self.buffer(window, Input::Move(motion, shift, count))? {
                     self.navigate(motion, shift, count)?;
                     self.paint()?;
@@ -913,8 +921,14 @@ impl Control {
             self.resume(window, true)?;
         }
         match msg {
+            REVEAL_RANGE => {
+                window.reveal_area(self.area.get(), Some(w.0 != 0))?;
+                InvalidateRect(Some(self.hwnd), None, false).ok()?;
+                return Ok(LRESULT(1));
+            }
             WM_SETFOCUS => {
                 window.last.set(self.hwnd);
+                window.reveal()?;
                 let active = if self.private.is_some() {
                     Active::Secure(Focus::acquire(self.hwnd)?)
                 } else {
@@ -975,19 +989,8 @@ impl Control {
                 }
             }
             WM_MOUSEWHEEL if self.multiline => {
-                let units = self.wheel.get() - (w.0 >> 16) as i16 as i32;
-                self.wheel.set(units % WHEEL_DELTA as i32);
-                let steps = units / WHEEL_DELTA as i32;
-                if steps != 0 {
-                    let mut lines = 0u32;
-                    SystemParametersInfoW(
-                        SPI_GETWHEELSCROLLLINES,
-                        0,
-                        Some(std::ptr::from_mut(&mut lines).cast()),
-                        Default::default(),
-                    )?;
-                    // A page is UINT_MAX. The viewport caps scrolling at its height.
-                    let lines = steps.saturating_mul(lines.min(i32::MAX as u32) as i32);
+                let lines = wheel_lines(&self.wheel, w, i32::MAX)?;
+                if lines != 0 {
                     self.draw(Draw::Scroll(lines))?;
                 }
             }

@@ -166,6 +166,7 @@ pub struct Contrast {
 
 pub struct Line {
     contrast: Cell<Option<Contrast>>,
+    clip: Cell<Option<(i32, i32)>>,
     #[cfg(feature = "gpu-fields")]
     device: Option<FieldDevice>,
     pub(super) factory: IDWriteFactory,
@@ -196,6 +197,18 @@ impl Line {
 
     fn paper(&self) -> u32 {
         self.contrast().map_or(0xffffff, |c| c.paper.0)
+    }
+
+    /// Return whether the visible slice in child coordinates changed.
+    pub fn set_vertical_clip(&self, field: RECT, page_height: i32) -> bool {
+        let height = field.bottom - field.top;
+        let clip = (field.top < 0 || field.bottom > page_height).then(|| {
+            (
+                (-field.top).clamp(0, height),
+                (page_height - field.top).clamp(0, height),
+            )
+        });
+        self.clip.replace(clip) != clip
     }
 
     pub fn set_contrast(&self, colors: Option<Contrast>) {
@@ -271,6 +284,7 @@ impl Line {
             )?;
             Ok(Self {
                 contrast: Cell::default(),
+                clip: Cell::default(),
                 #[cfg(feature = "gpu-fields")]
                 device: None,
                 factory,
@@ -575,11 +589,27 @@ impl Line {
             ClientToScreen(store.hwnd, &mut origin).ok()?;
             let mut bounds = rect;
             OffsetRect(&mut bounds, origin.x, origin.y).ok()?;
+            let mut visible = bounds;
+            if let Some((top, bottom)) = self.clip.get() {
+                visible.top = visible.top.max(origin.y + top);
+                visible.bottom = visible.bottom.min(origin.y + bottom);
+                if visible.top >= visible.bottom {
+                    visible = RECT::default();
+                }
+            }
             let cursor = caret_width(width)?;
             require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
             let scroll = scroll.saturating_add(store.waiting.get().unwrap_or_default());
             store.ready_rows.take();
-            let view = match Layout::build(self, store, bounds, dpi, scroll, cursor, navigation) {
+            let view = match Layout::build(
+                self,
+                store,
+                (bounds, visible),
+                dpi,
+                scroll,
+                cursor,
+                navigation,
+            ) {
                 Err(e) if e.code() == TS_E_NOLAYOUT => {
                     store.waiting.set(Some(scroll));
                     store.clear_caret()?;
@@ -687,6 +717,11 @@ impl Line {
                     right: left + cursor,
                     bottom: (rect.top + (y + h).ceil() as i32).clamp(top + 1, rect.bottom),
                 }
+            });
+            let position = position.and_then(|mut r| {
+                r.top = r.top.max(visible.top - origin.y);
+                r.bottom = r.bottom.min(visible.bottom - origin.y);
+                (r.top < r.bottom).then_some(r)
             });
             caret::paint(store.hwnd, position, || {
                 let dc = GetDC(Some(store.hwnd));

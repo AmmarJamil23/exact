@@ -300,7 +300,7 @@ extension SessionView {
         focusTopologyChanged = true
         attachedOrMoved = true
       }
-      updateAppScrollExtent(view, snapshot.scrollExtent(id)) {
+      updateAppScrollExtent(view, snapshot.scrollExtent(id), paneSize: snapped.size) {
         if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
           attachedOrMoved = true
         }

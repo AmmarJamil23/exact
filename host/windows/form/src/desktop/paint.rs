@@ -28,27 +28,15 @@ unsafe fn label(
     {
         return Ok(());
     }
-    let weight = if label.size >= 18. {
-        DWRITE_FONT_WEIGHT_SEMI_BOLD
-    } else {
-        DWRITE_FONT_WEIGHT_NORMAL
-    };
-    let format = factory.CreateTextFormat(
-        w!("Segoe UI"),
-        None,
-        weight,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_STRETCH_NORMAL,
-        label.size * viewport.scale(),
-        w!(""),
-    )?;
-    format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+    let format = label.style().format(factory)?;
     format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-    let trim = DWRITE_TRIMMING {
-        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        ..Default::default()
-    };
-    format.SetTrimming(&trim, &factory.CreateEllipsisTrimmingSign(&format)?)?;
+    if !label.wrap {
+        let trim = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            ..Default::default()
+        };
+        format.SetTrimming(&trim, &factory.CreateEllipsisTrimmingSign(&format)?)?;
+    }
     let rgba = match viewport.contrast {
         Some(colors) if label.color as u8 != 0 => {
             let [r, g, b, _] = colors.text.0.to_le_bytes();
@@ -58,22 +46,26 @@ unsafe fn label(
     };
     let [r, g, b, a] = rgba.map(|n| n as f32 / 255.);
     let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?;
+    // Round the origin to the device grid, keeping the measured width in DIPs.
+    let left = (area.left - clip.left) as f32 / viewport.scale();
+    let top = (area.top - clip.top) as f32 / viewport.scale();
     let rect = D2D_RECT_F {
-        left: area.left as f32 - clip.left as f32,
-        top: area.top as f32 - clip.top as f32,
-        right: area.right as f32 - clip.left as f32,
-        bottom: area.bottom as f32 - clip.top as f32,
+        left,
+        top,
+        right: left + label.area.w as f32,
+        bottom: top + label.area.h as f32,
     };
     // No-wrap still honors explicit line breaks. Keep summaries on one line.
     let text: Vec<_> = label
         .text
         .encode_utf16()
         .map(|unit| match unit {
-            10..=13 | 0x85 | 0x2028 | 0x2029 => 32,
+            10..=13 | 0x85 | 0x2028 | 0x2029 if !label.wrap => 32,
             other => other,
         })
         .collect();
     target.BindDC(dc, &clip)?;
+    target.SetDpi(viewport.dpi as f32, viewport.dpi as f32);
     target.BeginDraw();
     target.DrawText(
         &text,

@@ -72,6 +72,8 @@ pub(super) enum Action {
     Image(String, u64, Option<api::Raster>),
     Wake,
     Size(i32, i32),
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    CanvasSize(canvas::WindowSample),
     Back(u64),
     Scroll(Target, exact_engine_api::ScrollPosition),
     Press(Target),
@@ -1292,6 +1294,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         {
                             prev.input = next.input;
                         }
+                        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                        (Some(Action::CanvasSize(old)), Action::CanvasSize(next)) => *old = *next,
                         (Some(Action::Size(w, h)), Action::Size(x, y)) => {
                             (*w, *h) = (*x, *y);
                         }
@@ -1355,6 +1359,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                             i.node.flags & flag::DISABLED == 0
                                 && Kind::of(i.node.kind) == Some(Kind::NativeView)
                         }) => {}
+                #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+                Action::CanvasSize(_) => {}
                 Action::Size(w, h) if dimensions(*w, *h)? != surface.view.size => {}
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}

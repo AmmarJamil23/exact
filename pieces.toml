@@ -617,6 +617,8 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [31, "Keep the UIKit reader across simultaneous top padding and bar changes and a temporary clamp when the bar returns (LLP 1245.000 S3)."],
+  [7, "Hide UIKit bars before dropping the large title so the safe top returns at the scroll origin (LLP 1172.007 E7)."],
   [14, "Save the UIKit strip reader before a frame change can clamp it during side band withdrawal (LLP 1245.000 S3)."],
   [6, "Size growing card strips before widening the UIKit pane and share the navigation guard selection (LLP 1245.000 S3)."],
   [9, "Distinguish added content from safe-area padding before restoring the UIKit scroll origin (LLP 1245.000 S3)."],
@@ -1356,6 +1358,9 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [68, "Resolve a sheet’s scroll binding with native header coverage before publishing the route (LLP 1245.000 S3)."],
+  [13, "Apply a mounted sheet’s bar and edge changes before layout using its last controller measurement (LLP 1245.000 S3)."],
+  [11, "Let a named scroll view reach under a transparent UIKit sheet bar while retaining the other controller edges (LLP 1245.000 S3)."],
   [2, "Carry bar settings with the selected pane layout (LLP 1245.000 S4)."],
   [47, "Bind a measured scroll pair to the current pane controller and publish its layout (LLP 1245.000 S4)."],
   [26, "Resolve sibling menu groups and their closing actions within one mounted visit (LLP 1245.000 S4)."],
@@ -2001,6 +2006,7 @@ grow = [
   [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
   [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
   [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
+  [27, "Retire stale draw versions and publish the replacement backings together on a scale change (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3411,6 +3417,11 @@ grow = [
   [8, "Match native focus and caret activity in Windows UI Automation when the field’s window is in the background (LLP 1197 D2)."],
   [68, "Apply live Windows contrast colors to form backgrounds, labels, borders and field text, and reject stale frames (LLP 1197 D2 and D5)."],
   [72, "Follow Windows text size in active editors, including masked text and fields with fixed bounds (LLP 1197 D2 and D5)."],
+  [184, "Reflow form fields at Windows text size and scroll the root to reveal keyboard focus (LLP 1197 D2 and D5)."],
+  [55, "Fit the system font to native Windows buttons as text size and space change (LLP 1197 D5)."],
+  [39, "Measure and wrap Windows form paragraphs at the selected text size (LLP 1197 D3 and D5)."],
+  [5, "Use the Windows form presenter’s text style in checks of the preview labels (LLP 1197 D5)."],
+  [25, "Reveal a Windows edit or automation range after scrolling the form and update the visible field area (LLP 1197 D2 and D5)."],
 ]
 
 [[piece]]
@@ -3438,6 +3449,7 @@ grow = [
   [99, "Paint missing Windows highlight pixels in one clip and retain coverage across rows (LLP 1197 D2)."],
   [41, "Allow text services to select read-only text and reject writes and composition (LLP 1197 D2)."],
   [4, "Detect UI Automation selection and value changes during keyboard replay with the same check as TSF writes (LLP 1197 D2)."],
+  [41, "Clip Windows text service bounds, visible ranges and the system caret to the form viewport (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3468,6 +3480,7 @@ grow = [
   [385, "Measure and draw preview labels and button titles with DirectWrite in one window (LLP 1197 D3)."],
   [28, "Rasterize DirectWrite labels at client resolution and commit the input scale with the presented frame (LLP 1197 D1, D3)."],
   [283, "Present ordered DirectWrite layouts on the D3D11 back buffer and retain them through expose and retry (LLP 1197 D3, D4)."],
+  [16, "Share the DirectWrite measurer and text format with Windows forms (LLP 1197 D3)."],
 ]
 
 [[piece]]
@@ -3613,6 +3626,8 @@ grow = [
   [373, "Check the signed origin after paint and keep network waits off the GTK and app threads (LLP 1231.000 D30)."],
   [24, "Verify the installed Linux launcher before opening private state (LLP 1231.000 D30)."],
   [18, "Retire the development pipe watch with its window on in-process reload (LLP 1231.000 D30)."],
+  [22, "Let the Windows form host set the root font size and scroll position on the shared display (LLP 1197 D2)."],
+  [29, "Carry the window allocation and scale together through the GTK input queue (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3660,6 +3675,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [7, "Preserve the AppKit clip position when only the pane resizes during a fit change (LLP 1252 D3)."],
   [19, "Refresh presented sheets on a fit change and place each page at its measured local origin (LLP 1252 D3)."],
   [9, "Avoid temporary vertical travel and unneeded AppKit bounds reports at the scroll origin (LLP 1252 D3)."],
   [3, "Keep the live list position before AppKit clamps a shorter padded document (LLP 1252 D3)."],
@@ -3969,6 +3985,7 @@ grow = [
   [44, "Route local and text drops through the active AppKit window and its field editor (LLPs 1252 D3 and 1263.003 D2)."],
   [23, "Size growing AppKit strips before widening their clip so only the final range limits the reader (LLP 1252 D3)."],
   [6, "Accept the development handshake in debug drawing presenters (LLP 1231.000 D30)."],
+  [-6, "Remove the Linux development handshake allowance from AppKit because the GTK trial has its own exception (LLP 1231.000 D30)."],
 ]
 
 [[piece]]

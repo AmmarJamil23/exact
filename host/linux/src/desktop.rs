@@ -1004,6 +1004,8 @@ struct Options {
     live: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     canvas_exit: Option<Rc<Cell<canvas::Exit>>>,
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    follow_canvas_scale: bool,
     #[cfg(feature = "activities")]
     activities: Option<activity::Display>,
     #[cfg(feature = "providers")]
@@ -1054,6 +1056,8 @@ async fn session(
         live,
         #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
         canvas_exit,
+        #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+        follow_canvas_scale,
         #[cfg(feature = "activities")]
         activities,
         #[cfg(feature = "providers")]
@@ -1186,19 +1190,16 @@ async fn session(
         glib::Propagation::Proceed
     });
     window.add_controller(keys);
-    // The ground can be as wide as an overflowing image. Feeding its
-    // allocation back into layout prevents the next page from shrinking.
-    for axis in [scroll.hadjustment(), scroll.vadjustment()] {
-        let viewport = scroll.downgrade();
+    #[cfg(not(all(feature = "canvas-trial", exact_canvas_draw)))]
+    let follow_canvas_scale = false;
+    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
+    if follow_canvas_scale {
+        canvas::watch_window(&window, &scroll, input.clone());
+    }
+    if !follow_canvas_scale {
         let tx = input.clone();
-        axis.connect_page_size_notify(move |_| {
-            if let Some(port) = viewport.upgrade() {
-                let w = port.hadjustment().page_size() as i32;
-                let h = port.vadjustment().page_size() as i32;
-                if w > 0 && h > 0 {
-                    let _ = tx.send(Action::Size(w, h));
-                }
-            }
+        scroll::watch_size(&scroll, move |w, h| {
+            let _ = tx.send(Action::Size(w, h));
         });
     }
     let (close, mut closed) = unbounded();

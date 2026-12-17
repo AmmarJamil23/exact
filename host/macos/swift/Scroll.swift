@@ -2,14 +2,14 @@ import AppKit
 import QuartzCore
 
 @MainActor func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize,
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
   place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  scroll.updateExtent(extent(), place: place)
+  scroll.updateExtent(extent(), paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -822,7 +822,7 @@ final class SceneScrollView: NSScrollView {
     reflectScrolledClipView(contentView)
   }
 
-  func updateExtent(_ size: CGSize, place: () -> Void = {}) {
+  func updateExtent(_ size: CGSize, paneSize: CGSize? = nil, place: () -> Void = {}) {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
@@ -923,6 +923,13 @@ final class SceneScrollView: NSScrollView {
         host?.enqueueMacScroll(self, allowQuiet: false, interactive: false)
       }
     } else {
+      // A fit change can resize just the pane. Save the old range before
+      // AppKit constrains the clip with the previous content insets.
+      if primary, !isLiveScrolling, let paneSize, paneSize != bounds.size,
+        !automaticallyAdjustsContentInsets
+      {
+        beforeResize = ClipPosition(self)
+      }
       place()
     }
     if prev != target || (previous == nil) != (listAnchor == nil) {

@@ -352,7 +352,7 @@ pub(super) fn link(
         r#"
 use exact_linux::desktop::canvas;
 fn main()->Result<(),String>{{
-    canvas::{launch}::<_,canvas::Motion>(include_bytes!("checksum.bin"),1.5,||{{
+    canvas::{launch}::<_,canvas::Motion>(include_bytes!("checksum.bin"),canvas::BackingScale::Window,||{{
         (app_data::{unit},{projection})
     }})
 }}

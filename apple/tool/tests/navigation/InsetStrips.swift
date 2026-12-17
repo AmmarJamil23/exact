@@ -374,9 +374,42 @@ extension FoldHostProbeMain {
       "returning the band to UIKit moved the list")
   }
 
+  private static func returningBar() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    host.snapshot?.header.revision = 9
+    let list = StripScroll(frame: host.bounds)
+    list.contentSize = CGSize(width: 320, height: 1000)
+    host.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    list.contentOffset.y = 240
+    let prior = ViewportScrollInsets.Position(list)
+    // UIKit moved the origin before the document gained the same padding.
+    list.contentInset.top = 80
+    list.contentOffset.y = 160
+    host.padding.top = 80
+    list.contentSize.height += 80
+    host.applyReportedInsets([11: prior])
+    check(list.contentOffset.y == 240, "top padding counted the bar twice")
+
+    list.contentOffset.y = 680
+    let last = ViewportScrollInsets.Position(list)
+    list.contentOffset.y = 620
+    list.simulateDrag = true
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 620, "the returning bar moved a drag")
+    list.simulateDrag = false
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 680, "the returning bar lost the end")
+    list.contentSize.height += 80
+    host.restoreBarReader(list, last)
+    check(list.contentOffset.y == 680, "the returning bar followed an append")
+  }
+
   static func movingScrollGroup() {
     appendedRows()
     changedLeadingInsets()
+    returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9
     host.terms.overlap.top = 64
