@@ -20,9 +20,9 @@ use no_std_prelude::*;
 pub mod template;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{Plan, Value};
-struct Region {
-    subject: Vec<Step>,
-    key: Option<Vec<Step>>,
+struct Region<T> {
+    subject: T,
+    key: Option<T>,
     /// The subject is computed in place, where no slot or derive has refused a number
     /// that is not finite: its NaNs are made the one NaN before its items are retained.
     computed: bool,
@@ -391,10 +391,10 @@ fn text(
     budget.charge(value.text_len(), body)?;
     Ok(Some(value))
 }
-impl Region {
+impl Region<&[Step]> {
     /// The subject as its items and payload are retained (LLP 1190 C10).
     fn subject(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-        let subject = run(&self.subject, p, scope)?;
+        let subject = run(self.subject, p, scope)?;
         Ok(if self.computed {
             exact_core_eval::one_nan(subject)
         } else {
@@ -421,7 +421,7 @@ impl Region {
             pc: self.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
-        let Some(key) = &self.key else {
+        let Some(key) = self.key else {
             let (branch, value) = match p.regions[region as usize].kind {
                 exact_plan::RegionKind::Match => match &subject {
                     Value::Option(some) => (usize::from(some.is_none()), some.as_deref()),
@@ -509,7 +509,7 @@ impl Region {
             pc: self.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
-        let (Value::List(items), Some(key)) = (subject, &self.key) else {
+        let (Value::List(items), Some(key)) = (subject, self.key) else {
             return Err(mismatch);
         };
         if let Some(old_len) = kept.unique_len(false) {

@@ -113,7 +113,7 @@ pub fn component_fills(
 pub struct Call {
     scope: ComponentScope,
     start: u32,
-    args: Vec<Body>,
+    args: Vec<Vec<Step>>,
 }
 
 pub(super) fn lower_calls(
@@ -210,15 +210,8 @@ impl Forest {
                 def.props.start,
                 props,
                 || {
-                    for (slot, body) in &self.initializers[def.arm.0 as usize] {
-                        let value = run(body, p, &mut frame)?;
-                        let ty = p.slot(*slot).ty;
-                        if !value.conforms(p, ty) {
-                            return Err(Trap::SlotValue {
-                                slot: slot.0 as usize,
-                                typed: value.typed(p, ty),
-                            });
-                        }
+                    for (slot, body) in self.initializers(def.arm.0) {
+                        let value = self.initial(slot, body, p, &mut frame)?;
                         frame.initializing.insert(slot.0, value);
                     }
                     Ok(core::mem::take(&mut frame.initializing))
