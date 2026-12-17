@@ -462,20 +462,35 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
 }
 
 #[test]
-fn startup_and_input_count_toward_total_swift_and_presenters_count_toward_both_limits() {
-    for reader in ["OriginStartup.swift", "LaunchMark.swift", "LinkOffer.swift"] {
+fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits() {
+    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
+    for reader in [
+        "OriginStartup.swift",
+        "LaunchMark.swift",
+        "LinkOffer.swift",
+        "SessionChain.swift",
+        "NativeChain.swift",
+        "ViewGeometry.swift",
+    ] {
         assert!(
-            NON_APPLIER.contains(&reader),
-            "{reader} only reads the scene"
+            host.join(reader).is_file(),
+            "{reader} belongs to the Swift host"
         );
+        assert!(NON_APPLIER.contains(&reader), "{reader} observes the host");
     }
     for presenter in [
+        "Chrome.swift",
+        "Style.swift",
         "DragLinks.swift",
         "TextArea.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
         "Inspector.swift",
     ] {
+        assert!(
+            host.join(presenter).is_file(),
+            "{presenter} belongs to the Swift host"
+        );
         assert!(
             !NON_APPLIER.contains(&presenter),
             "{presenter} applies revisions"
