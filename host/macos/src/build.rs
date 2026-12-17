@@ -154,6 +154,72 @@ fn compile_clock(
     Ok((sdk, swift_triple, clock_o))
 }
 
+fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
+    let ws = root();
+    let dir = ws.join("host/macos/swift");
+    let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
+    let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
+    let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
+    let shadow = s.box_shadow && s.native_hints;
+    let rules = chrome || menus || s.field || s.field_keys;
+    for (enabled, name) in [
+        (rules, "WorkspaceRules"),
+        (s.workspace, "Workspace"),
+        (s.workspace, "Documents"),
+        (calls, "Calls"),
+        (s.scroll, "Scroll"),
+        (s.scroll, "RowRecycle"),
+        (s.router, "Router"),
+        (s.dialogs, "Dialogs"),
+        (menus, "Menus"),
+        (s.segmented_controls(), "TabStrip"),
+        (s.form_controls && s.native_hints, "FormControls"),
+        (shadow, "BoxShadow"),
+        (chrome, "Chrome"),
+        (s.field, "DragDrop"),
+        (s.origin, "OriginStartup"),
+        (s.video, "VideoView"),
+        (s.worlds, "WorldView"),
+        (s.field, "Field"),
+        (s.field && s.recipient_fields, "Recipients"),
+        (s.tier2, "GlyphText"),
+        (s.archive_plan.images, "Images"),
+        (s.vectors, "Vectors"),
+        (s.transport, "TransportHost"),
+        (s.clock, "Wake"),
+        (s.custom_fonts, "Fonts"),
+        (s.archive_plan.development, "ControlServer"),
+    ] {
+        if enabled {
+            sources.push(dir.join(format!("{name}.swift")));
+        }
+    }
+    for (enabled, path) in [
+        (s.native_views, "apple/native-views/NativeViewHost.swift"),
+        (s.worker_engine, "apple/worker/CoreTextMeasure.swift"),
+        (
+            s.webview,
+            "modules/packages/webview/swift/ExactWebView.swift",
+        ),
+        (s.worlds, "apple/world/swift/WorldAudio.swift"),
+        (s.worlds, "apple/world/swift/WorldGamepads.swift"),
+        (s.vectors, "apple/vectors/swift/VectorRecord.swift"),
+        (s.transport, "apple/transport/Carrier.swift"),
+    ] {
+        if enabled {
+            sources.push(ws.join(path));
+        }
+    }
+    if shadow {
+        sources.push(work.join("ShadowWire.swift"));
+    }
+    if s.tier2 {
+        sources.push(work.join("ExglWire.swift"));
+    }
+    sources.extend([work.join("Scene.swift"), work.join("Links.swift")]);
+    sources
+}
+
 fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
     let mut flags = if release {
         strings(&["-Osize", "-g", "-emit-object"])
@@ -597,119 +663,12 @@ fn build_compiled(
     fs::create_dir_all(&resources_dir).map_err(|e| e.to_string())?;
 
     let stage_exec = macos_dir.join(&exec_name);
-    let swift_dir = ws.join("host/macos/swift");
-    let mut swift_sources: Vec<PathBuf> = HOST_SOURCES.iter().map(|f| swift_dir.join(f)).collect();
-    if selected.workspace
-        || selected.field
-        || selected.field_keys
-        || selected.dialogs
-        || selected.menus
-        || selected.shortcuts
-        || selected.context_menus
-        || selected.nav_chrome
-        || selected.material
-        || selected.router
-        || selected.multi_window
-    {
-        swift_sources.push(swift_dir.join("WorkspaceRules.swift"));
-    }
-    if selected.native_views {
-        swift_sources.push(ws.join("apple/native-views/NativeViewHost.swift"));
-    }
-    swift_sources.extend(launch_sources);
-    swift_sources.extend(delivery_sources);
-    if selected.workspace {
-        swift_sources.push(swift_dir.join("Workspace.swift"));
-        swift_sources.push(swift_dir.join("Documents.swift"));
-    }
-    if ibc.is_some() || config.store {
-        swift_sources.push(swift_dir.join("Calls.swift"));
-    }
-    if selected.scroll {
-        swift_sources.push(swift_dir.join("Scroll.swift"));
-        swift_sources.push(swift_dir.join("RowRecycle.swift"));
-    }
-    if selected.router {
-        swift_sources.push(swift_dir.join("Router.swift"));
-    }
-    if selected.dialogs {
-        swift_sources.push(swift_dir.join("Dialogs.swift"));
-    }
-    if selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus {
-        swift_sources.push(swift_dir.join("Menus.swift"));
-    }
-    if selected.segmented_controls() {
-        swift_sources.push(swift_dir.join("TabStrip.swift"));
-    }
-    if selected.form_controls && selected.native_hints {
-        swift_sources.push(swift_dir.join("FormControls.swift"));
-    }
-    if selected.box_shadow && selected.native_hints {
-        swift_sources.push(swift_dir.join("BoxShadow.swift"));
-        swift_sources.push(work_dir.join("ShadowWire.swift"));
-    }
-    if selected.nav_chrome
-        || selected.material
-        || selected.router
-        || selected.multi_window
-        || selected.workspace
-    {
-        swift_sources.push(swift_dir.join("Chrome.swift"));
-    }
-    if selected.field {
-        swift_sources.push(swift_dir.join("DragDrop.swift"));
-    }
-    if selected.origin {
-        swift_sources.push(swift_dir.join("OriginStartup.swift"));
-    }
-    if selected.worker_engine {
-        swift_sources.push(ws.join("apple/worker/CoreTextMeasure.swift"));
-    }
     if selected.webview {
         crate::reader::bundle(&documents, &resources_dir)?;
-        swift_sources.push(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
     }
-    if selected.video {
-        swift_sources.push(swift_dir.join("VideoView.swift"));
-    }
-    if selected.worlds {
-        swift_sources.push(ws.join("apple/world/swift/WorldAudio.swift"));
-        swift_sources.push(ws.join("apple/world/swift/WorldGamepads.swift"));
-        swift_sources.push(swift_dir.join("WorldView.swift"));
-    }
-    if selected.field {
-        swift_sources.push(swift_dir.join("Field.swift"));
-        if selected.recipient_fields {
-            swift_sources.push(swift_dir.join("Recipients.swift"));
-        }
-    }
-    if selected.tier2 {
-        swift_sources.push(swift_dir.join("GlyphText.swift"));
-        swift_sources.push(work_dir.join("ExglWire.swift"));
-    }
-    if selected.archive_plan.images {
-        swift_sources.push(swift_dir.join("Images.swift"));
-    }
-    if selected.vectors {
-        swift_sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
-        swift_sources.push(swift_dir.join("Vectors.swift"));
-    }
-    if selected.transport {
-        swift_sources.push(ws.join("apple/transport/Carrier.swift"));
-        swift_sources.push(swift_dir.join("TransportHost.swift"));
-    }
-    if selected.clock {
-        swift_sources.push(swift_dir.join("Wake.swift"));
-    }
-    if selected.custom_fonts {
-        swift_sources.push(swift_dir.join("Fonts.swift"));
-    }
-    if selected.archive_plan.development {
-        swift_sources.push(swift_dir.join("ControlServer.swift"));
-    }
-    swift_sources.push(work_dir.join("Scene.swift"));
-    swift_sources.push(work_dir.join("Links.swift"));
-
+    let mut swift_sources = host_sources(&selected, &work_dir, ibc.is_some() || config.store);
+    swift_sources.extend(launch_sources);
+    swift_sources.extend(delivery_sources);
     let driver = strings(&[
         "--sdk",
         "macosx",
@@ -1286,40 +1245,7 @@ pub fn build_dev_generation_observing(
             let stage_macos = stage_app.join("Contents/MacOS");
             fs::create_dir_all(&stage_macos).map_err(|e| e.to_string())?;
             let stage_exec = stage_macos.join("ExactDevHost");
-            let mut sources: Vec<PathBuf> = HOST_SOURCES
-                .iter()
-                .chain(&[
-                    "FormControls.swift",
-                    "TabStrip.swift",
-                    "BoxShadow.swift",
-                    "Scroll.swift",
-                    "RowRecycle.swift",
-                    "Router.swift",
-                    "Menus.swift",
-                    "Dialogs.swift",
-                    "Chrome.swift",
-                    "Workspace.swift",
-                    "WorkspaceRules.swift",
-                    "Documents.swift",
-                    "DragDrop.swift",
-                    "Field.swift",
-                    "Recipients.swift",
-                    "Images.swift",
-                    "Vectors.swift",
-                    "TransportHost.swift",
-                    "Wake.swift",
-                    "Fonts.swift",
-                    "VideoView.swift",
-                    "ControlServer.swift",
-                ])
-                .map(|f| swift_dir.join(f))
-                .collect();
-            sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
-            sources.push(ws.join("apple/transport/Carrier.swift"));
-            sources.push(work_dir.join("ShadowWire.swift"));
-            sources.push(work_dir.join("Scene.swift"));
-            sources.push(work_dir.join("Links.swift"));
-
+            let sources = host_sources(&dynamic_selected, &work_dir, false);
             let mut args = strings(&[
                 "--sdk",
                 "macosx",
