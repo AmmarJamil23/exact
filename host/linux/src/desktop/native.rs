@@ -53,6 +53,8 @@ fn advance_frame(source: &glib::Source, now: i64, interval: i64) {
     }
 }
 
+const BARE_BUTTON: &str = "exact-pressable";
+
 #[derive(Default)]
 pub(super) struct Background(Option<(gtk4::CssProvider, String)>);
 
@@ -70,7 +72,12 @@ impl Background {
             (css, String::new())
         });
         if properties != *old {
-            css.load_from_string(&format!("* {{{properties}}}"));
+            let focus = if w.css_name() == BARE_BUTTON {
+                "*:focus-visible { outline: 2px solid alpha(@theme_selected_bg_color, 0.5); outline-offset: -2px; }"
+            } else {
+                ""
+            };
+            css.load_from_string(&format!("* {{{properties}}}{focus}"));
             *old = properties;
         }
     }
@@ -503,7 +510,13 @@ impl Native {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
-                let button = Button::builder().has_frame(c.kind == Kind::Button).build();
+                let mut builder = Button::builder().has_frame(c.kind == Kind::Button);
+                // A bare button already has an authored face. Matching theme selectors
+                // on hover would recompute styles for the button and its caption.
+                if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
+                    builder = builder.css_name(BARE_BUTTON);
+                }
+                let button = builder.build();
                 if c.group {
                     let child = Fixed::new();
                     child.set_can_target(false);

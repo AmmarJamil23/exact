@@ -3588,6 +3588,7 @@ grow = [
   [3, "Read computed root strings at startup to validate hidden Windows inputs (LLP 1197 D2)."],
   [-1, "Run the Markdown and snapshot tests on the same GTK thread."],
   [345, "Bake the Vulkan painter and share a readback device across Linux canvases (LLP 1231.000 D30)."],
+  [9, "Keep wheel scheduling specific to a port's active controller alongside the bare button focus rule (LLP 1231.000 D3, D27)."],
 ]
 
 [[piece]]
