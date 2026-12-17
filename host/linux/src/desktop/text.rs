@@ -2,7 +2,7 @@
 use super::*;
 use exact_core_engine::{ParagraphFacts, TerminalNodeMeta};
 use exact_scene::{
-    text::{AxisOffer, Measurement, StyledPlatform, WhiteSpace},
+    text::{AxisOffer, Measurement, Paragraph, ResolvedStyle, StyledPlatform, WhiteSpace},
     Metrics, Role, Text,
 };
 
@@ -86,7 +86,15 @@ pub(super) struct Font {
     pub description: String,
 }
 
+struct Intrinsic {
+    key: (u32, Paragraph, ResolvedStyle),
+    widths: [Option<Metrics>; 2],
+}
+
+type Labels = [HashMap<String, Intrinsic>; 2];
+
 pub(super) struct Measurer {
+    labels: RefCell<Option<Box<Labels>>>,
     context: pango::Context,
     row: f32,
 }
@@ -118,6 +126,7 @@ impl Font {
             &self.description,
         )));
         Measurer {
+            labels: RefCell::default(),
             context,
             row: self.row,
         }
@@ -146,7 +155,9 @@ fn balanced(layout: &pango::Layout, width: i32) -> i32 {
 
 impl StyledPlatform for Measurer {
     fn measure(&self, m: &Measurement<'_>) -> Metrics {
-        self.layout(m, (1.5 * m.paragraph.strut.font_size).ceil().min(self.row))
+        self.label(m, || {
+            self.layout(m, (1.5 * m.paragraph.strut.font_size).ceil().min(self.row))
+        })
     }
     fn measure_field(&self, m: &Measurement<'_>) -> Metrics {
         self.layout(m, self.row)
@@ -154,6 +165,50 @@ impl StyledPlatform for Measurer {
 }
 
 impl Measurer {
+    // A virtual list can remount a caption on a different node. Keep its
+    // intrinsic measurements on this worker, independent of node identity.
+    fn label(&self, m: &Measurement<'_>, shape: impl FnOnce() -> Metrics) -> Metrics {
+        let [run] = m.runs else {
+            return shape();
+        };
+        let width = match m.width {
+            AxisOffer::MaxContent => 0,
+            AxisOffer::MinContent => 1,
+            AxisOffer::Definite(_) => return shape(),
+        };
+        if run.text.len() > 128
+            || run.inline.is_some()
+            || !run.edges.is_empty()
+            || m.height != AxisOffer::MaxContent
+            || !m.exclusions.is_empty()
+            || m.atoms != Default::default()
+        {
+            return shape();
+        }
+        let key = (self.context.serial(), m.paragraph, run.style);
+        let mut labels = self.labels.borrow_mut();
+        let pages = labels.get_or_insert_with(Box::default);
+        let text = run.text.as_ref();
+        let fresh = || Intrinsic {
+            key,
+            widths: [None; 2],
+        };
+        let entry = if let Some(entry) = pages.iter_mut().find_map(|p| p.get_mut(text)) {
+            if entry.key != key {
+                *entry = fresh();
+            }
+            entry
+        } else {
+            // Drop the older half together so a reversal at the limit stays warm.
+            if pages[0].len() == 128 {
+                pages.swap(0, 1);
+                pages[0].clear();
+            }
+            pages[0].entry(text.to_owned()).or_insert_with(fresh)
+        };
+        *entry.widths[width].get_or_insert_with(shape)
+    }
+
     fn layout(&self, m: &Measurement<'_>, minimum: f32) -> Metrics {
         let p = m.paragraph;
         let layout = pango::Layout::new(&self.context);
