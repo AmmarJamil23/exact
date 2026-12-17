@@ -1,44 +1,6 @@
 import Foundation
 
-final class Revision: SceneRevision {
-  let raw: UnsafeMutableRawPointer
-  var header: ExactSceneHeader { exact_revision_header(raw).pointee }
-  init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
-  #if CANVAS
-    private var combined: CanvasFrame?
-    convenience init(_ frame: CanvasFrame) {
-      self.init(frame.scene)
-      combined = frame
-    }
-    deinit { if combined == nil { exact_revision_release(raw) } }
-  #else
-    deinit { exact_revision_release(raw) }
-  #endif
-  func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
-    exact_revision_rows(raw, array.rawValue, &count)
-  }
-}
 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-  final class ShownAuthority {
-    let raw: OpaquePointer
-    init(_ raw: OpaquePointer) { self.raw = raw }
-    deinit {
-      #if CANVAS_FIELD_EVENTS
-        exact_canvas_shown_identity_release(raw)
-      #else
-        exact_shown_identity_release(raw)
-      #endif
-    }
-    #if HREFS || ALERTS || CANVAS_FIELD_EVENTS
-      func same(as other: ShownAuthority) -> Bool {
-        #if CANVAS_FIELD_EVENTS
-          exact_canvas_shown_identity_same(raw, other.raw)
-        #else
-          exact_shown_identity_same(raw, other.raw)
-        #endif
-      }
-    #endif
-  }
   struct ShownTarget {
     var target: ExactSceneTarget
     let authority: ShownAuthority

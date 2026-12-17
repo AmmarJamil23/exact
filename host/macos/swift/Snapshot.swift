@@ -1,24 +1,6 @@
 import AppKit
 import Foundation
 
-final class Revision: SceneRevision {
-  let raw: UnsafeMutableRawPointer
-  var header: ExactSceneHeader { exact_revision_header(raw).pointee }
-  init(_ raw: UnsafeMutableRawPointer) { self.raw = raw }
-  deinit { exact_revision_release(raw) }
-  func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
-    exact_revision_rows(raw, array.rawValue, &count)
-  }
-}
-
-#if CAPTURED_SHOWN
-  final class ShownAuthority {
-    let raw: OpaquePointer
-    init(_ raw: OpaquePointer) { self.raw = raw }
-    deinit { exact_shown_identity_release(raw) }
-  }
-#endif
-
 final class Snapshot {
   #if CAPTURED_SHOWN
     var authority: ShownAuthority?
