@@ -121,7 +121,7 @@ final class MacDialogHost {
     let invoker: UInt32?
     let invokerGeneration: UInt32?
   }
-  private let nativePopovers = MacPopoverHost()
+  let nativePopovers = MacPopoverHost()
   private var openPopovers: [UInt32: Popover] = [:]
   private var lastDismissal: (popover: Popover, time: TimeInterval)?
   private var stack: [MacDialogOpening] = []
@@ -295,12 +295,9 @@ final class MacDialogHost {
     guard let host, let snapshot = host.snapshot,
       let spec = snapshotDialogSpec(snapshot, dialogId)
     else { return }
-    if openSheets[dialogId] != nil || openAlerts[dialogId] != nil
-      || openPopovers[dialogId] != nil
-    {
-      return
-    }
-    guard let dNode = snapshot.node(dialogId) else { return }
+    guard !isExternallyHostedDialog(dialogId), openAlerts[dialogId] == nil,
+      let dNode = snapshot.node(dialogId)
+    else { return }
     let dTarget = ExactSceneTarget(
       revision: snapshot.header.revision, node: dialogId, generation: dNode.generation)
 
@@ -380,30 +377,17 @@ final class MacDialogHost {
         let x = floor(max(8, min(surface.bounds.width - w - 8, anchorRect.minX)))
         let y = floor(max(8, min(surface.bounds.height - h - 8, anchorRect.maxY + 6)))
         let cardFrame = NSRect(x: x, y: y, width: w, height: h)
-        let overlay = NSView(frame: cardFrame)
-        overlay.wantsLayer = true
+        let overlay = backgroundCard(content, frame: cardFrame, popover: true)
         overlay.layer?.zPosition = 9_998
-        overlay.layer?.shadowColor = NSColor.black.cgColor
-        overlay.layer?.shadowOpacity = 0.22
-        overlay.layer?.shadowRadius = 12
-        overlay.layer?.shadowOffset = CGSize(width: 0, height: -4)
-        overlay.layer?.shadowPath = CGPath(
-          roundedRect: CGRect(origin: .zero, size: cardFrame.size), cornerWidth: 10,
-          cornerHeight: 10, transform: nil)
-        content.removeFromSuperview()
-        content.isHidden = false
-        content.frame = NSRect(origin: .zero, size: cardFrame.size)
-        content.layer?.cornerRadius = max(content.layer?.cornerRadius ?? 0, 10)
-        content.layer?.cornerCurve = .continuous
-        content.layer?.masksToBounds = true
-        overlay.addSubview(content)
         surface.addSubview(overlay)
         openBackgroundOverlays[dialogId] = overlay
       } else {
         // A status item's source view stays hidden even when its button is visible.
         let anchor = invoker.flatMap { macStatusButton(host, $0) } ?? anchorView
         content.setFrameSize(dNode.frame.size)
-        nativePopovers.show(dialogId, content: content, anchor: anchor) { [weak self] closedId in
+        nativePopovers.show(
+          dialogId, content: macPopoverContent(host, content, anchor), anchor: anchor
+        ) { [weak self] closedId in
           self?.popoverClosedByPlatform(closedId)
         }
       }
@@ -444,23 +428,7 @@ final class MacDialogHost {
       let x = floor(max(0, (surface.bounds.width - w) * 0.5))
       let y = floor(max(0, (surface.bounds.height - h) * 0.5))
       let cardFrame = NSRect(x: x, y: y, width: w, height: h)
-      let shadowHost = NSView(frame: cardFrame)
-      shadowHost.wantsLayer = true
-      shadowHost.layer?.shadowColor = NSColor.black.cgColor
-      shadowHost.layer?.shadowOpacity = 0.28
-      shadowHost.layer?.shadowRadius = 18
-      shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -8)
-      shadowHost.layer?.shadowPath = CGPath(
-        roundedRect: CGRect(origin: .zero, size: cardFrame.size), cornerWidth: 12,
-        cornerHeight: 12, transform: nil)
-      content.removeFromSuperview()
-      content.isHidden = false
-      content.frame = NSRect(origin: .zero, size: cardFrame.size)
-      content.layer?.cornerRadius = max(content.layer?.cornerRadius ?? 0, 12)
-      content.layer?.cornerCurve = .continuous
-      content.layer?.masksToBounds = true
-      shadowHost.addSubview(content)
-      scrim.addSubview(shadowHost)
+      scrim.addSubview(backgroundCard(content, frame: cardFrame, popover: false))
       surface.addSubview(scrim)
       openBackgroundOverlays[dialogId] = scrim
       focusInitialField()
@@ -500,6 +468,26 @@ final class MacDialogHost {
         refreshSheetSubtreeDisplay(content)
       }
     }
+  }
+
+  private func backgroundCard(_ content: NSView, frame cardFrame: NSRect, popover: Bool) -> NSView {
+    let radius: CGFloat = popover ? 10 : 12
+    let shadowHost = NSView(frame: cardFrame)
+    shadowHost.wantsLayer = true
+    shadowHost.layer?.shadowColor = NSColor.black.cgColor
+    shadowHost.layer?.shadowOpacity = popover ? 0.22 : 0.28
+    shadowHost.layer?.shadowRadius = popover ? 12 : 18
+    shadowHost.layer?.shadowOffset = CGSize(width: 0, height: popover ? -4 : -8)
+    shadowHost.layer?.shadowPath = CGPath(
+      roundedRect: shadowHost.bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    content.removeFromSuperview()
+    content.isHidden = false
+    content.frame = shadowHost.bounds
+    content.layer?.cornerRadius = max(content.layer?.cornerRadius ?? 0, radius)
+    content.layer?.cornerCurve = .continuous
+    content.layer?.masksToBounds = true
+    shadowHost.addSubview(content)
+    return shadowHost
   }
 
   /// Called by `MacPopoverHost` when AppKit closes a transient popover externally.

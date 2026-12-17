@@ -141,6 +141,18 @@ func workerTextFrame(
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
+    if selected.page_zoom && !selected.origin {
+        swift.push_str(include_str!("../swift/PageZoom.swift"));
+    } else {
+        swift.push_str(
+            r#"struct MacPageZoom {
+  @inline(__always) var factor: CGFloat { 1 }
+  @inline(__always) func insets(_ safe: NSEdgeInsets) -> NSEdgeInsets { safe }
+}
+@inline(__always) func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
+"#,
+        );
+    }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     if selected.pointer {
         crate::links_optional::emit_wheel_links(selected, &mut swift);
@@ -1306,7 +1318,7 @@ func postMacImageSizes(
     source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, drawing: drawing, generation: gen,
     label: snapshot.name(id), symbolPointSize: row?.kind == 2 ? snapshot.font(id).map {{ CGFloat($0) }} : nil,
     symbolWeight: row?.kind == 2 ? macSymbolWeight(snapshot, id) : .regular,
-    hintSize: node.frame.size, scale: host.window?.backingScaleFactor ?? host.textScale,
+    hintSize: node.frame.size, scale: host.textScale,
     loader: macWindowImages(host).loader
   ) {{ [weak host{capture}] size in
     {outcome}

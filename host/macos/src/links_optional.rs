@@ -142,6 +142,13 @@ struct MacScrollGeometry {
 "#,
         );
     }
+    if selected.page_zoom && !selected.origin {
+        if selected.dialogs && selected.native_hints {
+            swift.push_str(include_str!("../swift/PagePopovers.swift"));
+        } else {
+            swift.push_str("@inline(__always) func zoomMacPresentations(_: SessionView) {}\n");
+        }
+    }
     if selected.viewport && !selected.origin {
         let opening = if selected.worker_engine {
             selected.opening_cover.to_string()
@@ -978,6 +985,9 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
     }
     if selected.dialogs && selected.native_hints {
         swift_link!(swift, selected.material, "GlassPanel", "@inline(__always) func macGlassPanel(_ dialogs: MacDialogHost, _ id: UInt32, _ snapshot: Snapshot, _ frame: NSRect) -> NSPanel? { nil }\n");
+        if !selected.page_zoom || selected.origin {
+            swift.push_str("@inline(__always) func macPopoverContent(_: SessionView, _ content: NSView, _: NSView) -> NSView { content }\n");
+        }
         swift.push_str(
             r#"func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false

@@ -252,7 +252,7 @@ final class MacGlyphTextView: NSView {
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    if let scale = window?.backingScaleFactor { layer?.contentsScale = scale }
+    if let window { layer?.contentsScale = macRasterScale(self, window.backingScaleFactor) }
     needsDisplay = true
   }
 

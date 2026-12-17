@@ -684,11 +684,16 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
   }
 
+  var popovers: [NSPopover] { active.values.map(\.popover) }
+
   func resize(_ id: UInt32, to size: NSSize) {
-    guard let pop = active[id]?.popover, size.width > 0, size.height > 0,
-      pop.contentSize != size
+    guard let pop = active[id]?.popover, let view = pop.contentViewController?.view,
+      size.width > 0, size.height > 0
     else { return }
-    pop.contentSize = size
+    // A page-zoomed container keeps its bounds in session points.
+    let points = view.convert(NSRect(origin: .zero, size: size), to: nil).size
+    guard pop.contentSize != points else { return }
+    pop.contentSize = points
   }
 
   func close(_ id: UInt32) {
