@@ -317,6 +317,7 @@ pub(crate) struct OwnerPolicy {
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
+    pub chain: bool,
     pub regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
@@ -341,7 +342,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         .and_then(|b| crate::selection::literal_string(plan, b.expr));
     use exact_schema::StyleId::{self, PaddingBottom, PaddingLeft, PaddingRight, PaddingTop};
     let region = exact_kernel_style::style::env::reads_local_region;
-    let regions = crate::selection::style_reads(plan, |_, _, s| region(s));
+    let regions = crate::selection::geometry_observations(plan, true)
+        || crate::selection::style_reads(plan, |_, _, s| region(s));
     let reads_local = |s: &str| {
         crate::selection::reads_local_safe_area(s)
             || s.contains("--exact-keyboard-inset-bottom")
@@ -396,6 +398,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
         });
     let inspector = !plan.route_inspectors.is_empty();
+    let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
         || routed
             && (crate::selection::header_search(plan)
@@ -403,12 +406,21 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                     b.kind == exact_plan::BindingKind::Style
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
+    let chain = crate::selection::native_chain(plan);
     OwnerPolicy {
+        chain,
         arrangement,
-        enabled: arrangement || widget.is_some() || local || owner_keyboard || clear_scroll,
+        enabled: chain
+            || arrangement
+            || widget.is_some()
+            || local
+            || owner_keyboard
+            || keyboard_reader
+            || clear_scroll
+            || crate::selection::geometry_observations(plan, false),
         regions,
         routed,
-        owner_keyboard,
+        owner_keyboard: owner_keyboard || keyboard_reader,
         inspector,
         search_detail: owner_keyboard
             && plan.bindings.iter().any(|b| {
@@ -426,6 +438,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         reorder_credit,
         element_scroll: exact_core_link::plan_uses_element_scroll(plan),
         keep_height: owner_keyboard
+            || (routed && keyboard_reader)
             || matches!(widget, Some("overlays-content" | "resizes-visual")),
     }
 }
@@ -836,3 +849,7 @@ pub(crate) fn select_menus(
         out.push_str("@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
 }
+
+#[cfg(test)]
+#[path = "geometry_tests.rs"]
+mod geometry_tests;

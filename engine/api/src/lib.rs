@@ -950,12 +950,40 @@ pub struct SafeAreaInsets {
     pub left: f32,
 }
 
+/// AppKit's mounted session, content view and display in window points, with
+/// the physical safe area of the content view before any layout clearance.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowFrames {
+    pub session: SegmentRect,
+    pub content: SegmentRect,
+    pub display: SegmentRect,
+    pub content_safe: SafeAreaInsets,
+}
+
+/// Raw AppKit sheet measurements. All frames are in the sheet window's
+/// coordinates. The allocation supplies the pane's own safe area.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheetGeometry {
+    pub pane: SegmentRect,
+    pub presenter: SegmentRect,
+    pub session: SegmentRect,
+    pub display: SegmentRect,
+    pub presenter_safe: SafeAreaInsets,
+    pub session_safe: SafeAreaInsets,
+    pub content: SafeAreaInsets,
+    pub screen: SafeAreaInsets,
+    pub has_screen: u32,
+}
+
 /// Extra document measurements in their own coordinate spaces. A missing
 /// source uses the authored fallback. A measured zero is authoritative.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowInsets {
     pub content: Option<SafeAreaInsets>,
     pub screen: Option<SafeAreaInsets>,
+    pub frames: Option<WindowFrames>,
 }
 
 /// A native host reports all four insets with the viewport before opening the

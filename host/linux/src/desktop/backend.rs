@@ -44,7 +44,7 @@ pub(super) trait Backend {
         account::Screen::Fixed
     }
 
-    fn appearance(&mut self, _dark: bool) -> Result<(), String> {
+    fn appearance(&mut self, _dark: bool, _accent: Option<u32>) -> Result<(), String> {
         Ok(())
     }
     fn advance_height(&mut self, _ms: f64) -> Result<(), String> {

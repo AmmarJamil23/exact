@@ -125,6 +125,47 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_departing_rows_leave_surviving_siblings_in_place() {
+    let fixed = Fixed::new();
+    let root = gtk4::Overlay::new();
+    let editors = native::Editors::default();
+    let [gone, first, next, last] = std::array::from_fn(|_| Button::new().upcast::<Widget>());
+    for child in [&gone, &first, &next, &last] {
+        fixed.put(child, 10., 20.);
+    }
+    let children = fixed.observe_children();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let record = changes.clone();
+    children.connect_items_changed(move |_, at, removed, added| {
+        record.borrow_mut().push((at, removed, added));
+    });
+    let order = |widgets| HashMap::from([(fixed.clone(), widgets)]);
+    native::restack(
+        order(vec![first.clone(), next.clone(), last.clone()]),
+        [&gone],
+        &root,
+        &editors,
+    );
+    assert_eq!(&*changes.borrow(), &[(0, 1, 0)], "extra sibling moves");
+    assert!(gone.parent().is_none());
+
+    native::restack(
+        order(vec![next.clone(), last.clone(), first.clone()]),
+        [],
+        &root,
+        &editors,
+    );
+    assert_eq!(fixed.first_child().as_ref(), Some(&next));
+    assert_eq!(next.next_sibling().as_ref(), Some(&last));
+    assert_eq!(last.next_sibling().as_ref(), Some(&first));
+    assert_eq!(
+        fixed.child_transform(&next).unwrap().to_translate(),
+        (10., 20.)
+    );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 #[allow(deprecated)]
 fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
     let (host, target) = counter();
@@ -160,7 +201,13 @@ fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
         (0., 0., 0xaa3366ff, false),
         (0., 0., 0, false),
     ] {
-        c.palette = appearance::resolve(0, rgba == 0xaa3366ff);
+        c.palette = appearance::resolve(
+            0,
+            appearance::System {
+                dark: rgba == 0xaa3366ff,
+                ..Default::default()
+            },
+        );
         c.background = (rgba != 0).then_some(exact_scene::Paint {
             background_light: rgba,
             top_left_x: radius,
@@ -559,7 +606,7 @@ fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>)
         16.,
         Instant::now(),
         Channels {
-            system_dark: false,
+            system: Default::default(),
             entry: Default::default(),
             #[cfg(feature = "commands")]
             commands: false,
@@ -979,11 +1026,14 @@ fn seeded_scheme_command_alone_repaints_the_retained_controls() {
             Action::Press(day),
             Action::Presented(1),
             Action::Presented(2),
-            Action::SystemDark(true),
+            Action::Appearance(appearance::System {
+                dark: true,
+                ..Default::default()
+            }),
             Action::Presented(3),
             Action::Press(auto),
             Action::Presented(4),
-            Action::SystemDark(false),
+            Action::Appearance(Default::default()),
             Action::End,
         ],
     );
@@ -997,4 +1047,234 @@ fn seeded_scheme_command_alone_repaints_the_retained_controls() {
     let light = (0xffffffff, Some(0x102030ff));
     let dark = (0x223344ff, Some(0xfedcbaff));
     assert_eq!(colors, [light, dark, light, dark, light]);
+}
+
+#[test]
+fn seeded_local_scheme_repaints_a_passive_parent_and_resets_for_siblings() {
+    let plan = contract::compile(
+        r##"component App:
+  state scheme = "dark"
+  action toggle:
+    scheme = (scheme == "dark" ? "light" : "dark")
+  view:
+    column:
+      view color-scheme=scheme:
+        button testId="local" appearance="none" background-color="light-dark(#fefefe, #123456)" press=toggle:
+          text "Local" color="light-dark(#030405, #edcba9)"
+        view color-scheme="light":
+          button "Pinned" testId="pinned" appearance="none" background-color="light-dark(#fefefe, #123456)" press=toggle
+      button "Outside" testId="outside" appearance="none" background-color="light-dark(#fefefe, #123456)" press=toggle
+"##,
+    ).unwrap();
+    #[cfg(feature = "reader-trial")]
+    let provider = reader::Documents::default();
+    #[cfg(not(feature = "reader-trial"))]
+    let provider = ();
+    let host: Host<(), _> = Host::boot(plan, "/", (), provider, (300, 220)).unwrap();
+    let local = host.find("local").unwrap();
+    let pinned = host.find("pinned").unwrap();
+    let outside = host.find("outside").unwrap();
+    let target = Target {
+        visit: 1,
+        node: local,
+        generation: host
+            .surface()
+            .view
+            .snapshot
+            .item(local)
+            .unwrap()
+            .node
+            .generation,
+    };
+    let frames = replies(
+        host,
+        [
+            Action::Presented(1),
+            Action::Press(target),
+            Action::Presented(2),
+            Action::Appearance(appearance::System {
+                dark: true,
+                ..Default::default()
+            }),
+            Action::Presented(3),
+            Action::Press(target),
+            Action::End,
+        ],
+    );
+    let colors: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            let control = |node| {
+                frame
+                    .controls
+                    .iter()
+                    .find(|c| c.target.node == node)
+                    .unwrap()
+            };
+            let bg = |node| control(node).background.unwrap().background_light;
+            (bg(local), control(local).ink, bg(pinned), bg(outside))
+        })
+        .collect();
+    let (light, dark) = (0xfefefeff, 0x123456ff);
+    let (day, night) = (Some(0x030405ff), Some(0xedcba9ff));
+    assert_eq!(
+        colors,
+        [
+            (dark, night, light, light),
+            (light, day, light, light),
+            (light, day, light, dark),
+            (dark, night, light, dark)
+        ]
+    );
+}
+
+#[test]
+fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance() {
+    let plan = contract::compile(
+        r##"component App:
+  view:
+    column accent-color="light-dark(#a92d21, #ff9b90)":
+      text "Day" color="AccentColor" testId="day"
+      view color-scheme="dark":
+        text "Night" color="AccentColor" testId="night"
+        view accent-color="auto":
+          text "System" color="AccentColor" testId="system"
+        text "Again" color="AccentColor" testId="again"
+        text "Dark ink" color="AccentColorText" testId="contrast"
+        view caret-color="light-dark(#123456, #6789ab)":
+          input aria-label="Search stations" testId="editor"
+"##,
+    )
+    .unwrap();
+    let mut host: Host =
+        Host::boot_product(plan, "/", (), (), (300, 200), api::desktop_links()).unwrap();
+    host.frame().unwrap();
+    let (_, controls, _) = project(
+        &mut Vec::new(),
+        &host.surface(),
+        None,
+        Visits::default(),
+        false,
+        &HashMap::new(),
+        Pictures {
+            palette: paint::Palette {
+                system_accent: Some(0x5384d1ff),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        #[cfg(feature = "world-trial")]
+        &mut Receipt::default(),
+    )
+    .unwrap();
+    let ink = |id| {
+        controls
+            .iter()
+            .find(|c| c.target.node == host.find(id).unwrap())
+            .unwrap()
+            .ink
+            .unwrap()
+    };
+    assert_eq!(ink("day"), 0xa92d21ff);
+    assert_eq!(ink("night"), 0xff9b90ff);
+    assert_eq!(ink("system"), 0x5384d1ff);
+    assert_eq!(ink("contrast"), 0x000000ff);
+    let editor = controls
+        .iter()
+        .find(|c| c.target.node == host.find("editor").unwrap())
+        .unwrap();
+    assert_eq!(
+        editor.palette.pick(editor.palette.caret.unwrap()),
+        0x6789abff
+    );
+    assert_eq!(ink("again"), 0xff9b90ff);
+}
+
+#[test]
+fn seeded_local_scheme_and_accent_survive_desktop_packaging() {
+    let source = r##"component App:
+  view:
+    column color-scheme="dark" accent-color="light-dark(#a92d21, #ff9b90)":
+      text "Tint" color="AccentColor"
+      input aria-label="Search stations" caret-color="light-dark(#123456, #6789ab)"
+"##;
+    let plan = contract::compile(source).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("app.json"),
+        r#"{"app":{"id":"test.colors","name":"Colors"}}"#,
+    )
+    .unwrap();
+    let app = api::describe(root.path(), &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    api::decode(&bytes).unwrap();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_local_caret_repaints_the_retained_editor_and_resets() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    c.kind = Kind::Field;
+    for multiline in [false, true] {
+        c.multiline = multiline;
+        let (tx, _rx) = mpsc::channel();
+        let mut field = Native::create(
+            c,
+            tx,
+            Rc::new(Cell::new(0)),
+            &Default::default(),
+            #[cfg(feature = "providers")]
+            &views::Registry::default(),
+        )
+        .unwrap();
+        let window = Window::builder().child(&field.widget).build();
+        window.present();
+        let editor = if multiline {
+            native::editor(&field.widget).unwrap().upcast::<Widget>()
+        } else {
+            field.widget.first_child().unwrap()
+        };
+        let layout = editor.create_pango_layout(Some("a"));
+        let pixels = || {
+            let snapshot = gtk4::Snapshot::new();
+            snapshot.render_insertion_cursor(
+                &editor.style_context(),
+                8.,
+                4.,
+                &layout,
+                0,
+                gtk4::pango::Direction::Ltr,
+            );
+            let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 32, 40).unwrap();
+            snapshot
+                .to_node()
+                .unwrap()
+                .draw(&cairo::Context::new(&image).unwrap());
+            let data = image.data().unwrap();
+            data.chunks_exact(4)
+                .map(|p| u32::from_ne_bytes(p.try_into().unwrap()))
+                .max()
+                .unwrap()
+        };
+        field.apply(c, 0);
+        let initial = pixels();
+        c.palette.caret = Some([0xa92d21ff, 0xff9b90ff]);
+        for (dark, expected) in [(false, 0xffa92d21), (true, 0xffff9b90)] {
+            c.palette.dark = dark;
+            field.apply(c, 0);
+            assert_eq!(pixels(), expected, "multiline={multiline}, dark={dark}");
+        }
+        c.palette.caret = None;
+        c.palette.dark = false;
+        field.apply(c, 0);
+        assert_eq!(pixels(), initial);
+        window.close();
+    }
 }

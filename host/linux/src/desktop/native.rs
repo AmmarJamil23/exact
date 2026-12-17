@@ -7,12 +7,20 @@ use gtk4::{
 };
 use std::fmt::Write;
 
-// An empty GTK cycle can finish between native activation and the reply.
+pub(super) fn wheel_step(
+    shift: i32,
+    mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
+) -> bool {
+    // A shifted document still needs its rows from the worker.
+    shift == 0 && events.any(|(unit, stop)| unit == gdk::ScrollUnit::Wheel && !stop)
+}
+
+// An input arriving just after paint can miss the next refresh.
 // Advance only the pending clock source. GTK still runs layout and paint.
-pub(super) fn draw_activation(window: &Window) {
+pub(super) fn draw_input(widget: &Widget) {
     use glib::translate::{from_glib_none, ToGlibPtr};
     let context = glib::MainContext::default();
-    let Some(clock) = window.frame_clock().filter(|_| context.is_owner()) else {
+    let Some(clock) = widget.frame_clock().filter(|_| context.is_owner()) else {
         return;
     };
     // SAFETY: GTK owns the clock and its sources on this thread. Keep the
@@ -408,6 +416,34 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+pub(super) fn restack<'a>(
+    siblings: HashMap<Fixed, Vec<Widget>>,
+    retired: impl IntoIterator<Item = &'a Widget>,
+    root: &gtk4::Overlay,
+    editors: &Editors,
+) {
+    for gone in retired {
+        editors.fields.borrow_mut().remove(gone);
+        if gone.parent().as_ref() == Some(root.upcast_ref()) {
+            root.remove_overlay(gone);
+            continue;
+        }
+        if let Some(parent) = gone.parent().and_then(|w| w.downcast::<Fixed>().ok()) {
+            parent.remove(gone);
+        }
+    }
+    // A departing sibling can make every following child look out of order.
+    for (container, children) in siblings {
+        let mut previous = None;
+        for child in &children {
+            if child.prev_sibling().as_ref() != previous {
+                child.insert_after(&container, previous);
+            }
+            previous = Some(child);
+        }
+    }
+}
+
 // A compositor can replace its keyboard without changing the focused
 // editor. Only changes to the window's logical focus end an edit.
 #[derive(Default)]
@@ -743,7 +779,12 @@ impl Native {
         if self.content.is_some() {
             properties.push_str("padding: 0; border: 0;");
         }
-        if c.palette.styled {
+        if c.kind == Kind::Field {
+            if let Some(pair) = c.palette.caret {
+                write!(properties, "caret-color: #{:08x};", c.palette.pick(pair)).unwrap();
+            }
+        }
+        if c.palette.styled || (c.kind == Kind::Button && c.palette.accent.is_some()) {
             use exact_scene::ColourRole;
             let (face, label) = match c.kind {
                 Kind::Button => (Some(ColourRole::ButtonFace), ColourRole::ButtonText),
@@ -758,7 +799,13 @@ impl Native {
             }
         }
         if c.symbol.is_some() {
-            if let Some(ink) = c.meta.tint.map(|pair| c.palette.pick(pair)).or(c.ink) {
+            if let Some(ink) = c
+                .meta
+                .tint
+                .map(|pair| c.palette.pick(pair))
+                .or(c.ink)
+                .or_else(|| c.palette.accent.map(|pair| c.palette.pick(pair)))
+            {
                 write!(properties, "color: #{ink:08x};").unwrap();
             }
         }

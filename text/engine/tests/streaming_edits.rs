@@ -561,12 +561,13 @@ fn seeded_retry_accounts_for_the_inserted_text() {
         (512, 1025, 0, 2),
         (200, 1, 0, 2),
         (144, 1, 256, 2),
-        // The third window can recover the old wraps within a quarter of the tail.
-        (200, 1, 800, 3),
-        // With no recovery, skip a third window that costs over half
-        // the tail or one that would take the total past a quarter.
+        // Recover the old wraps in the third or fourth window.
+        (200, 1, 490, 3),
+        (600, 1, 1400, 4),
+        // No recovery. Leave room for a final pass over the tail.
         (512, 1, 0, 3),
-        (1440, 1, 0, 3),
+        (2900, 1, 0, 4),
+        (7600, 1, 0, 5),
     ] {
         let mut text = word.repeat(words);
         text.push_str(&"abcdefghijklmn ".repeat(wide_words));
@@ -594,14 +595,17 @@ fn seeded_retry_accounts_for_the_inserted_text() {
         let total: usize = windows.iter().map(|w| w.len()).sum();
         assert_eq!(windows.len(), attempts, "{windows:?}");
         assert!(total <= 2 * tail, "{windows:?}");
-        if wide_words > 0 {
-            assert!(total <= tail / 4, "{windows:?}");
-        } else {
-            assert_eq!(windows.last().unwrap().end, text.len());
-            if attempts == 3 {
-                assert!(total <= tail + tail / 4, "{windows:?}");
-            }
-        }
+        let full = windows.last().unwrap().end == text.len();
+        assert_eq!(full, wide_words == 0, "{windows:?}");
+        let partial = attempts - usize::from(full);
+        let spent = if full { total - tail } else { total };
+        let budget = match partial {
+            1 | 2 => tail,
+            3 => tail / 2,
+            4 => tail / 3,
+            _ => unreachable!(),
+        };
+        assert!(spent <= budget, "{windows:?}");
         assert_eq!(
             cost.new_cp_in_windows,
             windows.len() * paste * word.chars().count()

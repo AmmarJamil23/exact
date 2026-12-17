@@ -465,9 +465,9 @@ impl ParagraphState {
             } else {
                 shifted(self.lines[window].source.start, delta)
             };
-            // Allow one retry for nearby wraps. After that, spend at
-            // most a quarter of the edited tail on all partial passes.
-            let budget = if attempts < 2 { tail } else { tail / 4 };
+            // Allow one retry for nearby wraps. Each further attempt
+            // must fit all partial passes into a smaller share of the tail.
+            let budget = tail / attempts.max(1);
             if limit - source > budget.saturating_sub(used) {
                 window = n;
                 limit = text.len();
@@ -580,11 +580,15 @@ impl ParagraphState {
             }
             metrics.runs_reshaped += counted.calls;
             if window < n && convergence.is_none() {
-                // Old line counts miss newly pasted text. At least quadruple
-                // the byte span, rounding up to a certified line boundary.
+                // Count pasted bytes too. After three failed attempts,
+                // double the span to leave room for a late recovery.
                 used += slice.len();
                 attempts += 1;
-                let extra = slice.len().saturating_mul(3);
+                let extra = if attempts < 3 {
+                    slice.len().saturating_mul(3)
+                } else {
+                    slice.len()
+                };
                 let minimum = self.lines[window].source.start.saturating_add(extra);
                 window += 1;
                 window += self.lines[window..].partition_point(|l| l.source.start < minimum);

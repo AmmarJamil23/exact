@@ -30,6 +30,7 @@ pub struct SelectedPlan {
     pub viewport: bool,
     pub window_content_insets: bool,
     pub screen_insets: bool,
+    pub native_chain: bool,
     pub opening_cover: bool,
     pub window_page: bool,
     pub window_name: bool,
@@ -635,6 +636,7 @@ pub(crate) fn select_with_modules(
         viewport,
         window_content_insets,
         screen_insets,
+        native_chain: selection::native_chain(plan),
         // Only the first unconditional root is known before the worker opens its URL.
         opening_cover: worker_engine
             && viewport
@@ -818,6 +820,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         viewport: true,
         window_content_insets: true,
         screen_insets: true,
+        native_chain: true,
         opening_cover: false,
         window_page: true,
         window_name: true,
