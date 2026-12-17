@@ -373,18 +373,22 @@ Use `timestampMs` for the time of the step in whole milliseconds since
 the Unix epoch. Otherwise the SDK uses the time of capture. `kind` maps
 to the Sentry breadcrumb type. Levels follow event severity with
 `critical` also accepted as `fatal`. Keep text and data free of personal
-details. The last 100 entries include the action itself on failure.
+details. `maxBreadcrumbs` in `reportingOptions` sets the limit on stored
+and per-event steps, including the action itself on failure. It defaults
+to 100. Choose a smaller integer or use 0 to disable both.
 
 To keep selected steps between calls, store them in the reporter module
 and pass `getBreadcrumbs` to the helpers that should include them.
 
 ```ts
 import { addBreadcrumb, captureMessage, clearBreadcrumbs, getBreadcrumbs } from 'local/reporter';
-import { reportBreadcrumb, reportMessage } from './report';
+import { recordBreadcrumb, reportMessage } from './report';
 
 export async function openedCart(): Promise<void> {
-  const item = reportBreadcrumb({ category: 'navigation', message: 'Opened cart' });
-  await addBreadcrumb({ item });
+  await recordBreadcrumb({
+    addBreadcrumb,
+    beforeBreadcrumb: item => item.category === 'navigation' ? { ...item, data: null } : null,
+  }, { category: 'navigation', message: 'Opened cart' });
 }
 
 export async function reportRetry(): Promise<string> {
@@ -396,12 +400,19 @@ export async function signedOut(): Promise<void> {
 }
 ```
 
-The module timestamps each step and keeps the last 100 in memory.
+The module timestamps each step and keeps the newest ones in memory.
 Pass `getBreadcrumbs` with `captureException` for errors. The helper
 prepends the history to event-specific steps before calling `beforeSend`.
 Leave it out for an unrelated event. Clear the history when switching
 users. Shutdown and session disposal clear it too. Native crashes and
 direct SDK calls have no access to this history.
+
+Use the same synchronous `beforeBreadcrumb` function on calls to
+`recordBreadcrumb`, `reportAction` and `traceRequest` to filter new
+steps before storing them. The capture helpers also apply the filter to
+new steps in `details`. Returning `null` or throwing drops that step.
+Previously stored steps are not filtered again. The low-level
+`addBreadcrumb` call bypasses this TypeScript filter.
 
 ### Cover several TypeScript operations
 

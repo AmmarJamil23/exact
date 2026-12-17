@@ -101,6 +101,8 @@ function validate(deployment) {
   if (interval != null && (!Number.isSafeInteger(interval) || interval < 0)) {
     throw new Error('Invalid session interval');
   }
+  const steps = deployment.maxBreadcrumbs ?? 100;
+  if (!Number.isInteger(steps) || steps < 0 || steps > 100) throw new Error('Invalid breadcrumb limit');
   for (const limit of [deployment.maxCacheItems, deployment.maxQueueSize]) {
     if (limit != null && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
       throw new Error('Invalid envelope limit');
@@ -169,6 +171,7 @@ export function createReporter(transport, retryOffline = false, context) {
       transportOptions: { bufferSize: deployment.maxQueueSize ?? undefined },
       stackParser: defaultStackParser,
       integrations: [],
+      maxBreadcrumbs: deployment.maxBreadcrumbs ?? 100,
       dataCollection: {
         userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
       },
@@ -285,7 +288,10 @@ export function createReporter(transport, retryOffline = false, context) {
       });
     }
     for (const { key, value } of tags) scope.setTag(key, value);
-    for (const crumb of breadcrumbs.slice(-100)) scope.addBreadcrumb(breadcrumb(crumb));
+    const limit = client.getOptions().maxBreadcrumbs;
+    for (const crumb of breadcrumbs.slice(Math.max(0, breadcrumbs.length - limit))) {
+      scope.addBreadcrumb(breadcrumb(crumb));
+    }
     const id = scope.captureEvent(event);
     // the browser creates an id even when sampling discards every event. let it update release health.
     if (client.getOptions().sampleRate === 0) throw new Error('Event sampled out');
@@ -340,9 +346,11 @@ export function createReporter(transport, retryOffline = false, context) {
     },
     async addBreadcrumb({ item }) {
       if (!client) throw new Error('Reporter is inactive');
+      const limit = client.getOptions().maxBreadcrumbs;
+      if (limit === 0) return;
       breadcrumb(item);
       history.push(structuredClone({ ...item, timestampMs: item.timestampMs ?? Date.now() }));
-      if (history.length > 100) history.shift();
+      if (history.length > limit) history.shift();
     },
     async getBreadcrumbs() {
       return structuredClone(history);

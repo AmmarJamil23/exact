@@ -60,6 +60,7 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     require(dsn.length <= 512 && destination.matches(dsn) && java.net.URI(dsn).port <= 65535)
     require(deployment.errorSampleRate in 0.0..1.0)
     deployment.sessionTrackingIntervalMillis?.let { require(it in 0..9_007_199_254_740_991L) }
+    require(deployment.maxBreadcrumbs in 0L..100L)
     deployment.maxCacheItems?.let { require(it in 1L..100L) }
     deployment.maxQueueSize?.let { require(it in 1L..100L) }
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
@@ -210,6 +211,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.anrProfilingSampleRate = anr.profileSampleRate
                 }
                 options.isEnableAutoSessionTracking = deployment.trackSessions
+                options.maxBreadcrumbs = deployment.maxBreadcrumbs.toInt()
                 deployment.maxCacheItems?.let { options.maxCacheItems = it.toInt() }
                 deployment.maxQueueSize?.let { options.maxQueueSize = it.toInt() }
                 deployment.sessionTrackingIntervalMillis?.let { options.sessionTrackingIntervalMillis = it }
@@ -342,6 +344,8 @@ private class ReporterSession : AutoCloseable {
     private var manualProfiling = false
     private var requested = false
     private val breadcrumbs = ArrayDeque<ReportBreadcrumb>()
+    @Volatile var maxBreadcrumbs = 0
+        private set
     private var lastId: String? = null
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
@@ -351,6 +355,7 @@ private class ReporterSession : AutoCloseable {
         active.clear()
         replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
         nativeTree = deployment.mobileViewHierarchy
+        maxBreadcrumbs = deployment.maxBreadcrumbs.toInt()
         tracing = deployment.tracesSampleRate > 0.0
         manualProfiling = deployment.manualProfiling && deployment.nativeProfileSampleRate > 0 &&
             scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
@@ -369,9 +374,10 @@ private class ReporterSession : AutoCloseable {
 
     @Synchronized fun remember(item: ReportBreadcrumb) {
         check(enabled)
+        if (maxBreadcrumbs == 0) return
         item.breadcrumb()
         breadcrumbs.addLast(item.copy(timestampMs = item.timestampMs ?: System.currentTimeMillis()))
-        if (breadcrumbs.size > 100) breadcrumbs.removeFirst()
+        if (breadcrumbs.size > maxBreadcrumbs) breadcrumbs.removeFirst()
     }
 
     @Synchronized fun history(): List<ReportBreadcrumb> = if (enabled) breadcrumbs.toList() else emptyList()
@@ -561,7 +567,7 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     val reporter = context.reporter()
     check(reporter.enabled)
     details.level?.let { event.level = severity(it) }
-    for (item in details.breadcrumbs.takeLast(100)) event.addBreadcrumb(item.breadcrumb())
+    for (item in details.breadcrumbs.takeLast(reporter.maxBreadcrumbs)) event.addBreadcrumb(item.breadcrumb())
     val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
     val hint = Hint()
     details.user?.let { subject ->

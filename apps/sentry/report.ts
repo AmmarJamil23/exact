@@ -13,7 +13,7 @@ export function reportingOptions(
   const { androidAnr, ...settings } = options;
   return {
     release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null,
-    maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
+    maxBreadcrumbs: 100, maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false,
     enableAppHangTracking: true, appHangTimeoutInterval: null, enableWatchdogTerminationTracking: true,
@@ -81,10 +81,18 @@ export async function withTrace<T>(
 }
 
 type FailedRequests = Exceptions & { statusCodes?: (number | [number, number])[]; networkErrors?: boolean };
-type Steps = { addBreadcrumb?(input: { item: ReportBreadcrumb }): Promise<void> };
+type BreadcrumbPolicy = { beforeBreadcrumb?(item: ReportBreadcrumb): ReportBreadcrumb | null };
+type Steps = BreadcrumbPolicy & { addBreadcrumb?(input: { item: ReportBreadcrumb }): Promise<void> };
 
-async function remember(recorder: Steps, step: Breadcrumb) {
-  try { await recorder.addBreadcrumb?.({ item: reportBreadcrumb(step) }); } catch {}
+function approvedStep(recorder: BreadcrumbPolicy, item: ReportBreadcrumb): ReportBreadcrumb | null {
+  try { return recorder.beforeBreadcrumb ? recorder.beforeBreadcrumb(item) : item; }
+  catch { return null; }
+}
+
+export async function recordBreadcrumb(recorder: Steps, step: Breadcrumb): Promise<void> {
+  const item = approvedStep(recorder, reportBreadcrumb(step));
+  if (!item) return;
+  try { await recorder.addBreadcrumb?.({ item }); } catch {}
 }
 
 function matchesStatus(config: FailedRequests, status: number): boolean {
@@ -167,7 +175,7 @@ export function traceRequest<T extends { status: number }>(
         const data: Record<string, string | number> = { method, url: route, ...graph?.attributes };
         if (code !== null) data.status_code = code;
         if (graph) data['graphql.operation'] = graph.operation;
-        await remember(recorder, {
+        await recordBreadcrumb(recorder, {
           category: 'http', kind: 'http', message: name,
           level: code === null || code >= 500 ? 'error' : code >= 400 ? 'warning' : 'info',
           data: reportFields(data),
@@ -334,7 +342,7 @@ export type ExceptionReport = MessageReport & Description & {
   causes: ReportCause[]; request: ReportRequest | null;
 };
 type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
-type History = { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
+type History = BreadcrumbPolicy & { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
 type Exceptions = History & {
   captureException(input: ExceptionReport): Promise<string>;
   beforeSend?: Filter<ExceptionReport>;
@@ -377,6 +385,15 @@ function context(details?: ReportDetails): ReportContext {
 }
 
 async function includeHistory(recorder: History, details: ReportContext) {
+  // filter new steps once. the module only returns previously stored steps.
+  if (recorder.beforeBreadcrumb) {
+    const accepted: ReportBreadcrumb[] = [];
+    for (const item of details.breadcrumbs) {
+      const step = approvedStep(recorder, item);
+      if (step) accepted.push(step);
+    }
+    details.breadcrumbs = accepted;
+  }
   if (!recorder.getBreadcrumbs || details.breadcrumbs.length === 100) return;
   const recent = await recorder.getBreadcrumbs();
   details.breadcrumbs = [...recent, ...details.breadcrumbs].slice(-100);
@@ -452,7 +469,7 @@ export function reportAction<T>(
     async () => {
       result.attributes = action.attributes ?? null;
       const value = await run(trace);
-      if (recorder.addBreadcrumb) await remember(recorder, { category: operation, message: name });
+      if (recorder.addBreadcrumb) await recordBreadcrumb(recorder, { category: operation, message: name });
       return value;
     },
     (locations, causes, original) => {

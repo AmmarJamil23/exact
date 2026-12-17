@@ -88,6 +88,7 @@ final class ReporterModule: ExactModule {
     {
       throw ReportError.invalidTimeout
     }
+    guard (0...100).contains(args.deployment.maxBreadcrumbs) else { throw ReportError.invalidLimit }
     for limit in [args.deployment.maxCacheItems, args.deployment.maxQueueSize].compactMap({ $0 }) {
       guard (1...100).contains(limit) else { throw ReportError.invalidLimit }
     }
@@ -180,8 +181,11 @@ final class ReporterModule: ExactModule {
     await Task.detached { SentrySDK.flush(timeout: seconds) }.value
   }
 
+  private var maxBreadcrumbs: Int { Int(deployment?.maxBreadcrumbs ?? 0) }
+
   func addBreadcrumb(context: CallContext, args: LocalReporter_AddBreadcrumbArgs) async throws {
     try requireEnabled()
+    guard maxBreadcrumbs > 0 else { return }
     let item = args.item
     _ = try breadcrumb(item)
     history.append(
@@ -189,7 +193,7 @@ final class ReporterModule: ExactModule {
         category: item.category, message: item.message, kind: item.kind, level: item.level,
         timestampMs: item.timestampMs ?? Int64(Date().timeIntervalSince1970 * 1000), data: item.data
       ))
-    if history.count > 100 { history.removeFirst() }
+    if history.count > maxBreadcrumbs { history.removeFirst() }
   }
 
   func getBreadcrumbs(context: CallContext, args: LocalReporter_GetBreadcrumbsArgs) async throws
@@ -282,6 +286,7 @@ final class ReporterModule: ExactModule {
         ]
       }
       options.enableAutoBreadcrumbTracking = false
+      options.maxBreadcrumbs = UInt(deployment.maxBreadcrumbs)
       // a host message stack points to this provider after the javascript call has returned.
       options.attachStacktrace = false
       options.enableAutoPerformanceTracing = false
@@ -568,7 +573,7 @@ final class ReporterModule: ExactModule {
     let span = try details.trace.map { try running($0) }
     try requireEnabled()
     let level = try details.level.map(severity)
-    let breadcrumbs = try details.breadcrumbs.suffix(100).map(breadcrumb)
+    let breadcrumbs = try details.breadcrumbs.suffix(maxBreadcrumbs).map(breadcrumb)
     let files = try checkedFiles(details.attachments) + layoutFiles(details, deployment: deployment)
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
