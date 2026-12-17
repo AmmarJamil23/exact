@@ -56,6 +56,7 @@ final class MacGlyphTextView: NSView {
     selectionAnchor = nil
     wireString = ""
     document = .empty
+    needsDisplay = true
     axHidden = false
     setAccessibilityIdentifier("")
     appearance = nil
@@ -72,10 +73,12 @@ final class MacGlyphTextView: NSView {
     self.darkInk = darkInk
     self.hasAuthoredInk = hasInk
     if wire != wireString {
+      let old = sourceText
       wireString = wire
       document = ExglWire.decodeWire(wire) ?? .empty
-      if let range = selectedRange, range.upperBound > sourceText.utf8.count {
+      if selectedRange != nil || selectionAnchor != nil, !old.utf8.elementsEqual(sourceText.utf8) {
         selectedRange = nil
+        selectionAnchor = nil
       }
     }
     needsDisplay = true

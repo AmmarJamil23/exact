@@ -74,7 +74,9 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate {
     highlights = []
     wireString = ""
     document = .empty
+    accessibilityLabel = nil
     inkColor = .label
+    setNeedsDisplay()
     clearSelection()
   }
 
@@ -113,12 +115,12 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate {
     highlights = next
     inkColor = ink
     if wire != wireString {
+      let old = sourceText
       wireString = wire
       document = ExglWire.decodeWire(wire) ?? .empty
       accessibilityLabel = sourceText.isEmpty ? nil : sourceText
-      if let range = selectedRange, range.upperBound > sourceText.utf8.count {
-        selectedRange = nil
-      }
+      // Reflow keeps the selection. New text must not expose the old selected word to VoiceOver.
+      if selectedRange != nil, !old.utf8.elementsEqual(sourceText.utf8) { clearSelection() }
     }
     setNeedsDisplay()
   }
