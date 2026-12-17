@@ -5,6 +5,7 @@ import { ogSiteName, site } from '../constants/site.ts';
 export function registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTags, headBecomes, getOrigin }) {
   async function openLandingDocs(page) {
     const link = page.getByTestId('landing-docs-link');
+    expect((await link.innerText()).trim()).toBe('Get started');
     expect(await link.getAttribute('href')).toBe('https://exact.expo.dev/docs');
     await page.route('https://exact.expo.dev/docs', route => route.fulfill({
       status: 302,
@@ -71,6 +72,16 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await page.getByTestId('landing-page').waitFor();
     expect(await page.getByRole('heading', { level: 1, name: 'Exact', exact: true }).count()).toBe(1);
     expect(await page.getByTestId('sidebar-shown').count()).toBe(0);
+    const links = page.locator('.repository, .actions a, footer a');
+    const underlined = nodes => nodes.flatMap(link => [link, ...link.querySelectorAll('span')])
+      .filter(node => getComputedStyle(node).textDecorationLine.includes('underline'))
+      .map(node => node.textContent.trim());
+    expect(await links.evaluateAll(underlined)).toEqual([]);
+    for (const link of await links.all()) {
+      await link.hover();
+      expect(await links.evaluateAll(underlined)).toEqual([]);
+    }
+    expect(await page.getByRole('link', { name: 'Learn more', exact: true }).getAttribute('href')).toBe('#principles');
     expect(await page.evaluate(() => {
       const note = document.querySelector('[data-testid="agent-note"]');
       const box = note?.getBoundingClientRect();
@@ -158,20 +169,31 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     expect(await headBecomes(page, rootHead)).toEqual(rootHead);
   }));
 
-  const records = Bun.TOML.parse(readFileSync(new URL('../../../apps/web-fixture/bar-readings.toml', import.meta.url), 'utf8'));
-  const lab = Object.values(records.lab).sort((a, b) => Date.parse(b.record.date) - Date.parse(a.record.date))[0];
-  const desktop = lab.reading.filter(row => row.profile !== 'mobile_lab');
+  const comparison = JSON.parse(readFileSync(new URL('../landing/conduit-results.json', import.meta.url), 'utf8'));
   const tableValues = page => page.locator('#results tr').evaluateAll(rows => Object.fromEntries(rows.map(row => [
-    row.dataset.route, row.querySelector('.median').textContent.trim(),
+    row.dataset.framework, row.querySelector('.median').textContent.trim(),
   ])));
-  const expectedValues = (readings, field, digits, unit) => Object.fromEntries(readings.map(row => [
-    row.route, row[field] ? row[field].median.toFixed(digits) + unit : '—',
-  ]));
+  const expectedValues = id => {
+    const metric = comparison.metrics.find(metric => metric.id === id);
+    return Object.fromEntries(comparison.frameworks.map((framework, index) => [
+      framework.id, metric.values[index] === null ? '—' : metric.values[index].toFixed(metric.digits) + (metric.unit ? ` ${metric.unit}` : ''),
+    ]));
+  };
+  const exactId = comparison.frameworks.find(framework => framework.name === 'Exact').id;
+  const exactResult = page => page.locator(`#results tr[data-framework="${exactId}"]`).evaluate(row => ({
+    value: row.querySelector('.median').textContent.trim(),
+    rank: row.cells[0].textContent.trim(),
+    bars: row.querySelectorAll('.bar').length,
+  }));
+  const unmeasured = { value: '—', rank: '—', bars: 0 };
 
   test('landing keeps recorded benchmark values and the docs link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
     await visit(page, '/', false);
-    expect(await tableValues(page)).toEqual(expectedValues(desktop, 'lcp', 0, ' ms'));
-    expect(await page.getByTestId('landing-page').innerText()).toContain(lab.record.date.slice(0, 10));
+    expect(await tableValues(page)).toEqual(expectedValues('feed-desktop'));
+    expect(await exactResult(page)).toEqual(unmeasured);
+    expect(await page.getByTestId('landing-page').innerText()).toContain(comparison.label);
+    expect(await page.getByTestId('landing-page').innerText()).toMatch(/Exact[^.]*not (?:been )?measured/i);
+    expect(await page.locator(`a[href="${comparison.source.url}"]`).count()).toBeGreaterThan(0);
     await openLandingDocs(page);
     await page.getByTestId('home-page').waitFor();
   }));
@@ -182,23 +204,30 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await visit(page, '/');
-    expect(await tableValues(page)).toEqual(expectedValues(desktop, 'lcp', 0, ' ms'));
+    expect(await tableValues(page)).toEqual(expectedValues('feed-desktop'));
+    expect(await exactResult(page)).toEqual(unmeasured);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const metrics = page.getByRole('tablist', { name: 'Benchmark metrics' });
     await metrics.getByRole('tab', { selected: true }).focus();
     await page.keyboard.press('ArrowRight');
-    expect(await metrics.getByRole('tab', { selected: true }).getAttribute('data-metric')).toBe('lcp-mobile');
-    expect(await tableValues(page)).toEqual(expectedValues(lab.reading.filter(row => row.profile === 'mobile_lab'), 'lcp', 0, ' ms'));
+    expect(await metrics.getByRole('tab', { selected: true }).getAttribute('data-metric')).toBe('feed-mobile');
+    expect(await tableValues(page)).toEqual(expectedValues('feed-mobile'));
+    expect(await exactResult(page)).toEqual(unmeasured);
     expect(await metrics.getByRole('tab', { selected: true }).evaluate(node => node === document.activeElement)).toBe(true);
 
     const categories = page.getByRole('tablist', { name: 'Benchmark categories' });
-    await categories.getByRole('tab', { name: 'Interaction', exact: true }).click();
-    expect(await tableValues(page)).toEqual(expectedValues(desktop, 'pointer-cold', 3, ' ms'));
-    await categories.getByRole('tab', { name: 'Weight', exact: true }).click();
-    const bar = Bun.TOML.parse(readFileSync(new URL('../../../apps/web-fixture/bar.toml', import.meta.url), 'utf8'));
-    expect(await tableValues(page)).toEqual(Object.fromEntries(bar.route.map(route => [
-      route.name, lab.byte_reading.documents.find(row => row.document === route.ratchet_document).brotli + ' B',
-    ])));
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    for (const [group, ids] of [
+      ['Interaction', ['article-desktop', 'article-mobile']],
+      ['Memory and weight', ['heap', 'js-gzip']],
+    ]) {
+      await categories.getByRole('tab', { name: group, exact: true }).click();
+      for (const id of ids) {
+        await metrics.locator(`[data-metric="${id}"]`).click();
+        expect(await tableValues(page)).toEqual(expectedValues(id));
+        expect(await exactResult(page)).toEqual(unmeasured);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      }
+    }
     expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
 
     const theme = page.getByRole('switch', { name: 'Dark mode' });

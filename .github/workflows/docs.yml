@@ -6,8 +6,6 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'apps/web-fixture/bar-readings.toml'
-      - 'apps/web-fixture/bar.toml'
       - 'web/AUTHORING.md'
       - 'web/DATA.md'
       - 'web/INTERACTIONS.md'
@@ -27,8 +25,6 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
-      - 'apps/web-fixture/bar-readings.toml'
-      - 'apps/web-fixture/bar.toml'
       - 'web/AUTHORING.md'
       - 'web/DATA.md'
       - 'web/INTERACTIONS.md'

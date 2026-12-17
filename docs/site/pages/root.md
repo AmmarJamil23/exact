@@ -2,7 +2,7 @@
 
 Exact is an experimental app framework from Expo. It’s designed so AI agents can write, run, see, and test apps from one codebase. Build interfaces in Contract, add app logic in TypeScript, and use Rust for native integrations and work that needs it.
 
-[Read the docs](https://exact.expo.dev/docs)
+[Get started](https://exact.expo.dev/docs) · [Learn more](#design-principles)
 
 Build for Web, iOS and Android.
 

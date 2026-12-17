@@ -112,9 +112,9 @@
         </p>
         <div class="actions">
           <a class="primary" id="read-docs" data-testid="landing-docs-link" href="https://exact.expo.dev/docs"
-            ><span>Read the docs</span
+            ><span>Get started</span
             ><svg
-              class="lucide terminal-icon"
+              class="lucide chevron-icon"
               aria-hidden="true"
               focusable="false"
               xmlns="http://www.w3.org/2000/svg"
@@ -127,10 +127,9 @@
               stroke-linecap="round"
               stroke-linejoin="round"
             >
-              <path d="M12 19h8" />
-              <path d="m4 17 6-6-6-6" /></svg></a
+              <path d="m9 18 6-6-6-6" /></svg></a
           ><a href="#principles"
-            >Design principles
+            >Learn more
             <svg
               class="lucide chevron-icon"
               aria-hidden="true"
@@ -151,31 +150,39 @@
         <div class="platforms"><span>Build for</span><span>Web</span><span>iOS</span><span>Android</span></div>
       </section>
       <section class="benchmarks" aria-labelledby="results-title">
-        <h2 id="results-title">Web benchmarks</h2>
+        <h2 id="results-title">Conduit lab results</h2>
         <p class="summary">{{BENCHMARK_SUMMARY}}</p>
         <div class="categories" data-markdown-ignore="true">
-          <div class="category-items"><span class="active">Load</span><span>Interaction</span><span>Weight</span></div>
+          <div class="category-items">
+            <span class="active">Load</span><span>Interaction</span><span>Memory and weight</span>
+          </div>
           <span class="version">{{BENCHMARK_VERSION}}</span>
         </div>
-        <div class="metrics" aria-label="Displayed metric: LCP, desktop" data-markdown-ignore="true">
-          <span class="selected">LCP, desktop</span>
+        <div class="metrics" aria-label="Displayed metric: {{BENCHMARK_LABEL}}" data-markdown-ignore="true">
+          <span class="selected">{{BENCHMARK_LABEL}}</span>
         </div>
-        <p id="metric-description" class="metric-description">{{BENCHMARK_DESCRIPTION}}</p>
-        <table>
+        <table aria-describedby="metric-description">
           <caption class="sr-only">
-            LCP, desktop — median milliseconds
+            {{BENCHMARK_LABEL}} — median milliseconds
           </caption>
+          <colgroup>
+            <col class="rank-column" />
+            <col class="framework-column" />
+            <col />
+            <col class="median-column" />
+          </colgroup>
           <thead>
             <tr>
               <th scope="col">#</th>
-              <th scope="col" colspan="2">Workload</th>
-              <th scope="col">Value</th>
+              <th scope="col" colspan="2">Framework</th>
+              <th scope="col">Median</th>
             </tr>
           </thead>
           <tbody id="results">
             {{BENCHMARK_ROWS}}
           </tbody>
         </table>
+        <p id="metric-description" class="sr-only">{{BENCHMARK_DESCRIPTION}}</p>
         {{BENCHMARK_NOTE}}
         <script type="application/json" id="benchmark-data">
           {{BENCHMARK_DATA}}

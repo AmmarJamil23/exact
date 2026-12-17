@@ -1,13 +1,6 @@
 (() => {
   const { metrics } = JSON.parse(document.getElementById('benchmark-data').textContent);
-  const icons = {
-    exact:
-      '<svg width="17" height="17" viewBox="0 0 17 17" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="0.5" y="0.5" width="16" height="16" stroke="currentColor"/><rect x="0.5" y="0.5" width="8" height="16" stroke="currentColor"/><rect x="8.5" y="0.5" width="8" height="8" stroke="currentColor"/><rect x="8.5" y="0.5" width="4" height="8" stroke="currentColor"/><rect x="12.5" y="0.5" width="4" height="4" stroke="currentColor"/></svg>',
-  };
   const table = document.querySelector('table');
-  const cols = document.createElement('colgroup');
-  cols.innerHTML = '<col style="width:34px"><col style="width:126px"><col><col style="width:82px">';
-  table.prepend(cols);
   const categories = document.querySelector('.category-items');
   const metricTabs = document.querySelector('.metrics');
   const groups = [...new Set(metrics.map((metric) => metric.group))];
@@ -153,7 +146,7 @@
           (metric.description || metric.label) +
           '">' +
           metric.label +
-          (['lcp-desktop', 'lcp-mobile'].includes(metric.id)
+          (['feed-desktop', 'feed-mobile'].includes(metric.id)
             ? '<svg class="lucide info-icon" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="12" r="10" /> <path d="M12 16v-4" /> <path d="M12 8h.01" /> </svg>'
             : '') +
           '</button>',
@@ -161,32 +154,30 @@
       .join('');
     panel.setAttribute('aria-labelledby', 'metric-' + currentMetric.id);
     table.querySelector('caption').textContent =
-      currentMetric.label +
-      (currentMetric.group === 'Weight' ? ' — recorded bytes' : ' — median') +
-      (currentMetric.unit ? ' (' + currentMetric.unit + ')' : '');
+      currentMetric.label + ' — median' + (currentMetric.unit ? ' (' + currentMetric.unit + ')' : '');
     document.querySelector('#results').innerHTML = currentMetric.rows
       .map(
         (row) =>
-          '<tr data-route="' +
+          '<tr data-framework="' +
           row.id +
           '"><td>' +
           row.rank +
           '</td><td><span class="framework"><span class="icon ' +
           row.icon +
           '" aria-hidden="true">' +
-          icons[row.icon] +
+          row.iconHtml +
           '</span>' +
           row.name +
           '</span></td><td class="bar-cell">' +
           (row.value === null
             ? ''
             : '<div class="track" aria-hidden="true"><div class="bar ' +
-              'best' +
+              (row.icon === 'exact' ? 'best' : '') +
               '" style="width:' +
               row.width +
               '%"></div></div>') +
           '</td><td class="median"' +
-          (row.value === null ? ' aria-label="Not available" title="No result provided"' : '') +
+          (row.value === null ? ' aria-label="Not measured" title="Not measured in this comparison"' : '') +
           '>' +
           row.display +
           '</td></tr>',
