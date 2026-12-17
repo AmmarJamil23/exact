@@ -1257,8 +1257,21 @@ among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
 fields, placeholders and decorated layouts on software. If initialization
-or drawing fails, discard the device resources and repaint in software.
-Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
+or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
+and repaint the whole field in software before publishing geometry.
+A field holds only a weak reference to the target that painted its
+pixels. Reuse neither pixels nor selection layers across targets.
+If the target had completed a draw, allow one fresh attempt on the
+next paint. If creation or the first draw fails, stay on software.
+
+In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
+to connection changes for the window's session and unsubscribe before
+destroying the window. On a [console or remote disconnect](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change),
+release the target and suspend hardware draws. On either connection
+or a [display change](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange)
+while connected, retry hardware on demand. Invalidate screen geometry
+until repaint. Preserve the document, selection, Undo and reading
+position. Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
 still copies the result back to the window.
 
 [Compare](../host/windows/form/tests/desktop/device.rs) caret, selection,

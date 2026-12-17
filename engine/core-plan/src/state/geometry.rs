@@ -357,14 +357,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Walk only requested boxes. A reader may name an unmounted or non-scroll node.
-    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<SlotId> {
+    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<(SlotId, Option<[f32; 4]>)> {
         let samples = self.state.as_ref()?.geometry.as_ref()?;
         let (&index, entry) = samples
             .entries
             .range(*cursor..)
             .find(|(_, entry)| entry.wants_scroll && entry.target.is_some())?;
         *cursor = index + 1;
-        entry.target
+        Some((entry.target?, entry.reading.adjusted))
     }
 
     pub fn set_scroll_adjustment(

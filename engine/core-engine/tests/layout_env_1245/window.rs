@@ -205,6 +205,10 @@ component App
         );
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
+        assert_eq!(
+            engine.next_projected_scroll_geometry(&mut 0),
+            Some((port, value))
+        );
         assert_eq!(node_text(&mut engine, &scene, "inside"), "absent");
         let pass = engine.viewport_layout_pass();
         assert_eq!(

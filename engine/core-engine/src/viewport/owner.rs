@@ -10,9 +10,22 @@ where
         if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
+        self.next_projected_scroll_geometry(cursor)
+            .map(|(id, _)| id)
+    }
+
+    /// The worker pins these identities to its outgoing frame. Reports still
+    /// require the matching revision to have been acknowledged.
+    pub fn next_projected_scroll_geometry(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(ContentOwnerId, Option<SafeAreaInsets>)> {
+        if !DATA {
+            return None;
+        }
         let session = self.session.as_ref()?;
         let snapshot = self.view.scene.snapshot();
-        while let Some(slot) = session.next_scroll_target(cursor) {
+        while let Some((slot, edges)) = session.next_scroll_target(cursor) {
             let Some(node) = self.view.numbers.held(slot) else {
                 continue;
             };
@@ -23,7 +36,13 @@ where
             if item.node.flags & exact_scene::flag::SCROLLS != 0
                 && session.shown_target(&self.view.numbers, node, generation) == Some(slot)
             {
-                return Some(ContentOwnerId { node, generation });
+                let prior = edges.map(|[top, right, bottom, left]| SafeAreaInsets {
+                    top,
+                    right,
+                    bottom,
+                    left,
+                });
+                return Some((ContentOwnerId { node, generation }, prior));
             }
         }
         None
