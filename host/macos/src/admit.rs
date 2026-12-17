@@ -55,7 +55,7 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
         }
         out.push(MacosAdmissionRefusal {
             sites,
-            key: Some(format!("host.macos.{key}")),
+            key: Some(key.into()),
             message: message.into(),
             guidance: Some(repair.into()),
         });
@@ -63,13 +63,29 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     };
     report(
         exact_core_link::refresh_sites(plan).collect(),
-        "pull-to-refresh",
+        "host.macos.pull-to-refresh",
         "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)",
         "remove `refresh=`/`refreshing=` on macOS or target iOS",
     );
+    let mut wheels = BTreeSet::new();
+    for (index, node) in (0..).zip(plan.nodes.iter()) {
+        for (id, handler) in node.handlers.iter().map(|id| (id, plan.handler(id))) {
+            if handler.event == exact_plan::EventKind::Wheel
+                && exact_core_plan::wheel_consumption(plan, handler.action).is_none()
+            {
+                wheels.insert(AdmissionSite::Handler(exact_plan::NodesId(index), id));
+            }
+        }
+    }
+    report(
+        wheels,
+        "handlers.event.wheel",
+        "AppKit must decide whether to scroll before the wheel handler runs",
+        "move preventDefault() before any branch or leave the wheel passive",
+    );
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
-        "press-feedback",
+        "host.macos.press-feedback",
         "macOS native host does not yet present tactile press feedback (`Table::PressFeedback`)",
         "remove press-feedback styles (`-exact-press-opacity` / `:active` scale/opacity/background) or target iOS",
     );
@@ -78,7 +94,7 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
             .filter(|id| !opacity_keyframes(plan, &plan.binding(*id)))
             .map(AdmissionSite::Binding)
             .collect(),
-        "keyframe-animations",
+        "host.macos.keyframe-animations",
         "macOS native host supports only opacity tracks in CSS keyframe animations (`Table::KeyframeAnim`)",
         "use opacity keyframes with fixed timing choices or target iOS",
     );
@@ -98,31 +114,7 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
             });
         }
     }
-    out.extend(wheel_refusal(plan));
     (out, presses || animations)
-}
-
-fn wheel_refusal(plan: &Plan) -> Option<MacosAdmissionRefusal> {
-    let mut sites = BTreeSet::new();
-    for (index, node) in plan.nodes.iter().enumerate() {
-        for id in node.handlers.iter() {
-            let handler = plan.handler(id);
-            if handler.event == exact_plan::EventKind::Wheel
-                && exact_core_plan::wheel_consumption(plan, handler.action).is_none()
-            {
-                sites.insert(AdmissionSite::Handler(
-                    exact_plan::NodesId(index as u32),
-                    id,
-                ));
-            }
-        }
-    }
-    (!sites.is_empty()).then(|| MacosAdmissionRefusal {
-        key: Some("handlers.event.wheel".into()),
-        sites,
-        message: "AppKit must decide whether to scroll before the wheel handler runs".into(),
-        guidance: Some("move preventDefault() before any branch or leave the wheel passive".into()),
-    })
 }
 
 /// Checks whether `plan` at `app_dir` is admitted for native macOS without invoking Cargo or Swift.
