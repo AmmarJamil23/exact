@@ -283,7 +283,9 @@ pub fn linked_declaration(
     };
     let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
-        Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),
+        // Scalar parsing handles rem spacing, but a root font change still needs the body reader.
+        Binding::Style(StylePropId::LETTER_SPACING, v @ StyleValue::Rem(_))
+        | Binding::Linked(_, v) => Some(crate::Declaration::Set(v)),
         Binding::Clear(_) => Some(crate::Declaration::Clear),
         _ => None,
     }

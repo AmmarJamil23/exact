@@ -217,15 +217,6 @@ impl SelectedPlan {
     pub fn segmented_controls(&self) -> bool {
         self.tab_strips || self.radio_strips
     }
-
-    /// The symbol prefix of the session entry points the generated links call.
-    pub(crate) fn link_prefix(&self) -> &'static str {
-        if self.worker_engine {
-            "exact_worker_"
-        } else {
-            self.captured.map_or("exact_session_", |c| c.prefix())
-        }
-    }
 }
 
 /// Target triple for native Apple Silicon / Intel macOS builds.

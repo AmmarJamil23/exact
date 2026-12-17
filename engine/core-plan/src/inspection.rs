@@ -208,7 +208,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     } else {
                         "command.setLocale.signature"
                     };
-                    mapped(key.into(), 1);
+                    mapped(key.into(), n);
                     return;
                 }
                 // Named actions without a native host entry point contribute no host commands.

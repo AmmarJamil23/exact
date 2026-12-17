@@ -106,12 +106,13 @@ fn a_malformed_shared_body_is_refused_at_boot() {
     assert!(start(&p).is_err());
 }
 
-/// Per row, the allocations boot makes and the bytes the session holds after it.
-fn boot_cost(distinct: bool) -> (f64, f64) {
+/// Count through the first mount, when the forest retains the shared steps.
+fn first_mount_cost(distinct: bool) -> (f64, f64) {
     let at = |rows| {
         let p = compile(&source(rows, distinct));
         COUNT.with(|c| c.set((0, 0)));
-        let s = start(&p).unwrap();
+        let mut s = start(&p).unwrap();
+        s.action(ActionsId(0), &[]).unwrap();
         let cost = COUNT.with(Cell::get);
         drop(s);
         cost
@@ -126,8 +127,8 @@ fn boot_cost(distinct: bool) -> (f64, f64) {
 
 #[test]
 fn a_row_of_equal_bindings_lowers_no_body() {
-    let (equal, equal_held) = boot_cost(false);
-    let (distinct, distinct_held) = boot_cost(true);
+    let (equal, equal_held) = first_mount_cost(false);
+    let (distinct, distinct_held) = first_mount_cost(true);
     println!(
         "per row: equal {equal:.2} allocations, {equal_held:.0} bytes held; \
          distinct {distinct:.2} allocations, {distinct_held:.0} bytes held"

@@ -13,6 +13,8 @@ fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
             pictures: Vec::new(),
         }))),
         HostCommand::ScrollBy(u32::MAX, [x, y]),
+        HostCommand::RemoveAllRanges,
+        HostCommand::SetPageZoom(1.1_f64.to_bits()),
         HostCommand::Blur,
     ];
     assert!(commands.into_iter().flat_map(host_command_wire).eq([
@@ -23,6 +25,9 @@ fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
         (54, u32::MAX),
         (55, x),
         (56, y),
+        (61, 0),
+        (70, 0x9999_999a),
+        (71, 0x3ff1_9999),
         (3, 0),
     ]));
 }

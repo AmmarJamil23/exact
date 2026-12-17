@@ -170,33 +170,6 @@ struct WorkerCore {
     live_exchanges: BTreeMap<Ticket, Exchange>,
 }
 
-// Ask Darwin to return free boot pages on a background queue. The callback
-// owns no session data and may outlive the worker.
-#[cfg(target_os = "macos")]
-fn release_boot_pages() {
-    extern "C" fn relieve(_: *mut c_void) {
-        extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
-        }
-        // SAFETY: null selects all zones and zero requests maximal relief.
-        unsafe { malloc_zone_pressure_relief(ptr::null_mut(), 0) };
-    }
-    extern "C" {
-        fn dispatch_get_global_queue(priority: isize, flags: usize) -> *mut c_void;
-        fn dispatch_async_f(
-            queue: *mut c_void,
-            context: *mut c_void,
-            work: extern "C" fn(*mut c_void),
-        );
-    }
-    // SAFETY: the global queue has process lifetime and the function ignores its context.
-    unsafe {
-        const DISPATCH_QUEUE_PRIORITY_BACKGROUND: isize = i16::MIN as isize;
-        let queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
-        dispatch_async_f(queue, ptr::null_mut(), relieve);
-    }
-}
-
 impl WorkerCore {
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
@@ -464,7 +437,7 @@ impl Engine for WorkerCore {
             self.loaded.settle(now);
             self.loaded.forget_turns(self.loaded.next_turn_index());
             #[cfg(target_os = "macos")]
-            self.boot_relief.call_once(release_boot_pages);
+            self.boot_relief.call_once(boot::release_boot_pages);
         }
         self.refresh_meta();
         res
@@ -694,7 +667,7 @@ impl WorkerSession {
                     core.loaded.forget_turns(core.loaded.next_turn_index());
                     #[cfg(target_os = "macos")]
                     if _opened.is_ok() {
-                        core.boot_relief.call_once(release_boot_pages);
+                        core.boot_relief.call_once(boot::release_boot_pages);
                     }
                 }
                 core.refresh_meta();
@@ -1486,6 +1459,9 @@ pub unsafe extern "C" fn exact_worker_button_metrics(
         .is_ok()
 }
 
+#[cfg(target_os = "macos")]
+#[path = "worker_boot.rs"]
+mod boot;
 #[path = "worker_commands.rs"]
 mod commands;
 #[cfg(any(test, feature = "worker-haptics"))]

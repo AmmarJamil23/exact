@@ -9,11 +9,12 @@ pub(super) fn event_args(
     args: &[exact_plan::Value],
     remaining: usize,
 ) -> &[exact_plan::Value] {
-    use exact_plan::EventKind::*;
     match kind {
-        Pointerdown | Pointermove | Pointerup if remaining == 0 => &[],
+        _ if remaining == 0 && crate::code::optional_record(kind) => &[],
         #[cfg(exact_geometry_observers)]
-        Resize | Intersect => &args[..args.len().min(remaining)],
+        exact_plan::EventKind::Resize | exact_plan::EventKind::Intersect => {
+            &args[..args.len().min(remaining)]
+        }
         _ => args,
     }
 }

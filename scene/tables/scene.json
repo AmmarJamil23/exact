@@ -5779,8 +5779,8 @@
     ]
   ],
   "geometry_events": [
-    ["resize", 40],
-    ["intersect", 41]
+    ["resize", 45],
+    ["intersect", 46]
   ],
   "native_field_events": [],
   "native_commands": {

@@ -59,7 +59,7 @@ fn cold_rows() {
     let links = dynamic(StyleColumn::Web);
     let regions = links.regions.unwrap();
     let (forest, n, bytes) = held("forest", || {
-        (regions.lower)(&p, links.body, links.styles, links.columns, None).unwrap()
+        (regions.lower)(&p, links.body.lower, links.styles, links.columns, None).unwrap()
     });
     drop(forest);
     let style = links.styles.unwrap();
@@ -172,8 +172,13 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
     p.derives[0].body = body;
     p.bindings.to_mut()[binding.0 as usize].expr = invalid;
     let links = dynamic(StyleColumn::Web);
-    assert!(
-        (links.regions.unwrap().lower)(&p, links.body, links.styles, links.columns, None).is_err()
-    );
+    assert!((links.regions.unwrap().lower)(
+        &p,
+        links.body.lower,
+        links.styles,
+        links.columns,
+        None
+    )
+    .is_err());
     assert!(n < 500 && bytes < 300_000, "{n} {bytes}");
 }

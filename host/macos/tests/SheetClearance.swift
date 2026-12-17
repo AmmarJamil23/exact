@@ -1,5 +1,7 @@
 import AppKit
 
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
+
 struct MacGeometryObservers {
   func moved(_ host: SessionView, _ root: UInt32) {}
 }

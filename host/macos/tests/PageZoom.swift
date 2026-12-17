@@ -13,8 +13,8 @@ final class SessionView: NSView {
 
   func zoom(_ factor: Double) {
     let bits = factor.bitPattern
-    applyMacWindowCommand(self, 61, UInt32(truncatingIfNeeded: bits))
-    applyMacWindowCommand(self, 62, UInt32(bits >> 32))
+    applyMacWindowCommand(self, 70, UInt32(truncatingIfNeeded: bits))
+    applyMacWindowCommand(self, 71, UInt32(bits >> 32))
     layoutSubtreeIfNeeded()
   }
 }

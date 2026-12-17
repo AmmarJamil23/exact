@@ -1,5 +1,5 @@
-let EXACT_GEOMETRY_RESIZE: UInt32 = 40
-let EXACT_GEOMETRY_INTERSECT: UInt32 = 41
+let EXACT_GEOMETRY_RESIZE: UInt32 = 45
+let EXACT_GEOMETRY_INTERSECT: UInt32 = 46
 
 struct ExactSceneTarget {
   let revision: UInt64
