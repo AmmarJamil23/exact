@@ -607,11 +607,15 @@ Try the [failed checkout](tests/failed-checkout.json) in place of
 reported the coupon error. The action rethrows and still finishes its
 trace. The exported transaction carries `internal_error`. The fixture
 must [expect the failure](../../js/README.md#profile-one-typescript-call-locally).
+For an uncaught exception the exporter also writes `error.envelope`,
+linked by the trace ID. Its stack points to the VM's throw site, in this
+case the rethrow in `report.ts`. A rejection can have no stack.
 
-With Sentry Local running, send the two files to the local receiver.
+With Sentry Local running, send the files to the local receiver.
 
 ```sh
-for item in profile transaction; do
+for item in profile transaction error; do
+  test -f "$work/recording/$item.envelope" || continue
   curl -fsS -H 'Content-Type: application/x-sentry-envelope' --data-binary "@$work/recording/$item.envelope" http://127.0.0.1:48761/api/1/envelope/
 done
 ```

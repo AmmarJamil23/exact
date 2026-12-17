@@ -30,5 +30,8 @@ Replace `"result": "ready"` with `"reject": true` to simulate a rejected
 provider call. If the app does not recover, add `"expect_failure": true`
 beside `"source"`. This records a runtime error, including a rejected promise
 or a result that failed conversion. The recording keeps an `exact.failed`
-flag and omits the failure detail. An unexpected success, missing reply,
+flag and omits the failure detail. For an exception, `exact.throw_frames`
+holds the VM's positions in the bundle, innermost first. The list can be
+empty, for example after a rejected promise with no throw. The runner
+ignores writable `.stack` text. An unexpected success, missing reply,
 invalid bytecode or exhausted budget still stops the run.

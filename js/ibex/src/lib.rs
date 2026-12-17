@@ -60,9 +60,10 @@ use ibex_seam::direct::{BufferOwnership, DetachedBufferScope};
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::CapSlot;
 use ibex_vm::host::{HostClock, HostRng};
+use ibex_vm::inspect_hooks::ResolvedFrame;
 use ibex_vm::modules_rt::RuntimeProfile;
 use ibex_vm::object::get_prop_result;
-use ibex_vm::promise::{PROMISE_FULFILLED, PROMISE_PENDING, PROMISE_REJECTED};
+use ibex_vm::promise::{PROMISE_FULFILLED, PROMISE_REJECTED};
 use ibex_vm::realm_template::RealmTemplate;
 use ibex_vm::{Vm, VmConfig, VmError};
 use std::cell::RefCell;
@@ -979,7 +980,7 @@ impl IbexEngine {
             // A drain that returns normally may still have spent the turn's budget or memory.
             match drain_res {
                 _ if timed || oom => Err(exc_fault(&self.config, ExcFacts::contained(timed, oom))),
-                Ok(()) => unwrap_promise(vm, ret_live, export, &self.config),
+                Ok(()) => unwrap_promise(vm, ret_live, export, &self.config, |_| {}),
                 Err(VmError::Thrown(_)) => {
                     let exc = vm.roots.pending_exception;
                     let facts = exc_facts(vm, exc);
@@ -1281,6 +1282,14 @@ impl ExcFacts {
 /// A guest error's text is put on one line (`one_line`) and followed by its throw-site frames
 /// (`resolved_frame_lines`).
 fn exc_facts(vm: &mut Vm, exc: JsValue) -> ExcFacts {
+    observed_exc_facts(vm, exc, |_| {})
+}
+
+fn observed_exc_facts(
+    vm: &mut Vm,
+    exc: JsValue,
+    observe: impl FnOnce(&[ResolvedFrame]),
+) -> ExcFacts {
     let contained = vm.budget_exhausted() || vm.memory_exhausted();
     // Read before formatting: a guest `toString` that throws records frames of its own.
     let (frames, mut source_code) = if contained {
@@ -1288,6 +1297,7 @@ fn exc_facts(vm: &mut Vm, exc: JsValue) -> ExcFacts {
     } else {
         let report = vm.inspect_thrown(exc);
         let code = thrown_source_code(&report);
+        observe(&report.vm_frames);
         (resolved_frame_lines(vm, report.vm_frames), code)
     };
     let text = if contained {
@@ -1331,10 +1341,7 @@ fn thrown_source_code(report: &ibex_vm::diagnostics::ThrownReport) -> Option<Str
 /// `Vm::inspect_thrown` is the pinned VM's one public reader of these frames. It also reads
 /// the value's `stack` as an inert data property (no getter runs, no guest code runs) into
 /// `guest_stack`, which is dropped here: a fault carries only the VM's frames.
-fn resolved_frame_lines(
-    vm: &Vm,
-    vm_frames: Vec<ibex_vm::inspect_hooks::ResolvedFrame>,
-) -> Vec<String> {
+fn resolved_frame_lines(vm: &Vm, vm_frames: Vec<ResolvedFrame>) -> Vec<String> {
     vm_frames
         .into_iter()
         .rev()
@@ -1409,6 +1416,7 @@ fn unwrap_promise(
     val: JsValue,
     export: &str,
     config: &EngineConfig,
+    observe: impl FnOnce(&[ResolvedFrame]),
 ) -> Result<JsValue, RuntimeFault> {
     if let Some(p_ptr) = val.as_ptr() {
         let hdr = unsafe { *(vm.heap.ptr_to_raw(p_ptr) as *const CellHeader) };
@@ -1421,10 +1429,10 @@ fn unwrap_promise(
             return match state {
                 PROMISE_FULFILLED => Ok(inner),
                 PROMISE_REJECTED => {
-                    let facts = exc_facts(vm, inner);
+                    let facts = observed_exc_facts(vm, inner, observe);
                     Err(exc_fault(config, facts))
                 }
-                PROMISE_PENDING | _ => Err(RuntimeFault::UnsettledMicrotask {
+                _ => Err(RuntimeFault::UnsettledMicrotask {
                     detail: format!("export `{export}` returned an unsettled Promise"),
                 }),
             };

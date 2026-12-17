@@ -7,7 +7,7 @@ use exact_js_ibex::IbexAppCarrier;
 use exact_js_value::{from_json, PlanShapes};
 use exact_plan::{Plan, Value};
 use ibex_inspect::{Profiler, ProfilerConfig};
-use ibex_vm::inspect_hooks::{JsBoundaryKind, NativeCallee, ProfilerSink};
+use ibex_vm::inspect_hooks::{JsBoundaryKind, NativeCallee, ProfilerSink, ResolvedFrame};
 use ibex_vm::Vm;
 use serde::Deserialize;
 use serde_json::{json, Value as Json};
@@ -108,6 +108,22 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
         ..ProfilerConfig::default()
     };
     let profiler = Rc::new(RefCell::new(Profiler::new(options, 0)));
+    let mut thrown = None;
+    let mut on_throw = |frames: &[ResolvedFrame]| {
+        let sites: Vec<_> = frames
+            .iter()
+            .rev()
+            .take(16)
+            .filter(|f| f.source_file == "app.bundle.mjs" && f.line > 0 && f.col > 0)
+            .map(|f| {
+                json!({
+                    "url": "app.bundle.mjs", "functionName": f.fn_name,
+                    "lineNumber": f.line - 1, "columnNumber": f.col - 1,
+                })
+            })
+            .collect();
+        thrown = Some(sites);
+    };
     let start = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
@@ -115,6 +131,7 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
         &source,
         &Value::list(params).to_bytes(),
         Box::new(Recording(profiler.clone())),
+        &mut on_throw,
     );
     let mut replies = replies.into_iter();
     loop {
@@ -137,7 +154,11 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
                     operation,
                     reject: true,
                 }) if operation == op => {
-                    call.complete(request.id, Err("provider rejected the request".into()))?;
+                    call.complete_observed(
+                        request.id,
+                        Err("provider rejected the request".into()),
+                        &mut on_throw,
+                    )?;
                     continue;
                 }
                 _ => return Err(format!("supply a reply for {op} in request order")),
@@ -153,7 +174,7 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
             let shape = shapes.shape(plan.source(module.source).ty)?;
             let value =
                 from_json(&result, &shape).map_err(|_| format!("match the return type of {op}"))?;
-            call.complete(request.id, Ok(value.to_bytes()))?;
+            call.complete_observed(request.id, Ok(value.to_bytes()), &mut on_throw)?;
         }
     }
     let mut profiler = Rc::try_unwrap(profiler)
@@ -171,6 +192,9 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
         "source": source, "bytecode_sha256": digest, "started_us": start.as_micros(),
         "failed": expect_failure
     });
+    if let Some(sites) = thrown {
+        profile["exact"]["throw_frames"] = json!(sites);
+    }
     Ok(profile)
 }
 
@@ -223,7 +247,12 @@ mod tests {
                 return total;
             }
             export function run(id) {
-                if (id < 0) throw new Error("private failure data");
+                if (id < 0) {
+                    const error = new Error("private failure data");
+                    error.stack = "at private (app.bundle.mjs:900:1)";
+                    throw error;
+                }
+                if (id === 0) return Promise.reject("private rejection");
                 __exact_turn_host("local/fixture#read", "{}");
                 return new Promise(resolve => { finish = resolve; });
             }
@@ -247,8 +276,12 @@ mod tests {
         let carrier = IbexAppCarrier::from_plan(plan, bytes, EngineConfig::default()).unwrap();
         let profiler = Rc::new(RefCell::new(Profiler::new(ProfilerConfig::default(), 0)));
         let input = Value::list(vec![Value::Number(42.)]).to_bytes();
-        let mut first =
-            carrier.start_profiled_local_call("run", &input, Box::new(Recording(profiler.clone())));
+        let mut first = carrier.start_profiled_local_call(
+            "run",
+            &input,
+            Box::new(Recording(profiler.clone())),
+            |_| panic!("unexpected throw"),
+        );
         let request = first.take_requests().pop().unwrap();
         let before = profiler.borrow().total_fuel_recorded();
         assert!(before > 0);
@@ -265,8 +298,12 @@ mod tests {
         assert!(matches!(first.take_reply(), Some(Reply::Called(Ok(_)))));
         assert!(profiler.borrow().total_fuel_recorded() > before);
         assert_eq!(Rc::strong_count(&profiler), 1);
-        let cancelled =
-            carrier.start_profiled_local_call("run", &input, Box::new(Recording(profiler.clone())));
+        let cancelled = carrier.start_profiled_local_call(
+            "run",
+            &input,
+            Box::new(Recording(profiler.clone())),
+            |_| panic!("unexpected throw"),
+        );
         assert_eq!(Rc::strong_count(&profiler), 2);
         drop(cancelled);
         assert_eq!(Rc::strong_count(&profiler), 1);
@@ -332,6 +369,10 @@ mod tests {
         for result in [run(-1, json!([]), true), run(1, rejected.clone(), true)] {
             let recording = result.unwrap();
             assert_eq!(recording["exact"]["failed"], true);
+            assert!(!recording["exact"]["throw_frames"]
+                .as_array()
+                .unwrap()
+                .is_empty());
             assert!(!recording.to_string().contains("private"));
         }
         assert!(run(1, answer.clone(), true)
@@ -339,6 +380,9 @@ mod tests {
             .contains("returned"));
         assert!(run(-1, answer, true).unwrap_err().contains("unused"));
         assert!(run(1, rejected, false).unwrap_err().contains("failed"));
+        let rejected_promise = run(0, json!([]), true).unwrap();
+        assert_eq!(rejected_promise["exact"]["throw_frames"], json!([]));
+        assert!(!rejected_promise.to_string().contains("private"));
         let mixed = json!([{"operation": "local/fixture#read", "reject": true, "result": 1}]);
         assert!(run(1, mixed, true).unwrap_err().contains("invalid fixture"));
         let timeout = exact_js_api::RuntimeFault::TurnTimeout { timeout_ms: 1 };

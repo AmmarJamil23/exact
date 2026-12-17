@@ -4,11 +4,13 @@
 
 use super::{IbexAppCarrier, IbexEngine, Reply, RuntimeFault};
 use crate::{
-    decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts, exc_fault, is_callable,
-    turn_host, unwrap_promise, CallHostState, JsValue, PumpStop, ReplyDecodeErr, TurnHost,
+    decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_fault, is_callable,
+    observed_exc_facts, turn_host, unwrap_promise, CallHostState, JsValue, PumpStop,
+    ReplyDecodeErr, TurnHost,
 };
 use exact_js_value::{from_json_text, to_json, PlanShapes, Shape};
 use exact_plan::{Plan, Value};
+use ibex_vm::inspect_hooks::ResolvedFrame;
 use ibex_vm::object::get_prop_result;
 use ibex_vm::{Vm, VmError};
 use std::cell::RefCell;
@@ -110,24 +112,37 @@ struct Invocation {
 
 impl IbexAppCarrier {
     pub fn start_local_call(&self, source: &str, args: &[u8]) -> LocalCall {
-        self.start(source, args, |_| {})
+        self.start(source, args, |_| {}, |_| {})
     }
 
     /// observe just this invocation, including turns after a provider replies.
     /// the profiler is attached after realm preparation and dies with the call.
+    /// pass the same frame collector to `complete_observed` for later turns.
     pub fn start_profiled_local_call(
         &self,
         source: &str,
         args: &[u8],
         profiler: Box<dyn ibex_vm::inspect_hooks::ProfilerSink>,
+        on_throw: impl FnMut(&[ResolvedFrame]),
     ) -> LocalCall {
-        self.start(source, args, |vm| {
-            vm.set_profiler(Some(profiler));
-        })
+        self.start(
+            source,
+            args,
+            |vm| {
+                vm.set_profiler(Some(profiler));
+            },
+            on_throw,
+        )
     }
 
-    fn start(&self, source: &str, args: &[u8], observe: impl FnOnce(&mut Vm)) -> LocalCall {
-        let mut call = match Invocation::start(self, source, args, observe) {
+    fn start(
+        &self,
+        source: &str,
+        args: &[u8],
+        observe: impl FnOnce(&mut Vm),
+        mut on_throw: impl FnMut(&[ResolvedFrame]),
+    ) -> LocalCall {
+        let mut call = match Invocation::start(self, source, args, observe, &mut on_throw) {
             Ok(invocation) => LocalCall {
                 running: Some(Box::new(invocation)),
                 reply: None,
@@ -139,7 +154,7 @@ impl IbexAppCarrier {
                 }
             }
         };
-        call.resume();
+        call.resume(on_throw);
         call
     }
 }
@@ -157,6 +172,16 @@ impl LocalCall {
     }
 
     pub fn complete(&mut self, id: u64, result: Result<Vec<u8>, String>) -> Result<(), String> {
+        self.complete_observed(id, result, |_| {})
+    }
+
+    /// resume with an observer of vm throw sites. the call never retains the observer.
+    pub fn complete_observed(
+        &mut self,
+        id: u64,
+        result: Result<Vec<u8>, String>,
+        on_throw: impl FnOnce(&[ResolvedFrame]),
+    ) -> Result<(), String> {
         let state = self.running.as_ref().ok_or("app call is no longer live")?;
         let mut host = state.host.borrow_mut();
         let shape = host
@@ -172,13 +197,13 @@ impl LocalCall {
             Err(msg) => format!("{id}:-{msg}"),
         });
         drop(host);
-        self.resume();
+        self.resume(on_throw);
         Ok(())
     }
 
-    fn resume(&mut self) {
+    fn resume(&mut self, on_throw: impl FnOnce(&[ResolvedFrame])) {
         let state = self.running.as_mut().unwrap();
-        let result = match state.pump() {
+        let result = match state.pump(on_throw) {
             Ok(Some(bytes)) => Ok(bytes),
             Ok(None) => return,
             Err(fault) => Err(fault.to_call_failure(&state.source)),
@@ -194,6 +219,7 @@ impl Invocation {
         source: &str,
         args: &[u8],
         observe: impl FnOnce(&mut Vm),
+        on_throw: &mut impl FnMut(&[ResolvedFrame]),
     ) -> Result<Self, RuntimeFault> {
         let spec = carrier
             .sources
@@ -223,8 +249,8 @@ impl Invocation {
         let roots: Vec<_> = params.iter().map(|v| vm.push_root(*v)).collect();
         let atom = vm.roots.atoms.intern(source);
         let live = vm.root_at(exports);
-        let callee =
-            get_prop_result(vm, live, atom, None).map_err(|e| thrown(vm, e, &engine.config))?;
+        let callee = get_prop_result(vm, live, atom, None)
+            .map_err(|e| thrown(vm, e, &engine.config, &mut *on_throw))?;
         if !is_callable(vm, callee) {
             return Err(RuntimeFault::UnknownExport {
                 name: source.into(),
@@ -234,7 +260,7 @@ impl Invocation {
         observe(vm);
         let ret = vm
             .call_value(callee, JsValue::UNDEFINED, &args)
-            .map_err(|e| thrown(vm, e, &engine.config))?;
+            .map_err(|e| thrown(vm, e, &engine.config, on_throw))?;
         let promise = vm.push_root(ret);
         Ok(Self {
             engine,
@@ -246,7 +272,10 @@ impl Invocation {
         })
     }
 
-    fn pump(&mut self) -> Result<Option<Vec<u8>>, RuntimeFault> {
+    fn pump(
+        &mut self,
+        on_throw: impl FnOnce(&[ResolvedFrame]),
+    ) -> Result<Option<Vec<u8>>, RuntimeFault> {
         let engine = &mut self.engine;
         let _bound = engine.turn_host.as_ref().unwrap().bind(self.host.clone());
         let deadline = engine.deadline();
@@ -264,13 +293,18 @@ impl Invocation {
         }
         let value = match outcome {
             Ok(value) => value,
-            Err(PumpStop::Thrown(e)) => return Err(thrown(vm, e, &engine.config)),
+            Err(PumpStop::Thrown(e)) => return Err(thrown(vm, e, &engine.config, on_throw)),
             Err(PumpStop::Vm(VmError::Thrown(_))) => {
-                return Err(thrown(vm, vm.roots.pending_exception, &engine.config))
+                return Err(thrown(
+                    vm,
+                    vm.roots.pending_exception,
+                    &engine.config,
+                    on_throw,
+                ))
             }
             Err(PumpStop::Vm(err)) => return Err(engine.map_vm_error(err, None)),
         };
-        let settled = match unwrap_promise(vm, value, &self.source, &engine.config) {
+        let settled = match unwrap_promise(vm, value, &self.source, &engine.config, on_throw) {
             Err(RuntimeFault::UnsettledMicrotask { .. })
                 if !self.host.borrow().pending.is_empty() =>
             {
@@ -295,8 +329,13 @@ impl Invocation {
     }
 }
 
-fn thrown(vm: &mut Vm, e: JsValue, config: &crate::EngineConfig) -> RuntimeFault {
-    let facts = exc_facts(vm, e);
+fn thrown(
+    vm: &mut Vm,
+    e: JsValue,
+    config: &crate::EngineConfig,
+    on_throw: impl FnOnce(&[ResolvedFrame]),
+) -> RuntimeFault {
+    let facts = observed_exc_facts(vm, e, on_throw);
     exc_fault(config, facts)
 }
 

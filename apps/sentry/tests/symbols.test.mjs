@@ -137,6 +137,7 @@ test('a local ibex profile and transaction share one recording and reject a mism
     };
     writeFileSync(join(directory, 'app.ibc'), readFileSync(bytecode));
     const pair = profileEnvelopes(raw, directory);
+    expect(pair.error).toBeUndefined();
     const [[header, chunk]] = parseEnvelope(pair.profile)[1];
     const [[meta, trace]] = parseEnvelope(pair.transaction)[1];
     expect(header).toMatchObject({ type: 'profile_chunk', platform: 'javascript' });
@@ -156,10 +157,31 @@ test('a local ibex profile and transaction share one recording and reject a mism
       expect(sample.timestamp).toBeLessThan(trace.timestamp);
     }
     raw.exact.failed = true;
+    expect(profileEnvelopes(raw, directory).error).toBeUndefined();
+    raw.exact.throw_frames = ['thrower', 'caller'].map(functionName => ({
+      functionName, url: 'app.bundle.mjs', lineNumber: 0, columnNumber: 0,
+    }));
     const failed = profileEnvelopes(raw, directory);
     const failure = parseEnvelope(failed.transaction)[1][0][1];
     expect(failure.contexts.trace.status).toBe('internal_error');
     expect(failure.contexts.profile.profiler_id).toBe(parseEnvelope(failed.profile)[1][0][1].profiler_id);
+    const [[item, event]] = parseEnvelope(failed.error)[1];
+    expect(item.type).toBe('event');
+    expect(event.event_id).not.toBe(failure.event_id);
+    expect(event.contexts).toEqual(failure.contexts);
+    expect(event.exception.values[0].mechanism.handled).toBe(false);
+    expect(event.exception.values[0].stacktrace.frames.map(f => f.function)).toEqual(['caller', 'thrower']);
+    raw.exact.throw_frames = [];
+    const stackless = parseEnvelope(profileEnvelopes(raw, directory).error)[1][0][1];
+    expect(stackless.exception.values[0].stacktrace).toBeUndefined();
+    for (const invalid of [null, [{ url: '/private/path' }], Array(17).fill(raw.nodes[1].callFrame)]) {
+      raw.exact.throw_frames = invalid;
+      expect(() => profileEnvelopes(raw, directory)).toThrow(/recording/);
+    }
+    raw.exact.throw_frames = [];
+    raw.exact.failed = false;
+    expect(() => profileEnvelopes(raw, directory)).toThrow(/recording/);
+    delete raw.exact.throw_frames;
     raw.exact.failed = 'private detail';
     expect(() => profileEnvelopes(raw, directory)).toThrow(/recording/);
     delete raw.exact.failed;

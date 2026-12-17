@@ -79,7 +79,8 @@ export function profileEnvelopes(raw, directory) {
   check(typeof source === 'string' && /^[a-zA-Z_$][\w$]{0,127}$/.test(source));
   check(typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest));
   const { map } = nativeSymbols(directory, join(directory, 'app.ibc'), digest);
-  const profile = ibexSamples(raw, new SourceMap(map));
+  const locations = new SourceMap(map);
+  const profile = ibexSamples(raw, locations);
   const profiler_id = uuid4();
   const shared = { platform: 'javascript', release: 'ibex@' + digest, environment: 'development' };
   const chunk = {
@@ -90,9 +91,8 @@ export function profileEnvelopes(raw, directory) {
     [{ type: 'profile_chunk', platform: shared.platform }, chunk],
   ]);
   // the timeline counts only work recorded in this local run. give it a separate trace.
-  const transaction = createEventEnvelope({
-    ...shared, type: 'transaction', event_id: uuid4(), transaction: source,
-    start_timestamp: start / 1e6, timestamp: (start + raw.endTime) / 1e6, spans: [],
+  const call = {
+    ...shared, transaction: source, timestamp: (start + raw.endTime) / 1e6,
     contexts: {
       profile: { profiler_id },
       trace: {
@@ -101,8 +101,29 @@ export function profileEnvelopes(raw, directory) {
         data: { 'thread.id': '0', 'thread.name': 'Ibex' },
       },
     },
+  };
+  const transaction = createEventEnvelope({
+    ...call, type: 'transaction', event_id: uuid4(), start_timestamp: start / 1e6, spans: [],
   });
-  return { profile: serializeEnvelope(recording), transaction: serializeEnvelope(transaction) };
+  const output = { profile: serializeEnvelope(recording), transaction: serializeEnvelope(transaction) };
+  // only the vm can identify a throw. the last sample can be a finally block or another callback.
+  const sites = raw.exact.throw_frames;
+  if (sites !== undefined) {
+    check(failed && Array.isArray(sites) && sites.length <= 16);
+    const frames = sites.map(site => {
+      check(site?.url === 'app.bundle.mjs');
+      return location(site, locations);
+    }).filter(Boolean).reverse();
+    const exception = {
+      type: 'IbexError', value: 'Uncaught exception in ' + source,
+      mechanism: { type: 'auto.ibex', handled: false },
+    };
+    if (frames.length) exception.stacktrace = { frames };
+    output.error = serializeEnvelope(createEventEnvelope({
+      ...call, event_id: uuid4(), level: 'error', exception: { values: [exception] },
+    }));
+  }
+  return output;
 }
 
 if (import.meta.main) {
