@@ -615,6 +615,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [20, "Publish native controls beside the selected tab without duplicating the page (LLP 1172.007 E7)."],
   [29, "Load fixed Rust answers for Duo Lab and retain UIKit checks on all potentially active arms (LLP 1245.000 S4)."],
   [3, "Use dynamic Core links in the AppKit module preview archive (LLP 1172.008.002 D5)."],
   [3, "Resolve macOS host sources from the installed compiler core (LLP 1172.008.002 D5)."],

@@ -535,10 +535,25 @@ enum Main {
     )
 
     // Verify TabBarHost exposed home-tab on UITab / UITabBarItem.
-    let initialTabBar = session.tabBarAccessibleView() as? UITabBar
-    check(initialTabBar != nil, "TabBarHost must expose visible UITabBar")
     let initialTbc = rootVC.children.compactMap { $0 as? UITabBarController }.first
     check(initialTbc != nil, "UITabBarController must be attached")
+    // UIKit may put Back and tabs in a shared strip outside the selected page.
+    let container = initialTbc!.view!
+    let strip = UIToolbar()
+    let hiddenStrip = UIToolbar()
+    hiddenStrip.isHidden = true
+    container.addSubview(strip)
+    container.addSubview(hiddenStrip)
+    let initialTabBar = initialTbc?.tabBar
+    let roots = session.tabBarAccessibleViews()
+    check(roots.filter { initialTabBar!.isDescendant(of: $0) }.count == 1,
+      "TabBarHost must expose the visible tab bar once")
+    check(roots.filter { strip.isDescendant(of: $0) }.count == 1,
+      "publish the tab controller's separate strip exactly once")
+    check(!roots.contains { hiddenStrip.isDescendant(of: $0) || nav.view.isDescendant(of: $0) },
+      "leave hidden controls and the separately published page out of the strip")
+    strip.removeFromSuperview()
+    hiddenStrip.removeFromSuperview()
     if #available(iOS 18.0, *) {
       check(
         initialTbc!.tabs[0].accessibilityIdentifier == "home-tab",
@@ -765,6 +780,26 @@ fn native_back_and_tab_bar_identifiers_bind_rename_clear_with_w1_seeds() {
         res.status.success() && stdout.contains("NATIVE_BAR_IDENTIFIERS_SIM_PASSED"),
         "native bar identifiers probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         res.status
+    );
+
+    let strip_anchor = "    return chrome\n";
+    assert_eq!(tabs_src.matches(strip_anchor).count(), 1);
+    let strip_path = tmp.path().join("TabStripMutation.swift");
+    let strip_bin = tmp.path().join("mutated_strip");
+    fs::write(
+        &strip_path,
+        tabs_src.replace(strip_anchor, "    return [tbc.tabBar]\n"),
+    )
+    .unwrap();
+    compile_swift(
+        &[&chrome_path, &ids_path, &strip_path, &harness_path],
+        &defines,
+        &strip_bin,
+    );
+    let result = run_on_sim(&sim, &strip_bin);
+    assert!(
+        !result.status.success()
+            && String::from_utf8_lossy(&result.stderr).contains("separate strip exactly once")
     );
 
     for (anchor, replacement, failure) in [

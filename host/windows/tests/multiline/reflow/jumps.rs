@@ -360,3 +360,50 @@ fn seeded_burst_retains_only_the_final_paragraph() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4095);
+    let length = body.encode_utf16().count();
+    // The two edited views total 131,072 units. With one more unit
+    // even the original and the last view cannot both stay after Undo.
+    for units in [65_534, 65_535] {
+        let text = body.clone() + &"a".repeat(units - length);
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || -> Result<_> {
+            let caret = store.owned_caret()?.unwrap();
+            store.clear_caret()?;
+            Ok((
+                store.selection(),
+                caret,
+                query(&binding, 2)?,
+                pixels_across(hwnd, RECTANGLE, 406)?,
+            ))
+        };
+        let mut views = vec![snapshot()?];
+        for edit in ["W", "🦊"] {
+            store.insert(edit)?;
+            assert_eq!(draw(hwnd, &line, &store)?, 1);
+            views.push(snapshot()?);
+        }
+        assert!(views[0] != views[1] && views[1] != views[2]);
+        for (redo, index) in [(false, 1), (false, 0), (true, 1), (true, 2)] {
+            assert!(if redo { store.redo()? } else { store.undo()? });
+            let count = draw(hwnd, &line, &store)?;
+            assert!(snapshot()? == views[index]);
+            let miss = units == 65_535 && index != 1;
+            assert_eq!(count, usize::from(miss), "units={units}, target={index}");
+        }
+        store.invalidate_layout();
+        for _ in 0..2 {
+            assert!(store.undo()?);
+            assert_eq!(draw(hwnd, &line, &store)?, 1, "stale font metrics");
+        }
+    }
+    Ok(())
+}

@@ -384,7 +384,7 @@ component DuoLab:
                     routeName=entry.name,
                     prefix="panes",
                     title="Panes",
-                    nextTitle="Next",
+                    isBack=false,
                     openNext=openPanesNext,
                     nativeArrangement=paneSupport.available
                   )
@@ -394,7 +394,7 @@ component DuoLab:
                     routeName=entry.name,
                     prefix="pushed",
                     title="Pushed panes",
-                    nextTitle="Back",
+                    isBack=true,
                     openNext=back,
                     nativeArrangement=paneSupport.available
                   )

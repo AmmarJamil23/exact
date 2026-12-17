@@ -212,3 +212,94 @@ component App
         assert_eq!(node_frame(&mut engine, &scene, "page").1, top);
     }
 }
+
+fn panes() -> (CoreEngine, Snapshot) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let viewport = sample_at(951., 669.);
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport.viewport())).unwrap();
+    engine.open("/panes").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    (engine, scene)
+}
+
+#[test]
+fn duo_panes_keep_the_policy_inside_the_first_scroll_and_clear_only_the_outer_sides() {
+    let (mut engine, mut scene) = panes();
+    let owner = mounted(&mut engine, &scene, "screen-panes");
+    let first = node_id(&mut engine, "panes-workspace-pane");
+    let second = node_id(&mut engine, "panes-activity-pane");
+    let policy = node_id(&mut engine, "panes-policy");
+    let activity = node_id(&mut engine, "panes-activity-heading");
+    for (node, port) in [(policy, first), (activity, second)] {
+        assert_eq!(
+            scene.parent(node).and_then(|row| scene.parent(row)),
+            Some(port)
+        );
+    }
+    for (left, right) in [(0., 84.), (56., 0.), (0., 84.)] {
+        let report = OwnerSample {
+            width: 951.,
+            height: 669.,
+            cover: 1,
+            safe_area: SafeAreaInsets {
+                top: 82.,
+                left,
+                right,
+                bottom: 34.,
+            },
+        };
+        assert_eq!(
+            engine.update_controller(owner, report, None, [20.; 2]),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        let a = engine.scroll_padding(scene.header.revision, first).unwrap();
+        let b = engine
+            .scroll_padding(scene.header.revision, second)
+            .unwrap();
+        assert_eq!((a.left, a.right, b.left, b.right), (left, 0., 0., right));
+        assert_eq!((a.top, b.top, a.bottom, b.bottom), (0., 0., 0., 0.));
+        // Two equal reading widths share the space around a 12pt gap.
+        let width = (report.width - left - right - 12.) / 2. - 32.;
+        for node in [policy, activity] {
+            let item = scene.item(node).unwrap().node;
+            assert_eq!((item.x, item.y, item.width), (16., 16., width));
+        }
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn duo_panes_bind_back_to_the_bar_and_keep_the_action_when_folded() {
+    let (mut engine, mut scene) = panes();
+    let route = node_id(&mut engine, "screen-panes");
+    let next = node_id(&mut engine, "panes-next");
+    let press = |engine: &mut CoreEngine, scene: &mut Snapshot, node| {
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(engine, scene);
+    };
+    press(&mut engine, &mut scene, next);
+    let pushed = node_id(&mut engine, "screen-panes-next");
+    let bar = scene.row::<exact_scene::Chrome>(pushed).unwrap().0;
+    assert_ne!(bar.back, 0);
+    assert_eq!(bar.back, node_id(&mut engine, "pushed-back"));
+    assert!(scene.row::<exact_scene::ChromeItem>(bar.back).is_none());
+    let (book, laptop) = duo_poses();
+    for sample in [book, laptop] {
+        assert_eq!(engine.resize_with_sample(sample), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_id(&mut engine, "screen-panes-next"), pushed);
+        assert_eq!(scene.row::<exact_scene::Chrome>(pushed).unwrap().0.bar, 2);
+    }
+    let back = node_id(&mut engine, "pushed-back");
+    press(&mut engine, &mut scene, back);
+    assert_eq!(node_id(&mut engine, "screen-panes"), route);
+    assert!(scene.item(pushed).is_none());
+}
