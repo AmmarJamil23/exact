@@ -31,6 +31,22 @@ type ReportAttachment = {
   data: bytes,
 }
 
+type ReportBox = {
+  x: int,
+  y: int,
+  width: int,
+  height: int,
+  color: int,
+  radius: int,
+}
+
+type ReportLayout = {
+  width: int,
+  height: int,
+  boxes: ReportBox[],
+  hierarchy: bytes,
+}
+
 type ReportReplay = {
   sessionSampleRate: number,
   onErrorSampleRate: number,
@@ -98,6 +114,7 @@ type ReportContext = {
   contexts: ReportSection[],
   featureFlags: ReportFlag[],
   attachments: ReportAttachment[],
+  layout: ReportLayout?,
   fingerprint: string[],
   breadcrumbs: ReportBreadcrumb[],
   userId: string?,

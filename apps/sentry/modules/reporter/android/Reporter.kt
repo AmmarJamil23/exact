@@ -285,6 +285,8 @@ private class ReporterSession : AutoCloseable {
     }
     @Volatile var replayConfigured = false
         private set
+    @Volatile var nativeTree = false
+        private set
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
@@ -292,6 +294,7 @@ private class ReporterSession : AutoCloseable {
         check(!closed)
         active.clear()
         replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
+        nativeTree = deployment.mobileViewHierarchy
         owner = WeakReference(scope)
     }
 
@@ -428,8 +431,9 @@ private fun checkedFiles(files: List<ReportAttachment>): List<Attachment> {
 }
 
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
-    val attachments = checkedFiles(details.attachments)
-    check(context.reporter().enabled)
+    val reporter = context.reporter()
+    check(reporter.enabled)
+    val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()

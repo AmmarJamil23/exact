@@ -7,6 +7,7 @@ import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
 import { webReplay } from './replay.mjs';
 import { appSurface, webInteractions } from './interactions.mjs';
+import { addLayout } from './masked-layout.mjs';
 
 const dsn = 'http://public@127.0.0.1:48761/1';
 
@@ -157,8 +158,9 @@ export function createReporter(transport, retryOffline = false, context) {
     }
   }
 
-  function capture(scope, { userId, tags, contexts, featureFlags, attachments, fingerprint, breadcrumbs }, event) {
+  function capture(scope, { userId, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs }, event) {
     addAttachments(scope, attachments);
+    addLayout(scope, layout, attachments);
     // setting a scope user would also copy its id to the session.
     if (userId) event.user = { id: userId };
     if (fingerprint.length) event.fingerprint = fingerprint;

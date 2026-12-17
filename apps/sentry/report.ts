@@ -1,6 +1,6 @@
 import type {
   ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
-  ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
+  ReportBox, ReportLayout, ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
@@ -73,7 +73,7 @@ export function traceRequest<T extends { status: number }>(
           name: 'HttpClientError', message: 'HTTP ' + code + ' for ' + name, code,
           request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
           details: {
-            trace, userId: null, tags: [], featureFlags: [], attachments: [], breadcrumbs: [],
+            trace, userId: null, tags: [], featureFlags: [], attachments: [], layout: null, breadcrumbs: [],
             fingerprint: ['http.client', method, route, String(code)],
             contexts: [{ name: 'response', strings: [], flags: [], numbers: [{ key: 'status_code', value: code }] }],
           },
@@ -115,6 +115,46 @@ export function webProfile(sampleRate: number): ReportWebProfile | null {
   if (sampleRate === 0) return null;
   const asset = framesOf(new Error()).at(-1)?.file;
   return asset && /^app\.[0-9a-f]{12}\.mjs$/.test(asset) ? { sampleRate, asset, bundleDebugId } : null;
+}
+
+export type ScreenFrame = {
+  x: number; y: number; width: number; height: number; unavailable: boolean; provisional: boolean;
+};
+type Control = { kind: 'text' | 'button' | 'field' | 'image' | 'panel'; frame: ScreenFrame };
+
+function measured(rect: ScreenFrame): boolean {
+  return !rect.unavailable && !rect.provisional && rect.width > 0 && rect.height > 0 &&
+    Number.isFinite(rect.x + rect.y + rect.width + rect.height);
+}
+
+// use only the geometry of controls explicitly selected by the app, never a live bitmap.
+export function maskedLayout(root: ScreenFrame, controls: Control[]): ReportLayout | null {
+  if (!measured(root) || controls.length > 64) return null;
+  const scale = Math.min(1, 640 / Math.max(root.width, root.height));
+  const width = Math.round(root.width * scale), height = Math.round(root.height * scale);
+  if (!width || !height) return null;
+  const boxes: ReportBox[] = [];
+  const children = [];
+  for (const { kind, frame } of controls) {
+    if (!measured(frame) || !['text', 'button', 'field', 'image', 'panel'].includes(kind)) continue;
+    const left = (frame.x - root.x) * scale, offsetY = (frame.y - root.y) * scale;
+    const x = Math.max(0, Math.round(left)), y = Math.max(0, Math.round(offsetY));
+    const w = Math.min(width, Math.round(left + frame.width * scale)) - x;
+    const h = Math.min(height, Math.round(offsetY + frame.height * scale)) - y;
+    if (w < 1 || h < 1) continue;
+    children.push({ type: kind, x, y, width: w, height: h, visibility: 'visible' });
+    const inset = kind === 'text' ? Math.floor(h / 4) : 0;
+    const color = kind === 'button' ? 0x5342bd : kind === 'field' ? 0xbac9d7 :
+      kind === 'image' ? 0x90acb1 : kind === 'text' ? 0x848599 : 0xeeeef5;
+    const radius = Math.min(Math.round(9 * scale), Math.floor(Math.min(w, h - inset * 2) / 2));
+    boxes.push({ x, y: y + inset, width: w, height: h - inset * 2, color, radius });
+  }
+  if (!boxes.length) return null;
+  const screenBox = { type: 'screen', x: 0, y: 0, width, height, children };
+  const json = JSON.stringify({ rendering_system: 'exact', windows: [screenBox] });
+  // role names and keys are fixed ascii. ibex does not need a text encoder.
+  const hierarchy = new Uint8Array(json.split('').map(c => c.charCodeAt(0)));
+  return { width, height, boxes, hierarchy };
 }
 
 function causesOf(error: unknown): ReportCause[] {
@@ -182,7 +222,7 @@ export function reportAction<T>(
       return recorder.captureException({
         ...failure, frames: locations, causes, bundleDebugId, request: null,
         details: {
-          userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [],
+          userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null, fingerprint: [],
           ...details, trace,
           breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],
         },

@@ -396,9 +396,9 @@ final class ReporterModule: ExactModule {
   }
 
   private func scope(for details: ReportContext) throws -> (Scope) -> Void {
-    let files = try checkedFiles(details.attachments)
     let span = try details.trace.map { try running($0) }
     try requireEnabled()
+    let files = try checkedFiles(details.attachments) + layoutFiles(details, deployment: deployment)
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
       for file in files { scope.addAttachment(file) }

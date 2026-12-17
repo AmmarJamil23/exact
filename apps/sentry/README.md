@@ -553,6 +553,38 @@ drops other scripts and removes the site origin. A private web map
 links these frames to the original TypeScript functions. Unsupported
 browsers and pages without permission still send errors and traces.
 
+### Include a diagram of selected controls
+
+On any target you can attach the layout of one action without reading
+screen pixels. In [app.contract](app.contract), give the outer column
+`id="checkout"` and the test error button `id="test"`. Keep the existing
+`testId` values. Change the submit action to pass their measured frames.
+
+```contract
+send receipt = applyCoupon(frame("checkout"), frame("test"))
+```
+
+In [app.ts](app.ts), import `maskedLayout` and the type `ScreenFrame`
+from `./report`. Add `root: ScreenFrame, button: ScreenFrame` as parameters
+to `applyCoupon`. Add this field to the action's `details`.
+
+```ts
+layout: maskedLayout(root, [{ kind: 'button', frame: button }]),
+```
+
+Press **Send test error**. Look for a purple rectangle on white in
+`screenshot.png` and a `button` in `view-hierarchy.json`. The helper
+draws up to 64 boxes in the order supplied, clipped to the root and
+scaled to fit 640 pixels. It uses only positions, sizes and the roles
+`panel`, `text`, `button`, `field` or `image`. Leave out sensitive
+controls. Even a box's presence or size can reveal information.
+
+Unmeasured controls are skipped. Allow room for two files in the
+[attachment budget](#attach-a-diagnostic-file) and leave both filenames
+free. A browser that blocks canvas readback can still send the tree.
+The native settings below take precedence for their respective files.
+The next anonymous message should carry neither file.
+
 ### Inspect a mobile error's screen
 
 For a test app with synthetic data, set `mobileViewHierarchy: true` in

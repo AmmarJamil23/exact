@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
 import { testInteractions } from './interactions.browser.mjs';
+import { testLayout } from './layout.browser.mjs';
 import { testScopeIsolation } from './scope.browser.mjs';
 
 // test the actual wire bytes and player in a page without a server or a live dsn.
@@ -9,8 +10,9 @@ const bundle = await build({
   stdin: {
     contents: `
       import { createReporter } from '../modules/reporter/web/index.mjs';
+      import { maskedLayout } from '../report.ts';
       import { Replayer } from '@sentry/rrweb';
-      Object.assign(window, { createReporter, Replayer });
+      Object.assign(window, { createReporter, maskedLayout, Replayer });
     `,
     resolveDir: import.meta.dir,
   },
@@ -20,6 +22,7 @@ const bundle = await build({
 const browser = await chromium.launch();
 try {
   await testScopeIsolation(browser, bundle.outputFiles[0].text);
+  await testLayout(browser, bundle.outputFiles[0].text);
   await testInteractions(browser, bundle.outputFiles[0].text);
   for (const session of [false, true]) {
     const page = await browser.newPage();

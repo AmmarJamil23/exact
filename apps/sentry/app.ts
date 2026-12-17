@@ -70,7 +70,7 @@ export async function sendMessage(): Promise<string> {
   return captureMessage({
     message: 'Checkout opened',
     details: {
-      userId: null, tags: [], contexts: [], featureFlags: [], attachments: [],
+      userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
       fingerprint: [], breadcrumbs: [], trace: null,
     },
   });
