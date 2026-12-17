@@ -227,8 +227,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 // the android event processor adds an installation id to events without a user.
                 options.setBeforeSend { event, hint ->
                     restoreUpdate(event)
-                    val userId = hint.get("report.userId") as? String
-                    event.user = userId?.let { User().apply { id = it } }
+                    event.user = hint.get("report.user") as? User
                     event.contexts.device?.id = null
                     event
                 }
@@ -491,7 +490,18 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     for (item in details.breadcrumbs.takeLast(100)) event.addBreadcrumb(item.breadcrumb())
     val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
     val hint = Hint()
-    if (!details.userId.isNullOrEmpty()) hint.set("report.userId", details.userId)
+    details.user?.let { subject ->
+        val user = User().apply {
+            id = subject.id?.ifEmpty { null }
+            username = subject.username?.ifEmpty { null }
+            email = subject.email?.ifEmpty { null }
+            ipAddress = subject.ipAddress?.ifEmpty { null }
+            if (subject.data.isNotEmpty()) data = subject.data.associate { it.key to it.value }
+        }
+        if (user.id != null || user.username != null || user.email != null || user.ipAddress != null) {
+            hint.set("report.user", user)
+        }
+    }
     details.extra?.values()?.forEach { (key, value) -> event.setExtra(key, value) }
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()

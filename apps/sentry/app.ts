@@ -33,7 +33,7 @@ export async function applyCoupon(): Promise<string> {
     name: 'Apply coupon', operation: 'checkout.coupon', attributes,
     error: { name: 'CheckoutError', code: 42, message: 'The coupon has expired.' },
     details: {
-      userId: 'demo-customer',
+      user: { id: 'demo-customer' },
       tags: [{ key: 'screen', value: 'checkout' }],
       featureFlags: [{ key: 'new-coupon-flow', value: true }],
       fingerprint: ['{{ default }}', 'coupon-expired'],

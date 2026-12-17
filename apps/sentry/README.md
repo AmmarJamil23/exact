@@ -996,9 +996,15 @@ For extra fields on one failure or message, pass
 `extra: reportFields({ step: 'cart', items: 3, applied: false })` in
 `details`. Import `reportFields` from `./report`. It accepts strings,
 booleans and finite numbers. Keep `code` free for the native error code.
-Use `details.userId` to identify a user explicitly. Extra fields cannot
-set that identity. The next report gets its own fields, even if the
-two reports share a trace.
+
+Leave `details.user` unset for an anonymous event. To identify one
+customer, supply `user: { id: 'demo-customer' }`. The other optional
+fields are `username`, `email`, `ipAddress` and `data` (string key and
+value pairs). Supply at least one identifier. Data alone is ignored.
+Send only fields you have permission to collect. Review the project's
+[IP address settings](https://docs.sentry.io/platforms/react-native/enriching-events/identify-user/)
+before relying on omission for privacy. Extra fields cannot set the user.
+The next report gets its own fields, even when the two share a trace.
 
 Pass the boolean experiments that affected the action in
 `details.featureFlags`. Look for `new-coupon-flow` in
@@ -1071,7 +1077,7 @@ export async function submit(): Promise<string> {
     beginTrace, captureException, finishTrace,
     beforeSend(event: ExceptionReport, original: unknown) {
       if (original instanceof Error && original.name === 'AbortError') return null;
-      return { ...event, details: { ...event.details, userId: null, attachments: [], layout: null } };
+      return { ...event, details: { ...event.details, user: null, attachments: [], layout: null } };
     },
   };
   return reportAction(recorder, { name: 'Submit order', operation: 'checkout.submit' }, saveOrder);

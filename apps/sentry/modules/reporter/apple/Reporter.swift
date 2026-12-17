@@ -245,7 +245,11 @@ final class ReporterModule: ExactModule {
       options.enableLogs = true
       options.enableMetrics = true
       options.beforeSend = { event in
-        if event.user?.userId?.isEmpty != false { event.user = nil }
+        if let user = event.user, user.userId == nil, user.username == nil, user.email == nil,
+          user.ipAddress == nil
+        {
+          event.user = nil
+        }
         return event
       }
       options.beforeSendLog = { log in
@@ -488,11 +492,17 @@ final class ReporterModule: ExactModule {
       if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }
       if let span { scope.span = span }
       for flag in details.featureFlags { scope.addFeatureFlag(name: flag.key, result: flag.value) }
-      if let id = details.userId, !id.isEmpty {
-        scope.setUser(User(userId: id))
-      } else {
-        scope.setUser(User())
+      let user = User()
+      if let subject = details.user {
+        if let id = subject.id, !id.isEmpty { user.userId = id }
+        if let name = subject.username, !name.isEmpty { user.username = name }
+        if let email = subject.email, !email.isEmpty { user.email = email }
+        if let ip = subject.ipAddress, !ip.isEmpty { user.ipAddress = ip }
+        if !subject.data.isEmpty {
+          user.data = subject.data.reduce(into: [String: String]()) { $0[$1.key] = $1.value }
+        }
       }
+      scope.setUser(user)
       for tag in details.tags { scope.setTag(value: tag.value, key: tag.key) }
       for crumb in breadcrumbs { scope.addBreadcrumb(crumb) }
     }

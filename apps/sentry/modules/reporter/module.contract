@@ -127,6 +127,14 @@ type ReportRequest = {
   route: string,
 }
 
+type ReportUser = {
+  id: string?,
+  username: string?,
+  email: string?,
+  ipAddress: string?,
+  data: ReportTag[],
+}
+
 type ReportContext = {
   level: string?,
   extra: ReportFields?,
@@ -137,7 +145,7 @@ type ReportContext = {
   layout: ReportLayout?,
   fingerprint: string[],
   breadcrumbs: ReportBreadcrumb[],
-  userId: string?,
+  user: ReportUser?,
   trace: ReportTrace?,
 }
 

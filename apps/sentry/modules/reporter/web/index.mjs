@@ -194,12 +194,19 @@ export function createReporter(transport, retryOffline = false, context) {
   }
 
   function capture(scope, details, event) {
-    const { level, userId, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs } = details;
+    const { level, user, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs } = details;
     if (level != null) event.level = severity(level);
     addAttachments(scope, attachments);
     addLayout(scope, layout, attachments);
     // setting a scope user would also copy its id to the session.
-    if (userId) event.user = { id: userId };
+    if (user && (user.id || user.username || user.email || user.ipAddress)) {
+      event.user = {};
+      if (user.id) event.user.id = user.id;
+      if (user.username) event.user.username = user.username;
+      if (user.email) event.user.email = user.email;
+      if (user.ipAddress) event.user.ip_address = user.ipAddress;
+      if (user.data?.length) event.user.data = fields(user.data);
+    }
     if (details.extra) event.extra = values(details.extra);
     if (fingerprint.length) event.fingerprint = fingerprint;
     applyContexts(scope, contexts);

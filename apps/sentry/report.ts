@@ -1,6 +1,6 @@
 import type {
   ReportBreadcrumb, ReportCause, ReportContext, ReportDeployment, ReportFields, ReportFrame, ReportHeaders, ReportNumber,
-  ReportBox, ReportLayout, ReportParent, ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
+  ReportBox, ReportLayout, ReportParent, ReportRequest, ReportTag, ReportTrace, ReportUser, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
@@ -250,15 +250,20 @@ export function reportFields(values: Record<string, string | boolean | number>):
 }
 
 type Breadcrumb = Pick<ReportBreadcrumb, 'category' | 'message'> & Partial<ReportBreadcrumb>;
-export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs'> & { breadcrumbs?: Breadcrumb[] };
+export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs' | 'user'> & {
+  breadcrumbs?: Breadcrumb[];
+  user?: Partial<ReportUser> | null;
+};
 
 function context(details?: ReportDetails): ReportContext {
+  const user = details?.user;
   const breadcrumbs = (details?.breadcrumbs ?? []).slice(-100).map(item => ({
     kind: null, level: null, timestampMs: null, data: null, ...item,
   }));
   return {
-    level: null, userId: null, extra: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
+    level: null, extra: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
     fingerprint: [], trace: null, ...details, breadcrumbs,
+    user: user ? { id: null, username: null, email: null, ipAddress: null, data: [], ...user } : null,
   };
 }
 

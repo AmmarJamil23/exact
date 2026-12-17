@@ -30,7 +30,7 @@ async function readyReceiver() {
 }
 
 const anonymous = {
-  tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null,
+  tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], user: null, trace: null,
 };
 
 test('a minimal deployment records errors with fresh metadata and no optional telemetry', async () => {
@@ -59,13 +59,13 @@ test('a minimal deployment records errors with fresh metadata and no optional te
 test('beforeSend can redact the final report without transmitting the original error', async () => {
   const { reporter, items } = await readyReceiver();
   const original = new Error('private error');
-  const action = { name: 'Save', operation: 'save', details: { userId: 'private user' } };
+  const action = { name: 'Save', operation: 'save', details: { user: { email: 'private@example.test' } } };
   const recorder = {
     ...reporter,
     async beforeSend(event, thrown) {
       expect(thrown).toBe(original);
       expect(event.details.breadcrumbs.at(-1).message).toBe('Save');
-      return { ...event, message: 'Retry', details: { ...event.details, userId: null, breadcrumbs: [] } };
+      return { ...event, message: 'Retry', details: { ...event.details, user: null, breadcrumbs: [] } };
     },
   };
   const id = await reportAction(recorder, action, () => { throw original; }, id => id);
@@ -121,8 +121,8 @@ test('severity overrides apply only to a single error or message', async () => {
 test('event extras do not set user identity or persist on a shared trace', async () => {
   const { reporter, items } = await readyReceiver();
   const trace = await reporter.beginTrace({ name: 'Review', operation: 'review' });
-  const extra = { 'report.userId': 'not-an-id', applied: false, count: 3 };
-  await reportMessage(reporter, 'One', { trace, extra: reportFields(extra), userId: 'customer' });
+  const extra = { 'report.user': 'not-an-id', applied: false, count: 3 };
+  await reportMessage(reporter, 'One', { trace, extra: reportFields(extra), user: { id: 'customer' } });
   await reportMessage(reporter, 'Two', { trace, extra: reportFields(extra) });
   await reportMessage(reporter, 'Three', { trace });
   await reporter.finishTrace({ trace, failed: false, attributes: null });
@@ -134,6 +134,27 @@ test('event extras do not set user identity or persist on a shared trace', async
   expect(two.user?.id).toBeUndefined();
   expect(three.extra).toBeUndefined();
   expect(three.user?.id).toBeUndefined();
+});
+
+test('only explicit user fields travel with an event and never with release health', async () => {
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: { ...defaults, release: 'shop@1', trackSessions: true } });
+  const data = [{ key: 'tier', value: 'silver' }];
+  const user = { username: 'shopper', email: 'reporter@example.test', ipAddress: '192.0.2.29', data };
+  const first = await reportMessage(reporter, 'Order', { user });
+  await reportMessage(reporter, 'Review', { user: { email: user.email } });
+  await reportMessage(reporter, 'Anonymous', { user: { id: '', data } });
+  await reporter.feedback({ eventId: first, message: 'Test' });
+  await reporter.destroy();
+  const [one, two, three] = items.filter(([h]) => h.type === 'event').map(([, e]) => e);
+  expect(one.user).toEqual({
+    username: 'shopper', email: user.email, ip_address: user.ipAddress, data: { tier: 'silver' },
+  });
+  expect(two.user).toEqual({ email: user.email });
+  expect(three.user).toBeUndefined();
+  for (const [header, item] of items) {
+    if (header.type !== 'event') expect(JSON.stringify(item)).not.toMatch(/shopper|silver|reporter@|192\.0\.2\.29/);
+  }
 });
 
 test('typed breadcrumbs keep their original time on one event and leave space for the action', async () => {
@@ -553,7 +574,7 @@ test('release health counts a handled error only in the session that captured it
   await left.reporter.initialize({ deployment });
   await right.reporter.initialize({ deployment });
   await left.reporter.captureException({
-    name: 'CheckoutError', message: 'Expired', code: 42, details: { ...anonymous, userId: 'test' }, frames: [], causes: [],
+    name: 'CheckoutError', message: 'Expired', code: 42, details: { ...anonymous, user: { id: 'test' } }, frames: [], causes: [],
   });
   await left.reporter.destroy();
   await right.reporter.destroy();
@@ -576,7 +597,7 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
   const { reporter, items } = await readyReceiver();
   const details = {
     ...anonymous,
-    userId: 'user-7',
+    user: { id: 'user-7' },
     fingerprint: ['{{ default }}', 'coupon-expired'],
     contexts: [{
       name: 'coupon', strings: [{ key: 'reason', value: 'expired' }],
@@ -626,7 +647,7 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   const featureFlags = [{ key: 'coupon', value: true }, { key: 'coupon', value: false }];
   const first = await reporter.captureException({
     name: 'CouponError', message: 'Expired', code: 42, frames: [], causes: [],
-    details: { ...anonymous, trace: a, userId: 'customer', featureFlags },
+    details: { ...anonymous, trace: a, user: { id: 'customer' }, featureFlags },
   });
   const second = await reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: b } });
   await reporter.log({ level: 'warn', message: 'Rejected', attributes, trace: a });
