@@ -60,16 +60,27 @@ struct MacWheelRoute {
 @MainActor final class MacWheelInput {
   private var routing = MacWheelRoute()
   private let history = MacHistoryInput()
+  private var wheelRun: UInt64 = 0
+  private var wasChanging = false
 
   func cancel() {
     history.cancel()
+    wasChanging = false
     routing = MacWheelRoute()
   }
 
   func route(_ host: SessionView, _ event: NSEvent, _ window: NSWindow?) -> Bool {
-    guard let window, event.belongs(to: window),
-      let root = host.activePointerRoot(in: window), event.phase != .mayBegin
-    else { return false }
+    guard let window, event.belongs(to: window) else { return false }
+    // A phase-less mouse turn also reports "changed". Only consecutive AppKit
+    // changes share a request number, even when mayBegin posts no observation.
+    let changing =
+      (event.phase == .changed && event.momentumPhase.isEmpty)
+      || (event.phase.isEmpty && event.momentumPhase == .changed)
+    if !changing || !wasChanging { wheelRun &+= 1 }
+    wasChanging = changing
+    guard let root = host.activePointerRoot(in: window), event.phase != .mayBegin else {
+      return false
+    }
     let sample = MacWheelSample(event.phase, event.momentumPhase)
     if !sample.momentum && (sample.phase == "began" || sample.phase == "cancelled") {
       history.cancel()
@@ -100,7 +111,7 @@ struct MacWheelRoute {
       if row.wheel != 0 {
         veto = veto || row.wheel == 2
         let value = sample.payload(event, offset: view.convert(point, from: nil))
-        post(host, target, .wheel, value)
+        post(host, target, .wheel, value, wheelRun)
       }
     }
     return routing.consume(sample, dx: dx, dy: dy, veto: veto, canScroll: canScroll) {
@@ -117,7 +128,7 @@ struct MacWheelRoute {
   // across queue turns or deliver to a replacement that reused the node number.
   private func post(
     _ host: SessionView, _ target: ExactSceneTarget, _ kind: SceneNativeEvent, _ value: String,
-    _ visit: UInt64 = 0
+    _ request: UInt64
   ) {
     DispatchQueue.main.async { [weak host] in
       guard let host, !host.retired else { return }
@@ -127,7 +138,7 @@ struct MacWheelRoute {
       else { return }
       let live = ExactSceneTarget(
         revision: snapshot.header.revision, node: target.node, generation: target.generation)
-      if postAppNativeEventWithRequest(session, live, kind.rawValue, visit, value, snapshot) {
+      if postAppNativeEventWithRequest(session, live, kind.rawValue, request, value, snapshot) {
         host.take()
       }
     }

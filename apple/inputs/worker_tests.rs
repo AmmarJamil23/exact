@@ -1345,3 +1345,72 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
     }
     assert_eq!(probe.released.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn wheel_burst_delivers_one_shown_input_with_both_deltas() {
+    let bytes = contract::compile(
+        r#"component App:
+  state log = ""
+  action turn(e: WheelEvent):
+    log = `${e.deltaX}/${e.deltaY}/${e.offsetX}`
+  view:
+    scroll height=100 wheel=turn:
+      text log
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let raw = grid_worker(&bytes, 7, 16.);
+        let wake = attach_wake(raw);
+        let first = wait_revision(raw, &wake);
+        let node = first
+            .nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::SCROLLS != 0)
+            .unwrap();
+        let session = &mut *raw.cast::<WorkerSession>();
+        let worker = session.worker.as_ref().unwrap();
+        worker.turns(0).unwrap();
+        // Hold the resize wake while the caller fills the input queue.
+        let hold = wake.count.lock().unwrap();
+        worker
+            .resize(Viewport {
+                width: 410.,
+                height: 700.,
+                font: 16.,
+            })
+            .unwrap();
+        let resized = session.take_waiting_ms(5000).expect("resize");
+        let target = Target::new(resized.header.revision, node.node, node.generation);
+        let shown = session.shown().unwrap();
+        assert!(exact_worker_acknowledge(raw, &receipt(&resized)));
+        for x in 1..=256 {
+            let value = format!("{x},2,-0.25,1.5,0,0,changed,0");
+            let mut queued = false;
+            assert!(exact_worker_native(
+                raw,
+                &target,
+                &shown,
+                exact_scene::NativeEvent::Wheel as u32,
+                3,
+                value.as_ptr(),
+                value.len(),
+                &mut queued,
+            ));
+            assert!(queued);
+        }
+        let session = &mut *raw.cast::<WorkerSession>();
+        assert_eq!(*session.pending_shown.lock().unwrap(), [shown]);
+        drop(hold);
+        session.worker.as_ref().unwrap().turns(0).unwrap();
+        let frame = session.drain_mailbox();
+        assert!(session.error.is_empty(), "{}", session.error);
+        assert!(session.pending_shown.lock().unwrap().is_empty());
+        assert!(revision_texts(&frame.unwrap())
+            .iter()
+            .any(|s| s == "-64/384/256"));
+        exact_worker_free(raw);
+    }
+}

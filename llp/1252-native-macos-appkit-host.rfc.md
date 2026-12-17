@@ -626,6 +626,9 @@ Use the active window hit to find wheel handlers. Publish an unconditional
 `preventDefault()` with the target and refuse a conditional veto at admission.
 Post observations after window dispatch returns. Report the wheel phase and
 momentum separately so a passive observation leaves native scrolling intact.
+The wheel request number identifies consecutive change ticks for worker
+admission (LLP 1250.001 D2). A phase-less turn, a stationary sample or a
+phase boundary ends the run, even when `mayBegin` posts no event.
 
 Only a horizontal gesture that no enclosing scroller can take may start
 history tracking in the key window. Respect the system swipe preference.

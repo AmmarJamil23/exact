@@ -961,11 +961,12 @@ fn scroll_coalesce_keeps_publication_generations_apart() {
     );
 }
 
-#[test]
-fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
+fn held_clock_worker(
+    times: impl Iterator<Item = f64> + Send + 'static,
+) -> (Worker<Probe>, mpsc::Sender<()>, Receiver<String>) {
     let (release, wait) = channel();
     let (tx, log) = channel();
-    let times = Mutex::new([10., 11., f64::NAN].into_iter());
+    let times = Mutex::new(times);
     let worker = Worker::start_with_clock(
         2,
         move || {
@@ -987,6 +988,12 @@ fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
         |probe, event, at| probe.record(format!("{at} {event:?}")),
     )
     .unwrap();
+    (worker, release, log)
+}
+
+#[test]
+fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
+    let (worker, release, log) = held_clock_worker([10., 11., f64::NAN].into_iter());
     let first = worker.post_scroll_coalesced(motion(1, 1, 10.)).unwrap();
     let newer = worker.post_scroll_coalesced(motion(1, 2, 20.)).unwrap();
     let refused = worker.post_scroll_coalesced(motion(1, 3, 300.));
@@ -1265,17 +1272,27 @@ fn owner_backpressure_wakes_for_the_final_clear_without_a_revision() {
 }
 
 #[cfg(exact_native)]
-fn moved(node: u32, x: u32) -> Event {
+fn native(target: Target, kind: NativeEvent, request: u64, value: &str) -> Event {
     Event::Shown {
-        revision: 4,
-        generation: 1,
+        revision: target.revision,
+        generation: target.generation,
         input: Box::new(Event::Native {
-            target: exact_scene::Target::new(4, node, 1),
-            kind: exact_scene::NativeEvent::PointerMove,
-            request: 0,
-            value: x.to_string(),
+            target,
+            kind,
+            request,
+            value: value.into(),
         }),
     }
+}
+
+#[cfg(exact_native)]
+fn moved(node: u32, x: u32) -> Event {
+    native(
+        Target::new(4, node, 1),
+        NativeEvent::PointerMove,
+        0,
+        &x.to_string(),
+    )
 }
 
 #[cfg(exact_native)]
@@ -1312,4 +1329,91 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
     let mut expected = vec!["Back".to_string()];
     expected.extend(order.iter().map(|e| format!("{e:?}")));
     assert_eq!(h.log.try_iter().collect::<Vec<_>>(), expected);
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+mod wheel {
+    use super::*;
+
+    fn wheel(target: Target, run: u64, value: &str) -> Event {
+        native(target, NativeEvent::Wheel, run, value)
+    }
+
+    #[test]
+    fn wheel_burst_sums_every_delta_and_keeps_the_last_accepted_arrival() {
+        let times = (1..=256).map(f64::from).chain([f64::NAN]);
+        let (worker, release, log) = held_clock_worker(times);
+        let tick = |n| {
+            wheel(
+                Target::new(n, 7, 1),
+                0,
+                &format!("{n},2,-0.125,0.75,0,5,changed,1"),
+            )
+        };
+        let (first, replaced) = worker.post_pointer_coalesced(tick(1)).unwrap();
+        assert!(!replaced);
+        for i in 2..=256 {
+            assert_eq!(worker.post_pointer_coalesced(tick(i)), Ok((first, true)));
+        }
+        assert_eq!(
+            worker.post_pointer_coalesced(tick(257)),
+            Err(Verdict::AppRefused)
+        );
+        assert_eq!(worker.acknowledge(ack(1)), Ok(first + 1));
+        release.send(()).unwrap();
+        barrier(&worker);
+        let total = wheel(
+            Target::new(256, 7, 1),
+            0,
+            "256.0,2.0,-32.0,192.0,0,5,changed,1",
+        );
+        assert_eq!(
+            log.try_iter().collect::<Vec<_>>(),
+            [format!("256 {total:?}"), "ack 1".into()]
+        );
+    }
+
+    #[test]
+    fn wheel_runs_stop_at_phase_target_and_input_boundaries() {
+        let h = harness(64, true, Seed::None);
+        let mut sequence = h.worker.post(Event::Back).unwrap();
+        h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let t = Target::new(4, 7, 1);
+        let tick = "1,2,-3,4,0,0,changed,0";
+        let changed = wheel(t, 0, tick);
+        let mut inputs = vec![];
+        for phase in ["began", "ended", "cancelled", "mayBegin"] {
+            let edge = wheel(t, 0, &format!("1,2,0,0,0,0,{phase},0"));
+            inputs.extend([edge.clone(), edge, changed.clone()]);
+        }
+        for boundary in [
+            wheel(Target::new(4, 8, 1), 0, tick),
+            wheel(Target::new(4, 7, 2), 0, tick),
+            wheel(t, 1, tick),
+            wheel(t, 0, "1,2,-3,4,0,0,changed,1"),
+            wheel(t, 0, "1,2,-3,4,1,0,changed,0"),
+            wheel(t, 0, "1,2,-3,4,0,1,changed,0"),
+            wheel(t, 0, "1,2,NaN,4,0,0,changed,0"),
+            moved(7, 0),
+            native(t, NativeEvent::Key, 1, "a"),
+            Event::Press { node: 7 },
+        ] {
+            inputs.extend([boundary, changed.clone()]);
+        }
+        inputs.push(wheel(Target::new(3, 7, 1), 0, tick));
+        for event in &inputs {
+            sequence += 1;
+            assert_eq!(
+                h.worker.post_pointer_coalesced(event.clone()),
+                Ok((sequence, false)),
+                "{event:?}"
+            );
+        }
+        h.release.send(()).unwrap();
+        barrier(&h.worker);
+        let expected = std::iter::once(Event::Back)
+            .chain(inputs)
+            .map(|event| format!("{event:?}"));
+        assert!(h.log.try_iter().eq(expected));
+    }
 }

@@ -1258,7 +1258,7 @@ impl WorkerSession {
         match worker.post_pointer_coalesced(event) {
             Ok((_sequence, replaced)) => {
                 if replaced {
-                    // The replaced move's identity is the one before this.
+                    // The replaced input's identity immediately precedes the new one.
                     let replaced = identities.len() - 2;
                     identities.remove(replaced);
                 }

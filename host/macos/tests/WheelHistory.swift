@@ -89,6 +89,7 @@ final class Snapshot {
   var session: SessionView? { self }
   var retired = false
   var wheel: [String] = []
+  var runs: [UInt64] = []
   var history: [String] = []
   init() {
     root.addSubview(box)
@@ -107,6 +108,7 @@ final class Snapshot {
 ) -> Bool {
   if kind == SceneNativeEvent.wheel.rawValue {
     host.wheel.append(value)
+    host.runs.append(request)
   } else {
     precondition(request == 17)
     host.history.append(value)
@@ -173,6 +175,15 @@ final class Snapshot {
   precondition(!second.route(stale, event, window))
   stale.snapshot!.generation += 1
   precondition(a.history.isEmpty && b.history.isEmpty)
+  let input = MacWheelInput()
+  let ticks = SessionView()
+  event.scrollingDeltaX = 0
+  for phase: NSEvent.Phase in [
+    .changed, .changed, .mayBegin, .changed, [], [], .changed, .stationary, .changed,
+  ] {
+    event.phase = phase
+    precondition(!input.route(ticks, event, window))
+  }
   DispatchQueue.main.async {
     precondition(
       a.wheel.prefix(6).map { $0.split(separator: ",").suffix(2).joined(separator: ",") }
@@ -185,6 +196,9 @@ final class Snapshot {
         ])
     precondition(b.history.count == 2 && b.history.last!.hasSuffix("0.5,ended,forward"))
     precondition(stale.wheel.isEmpty)
+    precondition(ticks.runs.count == 8)
+    precondition(ticks.runs[0] == ticks.runs[1])
+    precondition(Set(ticks.runs.dropFirst()).count == 7)
     exit(0)
   }
 }

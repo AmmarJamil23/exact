@@ -80,6 +80,8 @@ mod row_pairs_tests;
 mod sides;
 mod snapshot;
 pub mod text;
+#[cfg(exact_native)]
+pub mod wheel_payload;
 pub use exact_schema::DialogAction;
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};

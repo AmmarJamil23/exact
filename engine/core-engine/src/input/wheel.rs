@@ -1,79 +1,45 @@
 //! AppKit wheel and swipe samples in Contract field order.
 use exact_plan::{EventKind, Value};
+use exact_scene::wheel_payload::{HistorySwipePayload, WheelPayload};
 use exact_scene::NativeEvent;
 
 pub(super) fn parse(kind: NativeEvent, value: &str) -> Option<(EventKind, Vec<Value>)> {
-    if value.len() > 256 {
-        return None;
-    }
-    let mut fields = value.split(',');
-    let mut number = || {
-        let n = fields.next()?.parse::<f64>().ok()?;
-        (n as f32).is_finite().then_some(n)
-    };
     let (event, record) = match kind {
         NativeEvent::Wheel => {
-            let [x, y, dx, dy] = [number()?, number()?, number()?, number()?];
-            let mode = match fields.next()? {
-                "0" => 0.,
-                "1" => 1.,
-                _ => return None,
-            };
-            let flags = fields.next()?.parse::<u8>().ok().filter(|n| *n < 16)?;
-            let phase = phase(fields.next()?)?;
-            let momentum = match fields.next()? {
-                "0" => false,
-                "1" => true,
-                _ => return None,
-            };
+            let w = WheelPayload::parse(value)?;
             (
                 EventKind::Wheel,
                 vec![
-                    Value::Number(x),
-                    Value::Number(y),
-                    Value::Number(dx),
-                    Value::Number(dy),
-                    Value::Number(mode),
-                    Value::Bool(flags & 1 != 0),
-                    Value::Bool(flags & 2 != 0),
-                    Value::Bool(flags & 4 != 0),
-                    Value::Bool(flags & 8 != 0),
-                    phase,
-                    Value::Bool(momentum),
+                    Value::Number(w.x),
+                    Value::Number(w.y),
+                    Value::Number(w.dx),
+                    Value::Number(w.dy),
+                    Value::Number(w.mode.into()),
+                    Value::Bool(w.flags & 1 != 0),
+                    Value::Bool(w.flags & 2 != 0),
+                    Value::Bool(w.flags & 4 != 0),
+                    Value::Bool(w.flags & 8 != 0),
+                    Value::str(w.phase),
+                    Value::Bool(w.momentum),
                 ],
             )
         }
         NativeEvent::HistorySwipe => {
-            let [x, y, amount] = [number()?, number()?, number()?];
-            if !(0.0..=1.0).contains(&amount) {
-                return None;
-            }
-            let phase = phase(fields.next()?)?;
-            let direction = fields.next()?;
-            if !matches!(direction, "back" | "forward") {
-                return None;
-            }
+            let swipe = HistorySwipePayload::parse(value)?;
             (
                 EventKind::Historyswipe,
                 vec![
-                    phase,
-                    Value::str(direction),
-                    Value::Number(amount),
-                    Value::Number(x),
-                    Value::Number(y),
+                    Value::str(swipe.phase),
+                    Value::str(swipe.direction),
+                    Value::Number(swipe.amount),
+                    Value::Number(swipe.x),
+                    Value::Number(swipe.y),
                 ],
             )
         }
         _ => return None,
     };
-    fields
-        .next()
-        .is_none()
-        .then(|| (event, vec![Value::record(record)]))
-}
-
-fn phase(value: &str) -> Option<Value> {
-    matches!(value, "began" | "changed" | "ended" | "cancelled").then(|| Value::str(value))
+    Some((event, vec![Value::record(record)]))
 }
 
 use crate::{CoreEngine, DataPath};
