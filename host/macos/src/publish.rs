@@ -54,16 +54,22 @@ pub(super) fn native_workspace(
 ) -> Option<(PathBuf, PathBuf, fs::File)> {
     #[cfg(unix)]
     {
-        let (_, core, lock) = locked_work(shared_root(workspace, output)?.join("native")).ok()?;
+        let core =
+            super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
         let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(4)
             .max(1);
-        let slot = super::reuse::core_slot(&core.join("cores"), links, slots).ok()?;
-        let guard = fs::File::open(&slot).ok()?;
-        guard.lock().ok()?;
-        drop(lock);
+        use sha2::Digest;
+        let key = sha2::Sha256::digest(links.as_bytes()).into();
+        let (slot, guard) = exact_native_cache::workspace_with_index(
+            &core.join("cores"),
+            key,
+            slots,
+            &core.join(".mac-build.lock"),
+        )
+        .ok()?;
         let swift = slot.join("imports");
         let cache = core.join("swift-cache");
         fs::create_dir_all(&cache).ok()?;

@@ -84,11 +84,15 @@ fn native_layers_share_compilers_but_never_previous_imports() {
 fn native_cache_evicts_the_least_recently_used_recipe() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let open = |key: &str| super::super::reuse::core_slot(root, key, 2).unwrap();
+    use sha2::Digest;
+    let slot = |key: &str, n| {
+        exact_native_cache::workspace(root, sha2::Sha256::digest(key).into(), n).unwrap()
+    };
+    let open = |key: &str| slot(key, 2).0;
     let first = open("first");
     let second = open("second");
     fs::write(first.join("archive"), "kept").unwrap();
-    fs::File::open(&second)
+    fs::File::open(second.join(".used"))
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
@@ -97,7 +101,7 @@ fn native_cache_evicts_the_least_recently_used_recipe() {
     assert!(third.is_dir());
     let guard = fs::File::open(&first).unwrap();
     guard.lock().unwrap();
-    super::super::reuse::core_slot(root, "third", 1).unwrap();
+    slot("third", 1);
     assert!(!second.exists());
     assert_eq!(fs::read(first.join("archive")).unwrap(), b"kept");
 }

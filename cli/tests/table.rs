@@ -420,6 +420,7 @@ fn every_verb_passes_with_an_envelope_its_schema_accepts() {
         ("exact fix records.json --dry-run", fix_files),
         ("exact fix records.json", fix_files),
         ("exact governs src", governed),
+        ("exact cache stats", &[]),
         (
             "exact fmt app.contract --check",
             &[("app.contract", b"component Example\n  view\n    text \"hi\"\n")],

@@ -12,6 +12,7 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+exact-native-cache = { path = "../js/native-cache" }
 exact-linux-api = { path = "../host/linux/api", features = ["account","script","providers","query-clock","activity-compiler"] }
 tempfile = "3"
 exact-module-schema = { path = "../modules/schema" }

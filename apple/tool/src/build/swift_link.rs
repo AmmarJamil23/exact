@@ -363,6 +363,13 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub request_catalogue: bool,
 }
 
+fn split_jobs(args: &mut Vec<String>, enabled: bool) {
+    if enabled && args.iter().any(|arg| arg == "-cache-compile-job") {
+        args.retain(|arg| arg != "-whole-module-optimization");
+        args.extend(strings(&["-j", "8"]));
+    }
+}
+
 pub(super) fn compile_and_link(
     ctx: &SwiftLinkInputs<'_>,
     mut sources: Vec<PathBuf>,
@@ -452,8 +459,14 @@ pub(super) fn compile_and_link(
         paths::link_paths(&mut link);
     } else {
         paths::link_paths(&mut args);
-        if simulator && ctx.own.is_core() && !ctx.compile_only {
+        let combined = development
+            && ctx.own.packages.selected()
+            && ctx.resident.is_none()
+            && !ctx.sdui
+            && ctx.canvas_product.is_none();
+        if simulator && (ctx.own.is_core() || combined) && !ctx.compile_only {
             args.extend(native_views::reuse::cache_flags(ctx.out)?);
+            split_jobs(&mut args, combined);
         }
     }
     if ctx.clipboard_writer {

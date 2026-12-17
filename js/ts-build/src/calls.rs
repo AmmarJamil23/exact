@@ -39,17 +39,5 @@ pub fn compile(
             skip_typecheck: false,
         }
     };
-    let app = dir.canonicalize().map_err(|e| e.to_string())?;
-    let request = BuildRequest {
-        app_dir: &app,
-        entry_file: "app.ts",
-        contract_dts: declarations,
-        expected_sources: sources,
-        dep_root: None,
-        grants: Default::default(),
-        mode,
-    };
-    build_with_hoisted_packages(&request)
-        .and_then(|built| compile_to_ibc(&built))
-        .map_err(|e| format!("app.ts [{}]: {e}", e.code()))
+    app_bytecode(dir, declarations, sources, mode)
 }

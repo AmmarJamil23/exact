@@ -515,6 +515,10 @@ path = "text/android"
 owner = "kernel"
 
 [[owner]]
+path = "js/native-cache"
+owner = "data"
+
+[[owner]]
 path = "js/ts-build"
 owner = "data"
 

@@ -477,3 +477,19 @@ fn video_controls_link_only_when_reachable() {
         );
     }
 }
+
+#[test]
+fn simulator_edits_keep_size_optimization_and_split_only_with_compiler_support() {
+    for (dev, cached) in [(true, true), (false, true), (true, false)] {
+        let mut args = vec!["-Osize".into(), "-whole-module-optimization".into()];
+        if cached {
+            args.push("-cache-compile-job".into());
+        }
+        super::split_jobs(&mut args, dev);
+        assert!(args.contains(&"-Osize".to_string()));
+        assert_eq!(
+            args.contains(&"-whole-module-optimization".to_string()),
+            !(dev && cached)
+        );
+    }
+}

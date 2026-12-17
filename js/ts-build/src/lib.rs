@@ -7,6 +7,8 @@ mod check;
 mod collected;
 mod define;
 mod local;
+mod native;
+pub use native::native_product;
 mod snapshot;
 pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 pub use collected::check_collected;
@@ -280,8 +282,8 @@ pub fn app_bytecode(
         grants: Default::default(),
         mode,
     };
-    build_with_hoisted_packages(&request)
-        .and_then(|bundle| compile_to_ibc(&bundle))
+    native_product(&request, true)
+        .map(|(_, _, bytes)| bytes)
         .map_err(|e| format!("app.ts [{}]: {e}", e.code()))
 }
 
@@ -308,6 +310,17 @@ fn build_snapshot(
         Some(roots) => snapshot::copy_hoisted(req, roots)?,
         None => snapshot::copy(req)?,
     };
+    build_staged(tools, req, public_env, output, roots.as_ref(), &snapshot)
+}
+
+fn build_staged(
+    tools: &Tools,
+    req: &BuildRequest<'_>,
+    public_env: &PublicEnv,
+    output: &ToolOutput<'_>,
+    roots: Option<&snapshot::PackageRoots>,
+    snapshot: &snapshot::Snapshot,
+) -> Result<BuiltBundle, BuildError> {
     let stage = snapshot.path().canonicalize()?;
     let entry = snapshot::input(&stage, req.entry_file)?;
     let source = fs::read_to_string(&entry)?;
@@ -329,7 +342,7 @@ fn build_snapshot(
                 req,
                 &source,
                 output,
-                roots.as_ref(),
+                roots,
                 &snapshot.work,
             )
         })

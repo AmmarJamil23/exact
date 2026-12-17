@@ -79,7 +79,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 53 # Inspect signing and export approved products (LLP 1265.000 D2).
+verbs = 54 # Inspect and prune native build products (LLP 1172.008.002).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -109,7 +109,8 @@ verbs = 53 # Inspect signing and export approved products (LLP 1265.000 D2).
 # +1129 covers release diagnostics, approval and local export (LLP 1265.000 D2).
 # +320 covers release sets and strict fleet membership (LLP 1265.006 D4).
 # +351 covers the Linux desktop CLI and Debian package options (LLP 1231.000).
-help_bytes = 48403
+# Native cache management and build tracing guidance (LLP 1172.008.002).
+help_bytes = 49103
 
 [[flag]]
 name = "json"
@@ -408,6 +409,34 @@ output = '''
         }
       ]
     }
+  }
+}
+'''
+
+[[operation]]
+verb = "cache"
+summary = "Inspect and prune native development products."
+description = """
+Stats reports stored products and bytes. Verify checks each digest. Prune
+removes all stored products. Compiler workspaces and app bundles remain.
+Set EXACT_CACHE_TRACE=1 when building. Why shows the most recent traced lookup."""
+handler = "crate::ops::cache::run"
+hosts = []
+target = { name = "action", required = false, help = "stats (default), why, verify or prune." }
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["products", "bytes", "invalid"],
+  "properties": {
+    "products": {"type":"integer"},
+    "bytes": {"type":"integer"},
+    "last_trace": {"type":["string","null"]},
+    "invalid": {"type":["integer","null"]}
   }
 }
 '''

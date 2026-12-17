@@ -1,4 +1,4 @@
-use exact_js_ts_build::{build_with_default_tools, compile_to_ibc, BuildMode, BuildRequest};
+use exact_js_ts_build::{native_product, BuildMode, BuildRequest};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -35,23 +35,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         BuildMode::Release
     };
-    let result = build_with_default_tools(&BuildRequest {
-        app_dir: &request.app_dir,
-        entry_file: "app.ts",
-        contract_dts: &request.contract_dts,
-        expected_sources: &request.sources,
-        dep_root: request.dep_root.as_deref(),
-        grants: Default::default(),
-        mode,
-    })
-    .and_then(|built| {
-        let ibc = compile_to_ibc(&built)?;
-        Ok([
-            built.bundle_mjs.to_string(),
-            built.manifest_json,
-            encode_hex(&ibc),
-        ])
-    });
+    let result = native_product(
+        &BuildRequest {
+            app_dir: &request.app_dir,
+            entry_file: "app.ts",
+            contract_dts: &request.contract_dts,
+            expected_sources: &request.sources,
+            dep_root: request.dep_root.as_deref(),
+            grants: Default::default(),
+            mode,
+        },
+        false,
+    )
+    .map(|(bundle, manifest, ibc)| [bundle, manifest, encode_hex(&ibc)]);
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }
