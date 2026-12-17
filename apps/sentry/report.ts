@@ -1,5 +1,6 @@
 import type {
-  ReportDeployment, ReportFrame, ReportHeaders, ReportNumber, ReportTag, ReportTrace,
+  ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
+  ReportTag, ReportTrace,
 } from 'local/reporter';
 
 type Span = { name: string; operation: string };
@@ -53,9 +54,11 @@ export function traceRequest<T extends { status: number }>(
 
 // keep only code locations. stack headers, directories, origins and query strings can contain data.
 function framesOf(error: unknown): ReportFrame[] {
-  if (!(error instanceof Error) || typeof error.stack !== 'string') return [];
+  let stack: string | undefined;
+  try { if (error instanceof Error) stack = error.stack; } catch {}
+  if (typeof stack !== 'string') return [];
   const locations: ReportFrame[] = [];
-  for (const line of error.stack.slice(0, 16384).split('\n', 64)) {
+  for (const line of stack.slice(0, 16384).split('\n', 64)) {
     const text = line.trim();
     const v8 = text.startsWith('at ');
     const entry = v8 ? text.slice(3) : text;
@@ -75,24 +78,77 @@ function framesOf(error: unknown): ReportFrame[] {
   return locations.reverse();
 }
 
+function causesOf(error: unknown): ReportCause[] {
+  const result: ReportCause[] = [];
+  const seen = [error];
+  try {
+    while (error instanceof Error && result.length < 5) {
+      const cause: unknown = (error as Error & { cause?: unknown }).cause;
+      if (!(cause instanceof Error) || seen.includes(cause)) break;
+      seen.push(cause);
+      const name = cause instanceof TypeError ? 'TypeError' :
+        cause instanceof RangeError ? 'RangeError' :
+        cause instanceof SyntaxError ? 'SyntaxError' :
+        cause instanceof ReferenceError ? 'ReferenceError' : 'Error';
+      result.push({ name, frames: framesOf(cause) });
+      error = cause;
+    }
+  } catch {}
+  return result.reverse();
+}
+
 // report before exact converts a thrown error into a failed mutation or resource.
 export async function withErrorReporting<T>(
   operation: () => T | Promise<T>,
-  capture: (locations: ReportFrame[]) => Promise<string>,
-  recover?: (eventId: string) => T,
+  capture: (locations: ReportFrame[], causes: ReportCause[]) => Promise<string>,
+  recover?: (eventId: string) => T | Promise<T>,
 ): Promise<T> {
   try {
     return await operation();
   } catch (error) {
     let id: string;
     try {
-      id = await capture(framesOf(error));
+      id = await capture(framesOf(error), causesOf(error));
     } catch {
       throw error;
     }
     if (recover) return recover(id);
     throw error;
   }
+}
+
+type Description = { name: string; message: string; code: number };
+type Exceptions = {
+  captureException(input: Description & {
+    details: ReportContext; frames: ReportFrame[]; causes: ReportCause[];
+  }): Promise<string>;
+};
+
+export function reportAction<T>(
+  recorder: Tracing & Exceptions,
+  action: Span & { error?: Description; details?: Partial<ReportContext>; attributes?: ReportTag[] },
+  run: (trace: ReportTrace | null) => T | Promise<T>,
+  recover?: (eventId: string, trace: ReportTrace | null) => T | Promise<T>,
+): Promise<T> {
+  const { name, operation, details } = action;
+  return withTrace(recorder, { name, operation }, (trace, result) => withErrorReporting<T>(
+    () => {
+      result.attributes = action.attributes ?? [];
+      return run(trace);
+    },
+    (locations, causes) => {
+      result.failed = true;
+      const failure = action.error ?? { name: 'ActionError', message: name, code: 0 };
+      return recorder.captureException({
+        ...failure, frames: locations, causes,
+        details: {
+          userId: null, tags: [], contexts: [], fingerprint: [], ...details, trace,
+          breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],
+        },
+      });
+    },
+    recover ? id => recover(id, trace) : undefined,
+  ));
 }
 
 // pass the metadata of the update that actually launched. a downloaded update can still be pending.

@@ -41,6 +41,11 @@ type ReportFrame = {
   column: int,
 }
 
+type ReportCause = {
+  name: string,
+  frames: ReportFrame[],
+}
+
 type ReportTrace = {
   traceId: string,
   spanId: string,
@@ -68,7 +73,7 @@ module:
   async beginTrace(name: string, operation: string) -> ReportTrace
   async traceHeaders(trace: ReportTrace) -> ReportHeaders
   async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[], httpStatus: int?) -> unit
-  async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[]) -> string
+  async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[], causes: ReportCause[]) -> string
   async captureMessage(message: string, details: ReportContext) -> string
   async log(level: string, message: string, attributes: ReportTag[], trace: ReportTrace?) -> unit
   async metric(kind: string, name: string, value: number, attributes: ReportTag[], trace: ReportTrace?) -> unit

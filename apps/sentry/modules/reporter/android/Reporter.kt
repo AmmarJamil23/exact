@@ -214,15 +214,11 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     return id.toString()
 }
 
-suspend fun captureException(
-    context: ExactModuleContext, name: String, message: String, code: Long, details: ReportContext,
-    frames: List<ReportFrame>
-): String = capture(context, details, SentryEvent().apply {
-    level = SentryLevel.ERROR
-    val exception = SentryException().also { it.type = name; it.value = message }
+private fun exception(name: String, message: String, frames: List<ReportFrame>) = SentryException().apply {
+    type = name
+    value = message
     if (frames.isNotEmpty()) {
-        platform = "javascript"
-        exception.stacktrace = SentryStackTrace(frames.map { frame ->
+        stacktrace = SentryStackTrace(frames.map { frame ->
             SentryStackFrame().apply {
                 platform = "javascript"
                 filename = frame.file
@@ -233,7 +229,16 @@ suspend fun captureException(
             }
         })
     }
-    exceptions = listOf(exception)
+}
+
+suspend fun captureException(
+    context: ExactModuleContext, name: String, message: String, code: Long, details: ReportContext,
+    frames: List<ReportFrame>, causes: List<ReportCause>
+): String = capture(context, details, SentryEvent().apply {
+    level = SentryLevel.ERROR
+    platform = "javascript"
+    exceptions = causes.map { exception(it.name, "Caused by ${it.name}", it.frames) } +
+        exception(name, message, frames)
     setExtra("code", code)
 })
 

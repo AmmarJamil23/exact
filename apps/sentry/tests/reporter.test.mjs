@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
-import { traceRequest, withErrorReporting, withExpoUpdate, withTrace } from '../report.ts';
+import { reportAction, traceRequest, withErrorReporting, withExpoUpdate, withTrace } from '../report.ts';
 
 function receiver() {
   const items = [];
@@ -89,7 +89,7 @@ test('release health counts a handled error only in the session that captured it
   await left.reporter.initialize({ deployment });
   await right.reporter.initialize({ deployment });
   await left.reporter.captureException({
-    name: 'CheckoutError', message: 'Expired', code: 42, details: { ...anonymous, userId: 'test' }, frames: [],
+    name: 'CheckoutError', message: 'Expired', code: 42, details: { ...anonymous, userId: 'test' }, frames: [], causes: [],
   });
   await left.reporter.destroy();
   await right.reporter.destroy();
@@ -122,7 +122,7 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
   };
   const [first, second] = await Promise.all([
-    reporter.captureException({ name: 'CouponError', message: 'Expired', code: 42, details, frames: [] }),
+    reporter.captureException({ name: 'CouponError', message: 'Expired', code: 42, details, frames: [], causes: [] }),
     reporter.captureMessage({ message: 'Ready', details: anonymous }),
   ]);
   await reporter.destroy();
@@ -157,7 +157,7 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   expect(getClient()).toBe(client);
   const attributes = [{ key: 'reason', value: 'expired' }];
   const first = await reporter.captureException({
-    name: 'CouponError', message: 'Expired', code: 42, frames: [],
+    name: 'CouponError', message: 'Expired', code: 42, frames: [], causes: [],
     details: { ...anonymous, trace: a, userId: 'customer' },
   });
   const second = await reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: b } });
@@ -262,6 +262,46 @@ test('telemetry failures do not mask application results or change the thrown er
   expect(finished.failed).toBe(false);
 });
 
+test('one action reports a rejected promise with safe linked causes and a failed trace', async () => {
+  const { reporter, items } = receiver();
+  const action = { name: 'Open cart', operation: 'navigation' };
+  const cause = new TypeError('private cart id');
+  cause.stack = 'at open (/private/app.ts:7:3)';
+  const error = new Error('private message', { cause });
+  cause.cause = error;
+  await expect(reportAction(reporter, action, async () => { throw error; })).rejects.toBe(error);
+  expect(await reportAction(reporter, action, () => 9)).toBe(9);
+  await reporter.destroy();
+  const events = items.filter(([header]) => header.type === 'event');
+  expect(events).toHaveLength(1);
+  const event = events[0][1];
+  expect(event.breadcrumbs).toMatchObject([{ category: 'ui.action', message: 'Open cart' }]);
+  expect(event.exception.values).toMatchObject([
+    { type: 'TypeError', stacktrace: { frames: [{ filename: 'app.ts', lineno: 7, colno: 3 }] } },
+    { type: 'ActionError', value: 'Open cart' },
+  ]);
+  expect(JSON.stringify(event)).not.toContain('private');
+  const spans = items.filter(([header]) => header.type === 'span').flatMap(([, data]) => data.items);
+  expect(spans).toHaveLength(2);
+  expect(spans.find(s => s.trace_id === event.contexts.trace.trace_id).status).toBe('error');
+  expect(spans.filter(s => s.status === 'ok')).toHaveLength(1);
+});
+
+test('cause chains are bounded and inaccessible stacks cannot mask the first error', async () => {
+  const { reporter, items } = receiver();
+  let problem = new Error('inner');
+  for (let i = 0; i < 12; i++) problem = new Error('outer', { cause: problem });
+  Object.defineProperty(problem, 'stack', { get() { throw new Error('unavailable'); } });
+  await expect(reportAction(reporter, { name: 'Checkout', operation: 'task' }, () => {
+    throw problem;
+  })).rejects.toBe(problem);
+  await reporter.destroy();
+  const event = items.find(([header]) => header.type === 'event')[1];
+  expect(event.exception.values).toHaveLength(6);
+  expect(event.exception.values.at(-1).stacktrace).toBeUndefined();
+  expect(JSON.stringify(event)).not.toMatch(/inner|outer|unavailable/);
+});
+
 test('an application failure keeps its original stack and is rethrown unchanged', async () => {
   const { reporter, items } = receiver();
   const problem = new Error('private input');
@@ -274,8 +314,8 @@ test('an application failure keeps its original stack and is rethrown unchanged'
   ].join('\n');
   const attempt = withErrorReporting(
     async () => { throw problem; },
-    frames => reporter.captureException({
-      name: 'CheckoutError', message: 'Coupon expired', code: 42, details: anonymous, frames,
+    (frames, causes) => reporter.captureException({
+      name: 'CheckoutError', message: 'Coupon expired', code: 42, details: anonymous, frames, causes,
     }),
   );
   await expect(attempt).rejects.toBe(problem);

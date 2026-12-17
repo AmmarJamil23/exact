@@ -158,12 +158,11 @@ final class ReporterModule: ExactModule {
     return id.sentryIdString
   }
 
-  func captureException(context: CallContext, args: LocalReporter_CaptureExceptionArgs) async throws
-    -> String
+  private func exception(_ name: String, _ message: String, _ locations: [ReportFrame]) -> Exception
   {
-    let scope = try scope(for: args.details)
-    if !args.frames.isEmpty {
-      let frames = args.frames.map { item in
+    let exception = Exception(value: message, type: name)
+    if !locations.isEmpty {
+      let frames = locations.map { item in
         let frame = Frame()
         frame.platform = "javascript"
         frame.fileName = item.file
@@ -173,10 +172,20 @@ final class ReporterModule: ExactModule {
         frame.inApp = true
         return frame
       }
-      let exception = Exception(value: args.message, type: args.name)
       exception.stacktrace = SentryStacktrace(frames: frames, registers: [:])
+    }
+    return exception
+  }
+
+  func captureException(context: CallContext, args: LocalReporter_CaptureExceptionArgs) async throws
+    -> String
+  {
+    let scope = try scope(for: args.details)
+    if !args.frames.isEmpty || !args.causes.isEmpty {
       let event = Event(level: .error)
-      event.exceptions = [exception]
+      event.exceptions =
+        args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames) }
+        + [exception(args.name, args.message, args.frames)]
       event.extra = ["code": args.code]
       return try eventId(SentrySDK.capture(event: event, scope: scope))
     }

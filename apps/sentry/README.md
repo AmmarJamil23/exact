@@ -310,38 +310,28 @@ TypeScript argument types. Each call gets a fresh scope. Use a short,
 non-sensitive description and omit user IDs unless you intend to send them.
 
 ```ts
-import { captureException } from 'local/reporter';
-import { withErrorReporting } from './report';
+import { beginTrace, captureException, finishTrace } from 'local/reporter';
+import { reportAction } from './report';
 
 export async function submit(): Promise<string> {
-  return withErrorReporting(saveOrder, locations => captureException({
-    name: 'CheckoutTimeout',
-    message: 'Checkout timed out',
-    code: 408,
-    frames: locations,
-    details: {
-      userId: null,
-      trace: null,
-      contexts: [],
-      fingerprint: [],
-      tags: [{ key: 'screen', value: 'checkout' }],
-      breadcrumbs: [{ category: 'ui.action', message: 'Submit order' }],
-    },
-  }));
+  const reporter = { beginTrace, captureException, finishTrace };
+  const action = { name: 'Submit order', operation: 'checkout.submit' };
+  return reportAction(reporter, action, saveOrder);
 }
 ```
 
 Here `saveOrder` is the function that does the work. Exact turns failures
 into mutation or resource results, so a global error handler can miss them.
-Wrap the operation at its entry point. The helper reports both thrown
-errors and rejected promises and rethrows the original failure even if
-the reporter fails. This sample passes a third argument to recover with
-the event ID so you can inspect it on screen.
+Wrap each operation at its entry point. The helper times the operation,
+adds an action breadcrumb on failure and reports thrown errors and rejected
+promises. It rethrows the original failure even if reporting fails.
+[The sample](app.ts) supplies a public error description and an optional
+fourth argument to recover with the event ID so you can inspect it on screen.
 
-The helper keeps up to 32 code locations and omits the exception text,
-directories and URL parameters. The app supplies the public description.
-For a handled error without a stack, call `captureException` directly with
-`frames: []`.
+The helper follows up to five linked causes. It keeps up to 32 code
+locations per error and omits exception text, directories and URL
+parameters. Use a static action name. For a handled error without a stack,
+call `captureException` directly with `frames: [], causes: []`.
 
 Use tags to filter events and `contexts` to describe the state at the
 time of the failure. For example, the sample's `coupon` context keeps

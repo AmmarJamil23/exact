@@ -17,6 +17,19 @@ function applyContexts(scope, contexts) {
   }
 }
 
+function exception({ name, frames }, message) {
+  const value = { type: name, value: message };
+  if (frames.length) {
+    value.stacktrace = {
+      frames: frames.map(frame => ({
+        filename: frame.file, function: frame.functionName || undefined,
+        lineno: frame.line, colno: frame.column, in_app: true,
+      })),
+    };
+  }
+  return value;
+}
+
 export function implementation() {
   return createReporter(makeFetchTransport, true);
 }
@@ -116,19 +129,12 @@ export function createReporter(transport, retryOffline = false) {
         span.end();
       });
     },
-    async captureException({ name, message, code, details, frames }) {
-      const value = { type: name, value: message };
-      if (frames.length) {
-        value.stacktrace = {
-          frames: frames.map(frame => ({
-            filename: frame.file, function: frame.functionName || undefined,
-            lineno: frame.line, colno: frame.column, in_app: true,
-          })),
-        };
-      }
+    async captureException({ name, message, code, details, frames, causes }) {
+      const values = causes.map(cause => exception(cause, 'Caused by ' + cause.name));
+      values.push(exception({ name, frames }, message));
       return inTrace(details.trace, scope => {
         scope.setContext('error', { code });
-        return capture(scope, details, { level: 'error', exception: { values: [value] } });
+        return capture(scope, details, { level: 'error', exception: { values } });
       });
     },
     async captureMessage({ message, details }) {

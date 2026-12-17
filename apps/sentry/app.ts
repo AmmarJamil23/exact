@@ -1,8 +1,7 @@
 import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
-  type ReportContext,
 } from 'local/reporter';
-import { withErrorReporting, withTrace } from './report';
+import { reportAction } from './report';
 
 export async function startReporting(): Promise<boolean> {
   await initialize({
@@ -21,11 +20,11 @@ function rejectCoupon(): never {
 }
 
 export async function applyCoupon(): Promise<string> {
-  const span = { name: 'Apply coupon', operation: 'checkout.coupon' };
   const attributes = [{ key: 'reason', value: 'expired' }];
-  return withTrace({ beginTrace, finishTrace }, span, async (trace, result) => {
-    const details: ReportContext = {
-      trace,
+  const action = {
+    name: 'Apply coupon', operation: 'checkout.coupon', attributes,
+    error: { name: 'CheckoutError', code: 42, message: 'The coupon has expired.' },
+    details: {
       userId: 'demo-customer',
       tags: [{ key: 'screen', value: 'checkout' }],
       fingerprint: ['{{ default }}', 'coupon-expired'],
@@ -33,19 +32,12 @@ export async function applyCoupon(): Promise<string> {
         name: 'coupon', strings: attributes,
         flags: [{ key: 'applied', value: false }], numbers: [{ key: 'attempt', value: 1 }],
       }],
-      breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
-    };
-    result.failed = true;
-    result.attributes = attributes;
-    const eventId = await withErrorReporting(
-      rejectCoupon,
-      locations => captureException({
-        name: 'CheckoutError', code: 42, message: 'The coupon has expired.', details, frames: locations,
-      }),
-      id => id,
-    );
-    await log({ level: 'warn', message: 'Coupon rejected', attributes, trace });
-    await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes, trace });
+    },
+  };
+  const reporter = { beginTrace, finishTrace, captureException };
+  return reportAction(reporter, action, rejectCoupon, async (eventId, trace) => {
+    try { await log({ level: 'warn', message: 'Coupon rejected', attributes, trace }); } catch {}
+    try { await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes, trace }); } catch {}
     return eventId;
   });
 }
