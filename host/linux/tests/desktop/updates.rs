@@ -4,7 +4,7 @@ use serde_json::json;
 
 #[allow(dead_code)]
 #[path = "../../../../delivery/tests/common/mod.rs"]
-mod common;
+pub(super) mod common;
 use common::{blob, Fixture, NOW};
 
 fn bytes(id: &str, text: &str, dev: bool) -> Vec<u8> {
@@ -38,7 +38,7 @@ fn bootstrap(f: &Fixture) -> Vec<u8> {
     .unwrap()
 }
 
-fn app(provider: api::Provider, contents: Vec<u8>) -> (Fixture, Installation) {
+pub(super) fn app(provider: api::Provider, contents: Vec<u8>) -> (Fixture, Installation) {
     let mut f = Fixture::new();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(f.dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -49,6 +49,10 @@ fn app(provider: api::Provider, contents: Vec<u8>) -> (Fixture, Installation) {
     f.envelope.linked_capabilities.clear();
     f.envelope.embedded_bundle_id = encode_hex(blob(&contents).sha256);
     std::fs::write(f.embedded.directory.join("app.exact"), &contents).unwrap();
+    #[cfg(feature = "signed-live")]
+    if provider == api::Provider::Live {
+        std::fs::write(f.embedded.directory.join("evolution.json"), EVOLUTION).unwrap();
+    }
     let instance = Installation::open(
         &bootstrap(&f),
         blob(&contents),
@@ -64,7 +68,11 @@ fn plain() -> (Fixture, Installation) {
 }
 
 fn signed(f: &Fixture, seq: u64, data: &[u8]) -> Vec<u8> {
-    let signed = f.signed(seq, &f.manifest(&[("app.exact", data)]));
+    metadata(f, seq, &[("app.exact", data)])
+}
+
+fn metadata(f: &Fixture, seq: u64, assets: &[(&str, &[u8])]) -> Vec<u8> {
+    let signed = f.signed(seq, &f.manifest(assets));
     serde_json::to_vec(&SignedUpdateMetadata {
         root_chain: Vec::new(),
         timestamp: Some(String::from_utf8(signed.timestamp).unwrap()),
@@ -130,7 +138,13 @@ fn finish(mut session: HostSession, paint: bool, stable: bool, clean: bool) {
     };
     tx.send(Event::End(end, clean)).unwrap();
     drop(tx);
-    health::observe(&mut session, rx).unwrap();
+    health::observe(
+        &mut session,
+        rx,
+        #[cfg(feature = "signed-network")]
+        None,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -250,3 +264,10 @@ fn seeded_signed_gtk_reserves_zero_for_embedded_and_requires_the_installed_signe
         ActiveRelease::Embedded
     );
 }
+
+#[cfg(feature = "signed-live")]
+#[path = "handoff.rs"]
+pub(super) mod handoff;
+
+#[cfg(feature = "signed-network")]
+mod discovery;
