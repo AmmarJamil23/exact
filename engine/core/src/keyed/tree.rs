@@ -6,15 +6,20 @@ use super::{
 };
 use crate::scene_delta::Field;
 
-/// Sparse declaration ids index contiguous runs of fields in plan order.
-struct Declaration {
+/// The fields of one declaration before they enter the shared field table.
+pub struct Declaration<T> {
+    id: u32,
+    kind: LayoutKind,
+    fields: Vec<(Field, T)>,
+}
+struct FieldRun {
     id: u32,
     kind: LayoutKind,
     start: usize,
     stored: usize,
 }
 pub struct Declarations<T> {
-    nodes: Vec<Declaration>,
+    rows: Vec<FieldRun>,
     fields: Vec<(Field, T)>,
 }
 impl<T> Declarations<T> {
@@ -22,32 +27,33 @@ impl<T> Declarations<T> {
         sites: Vec<u32>,
         mut read: impl FnMut(u32) -> Result<(LayoutKind, Vec<(Field, T)>), E>,
     ) -> Result<Self, E> {
-        let mut ordered = alloc::collections::BTreeMap::new();
+        // Admission visits in tree order. Lowering visits each id once in plan order.
+        let mut pending = Vec::with_capacity(sites.len());
         for id in sites {
-            ordered.insert(id, read(id)?);
+            let (kind, fields) = read(id)?;
+            pending.push(Declaration { id, kind, fields });
         }
-        let mut nodes = Vec::with_capacity(ordered.len());
-        let mut fields = Vec::with_capacity(ordered.values().map(|(_, row)| row.len()).sum());
-        for (id, (kind, row)) in ordered {
+        // A repeated id keeps the last declaration, as keyed insertion does.
+        pending.reverse();
+        pending.sort_by_key(|row| row.id);
+        pending.dedup_by_key(|row| row.id);
+        let mut rows = Vec::with_capacity(pending.len());
+        let mut fields = Vec::with_capacity(pending.iter().map(|row| row.fields.len()).sum());
+        for row in pending {
             let stored = row
+                .fields
                 .iter()
-                .filter(|(field, _)| {
-                    !matches!(
-                        field,
-                        Field::Text | Field::String(crate::scene_delta::StringProperty::TestId)
-                    )
-                })
+                .filter(|(field, _)| !field.unsets_on_refusal())
                 .count();
-            let start = fields.len();
-            fields.extend(row);
-            nodes.push(Declaration {
-                id,
-                kind,
-                start,
+            rows.push(FieldRun {
+                id: row.id,
+                kind: row.kind,
+                start: fields.len(),
                 stored,
             });
+            fields.extend(row.fields);
         }
-        Ok(Self { nodes, fields })
+        Ok(Self { rows, fields })
     }
     pub fn compile<B, E>(
         self,
@@ -58,18 +64,21 @@ impl<T> Declarations<T> {
             fields.push((field, lower(arg)?));
         }
         Ok(Declarations {
-            nodes: self.nodes,
+            rows: self.rows,
             fields,
         })
     }
-    fn node(&self, id: u32) -> Option<(&Declaration, &[(Field, T)])> {
-        let i = self.nodes.binary_search_by_key(&id, |n| n.id).ok()?;
-        let node = &self.nodes[i];
-        let end = self.nodes.get(i + 1).map_or(self.fields.len(), |n| n.start);
-        Some((node, &self.fields[node.start..end]))
+    fn declaration(&self, id: u32) -> Option<(&FieldRun, &[(Field, T)])> {
+        let i = self.rows.binary_search_by_key(&id, |row| row.id).ok()?;
+        let row = &self.rows[i];
+        let end = self
+            .rows
+            .get(i + 1)
+            .map_or(self.fields.len(), |next| next.start);
+        Some((row, &self.fields[row.start..end]))
     }
     pub fn fields(&self, id: u32) -> Option<&[(Field, T)]> {
-        self.node(id).map(|(_, fields)| fields)
+        self.declaration(id).map(|(_, fields)| fields)
     }
     pub fn evaluate<V, E>(
         &self,
@@ -77,7 +86,7 @@ impl<T> Declarations<T> {
         key: String,
         mut evaluate: impl FnMut(Field, &T) -> Result<Option<V>, E>,
     ) -> Result<Node<V>, E> {
-        let (n, bindings) = self.node(id).expect("declared node");
+        let (n, bindings) = self.declaration(id).expect("declared node");
         let mut row = Row {
             key,
             text: None,

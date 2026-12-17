@@ -14,7 +14,7 @@ use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site};
 use exact_core::keyed::tree::Node;
 use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
-use exact_plan::{NodesId, Plan, RegionKind, Value};
+use exact_plan::{NodesId, Opcode, Plan, RegionKind, Value};
 
 /// How a node stands at a gate.
 #[derive(Clone, Copy, PartialEq)]
@@ -48,7 +48,7 @@ struct Walk<'a, 'h, G> {
     writes: &'a LocalWrites<Value>,
     gate: &'a mut G,
     /// The bytes the render's rows charge, together.
-    charged: usize,
+    budget: crate::Budget,
     /// Keeps a keyed region that is a node's only content, where the caller keeps them.
     keep: Option<&'a mut (dyn Sole + 'h)>,
     /// How many open nodes of the gate's enclose the node being rendered.
@@ -72,7 +72,7 @@ pub fn render<G: Gate>(
         previous,
         writes,
         gate,
-        charged: 0,
+        budget: crate::Budget(0),
         track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
         keep: hook.as_deref_mut(),
         inside: 0,
@@ -112,7 +112,7 @@ pub fn occurrence<G: Gate>(
         previous,
         writes,
         gate,
-        charged: 0,
+        budget: crate::Budget(0),
         track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
         keep: hook.as_deref_mut(),
         inside: 0,
@@ -153,40 +153,17 @@ pub fn occurrence<G: Gate>(
     Ok(Rendered {
         nodes: rows,
         reads,
-        bytes: walk.charged + keyed.bytes,
+        bytes: walk.budget.0 + keyed.bytes,
     })
 }
 
 impl<G: Gate> Walk<'_, '_, G> {
     fn outer(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charge(bytes, body)?;
+        self.budget.charge(bytes, body)?;
         if let Some(keep) = self.keep.as_deref_mut() {
             keep.charge_outer(self.p, bytes)?;
         }
         Ok(())
-    }
-
-    fn charge(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charged = self.charged.saturating_add(bytes);
-        if self.charged > exact_plan::strings::MAX_STRING {
-            return Err(Trap::ValueTooLarge {
-                pc: body.last().map_or(0, |s| s.pc),
-            });
-        }
-        Ok(())
-    }
-
-    /// A text or test-id binding the reference refuses is unset, not a failure.
-    fn text(&mut self, body: &[Step], scope: &mut dyn Scope) -> Result<Option<Value>, Trap> {
-        let value = match run(body, self.p, scope) {
-            Err(e) if e.refused() => return Ok(None),
-            value => value?,
-        };
-        if !value.is_str() {
-            return Err(crate::mismatch(body));
-        }
-        self.outer(value.text_len(), body)?;
-        Ok(Some(value))
     }
 
     /// One branch of a region: `(region, branch, path, key)`, in the frame `frame` encloses,
@@ -207,15 +184,11 @@ impl<G: Gate> Walk<'_, '_, G> {
             return Ok(());
         };
         let prefix = format!("{path}:{}:{key}", key.len());
-        let programs = &self.forest.programs;
-        self.outer(
-            prefix.len(),
-            programs.steps(self.forest.regions[i].subject, self.p)?,
-        )?;
+        self.outer(prefix.len(), self.forest.region(region).subject)?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
             let (p, previous, writes) = (self.p, self.previous, self.writes);
-            let initializers = &self.forest.initializers[next];
+            let forest = self.forest;
             let (value, index) = (frame.value.clone(), frame.index);
             within_tracking(
                 core::slice::from_ref(&frame),
@@ -231,10 +204,10 @@ impl<G: Gate> Walk<'_, '_, G> {
                         index,
                         Some(region),
                         || {
-                            // Overlay earlier initializers without adding a lexical level.
+                            // Reuse the enclosing scope without adding a lexical level.
                             let mut init = crate::Item::inputs(&Context::default(), frame, None);
-                            for &(slot, body) in initializers {
-                                let value = programs.initial(slot, body, p, &mut init)?;
+                            for (slot, body) in forest.initializers(arm.0) {
+                                let value = forest.initial(slot, body, p, &mut init)?;
                                 init.initializing.insert(slot.0, value);
                             }
                             Ok(init.initializing)
@@ -298,9 +271,11 @@ impl<G: Gate> Walk<'_, '_, G> {
                         forest
                             .nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
-                                let body = forest.programs.steps(*body, p)?;
+                                let mut local = None;
+                                let body = body.steps(&forest.steps, &mut local);
                                 let value = if field.unsets_on_refusal() {
-                                    self.text(body, scope)
+                                    crate::text(body, p, scope, &mut self.budget)
+                                        .and_then(|v| super::charge_binding(&mut self.keep, p, v))
                                 } else {
                                     run(body, p, scope).and_then(|v| {
                                         self.outer(v.text_len(), body)?;
@@ -319,7 +294,8 @@ impl<G: Gate> Walk<'_, '_, G> {
                             let site = slots.site(region, path, context);
                             let (children, bytes) =
                                 keep.render(forest, site, p, scope, self.writes, live)?;
-                            self.charge(bytes, &[])
+                            self.budget
+                                .charge(bytes, &[])
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
@@ -394,12 +370,11 @@ impl<G: Gate> Walk<'_, '_, G> {
         rows: &mut Vec<Node<Value>>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        let row = &self.forest.regions[region as usize];
-        if let Some(key) = &row.key {
+        let row = self.forest.region(region);
+        if let Some(key) = row.key {
             // Every key is charged to the shared budget before any item renders, as
             // `Region::visit` charges them.
             let (forest, p) = (self.forest, self.p);
-            let key = forest.programs.steps(*key, p)?;
             let charge = |bytes| self.outer(bytes, key);
             let items = forest.charged_occurrences(region, p, scope, &Fresh, charge)?;
             for (index, keyed) in items.keyed {
@@ -415,9 +390,11 @@ impl<G: Gate> Walk<'_, '_, G> {
             }
             return Ok(());
         }
-        let steps = self.forest.programs.steps(row.subject, self.p)?;
-        let subject = run(steps, self.p, scope)?;
-        let mismatch = crate::mismatch(steps);
+        let subject = run(row.subject, self.p, scope)?;
+        let mismatch = Trap::TypeMismatch {
+            pc: row.subject.last().map_or(0, |s| s.pc),
+            op: Opcode::Return,
+        };
         let (branch, value) = match self.p.regions[region as usize].kind {
             RegionKind::Match => match &subject {
                 Value::Option(some) => (usize::from(some.is_none()), some.as_deref().cloned()),

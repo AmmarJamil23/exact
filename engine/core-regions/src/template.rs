@@ -18,45 +18,32 @@ mod leaves;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
 pub use leaves::{LeafBinding, LeafBindingPlan};
 
+/// Offsets into the forest's steps. Each body keeps its own jump targets and PCs.
 #[derive(Clone, Copy)]
-pub(crate) struct ProgramId(u32);
-
-// Component frames kept by a window can outlive the render that made them.
-// They share this table with the forest and keep only indices per argument.
-pub(crate) struct Programs {
-    lower: Lower,
-    entries: Box<[Program]>,
-}
-struct Program {
-    code: exact_plan::Code,
-    steps: core::cell::OnceCell<Box<[Step]>>,
-}
-impl Programs {
-    pub(crate) fn steps(&self, body: ProgramId, p: &Plan) -> Result<&[Step], Trap> {
-        let entry = &self.entries[body.0 as usize];
-        if let Some(steps) = entry.steps.get() {
-            return Ok(steps);
-        }
-        let steps = (self.lower)(p.code(entry.code)).map_err(|_| Trap::Malformed { pc: 0 })?;
-        Ok(entry.steps.get_or_init(|| steps.into_boxed_slice()))
+struct Body(u32, u32);
+impl Body {
+    fn steps(self, arena: &[Step]) -> &[Step] {
+        &arena[self.0 as usize..self.1 as usize]
     }
-
-    fn initial(
-        &self,
-        slot: SlotsId,
-        body: ProgramId,
-        p: &Plan,
-        scope: &mut dyn Scope,
-    ) -> Result<Value, Trap> {
-        let value = run(self.steps(body, p)?, p, scope)?;
-        let ty = p.slot(slot).ty;
-        if !value.conforms(p, ty) {
-            return Err(Trap::SlotValue {
-                slot: slot.0 as usize,
-                typed: value.typed(p, ty),
-            });
+}
+// A string literal needs only its pool index. All such bindings use the same
+// two selected instructions, with their original program counters.
+#[derive(Clone, Copy)]
+enum Binding {
+    Program(Body),
+    String { template: u32, index: u32 },
+}
+impl Binding {
+    fn steps<'a>(self, arena: &'a [Step], local: &'a mut Option<[Step; 2]>) -> &'a [Step] {
+        match self {
+            Self::Program(body) => body.steps(arena),
+            Self::String { template, index } => {
+                let at = template as usize;
+                let pair = local.insert([arena[at].clone(), arena[at + 1].clone()]);
+                pair[0].operand = u64::from(index);
+                pair
+            }
         }
-        Ok(value)
     }
 }
 pub struct Template {
@@ -74,11 +61,11 @@ pub type Render = fn(
 
 pub struct Forest {
     tree: Topology,
-    nodes: Declarations<(BindingsId, ProgramId)>,
-    programs: Rc<Programs>,
-    regions: Vec<Region>,
+    nodes: Declarations<(BindingsId, Binding)>,
+    regions: Vec<Region<Body>>,
+    steps: Box<[Step]>,
     calls: Vec<Rc<Call>>,
-    initializers: Vec<Vec<(SlotsId, ProgramId)>>,
+    initializers: Box<[(u32, SlotsId, Body)]>,
     stateful: bool,
     fill_callers: Vec<bool>,
 }
@@ -538,10 +525,7 @@ impl RowStyle {
             track_owned: true,
             ..super::Item::row(scope, Some(site.region), item, index)
         };
-        let value = forest
-            .programs
-            .steps(*body, p)
-            .and_then(|steps| run(steps, p, &mut frame));
+        let value = run(body.steps(&forest.steps, &mut None), p, &mut frame);
         let reads = scope.reads().unwrap();
         let same = *reads == self.reads;
         *reads = earlier;
@@ -627,26 +611,32 @@ impl Template {
         if root.arm.is_some() || !kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
             return Err("regions.container");
         }
-        macro_rules! places {
-            ($rows:expr) => {
-                $rows
-                    .iter()
-                    .map(|row| Place {
-                        arm: row.arm.map(|id| id.0),
-                        parent: row.parent.map(|id| id.0),
-                        order: row.order,
-                    })
-                    .collect::<Vec<_>>()
-            };
-        }
-        let tree = Topology::with_uses(
-            span,
-            &places!(p.nodes),
-            &places!(p.regions),
-            &places!(p.component_uses),
-            &places!(p.component_slots),
-            &skip_regions,
-        )?;
+        let place = |arm: Option<exact_plan::ArmsId>, parent: Option<NodesId>, order| Place {
+            arm: arm.map(|id| id.0),
+            parent: parent.map(|id| id.0),
+            order,
+        };
+        let places = p
+            .nodes
+            .iter()
+            .map(|row| place(row.arm, row.parent, row.order))
+            .collect::<Vec<_>>();
+        let regions = p
+            .regions
+            .iter()
+            .map(|row| place(row.arm, row.parent, row.order))
+            .collect::<Vec<_>>();
+        let uses = p
+            .component_uses
+            .iter()
+            .map(|row| place(row.arm, row.parent, row.order))
+            .collect::<Vec<_>>();
+        let slots = p
+            .component_slots
+            .iter()
+            .map(|row| place(row.arm, row.parent, row.order))
+            .collect::<Vec<_>>();
+        let tree = Topology::with_uses(span, &places, &regions, &uses, &slots, &skip_regions)?;
         if p.regions.iter().enumerate().any(|(i, r)| {
             !skip_regions[i]
                 && !matches!(
@@ -688,27 +678,39 @@ impl Template {
         })
     }
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
-        // Validate every distinct expression, including hidden arms. Keep its
-        // executable steps only when a mount first reads it.
-        let mut indices = alloc::collections::BTreeMap::new();
-        let mut entries = Vec::new();
-        let mut checked = |code| {
-            let bytes = p.code(code);
-            if let Some(&body) = indices.get(bytes) {
-                return Ok::<_, String>(body);
+        // The plan interns code. Lower each referenced range at boot, including cold arms.
+        let mut bodies = alloc::collections::BTreeMap::new();
+        let mut steps = Vec::new();
+        let mut compile = |code: exact_plan::Code| {
+            use alloc::collections::btree_map::Entry;
+            match bodies.entry((code.offset, code.len)) {
+                Entry::Occupied(entry) => Ok::<_, String>(*entry.get()),
+                Entry::Vacant(entry) => {
+                    let start = steps.len();
+                    steps.extend(lower(p.code(code))?);
+                    let end = u32::try_from(steps.len()).map_err(|_| "regions.arm-bindings")?;
+                    Ok(*entry.insert(Body(start as u32, end)))
+                }
             }
-            lower(bytes)?;
-            let body = ProgramId(u32::try_from(entries.len()).map_err(|_| "regions.arm-bindings")?);
-            entries.push(Program {
-                code,
-                steps: Default::default(),
-            });
-            indices.insert(bytes, body);
-            Ok(body)
         };
-        let nodes = self
-            .nodes
-            .compile(|id| checked(p.binding(id).expr).map(|body| (id, body)))?;
+        let mut literal = None;
+        let nodes = self.nodes.compile(|id| {
+            let code = p.binding(id).expr;
+            let bytes = p.code(code);
+            let string = matches!(*bytes, [op, _, _, _, _, end] if op == Opcode::Str as u8 && end == Opcode::Return as u8);
+            if let (true, Some(template)) = (string, literal) {
+                let selected = lower(bytes)?;
+                if let [load, _] = &selected[..] {
+                    let index = u32::try_from(load.operand).map_err(|_| "regions.arm-bindings")?;
+                    return Ok::<_, String>((id, Binding::String { template, index }));
+                }
+            }
+            let body = compile(code)?;
+            if string && body.1 - body.0 == 2 {
+                literal = Some(body.0);
+            }
+            Ok((id, Binding::Program(body)))
+        })?;
         let regions = p
             .regions
             .iter()
@@ -725,45 +727,33 @@ impl Template {
                 };
                 Ok(Region {
                     computed: !held,
-                    subject: checked(r.subject)?,
+                    subject: compile(r.subject)?,
                     key: (r.kind == RegionKind::Each)
-                        .then(|| checked(r.key))
+                        .then(|| compile(r.key))
                         .transpose()?,
                 })
             })
             .collect::<Result<_, String>>()?;
-        let mut initializers = vec![Vec::new(); p.arms.len()];
+        let mut initializers = Vec::new();
         for (i, s) in p.slots.iter().enumerate() {
             if let Some(arm) = s.owner {
-                initializers[arm.0 as usize].push((SlotsId(i as u32), checked(s.init)?));
+                initializers.push((arm.0, SlotsId(i as u32), compile(s.init)?));
             }
         }
-        let args = p
-            .component_uses
-            .iter()
-            .map(|u| {
-                u.args
-                    .iter()
-                    .map(|id| checked(p.arg(id).expr))
-                    .collect::<Result<Box<[_]>, _>>()
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let programs = Rc::new(Programs {
-            lower,
-            entries: entries.into_boxed_slice(),
-        });
-        let calls = components::lower_calls(p, args, &self.scopes, &programs);
-        let stateful = initializers.iter().any(|v| !v.is_empty())
+        // Slots of different owners can be interleaved. Each arm reads in slot order.
+        initializers.sort_unstable_by_key(|&(arm, slot, _)| (arm, slot));
+        let calls = components::lower_calls(p, lower, &self.scopes)?;
+        let stateful = !initializers.is_empty()
             || p.nodes
                 .iter()
                 .any(|n| n.arm.is_some() && !n.handlers.is_empty());
         Ok(Forest {
             tree: self.tree,
-            programs,
             nodes,
             regions,
+            steps: steps.into_boxed_slice(),
             calls,
-            initializers,
+            initializers: initializers.into_boxed_slice(),
             stateful,
             fill_callers: if stateful {
                 Vec::new()
@@ -795,7 +785,53 @@ fn fill_callers(p: &Plan, scopes: &[ComponentScope]) -> Vec<bool> {
     marked
 }
 
+fn charge_binding(
+    hook: &mut Option<&mut (dyn Sole + '_)>,
+    p: &Plan,
+    value: Option<Value>,
+) -> Result<Option<Value>, Trap> {
+    if let (Some(keep), Some(v)) = (hook.as_deref_mut(), &value) {
+        keep.charge_outer(p, v.text_len())?;
+    }
+    Ok(value)
+}
+
 impl Forest {
+    fn region(&self, index: u32) -> Region<&[Step]> {
+        let row = &self.regions[index as usize];
+        Region {
+            subject: row.subject.steps(&self.steps),
+            key: row.key.map(|key| key.steps(&self.steps)),
+            computed: row.computed,
+        }
+    }
+
+    fn initializers(&self, arm: u32) -> impl Iterator<Item = (SlotsId, Body)> + '_ {
+        let start = self.initializers.partition_point(|row| row.0 < arm);
+        self.initializers[start..]
+            .iter()
+            .take_while(move |row| row.0 == arm)
+            .map(|&(_, slot, body)| (slot, body))
+    }
+
+    fn initial(
+        &self,
+        slot: SlotsId,
+        body: Body,
+        p: &Plan,
+        scope: &mut dyn Scope,
+    ) -> Result<Value, Trap> {
+        let value = run(body.steps(&self.steps), p, scope)?;
+        let ty = p.slot(slot).ty;
+        if !value.conforms(p, ty) {
+            return Err(Trap::SlotValue {
+                slot: slot.0 as usize,
+                typed: value.typed(p, ty),
+            });
+        }
+        Ok(value)
+    }
+
     fn scoped(&self, arm: usize) -> bool {
         self.stateful || self.fill_callers.get(arm) == Some(&true)
     }
@@ -850,10 +886,7 @@ impl Forest {
             return Ok(());
         };
         let prefix = address(at.path, at.key);
-        budget.charge(
-            prefix.len(),
-            self.programs.steps(self.regions[i].subject, p)?,
-        )?;
+        budget.charge(prefix.len(), self.regions[i].subject.steps(&self.steps))?;
         if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, prefix.len())?;
         }
@@ -868,8 +901,8 @@ impl Forest {
                 frame.index,
                 Some(at.region),
                 || {
-                    for &(slot, body) in &self.initializers[next] {
-                        let value = self.programs.initial(slot, body, p, frame)?;
+                    for (slot, body) in self.initializers(arm.0) {
+                        let value = self.initial(slot, body, p, frame)?;
                         frame.initializing.insert(slot.0, value);
                     }
                     Ok(core::mem::take(&mut frame.initializing))
@@ -950,8 +983,8 @@ impl Forest {
         bytes: usize,
         suffix: &[Value],
     ) -> Result<Option<Occurrences>, Trap> {
-        let program = &self.regions[region as usize];
-        let Some(key) = &program.key else {
+        let program = self.region(region);
+        let Some(key) = program.key else {
             return Ok(None);
         };
         if !delivered::own(p.code(p.regions[region as usize].key)) {
@@ -960,7 +993,7 @@ impl Forest {
         program
             .append_keys(
                 suffix,
-                self.programs.steps(*key, p)?,
+                key,
                 p,
                 scope,
                 region,
@@ -982,8 +1015,8 @@ impl Forest {
         kept: &dyn Kept,
         mut charge: impl FnMut(usize) -> Result<(), Trap>,
     ) -> Result<Occurrences, Trap> {
-        self.regions[region as usize]
-            .occurrences_with_runs(&self.programs, p, scope, region, kept, &mut charge)
+        self.region(region)
+            .occurrences_with_runs(p, scope, region, kept, &mut charge)
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
 
@@ -1085,7 +1118,7 @@ impl Forest {
                         keep.charge_outer(p, path.len())?;
                     }
                     let watch = match at {
-                        Group::Arm(a) if self.initializers[a as usize].is_empty() => {
+                        Group::Arm(a) if self.initializers(a).next().is_none() => {
                             Some(p.arms[a as usize].region.0)
                         }
                         _ => None,
@@ -1094,8 +1127,9 @@ impl Forest {
                     let mut last_expr: Option<(exact_plan::Code, Option<Value>)> = None;
                     let mut node =
                         self.nodes
-                            .evaluate(*id, path.clone(), |field, (id, program)| {
-                                let body = self.programs.steps(*program, p)?;
+                            .evaluate(*id, path.clone(), |field, (id, body)| {
+                                let mut local = None;
+                                let body = body.steps(&self.steps, &mut local);
                                 let expr = p.binding(*id).expr;
                                 let value = if !field.unsets_on_refusal()
                                     && last_expr.as_ref().is_some_and(|(e, _)| *e == expr)
@@ -1124,14 +1158,7 @@ impl Forest {
                                     })
                                 };
                                 value
-                                    .and_then(|value| {
-                                        if let (Some(keep), Some(value)) =
-                                            (hook.as_deref_mut(), &value)
-                                        {
-                                            keep.charge_outer(p, value.text_len())?;
-                                        }
-                                        Ok(value)
-                                    })
+                                    .and_then(|v| charge_binding(hook, p, v))
                                     .map_err(|e| e.at(ReadSite::Binding(*id)))
                             })?;
                     let sole = hook.as_deref_mut().and_then(|h| {
@@ -1166,9 +1193,9 @@ impl Forest {
                     }
                     rows.push(node);
                 }
-                Site::Branch(i) => self.regions[*i as usize]
+                Site::Branch(i) => self
+                    .region(*i)
                     .visit(
-                        &self.programs,
                         p,
                         scope,
                         *i,

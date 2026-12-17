@@ -7,8 +7,8 @@ use crate::no_std_prelude::*;
 
 pub struct Styles<'a> {
     region: u32,
-    fields: &'a [(Field, (BindingsId, ProgramId))],
-    programs: &'a Programs,
+    fields: &'a [(Field, (BindingsId, Binding))],
+    steps: &'a [Step],
     dynamic: Vec<usize>,
     scratch: exact_core_eval::Scratch,
 }
@@ -56,7 +56,7 @@ impl Forest {
         layout.then_some(Styles {
             region,
             fields,
-            programs: &self.programs,
+            steps: &self.steps,
             dynamic,
             scratch: exact_core_eval::Scratch::default(),
         })
@@ -72,7 +72,7 @@ impl Styles<'_> {
                 let (id, body) = &self.fields[i].1;
                 let number = exact_core_eval::row_number(
                     p.code(p.binding(*id).expr),
-                    self.programs.steps(*body, p).ok()?,
+                    body.steps(self.steps, &mut None),
                 )?;
                 Some((*id, number))
             })
@@ -137,7 +137,7 @@ impl Styles<'_> {
                 Some((_, number)) => number(p, &mut frame, item),
                 None => self
                     .scratch
-                    .run(self.programs.steps(*body, p)?, p, &mut frame),
+                    .run(body.steps(self.steps, &mut None), p, &mut frame),
             }
             .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
             let Value::Number(number) = exact_core_eval::one_nan(value) else {
@@ -279,9 +279,9 @@ impl Forest {
             branches: &[u32],
             plan: (
                 &[LeafBinding],
-                &[(Field, (BindingsId, ProgramId))],
-                &Programs,
+                &[(Field, (BindingsId, Binding))],
                 &Plan,
+                &[Step],
             ),
             scope: &mut dyn Scope,
             scratch: &mut exact_core_eval::Scratch,
@@ -301,10 +301,11 @@ impl Forest {
                 };
                 return eval_nested_when(rest, plan, &mut inner, scratch, budget, out);
             }
-            let (bindings, fields, programs, p) = plan;
+            let (bindings, fields, p, steps) = plan;
             for binding in bindings.iter().filter(|b| !b.reuses_previous) {
                 let (_, (bid, body)) = &fields[binding.decl_index];
-                let body = programs.steps(*body, p)?;
+                let mut local = None;
+                let body = body.steps(steps, &mut local);
                 let v = scratch
                     .run(body, p, scope)
                     .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
@@ -322,7 +323,7 @@ impl Forest {
         };
         let fits = eval_nested_when(
             &plan.branch_regions,
-            (&plan.bindings, fields, &self.programs, p),
+            (&plan.bindings, fields, p, &self.steps),
             &mut frame,
             scratch,
             &mut budget,

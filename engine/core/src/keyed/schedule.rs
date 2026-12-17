@@ -129,7 +129,8 @@ impl Place {
     }
 }
 pub struct Topology {
-    groups: Vec<(Group, core::ops::Range<usize>)>,
+    // Each occupied group names the first of its consecutive children.
+    groups: Vec<(Group, u32)>,
     sites: Vec<(u32, Site)>,
     pub root: Group,
 }
@@ -150,63 +151,51 @@ impl Topology {
         skip_regions: &[bool],
     ) -> Result<Self, &'static str> {
         let root = Group::Node(span.parent);
-        let mut groups = BTreeMap::<Group, Vec<(u32, Site)>>::new();
-        for (index, r) in regions.iter().enumerate() {
-            if skip_regions.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            if r.parent.is_some_and(|n| nodes[n as usize].arm != r.arm) {
-                return Err("regions.container");
-            }
-            groups
-                .entry(r.group().ok_or("regions.container")?)
-                .or_default()
-                .push((r.order, Site::Branch(index as u32)));
-        }
-        for (index, u) in uses.iter().enumerate() {
-            if u.arm.is_none() && u.parent == Some(span.parent) && !span.contains(u.parent, u.order)
+        let mut entries =
+            Vec::with_capacity(nodes.len() + regions.len() + uses.len() + slots.len());
+        let outside = |p: Place| {
+            p.arm.is_none() && p.parent == Some(span.parent) && !span.contains(p.parent, p.order)
+        };
+        let mut add = |place: Place, site: Site| {
+            if place
+                .parent
+                .is_some_and(|n| nodes[n as usize].arm != place.arm)
             {
-                continue;
-            }
-            if u.parent.is_some_and(|n| nodes[n as usize].arm != u.arm) {
                 return Err("regions.container");
             }
-            groups
-                .entry(u.group().ok_or("regions.container")?)
-                .or_default()
-                .push((u.order, Site::Use(index as u32)));
-        }
-        for (index, sl) in slots.iter().enumerate() {
-            if sl.parent.is_some_and(|n| nodes[n as usize].arm != sl.arm) {
-                return Err("regions.container");
-            }
-            groups
-                .entry(sl.group().ok_or("regions.container")?)
-                .or_default()
-                .push((sl.order, Site::Slot(index as u32)));
-        }
-        for (index, n) in nodes.iter().enumerate() {
-            if n.arm.is_none() && n.parent == Some(span.parent) && !span.contains(n.parent, n.order)
-            {
-                continue;
-            }
-            if let Some(group) = n.group() {
-                groups
-                    .entry(group)
-                    .or_default()
-                    .push((n.order, Site::Node(index as u32)));
+            entries.push((place.group().ok_or("regions.container")?, place.order, site));
+            Ok(())
+        };
+        for (i, &r) in regions.iter().enumerate() {
+            if !skip_regions.get(i).copied().unwrap_or(false) {
+                add(r, Site::Branch(i as u32))?;
             }
         }
-        let mut sites = Vec::with_capacity(groups.values().map(Vec::len).sum());
-        let groups = groups
-            .into_iter()
-            .map(|(group, mut children)| {
-                let start = sites.len();
-                children.sort_by_key(|s| s.0);
-                sites.extend(children);
-                (group, start..sites.len())
-            })
-            .collect();
+        for (i, &u) in uses.iter().enumerate() {
+            if !outside(u) {
+                add(u, Site::Use(i as u32))?;
+            }
+        }
+        for (i, &slot) in slots.iter().enumerate() {
+            add(slot, Site::Slot(i as u32))?;
+        }
+        for (i, &node) in nodes.iter().enumerate() {
+            if let Some(group) = node.group().filter(|_| !outside(node)) {
+                entries.push((group, node.order, Site::Node(i as u32)));
+            }
+        }
+        // Retain insertion order for siblings with the same declared order.
+        entries.sort_by_key(|&(group, order, _)| (group, order));
+        let mut groups = Vec::new();
+        let mut sites = Vec::with_capacity(entries.len());
+        for (group, order, site) in entries {
+            if groups.last().is_none_or(|&(g, _)| g != group) {
+                let start = u32::try_from(sites.len()).map_err(|_| "regions.container")?;
+                groups.push((group, start));
+            }
+            sites.push((order, site));
+        }
+        groups.shrink_to_fit();
         Ok(Self {
             root,
             groups,
@@ -214,10 +203,14 @@ impl Topology {
         })
     }
     pub fn children(&self, group: Group) -> &[(u32, Site)] {
-        match self.groups.binary_search_by_key(&group, |(key, _)| *key) {
-            Ok(i) => &self.sites[self.groups[i].1.clone()],
-            Err(_) => &[],
-        }
+        let Ok(i) = self.groups.binary_search_by_key(&group, |&(g, _)| g) else {
+            return &[];
+        };
+        let end = self
+            .groups
+            .get(i + 1)
+            .map_or(self.sites.len(), |&(_, n)| n as usize);
+        &self.sites[self.groups[i].1 as usize..end]
     }
     pub fn descendants(
         &self,
