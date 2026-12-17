@@ -351,7 +351,7 @@ fn a_measured_zero_height_gap_does_not_spend_a_mac_row_on_a_jump() {
     }
 }
 
-#[cfg(any(exact_host_appkit, target_os = "windows"))]
+#[cfg(any(exact_host_appkit, target_os = "windows", target_os = "linux"))]
 #[test]
 fn matching_measurements_leave_mounted_keys_alone() {
     let measure = |len| {
@@ -396,9 +396,9 @@ fn matching_measurements_leave_mounted_keys_alone() {
     assert!(long <= short + 512, "copied row keys: {short} to {long}");
 }
 
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, target_os = "linux"))]
 #[test]
-fn mac_changed_row_heights_still_refill_a_nested_window_at_rest() {
+fn changed_row_heights_still_refill_a_nested_window_at_rest() {
     let mut s = boot(
         r#"component App
   state short = false
@@ -421,10 +421,16 @@ fn mac_changed_row_heights_still_refill_a_nested_window_at_rest() {
     assert!(s.window_quiet_interval(id).is_none());
     settle(&mut s, id, 0.);
     assert_eq!(s.target("row-0"), Some(first));
-    assert!(s.target("row-50").is_some());
-    assert!(s.target("row-51").is_none());
+    // AppKit keeps an extra eighth of a viewport at the opening edge.
+    let (last, maximum) = if cfg!(exact_host_appkit) {
+        (50, 1300.)
+    } else {
+        (47, 1312.)
+    };
+    assert!(s.target(&format!("row-{last}")).is_some());
+    assert!(s.target(&format!("row-{}", last + 1)).is_none());
     assert!(s.window_quiet_interval(id).is_some());
-    assert_eq!(s.window_position(id), Some((0., 1300.)));
+    assert_eq!(s.window_position(id), Some((0., maximum)));
 }
 
 #[cfg(exact_host_appkit)]

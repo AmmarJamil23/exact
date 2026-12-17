@@ -689,8 +689,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         // Measuring the new wrappers often confirms the entire window. No
         // keys, panel facts or subscriptions change when the same rows and
         // spacers stand. The core turn still owns refusal and rollback.
-        let confirmed = cfg!(any(exact_host_appkit, target_os = "windows"))
-            && step == 0.
+        let confirmed = cfg!(any(
+            exact_host_appkit,
+            target_os = "windows",
+            target_os = "linux"
+        )) && step == 0.
             && old.port == next.port
             && !next.measured_reads.reset
             && next.measured_reads.toggled.is_empty()

@@ -2011,6 +2011,7 @@ grow = [
   [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
   [27, "Retire stale draw versions and publish the replacement backings together on a scale change (LLP 1231.000 D30)."],
   [3, "Retain the default paint flags for a compact inspector route (LLP 1263.001 D1)."],
+  [3, "Include Linux in the native list measurement reuse condition (LLP 1190 C10)."],
 ]
 
 [[piece]]
