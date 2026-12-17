@@ -386,6 +386,7 @@ type ScopeData = {
   flags: Map<string, boolean>;
   contexts: Map<string, Attributes>;
   extras: Map<string, string | boolean | number>;
+  attributes: Map<string, string | boolean | number>;
 };
 
 function copyUser(user: Partial<ReportUser> | null) {
@@ -396,7 +397,7 @@ function copyUser(user: Partial<ReportUser> | null) {
 function createScope(parent?: ScopeData) {
   const data: ScopeData = parent ?? {
     user: null, level: null, fingerprint: [],
-    tags: new Map(), flags: new Map(), contexts: new Map(), extras: new Map(),
+    tags: new Map(), flags: new Map(), contexts: new Map(), extras: new Map(), attributes: new Map(),
   };
   return {
     setUser(user: Partial<ReportUser> | null) { data.user = copyUser(user); },
@@ -411,6 +412,11 @@ function createScope(parent?: ScopeData) {
     setExtras(values: Attributes) {
       for (const [key, value] of Object.entries(values)) data.extras.set(key, value);
     },
+    setAttribute(key: string, value: string | boolean | number) { data.attributes.set(key, value); },
+    setAttributes(values: Attributes) {
+      for (const [key, value] of Object.entries(values)) data.attributes.set(key, value);
+    },
+    attributes(): Attributes { return Object.fromEntries(data.attributes); },
     setContext(name: string, values: Attributes | null) {
       if (values) data.contexts.set(name, Object.freeze({ ...values }));
       else data.contexts.delete(name);
@@ -419,7 +425,7 @@ function createScope(parent?: ScopeData) {
       return {
         user: copyUser(data.user), level: data.level, fingerprint: [...data.fingerprint],
         tags: new Map(data.tags), flags: new Map(data.flags),
-        contexts: new Map(data.contexts), extras: new Map(data.extras),
+        contexts: new Map(data.contexts), extras: new Map(data.extras), attributes: new Map(data.attributes),
       };
     },
   };
@@ -429,6 +435,53 @@ export function withScope<R extends object, T>(
   recorder: R, run: (scoped: R & { scope: ReturnType<typeof createScope> }) => T,
 ): T {
   return run({ ...recorder, scope: createScope((recorder as Scoped).scope?.snapshot()) });
+}
+
+export type LogReport = {
+  level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
+  message: string; attributes: Attributes;
+};
+export type MetricReport = {
+  kind: 'count' | 'gauge' | 'distribution';
+  name: string; value: number; unit?: string | null; attributes: Attributes;
+};
+type Reading<T> = Omit<T, 'attributes'> & { attributes?: Attributes; trace?: ReportTrace | null };
+type Before<T> = (item: T) => T | null | Promise<T | null>;
+
+// filters can edit the new item without changing the scope or redirecting the active trace.
+export async function reportLog(
+  recorder: Scoped & {
+    log(input: { level: string; message: string; attributes: ReportFields; trace: ReportTrace | null }): Promise<void>;
+    beforeSendLog?: Before<LogReport>;
+  },
+  { level, message, attributes, trace = null }: Reading<LogReport>,
+): Promise<void> {
+  try {
+    const item = { level, message, attributes: { ...recorder.scope?.attributes(), ...attributes } };
+    const approved = recorder.beforeSendLog ? await recorder.beforeSendLog(item) : item;
+    if (approved) await recorder.log({
+      level: approved.level, message: approved.message, attributes: reportFields(approved.attributes), trace,
+    });
+  } catch {}
+}
+
+export async function reportMetric(
+  recorder: Scoped & {
+    metric(input: {
+      kind: string; name: string; value: number; unit: string | null; attributes: ReportFields; trace: ReportTrace | null;
+    }): Promise<void>;
+    beforeSendMetric?: Before<MetricReport>;
+  },
+  { kind, name, value, unit, attributes, trace = null }: Reading<MetricReport>,
+): Promise<void> {
+  try {
+    const item = { kind, name, value, unit, attributes: { ...recorder.scope?.attributes(), ...attributes } };
+    const approved = recorder.beforeSendMetric ? await recorder.beforeSendMetric(item) : item;
+    if (approved) await recorder.metric({
+      kind: approved.kind, name: approved.name, value: approved.value, unit: approved.unit ?? null,
+      attributes: reportFields(approved.attributes), trace,
+    });
+  } catch {}
 }
 
 function applyScope(scope: ScopeData, event: ReportDetails): ReportDetails {

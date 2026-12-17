@@ -194,6 +194,36 @@ in these attributes so they cannot change the identity or trace.
 Keep customer IDs, free text and other high-cardinality values out of
 metric attributes.
 
+For an operation with shared fields, use `withScope` with `reportLog`
+and `reportMetric` from [report.ts](report.ts). These helpers take a
+plain attribute object. One entry can override a shared value. Use
+`beforeSendLog` or `beforeSendMetric` to edit that entry before the
+module receives it.
+
+```ts
+import { log, metric } from 'local/reporter';
+import { type LogReport, reportLog, reportMetric, withScope } from './report';
+
+export async function recordAttempt(attempt: number) {
+  const recorder = {
+    log, metric,
+    beforeSendLog(item: LogReport) {
+      return item.level === 'debug' ? null : item;
+    },
+  };
+  await withScope(recorder, async scoped => {
+    scoped.scope.setAttribute('screen', 'checkout');
+    await reportLog(scoped, { level: 'info', message: 'Retry', attributes: { attempt } });
+    await reportMetric(scoped, { kind: 'count', name: 'checkout.retry', value: 1 });
+  });
+}
+```
+
+A filter can return a promise. Returning `null` or throwing skips that
+item. Pass `trace` on the entry to link it to the current action.
+These helpers ignore delivery errors. The direct `log` and `metric`
+calls take typed fields and bypass the app filters.
+
 Feedback includes `contexts.feedback.associated_event_id`. Compare it with
 the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued
