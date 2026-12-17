@@ -23,6 +23,7 @@ pub struct SelectedPlan {
     pub visual_effects: bool,
     pub snap: bool,
     pub scroll_indicators: bool,
+    pub scroll_policy: bool,
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
@@ -483,7 +484,11 @@ pub(crate) fn select_with_modules(
     let selection_input = field_selection || document_selection;
     // These inputs need both native hints and captured input.
     let shown_input = selection_input || native_views || dialogs || form_controls || context_menus;
+    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
+        .iter()
+        .any(|&key| plan_uses_prop(plan, key));
     let native_hints = shown_input
+        || scroll_policy
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -649,6 +654,7 @@ pub(crate) fn select_with_modules(
         visual_effects,
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
+        scroll_policy,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings
@@ -839,6 +845,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         visual_effects: true,
         snap: true,
         scroll_indicators: true,
+        scroll_policy: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,

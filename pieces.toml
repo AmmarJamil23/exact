@@ -3579,6 +3579,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [28, "Serve native commands with the selected GTK transport and finish queued edits on close (LLP 1231.000 D15)."],
   [283, "Share a bounded HTTPS subscription across visible activities and commit updates on GTK receipts (LLP 1231.000 D30)."],
   [99, "Inherit the scheme, accent and caret through GTK controls, text and detached views (LLP 1231.000 D30)."],
   [168, "Watch the desktop and resolve the app palette for paint, controls and drawings (LLP 1231.000 D30)."],
@@ -3742,6 +3743,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [22, "Select distinct command protocols for local data, reads and submissions (LLP 1231.000 D15)."],
   [103, "Bind public activity publishers to signed drawing releases and validate replacement records (LLP 1231.000 D30)."],
   [3, "Admit local schemes, accents and caret colors in GTK packages (LLP 1231.000 D30)."],
   [8, "Allow a one-argument appearance command in drawing and live GTK releases (LLP 1231.000 D30)."],
@@ -4109,6 +4111,7 @@ grow = [
   [113, "Observe AppKit content layout and display changes only for styles that read them (LLP 1263.000 D2)."],
   [42, "Sample window-relative frames and content view insets for hierarchy readers (LLP 1263.000 D6)."],
   [91, "Observe sheet window, presenter and session measurements for hierarchy readers (LLP 1263.000 D6)."],
+  [78, "Apply authored scroll margins and keep AppKit track endpoints independent of document clearance (LLP 1263.000 D5)."],
   [475, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
 ]
 
