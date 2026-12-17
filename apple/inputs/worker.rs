@@ -150,6 +150,8 @@ fn admit_signal<T>(
 /// Worker-owned `Engine` wrapper around `SessionLoader<CoreEngine>`.
 struct WorkerCore {
     loaded: SessionLoader<CoreEngine>,
+    #[cfg(target_os = "macos")]
+    boot_relief: std::sync::Once,
     meta: Arc<(Mutex<PublishedMeta>, Condvar)>,
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
@@ -166,6 +168,33 @@ struct WorkerCore {
     modules: modules::Publisher,
     live_scroll_nodes: BTreeSet<u32>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
+}
+
+// Ask Darwin to return free boot pages on a background queue. The callback
+// owns no session data and may outlive the worker.
+#[cfg(target_os = "macos")]
+fn release_boot_pages() {
+    extern "C" fn relieve(_: *mut c_void) {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+        }
+        // SAFETY: null selects all zones and zero requests maximal relief.
+        unsafe { malloc_zone_pressure_relief(ptr::null_mut(), 0) };
+    }
+    extern "C" {
+        fn dispatch_get_global_queue(priority: isize, flags: usize) -> *mut c_void;
+        fn dispatch_async_f(
+            queue: *mut c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+    // SAFETY: the global queue has process lifetime and the function ignores its context.
+    unsafe {
+        const DISPATCH_QUEUE_PRIORITY_BACKGROUND: isize = i16::MIN as isize;
+        let queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0);
+        dispatch_async_f(queue, ptr::null_mut(), relieve);
+    }
 }
 
 impl WorkerCore {
@@ -432,6 +461,8 @@ impl Engine for WorkerCore {
             let now = self.loaded.now();
             self.loaded.settle(now);
             self.loaded.forget_turns(self.loaded.next_turn_index());
+            #[cfg(target_os = "macos")]
+            self.boot_relief.call_once(release_boot_pages);
         }
         self.refresh_meta();
         res
@@ -634,13 +665,10 @@ impl WorkerSession {
                         }
                     }
                 }
-                if open_at_creation {
-                    let _ = loaded.open("/");
-                    loaded.settle(0);
-                    loaded.forget_turns(loaded.next_turn_index());
-                }
                 let mut core = WorkerCore {
                     loaded,
+                    #[cfg(target_os = "macos")]
+                    boot_relief: std::sync::Once::new(),
                     meta: meta_construct.clone(),
                     fixtures_rx: fixtures_construct,
                     clock: clock_core,
@@ -658,6 +686,15 @@ impl WorkerSession {
                     live_scroll_nodes: BTreeSet::new(),
                     live_exchanges: BTreeMap::new(),
                 };
+                if open_at_creation {
+                    let _opened = core.loaded.open("/");
+                    core.loaded.settle(0);
+                    core.loaded.forget_turns(core.loaded.next_turn_index());
+                    #[cfg(target_os = "macos")]
+                    if _opened.is_ok() {
+                        core.boot_relief.call_once(release_boot_pages);
+                    }
+                }
                 core.refresh_meta();
                 {
                     let mut m = meta_construct.0.lock().unwrap();
@@ -907,7 +944,7 @@ unsafe fn start_styled(
         )))
         .cast();
     }
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let session = WorkerSession::start(
         move |_| core_styled_engine(&plan_bytes, id, platform(), viewport),
         links.is_null(),
@@ -946,7 +983,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
         )))
         .cast();
     };
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let viewport = Viewport {
         width,
         height,
