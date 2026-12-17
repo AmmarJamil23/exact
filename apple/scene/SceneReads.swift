@@ -111,4 +111,17 @@ extension Snapshot {
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     exact_snapshot_row(raw, table.rawValue, UInt64(id))?.assumingMemoryBound(to: T.self).pointee
   }
+
+  #if APPEARANCE || os(macOS)
+    func baseTier(_ n: ExactSceneNode) -> SceneTier {
+      n.tier { table in
+        guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
+          return false
+        }
+        guard table == .paintorder else { return true }
+        let order = ptr.assumingMemoryBound(to: ExactScenePaintOrder.self).pointee
+        return order.rank != 1 || order.isolated != 0
+      }
+    }
+  #endif
 }

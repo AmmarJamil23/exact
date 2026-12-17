@@ -18,21 +18,11 @@ final class Snapshot {
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
       if n.flags & SceneFlag.stickyTopHeader != 0 { return .view }
-      let base = n.tier { table in
-        guard let ptr = exact_snapshot_row(raw, table.rawValue, UInt64(n.node)) else {
-          return false
-        }
-        if table == .paintorder {
-          let row = ptr.assumingMemoryBound(to: ExactScenePaintOrder.self).pointee
-          return row.rank != 1 || row.isolated != 0
-        }
-        return true
-      }
-      if base != .view && n.kind == SceneKind.box.rawValue {
-        let p = parent(n.node)
-        if p >= 0, let pn = node(p), pn.flags & SceneFlag.scrolls != 0 {
-          return .view
-        }
+      let base = baseTier(n)
+      if base != .view, n.kind == SceneKind.box.rawValue, let container = node(parent(n.node)),
+        container.flags & SceneFlag.scrolls != 0
+      {
+        return .view
       }
       return base
     }
