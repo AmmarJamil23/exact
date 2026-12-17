@@ -217,6 +217,10 @@ pub enum MathOp {
     Segment(u8, u8, u8),
     /// `env(viewport-segment-<var> <x> <y>) + plus`: compact form `(var, x, y, plus)`.
     SegmentPlus(u8, u8, u8, f32),
+    /// `env(titlebar-area-<var>)`: `(var, percent, px)`, `var` `0=x, 1=y,
+    /// 2=width, 3=height`. An undefined area reads the fallback `percent +
+    /// px`, as [`MathOp::Calc`] does: zero when none was written.
+    TitleBar(u8, f32, f32),
     Sum(u16, u16),
     Product(u16, u16),
     Negate(u16),
@@ -323,6 +327,10 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
         MathOp::SegmentPlus(var, x, y, plus) => {
             Some(segment_wide(env, var, x, y)? + f64::from(plus))
         }
+        // A percentage fallback reads its basis, so only `eval_calc` reaches it
+        MathOp::TitleBar(var, _, px) => Some(f64::from(
+            env.titlebar_area.map_or(px, |a| a[usize::from(var & 3)]),
+        )),
         MathOp::Sum(start, len) => {
             let mut total = 0.0;
             for i in start..start.checked_add(len)? {
@@ -456,6 +464,10 @@ fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
         MathOp::SegmentPlus(var, x, y, plus) => {
             Some(linear_px(segment_wide(env, var, x, y)? + f64::from(plus)))
         }
+        MathOp::TitleBar(var, p, px) => match env.titlebar_area {
+            Some(area) => Some(linear_px(f64::from(area[usize::from(var & 3)]))),
+            None => eval_calc(&[MathOp::Calc(p, px)], 0, env),
+        },
         MathOp::Calc(p, v) => Some(CalcValue::Linear(CalcExpression {
             px: f64::from(v),
             fraction: f64::from(p) / 100.0,

@@ -89,6 +89,7 @@ fn to_kernel_env(env: &LayoutEnv) -> Env {
     if env.regions.present {
         k.regions = Some(env.regions.edges);
     }
+    k.titlebar_area = env.titlebar_area.map(|[x, y, w, h]| Rect::new(x, y, w, h));
     k.cols = env.fold.cols.max(1);
     k.rows = env.fold.rows.max(1);
     if env.fold.segment_count > 0 {
@@ -207,7 +208,11 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
             Op::WindowInset(*screen, *edge as u8, fallback.map(f32::from_bits)),
         ),
         Node::Env(EnvTerm::KeyboardBottom) => push(ops, Op::KeyboardBottom),
-        Node::Env(EnvTerm::TitleBar(_)) => None,
+        Node::Env(EnvTerm::TitleBar(var)) => push(ops, Op::TitleBar(*var as u8, 0., 0.)),
+        Node::Env(EnvTerm::TitleBarOr(var, p, px)) => push(
+            ops,
+            Op::TitleBar(*var as u8, f32::from_bits(*p), f32::from_bits(*px)),
+        ),
         Node::Negate(inner) => {
             let child = lower_node(inner, ops)?;
             push(ops, Op::Negate(child))
@@ -290,7 +295,8 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
         | Op::Region(..)
         | Op::RegionPlus(..)
         | Op::Segment(..)
-        | Op::SegmentPlus(..) => Some(op),
+        | Op::SegmentPlus(..)
+        | Op::TitleBar(..) => Some(op),
         Op::Negate(c) => {
             let child = emit_sub_into(ops, sub_ops, c)?;
             let idx = u16::try_from(ops.len()).ok()?;
@@ -401,6 +407,7 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
                 | MathOp::RegionPlus(..)
                 | MathOp::Segment(..)
                 | MathOp::SegmentPlus(..)
+                | MathOp::TitleBar(..)
         )
     })
 }
@@ -444,6 +451,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
         Op::SegmentPlus(var, x, y, v) => {
             format!("Op::SegmentPlus({var}, {x}, {y}, {})", f32_lit(v))
         }
+        Op::TitleBar(var, p, px) => format!("Op::TitleBar({var}, {}, {})", f32_lit(p), f32_lit(px)),
         Op::Sum(s, l) => format!("Op::Sum({s}, {l})"),
         Op::Product(s, l) => format!("Op::Product({s}, {l})"),
         Op::Negate(i) => format!("Op::Negate({i})"),
