@@ -184,8 +184,8 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
                 Some(run)
             })?;
         }
-        let (blocks, bytes) = exact_core::vm::bodies::encode(&bodies)?;
-        writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains(&{blocks:?}, b\"{}\", wire)\n    }}", bytes.escape_ascii()).unwrap();
+        let (directory, index) = exact_core::vm::bodies::encode(&bodies)?;
+        writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains(&{directory:?}, b\"{}\", wire)\n    }}", index.escape_ascii()).unwrap();
         out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n        if admits_body(wire) {\n            return exact_core_eval::lower_selected(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {\n");
         for (key, name) in handlers {
             writeln!(

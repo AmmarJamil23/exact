@@ -52,6 +52,13 @@ fn main() {
     for i in (0..320).rev().chain([42, 42]) {
         writeln!(source, "      button \"Pick\" press=pick({i})").unwrap();
     }
+    for i in 0..8 {
+        writeln!(
+            source,
+            "      button \"Pair\" press=pick({i} + n + n + {i})"
+        )
+        .unwrap();
+    }
     let plan = contract::compile(&source).unwrap();
     fs::write(output.join("indexed.plan"), plan.encode()).unwrap();
     let links = exact_core_link::emit(&plan).unwrap();

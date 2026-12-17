@@ -25,6 +25,7 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
         );
     };
     let mut foreign_operands = 0;
+    let mut wide = 0;
     for wire in &wires {
         assert!(admits(wire));
         let steps = (LINKS.body.lower)(wire).unwrap();
@@ -43,6 +44,19 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
                 foreign_operands += 1;
             }
         }
+        if wire.len() > 16 {
+            wide += 1;
+            let mut changed = wire.to_vec();
+            for i in 0..wire.len() {
+                for bit in 0..8 {
+                    changed[i] ^= 1 << bit;
+                    if !wires.contains(changed.as_slice()) {
+                        refuse(&changed);
+                    }
+                    changed[i] ^= 1 << bit;
+                }
+            }
+        }
         let mut extended = wire.to_vec();
         extended.push(0);
         let mut changed = wire.to_vec();
@@ -54,6 +68,7 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
         }
     }
     assert!(foreign_operands >= 320);
+    assert!(wide >= 8);
     refuse(&[]);
 }
 
@@ -66,19 +81,25 @@ fn indexed_release_bodies_share_long_prefixes_and_suffixes_without_aliasing() {
         wire.push(n);
         wire.extend(vec![2; 300]);
         wires.push(wire);
+        // Two distant operands would force a contiguous literal to repeat 1 KiB.
+        let mut spread = vec![4; 1024];
+        spread[0] = n;
+        spread[1023] = n;
+        wires.push(spread);
     }
-    // A proper prefix, a body entirely made of borrowed bytes and a wide literal.
+    // Include proper prefixes and lengths with a single body.
     wires.extend([vec![1; 256], vec![1; 512], vec![3; 1024]]);
     let set: BTreeSet<_> = wires.iter().map(Vec::as_slice).collect();
-    let (blocks, bytes) = bodies::encode(&set).unwrap();
-    assert!(bytes.len() < wires.iter().map(Vec::len).sum::<usize>() / 4);
+    let (directory, bytes) = bodies::encode(&set).unwrap();
+    let total = bytes.len() + std::mem::size_of_val(directory.as_slice());
+    assert!(total < wires.iter().map(Vec::len).sum::<usize>() / 8);
     for wire in &wires {
-        assert!(bodies::contains(&blocks, &bytes, wire));
+        assert!(bodies::contains(&directory, &bytes, wire));
         for i in [0, 255, wire.len() - 1] {
             let mut other = wire.clone();
             other[i] ^= 0x80;
             assert_eq!(
-                bodies::contains(&blocks, &bytes, &other),
+                bodies::contains(&directory, &bytes, &other),
                 set.contains(other.as_slice())
             );
         }
