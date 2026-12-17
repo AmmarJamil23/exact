@@ -1,14 +1,34 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { parseSync } from 'oxc-parser';
 
-// only inspect the public names. app code runs inside exact, never in the build process.
+// match the entry compiler's standalone grant declaration without evaluating app code.
+function grantDeclaration(source) {
+  const parsed = parseSync('operations.ts', source);
+  const declarations = parsed.program.body
+    .filter(node => node.type === 'ExportNamedDeclaration')
+    .map(node => node.declaration)
+    .filter(node => node?.type === 'VariableDeclaration' && node.kind === 'const' && !node.declare &&
+      node.declarations.length === 1 && node.declarations[0].id.name === 'grants');
+  const literal = declarations[0]?.declarations[0].init;
+  const string = literal?.type === 'Literal' && typeof literal.value === 'string';
+  const template = literal?.type === 'TemplateLiteral' && !literal.expressions.length &&
+    typeof literal.quasis[0].value.cooked === 'string';
+  if (parsed.errors.length || declarations.length !== 1 || !(string || template)) {
+    throw new Error('Declare grants as a standalone export const grants with a string literal');
+  }
+  return 'export const grants = ' + source.slice(literal.start, literal.end) + ';\n\n';
+}
+
 export function entryPoint(operations, skip = [], breadcrumbs = false) {
   const ts = new Bun.Transpiler({ loader: 'ts' });
-  const names = ts.scan(operations).exports.sort();
+  const exports = ts.scan(operations).exports;
+  const grants = exports.includes('grants') ? grantDeclaration(operations) : '';
+  const names = exports.filter(name => name !== 'grants').sort();
   if (!names.length) throw new Error('Export named source functions from operations.ts');
   for (const name of names) {
-    if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name) || name === 'grants' || name === 'default') {
+    if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name) || name === 'default') {
       throw new Error('Use reportAction directly for this entry point: ' + name);
     }
   }
@@ -37,7 +57,7 @@ import {
 ${imports}
 } from './operations';
 
-function $record<T>(name: string, run: () => T | Promise<T>): Promise<T> {
+${grants}function $record<T>(name: string, run: () => T | Promise<T>): Promise<T> {
   const recorder = {
 ${methods.map(name => '    ' + name + ': $' + name + ',').join('\n')}
   };

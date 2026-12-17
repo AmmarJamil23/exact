@@ -15,6 +15,7 @@
     "@sentry/rrweb": "2.48.2",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",
+    "oxc-parser": "0.158.0",
     "typescript": "7.0.2"
   }
 }

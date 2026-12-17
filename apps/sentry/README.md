@@ -464,7 +464,7 @@ scoped recorder after the operation.
 
 ### Cover several TypeScript operations
 
-If your entry point exports only named source functions, the
+For an entry point with named source functions, the
 [instrumentation helper](instrument.mjs) can wrap them together. In a
 fresh build copy, keep your functions in `operations.ts` beside
 `report.ts`. Generate a new `app.ts` before building. For example, after
@@ -480,7 +480,14 @@ exact check "$staged/app.contract" --strict
 ```
 
 The helper scans the exports without running your app and refuses to
-overwrite an entry point. Use a separate `--skip name` for each function
+overwrite an entry point. It also preserves a standalone `export const
+grants` string literal, including a multiline template without
+substitutions. A computed or re-exported grant is refused. The same
+target restrictions apply after wrapping. For example, the native
+`clock` grant permits `Date.now()` in Ibex, while the static web target
+still refuses that global.
+
+Use a separate `--skip name` for each function
 that already reports its own errors. A skipped call keeps its original
 signature. Each wrapped call returns a promise. It reports a thrown
 error or rejected promise once at the entry point and preserves the
@@ -496,8 +503,8 @@ Clear the history on sign-out. For individual actions, pass
 `getBreadcrumbs` to include them when reporting a failure.
 
 Run the helper on a fresh copy for each build. Use `reportAction`
-directly if you declare entry grants, export values other than functions,
-need custom filters or must preserve synchronous calls. This covers
+directly if you export other values, need custom filters or must
+preserve synchronous calls. This covers
 errors that reach the wrapped function's caller. Detached work, code
 that catches its own errors and failures before startup need separate
 handling.
