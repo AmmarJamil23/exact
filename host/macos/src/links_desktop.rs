@@ -461,6 +461,21 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     }
 }
 
+pub(crate) fn emit_field_materials(selected: &SelectedPlan, swift: &mut String) {
+    if selected.material && selected.native_hints && selected.field {
+        swift.push_str(include_str!("../swift/FieldMaterials.swift"));
+    } else {
+        swift.push_str(
+            r#"struct MacFieldMaterials {
+  @inline(__always) subscript(_ id: UInt32) -> NSView? { nil }
+  @inline(__always) func place(_ field: NSView, _ node: ExactSceneNode, _ snapshot: Snapshot) {}
+  @inline(__always) func remove(_ id: UInt32) {}
+}
+"#,
+        );
+    }
+}
+
 fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
     if selected.form_controls && selected.native_hints {
         let picker = selected.archive_plan.date_picker;

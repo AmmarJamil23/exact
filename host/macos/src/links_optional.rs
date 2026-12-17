@@ -1356,18 +1356,7 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         );
     }
 
-    if selected.material && selected.native_hints && selected.field {
-        swift.push_str(include_str!("../swift/FieldMaterials.swift"));
-    } else {
-        swift.push_str(
-            r#"struct MacFieldMaterials {
-  @inline(__always) subscript(_ id: UInt32) -> NSView? { nil }
-  @inline(__always) func place(_ field: NSView, _ node: ExactSceneNode, _ snapshot: Snapshot) {}
-  @inline(__always) func remove(_ id: UInt32) {}
-}
-"#,
-        );
-    }
+    crate::links_desktop::emit_field_materials(selected, swift);
     if selected.material && selected.native_hints {
         emit_materials(swift);
     } else {

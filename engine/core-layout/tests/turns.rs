@@ -598,10 +598,9 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Graphemes and line-break projection (`trim_start`/`trim_end` are `u32`
-        // and 1-to-1 LTR runs omit their cluster map). On 64-bit hosts the
-        // advance prefix has the same allocation size.
-        let expected = 2 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
+        // Breaks are stored directly. Only grapheme offsets and, on 64-bit
+        // hosts, the advance prefix allocate a table of this size.
+        let expected = 1 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",
@@ -705,4 +704,40 @@ fn isolated_rows_reuse_question_storage_after_rollback() {
         previous = Some(changes);
         rolled_back(&mut page.job, units);
     }
+}
+
+#[test]
+fn text_and_paragraph_edits_roll_back_with_the_turn() {
+    use exact_core::layout_seam::LayoutDriver;
+    let mut page = Page::new();
+    let before = page.job.state_text();
+    page.job.begin_txn();
+    let mut style = page.job.tree().text_style(page.spare).clone();
+    style.font.size = 24.;
+    page.job.txn_set_text_style(page.spare, style);
+    page.job
+        .txn_set_paragraph_limit(page.spare, std::num::NonZeroU32::new(2));
+    rolled_back(&mut page.job, 1);
+    assert_eq!(page.job.state_text(), before);
+
+    let mut stage = Stage::new();
+    let text = stage.texts[0];
+    let driver = &mut stage.driver;
+    let before = driver.state_text();
+    driver.begin();
+    driver.set_root_font(Default::default()).unwrap();
+    driver.set_env_revision(1);
+    driver.set_owner(stage.root, None, None);
+    driver.set_view_regions(stage.root, 1, None);
+    driver
+        .set_and_retain_style(text, &Default::default())
+        .unwrap();
+    driver.set_markdown(text, true).unwrap();
+    driver.set_text_reservation(text, Some("000")).unwrap();
+    #[cfg(exact_button_metrics)]
+    driver.set_button_symbol(stage.caption, "star").unwrap();
+    #[cfg(any(exact_host_appkit, exact_button_metrics))]
+    driver.remeasure_text();
+    while driver.rollback_step(&mut Budget::new(1)).is_none() {}
+    assert_eq!(driver.state_text(), before);
 }

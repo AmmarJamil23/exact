@@ -8,26 +8,26 @@ use std::collections::BTreeSet;
 
 struct Counting;
 thread_local! {
-    /// Allocations, and the bytes they hold now.
-    static COUNT: Cell<(usize, isize)> = const { Cell::new((0, 0)) };
+    /// Allocation calls, live blocks and live bytes.
+    static COUNT: Cell<(usize, isize, isize)> = const { Cell::new((0, 0, 0)) };
 }
-fn charge(calls: usize, size: isize) {
+fn charge(calls: usize, blocks: isize, size: isize) {
     let _ = COUNT.try_with(|c| {
-        let (n, bytes) = c.get();
-        c.set((n + calls, bytes + size));
+        let (n, live, bytes) = c.get();
+        c.set((n + calls, live + blocks, bytes + size));
     });
 }
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        charge(1, layout.size() as isize);
+        charge(1, 1, layout.size() as isize);
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        charge(0, -(layout.size() as isize));
+        charge(0, -1, -(layout.size() as isize));
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        charge(1, size as isize - layout.size() as isize);
+        charge(1, 0, size as isize - layout.size() as isize);
         unsafe { System.realloc(ptr, layout, size) }
     }
 }
@@ -113,29 +113,32 @@ fn a_malformed_shared_body_is_refused_at_boot() {
     assert!(start(&p).is_err());
 }
 
-/// Count through the first mount, when the forest retains the shared steps.
-fn first_mount_cost(distinct: bool, dynamic: bool) -> (f64, f64) {
+fn row_cost(distinct: bool, dynamic: bool, mount: bool) -> (f64, f64, f64) {
     let at = |rows| {
         let p = compile(&source(rows, distinct, dynamic));
-        COUNT.with(|c| c.set((0, 0)));
+        COUNT.with(|c| c.set((0, 0, 0)));
         let mut s = start(&p).unwrap();
-        s.action(ActionsId(0), &[]).unwrap();
+        if mount {
+            s.action(ActionsId(0), &[]).unwrap();
+        }
         let cost = COUNT.with(Cell::get);
         drop(s);
         cost
     };
-    let ((small, small_held), (large, large_held)) = (at(ROWS / 2), at(ROWS));
+    let ((small, small_live, small_held), (large, large_live, large_held)) =
+        (at(ROWS / 2), at(ROWS));
     let rows = (ROWS / 2) as f64;
     (
         (large - small) as f64 / rows,
+        (large_live - small_live) as f64 / rows,
         (large_held - small_held) as f64 / rows,
     )
 }
 
 #[test]
 fn a_row_of_equal_bindings_lowers_no_body() {
-    let (equal, equal_held) = first_mount_cost(false, true);
-    let (distinct, distinct_held) = first_mount_cost(true, true);
+    let (equal, _, equal_held) = row_cost(false, true, true);
+    let (distinct, _, distinct_held) = row_cost(true, true, true);
     println!(
         "per row: equal {equal:.2} allocations, {equal_held:.0} bytes held; \
          distinct {distinct:.2} allocations, {distinct_held:.0} bytes held"
@@ -150,9 +153,10 @@ fn a_row_of_equal_bindings_lowers_no_body() {
 
 #[test]
 fn distinct_literals_share_the_same_instruction_pair() {
-    let (equal, equal_held) = first_mount_cost(false, false);
-    let (distinct, distinct_held) = first_mount_cost(true, false);
-    // A new string can add pool data, but no separate allocation or pair of steps per row.
+    let (_, equal, equal_held) = row_cost(false, false, true);
+    let (_, distinct, distinct_held) = row_cost(true, false, true);
+    // Each distinct literal is validated once. Its temporary steps must leave no live block
+    // or extra instruction pair per row after the first mount.
     assert!((distinct - equal).abs() < 0.1, "{distinct} against {equal}");
     let pair = 2 * std::mem::size_of::<exact_core_eval::Step>();
     assert!(
@@ -161,28 +165,10 @@ fn distinct_literals_share_the_same_instruction_pair() {
     );
 }
 
-/// Per row, the allocations boot makes and the bytes the session holds after it.
-fn boot_cost(distinct: bool) -> (f64, f64) {
-    let at = |rows| {
-        let p = compile(&source(rows, distinct, false));
-        COUNT.with(|c| c.set((0, 0)));
-        let s = start(&p).unwrap();
-        let cost = COUNT.with(Cell::get);
-        drop(s);
-        cost
-    };
-    let ((small, small_held), (large, large_held)) = (at(ROWS / 2), at(ROWS));
-    let rows = (ROWS / 2) as f64;
-    (
-        (large - small) as f64 / rows,
-        (large_held - small_held) as f64 / rows,
-    )
-}
-
 #[test]
 fn flat_tables_bound_boot_cost_for_repeated_and_distinct_text() {
-    let (equal, equal_held) = boot_cost(false);
-    let (distinct, distinct_held) = boot_cost(true);
+    let (equal, _, equal_held) = row_cost(false, false, false);
+    let (distinct, _, distinct_held) = row_cost(true, false, false);
     println!(
         "per row: equal {equal:.2} allocations, {equal_held:.0} bytes held; \
          distinct {distinct:.2} allocations, {distinct_held:.0} bytes held"
