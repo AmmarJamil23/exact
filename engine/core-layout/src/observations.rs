@@ -551,8 +551,7 @@ impl CoreLayoutDriver {
                         FlexDirection::Column | FlexDirection::ColumnReverse
                     ));
                     result.main = Some(main);
-                    result.stretch =
-                        exact_layout_flex::cross_alignment(parent, tree.style(key), 1 - main).1;
+                    result.stretch = tree.style(key).cross_alignment(parent, 1 - main).1;
                 }
             }
         }

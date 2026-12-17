@@ -3,7 +3,7 @@
 mod bounds;
 mod caret;
 mod visible;
-use super::{prepare::Preparation, require, viewport::Layout, Motion, Store, VIEW};
+use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};
 use std::{
     cell::Cell,
     ops::Range,
@@ -21,14 +21,6 @@ use windows::Win32::{
 };
 use windows_core::Result;
 use windows_numerics::Vector2;
-
-/// The range is relative to a hard paragraph, in UTF-16 units.
-#[derive(PartialEq)]
-pub struct Decoration {
-    pub range: Range<usize>,
-    pub rgba: u32,
-    pub italic: bool,
-}
 
 #[derive(PartialEq)]
 struct Composition {

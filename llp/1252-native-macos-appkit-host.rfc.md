@@ -206,6 +206,7 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - **Field blur ordering:** Record the field and generation when AppKit ends editing. Enqueue its blur before the next focus, key, shortcut, press or text input, or on the next main loop turn if idle. Drop the pending blur when the field retires. A window losing key status preserves logical focus. No input waits for an engine round trip (P2, LLP 1253.000 D3).
    - **Field borders.** For a field with `appearance="none"`, use the same widths, colors and corner radii as a box. A uniform border stays on the backing layer. Keep separate edges in place while their paint, scale and bounds are unchanged. Remove them and any corner mask when restoring the native bezel. The field exercises sample a half-point underline on a password field at 2× before and after resize, a one-point underline on a text area and the distinct bottom color and corner mask of a recipient field across editing and reuse.
    - **Field fonts.** The field exercises check the subject font before and after focus and the fonts of message, password and address fields. In light and dark appearances, the right-aligned subject’s placeholder must draw the same pixels as text with the same font and translucent color (LLP 1253.000 D3).
+   - **Field materials.** Mount the native effect immediately behind the field in the same parent. A child would cover the cell or move with the text. Use the placed field’s frame, transform, stacking order and appearance. Leave hits, selection and scrolling with AppKit. In both field window tests, check the 12-point radius, remove and restore the material, and change the filter’s appearance while editing. Closing the filter must detach its effect. Link this path only for apps using both fields and materials (LLP 1053.000).
    - **Growing editors.** A controlled textarea can use the accepted value to size its frame in the edit revision (LLP 1245.001). Its native document keeps the caret visible at the height limit. A width change reflows the same value without another input event.
    - **Field alignment.** Check alignment through a preview, a change in recipient padding and the handoff of a password editor. Keep the draft, selection and marked range on a style change. The next draft can reuse the recipient field with natural alignment.
    - **Field values.** The field exercises check the bytes submitted and restored for canonically equivalent Unicode text in a subject, note, password and recipient list (LLP 1253.000 D3 and D4).
@@ -240,7 +241,13 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - **Accessibility updates.** Install the initial role, subrole, label,
      identifier and enabled state of a box. Use the subrole to distinguish
      landmarks that share the group role. Only a named region gets the
-     region landmark subrole. Write only the properties that change.
+     region landmark subrole. Role selection reads the accessible name only
+     for a region. For other roles, a second lookup can walk a button’s
+     caption subtree again. Read a link’s name once and use its text when
+     the name is empty. Write only the properties that change.
+     Read the native subrole when installing a role because the default
+     can depend on that role. Until the next role change compare against
+     the last assignment, including direct writes to the native view.
      When recycling, restore the native group role and clear the subrole,
      name and identifier. Restore the enabled state and reset hidden state.
      Every button remembers native selection assignments and clears
@@ -664,7 +671,9 @@ Give AppKit the measured size of the scroll document on each axis.
 document in a 400-point clip with a 66-point toolbar has no travel.
 Compare both limits against a native clip in
 `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
-Keep a virtual list on its vertical axis. For other documents report
+Keep a virtual list on its vertical axis. For a listener, use the axis
+in the current scroll extent even when both directions have travel
+from margins alone (LLP 1172.002 E7). Without a listener, report
 horizontal travel when only the inset-adjusted width overflows. When
 both axes can move, keep the horizontal axis for a strip wider than
 the pane whose height fits the pane. When the axis changes or
@@ -982,6 +991,8 @@ Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust
 A change from fixed padding to the same length read from a safe edge can change the credit without publishing a scene. On a successful take with no revision, read the clearance of each mounted primary scroll view again. Use the existing navigation binding and skip unchanged contributions. Apply the same rule on the main thread and on a worker (LLP 1250.001 D3). When a direct session accepts changed window insets without a scene, refresh the binding immediately. For a sheet measurement or withdrawal accepted without a scene, refresh the binding for that route alone. Do so after recording the measurement and before an unrelated scroll report can take another turn. Skip duplicate, refused and queued samples. The worker delivers changed sources and amounts together.
 
 The clip view owns the legal bounds. Its resting origin includes negative leading insets. Report and snap in distances from that origin. Translate back on scripted scrolls and snap settlement. Preserve native elastic scrolling and use the clip view’s own constraint when the document shrinks. Read the used padding and its credit together (LLP 1245.000 S3). Preserve the reading position across a document or credit change. While the document pays for clearance, keep the same row through both AppKit layout and the settled credit update. Before resizing the document, save the clip view’s native origin and which edges it touches. AppKit can lay out a new inset before the final clearance arrives. In the middle of the document, shift the saved origin only by the change in leading padding. Resolve attached edges against the new clip range. Check both axes with full and partial credit in `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`. An indicator change alone must leave the clip position untouched. Preserve a pinned end when the document grows alongside a change in credit. Let AppKit control the position during live scrolling. Clamp within the final range.
+
+A resized pane can reach under a fixed control while the document's padding and credit stay unchanged. When the host handles the inset, reconcile the view's safe area before releasing the saved clip position. Check both orders of AppKit layout and navigation refresh (LLP 1263 R67). Keep the reader at (91, 91) through a temporary limit of (38, 38) and report the final range of (122, 122) once. A subsequent append alone leaves the position and inset values untouched.
 
 Moving a mounted page between a document window and a sheet can change all four safe edges without a new scene. If the document already reads the safe area, apply the same position correction on attachment as on layout. Preserve the document point in the interior and follow the clip limits at either end. With automatic adjustment, let AppKit keep the distance from rest.
 
@@ -2321,6 +2332,12 @@ the placed bounds during layout and keep its authored path. Both
 `scroll_actions` window tests check the first placement, eight unchanged
 layouts with a fill and with a divider, and the new edge after resize.
 
+A repaint keeps the measured document size while the inputs to the
+extent calculation stay fixed (LLP 1253.000 D1). The navigation test
+places a scroll view eight more times without measuring its descendants
+or moving the clip. A whole scene, a node change, a removal, a dialog
+update, an extent update or reuse of the view requires a fresh measurement.
+
 Keep the reporting cadence in §10. Sorting recycled views can rebuild
 the AppKit layer tree. During live scrolling in a worker window, defer
 that sort for vertically separated rows whose labels and clipped images
@@ -2442,6 +2459,15 @@ full string when the direction is uncertain. The mail test checks the
 shaped range for medium and long previews, wide labels, unbroken words,
 neutral prefixes and right-to-left paragraphs. Both list font windows
 compare the visible lines and their positions with a full frame.
+
+For a full paragraph of at least 64 UTF-16 units that is too short
+for a prefix or has no clamp, both Mac measurement paths can reuse
+one Core Text typesetter. Shape the whole line to test the fit. If it
+overflows, create the framesetter from that typesetter with the same
+line height. This applies to finite offers of at least one point.
+Keep one-line titles, tabs and mandatory breaks on their own paths.
+The two system label tests check the wrapped frame and compare its
+metrics with an independent full layout at fractional width.
 
 For a single run with zero spacing, a finite offer of at least one
 point and a positive clamp, both Mac measurement paths can use a

@@ -8,6 +8,49 @@ class RecordingScrollView: NSScrollView {
   override func scrollWheel(with event: NSEvent) { wheels.append(event) }
 }
 
+func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
+
+struct Revision {
+  struct Header { var whole = 0 }
+  var header = Header()
+  var nodes: [UInt32] = []
+  var dialogs: [UInt32] = []
+  var scroll_extents: [UInt32] = []
+  var removals: [UInt32] = []
+}
+
+MainActor.assumeIsolated {
+  let list = SceneScrollView(nodeId: 1, frame: NSMakeRect(0, 0, 320, 200))
+  var reads = 0
+  var placements = 0
+  var document = CGSize(width: 320, height: 2000)
+  func measure() -> CGSize {
+    reads += 1
+    return document
+  }
+  @MainActor func place(_ revision: Revision) {
+    updateAppScrollExtent(list, measure(), revision: revision) { placements += 1 }
+  }
+  place(Revision())
+  precondition(reads == 1 && list.flippedDoc.frame.size == document)
+  list.contentView.scroll(to: CGPoint(x: 0, y: 340))
+  for _ in 0..<8 { place(Revision()) }
+  precondition(reads == 1 && placements == 9, "a repaint measured the scroll subtree again")
+  precondition(list.contentView.bounds.minY == 340)
+  for revision in [
+    Revision(header: .init(whole: 1)), Revision(nodes: [2]), Revision(dialogs: [3]),
+    Revision(scroll_extents: [1]), Revision(removals: [4]),
+  ] {
+    document.height += 40
+    place(revision)
+    precondition(list.flippedDoc.frame.size == document)
+  }
+  list.resetForRecycle(oldId: 1, newId: 2, host: nil)
+  document.height = 1200
+  place(Revision())
+  precondition(reads == 7 && list.flippedDoc.frame.size == document)
+}
+
 // The engine can publish the new credit after AppKit has laid out the changed
 // safe area. Check the row on both sides of that boundary, including a stale
 // refresh of the previously published clearance.
@@ -281,6 +324,60 @@ MainActor.assumeIsolated {
     precondition(NSEdgeInsetsEqual(clip.contentInsets, target.safeAreaInsets))
     precondition(NSEdgeInsetsEqual(list.scrollerInsets, NSEdgeInsets()))
     precondition(clip.scrollPosition == distance)
+  }
+}
+
+// A page can expand under fixed controls. Its top padding still reads
+// the same safe edge, so the engine has no new credit to publish.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 830, 240)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  pane.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: 84, right: 84)
+  for layoutFirst in [true, false] {
+    for start in [CGPoint(x: 91, y: 91), CGPoint(x: 288, y: 138), .zero] {
+      let owner = SessionView()
+      let page = SceneScrollView(nodeId: 33, frame: NSMakeRect(0, 100, 580, 140))
+      owner.views[33] = page
+      page.host = owner
+      pane.addSubview(page)
+      defer { page.removeFromSuperview() }
+      let size = CGSize(width: 868, height: 278)
+      page.updateExtent(size)
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      let clip = page.contentView
+      precondition(clip.scrollRange.size == CGSize(width: 288, height: 138))
+      clip.scrollToPosition(start)
+      owner.enqueueMacScroll(page, allowQuiet: false, interactive: false)
+      owner.flushMacScrollReports()
+      owner.ends.removeAll()
+      let count = owner.scrollReports.postedCount
+      updateAppScrollExtent(page, size, paneSize: frame.size) { page.frame = frame }
+      if layoutFirst { pane.layoutSubtreeIfNeeded() }
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      let expected = CGPoint(x: min(start.x, 122), y: min(start.y, 122))
+      precondition(
+        clip.scrollRange.size == CGSize(width: 122, height: 122),
+        "unexpected pane range \(clip.scrollRange)")
+      precondition(
+        clip.scrollPosition == expected,
+        "layout first \(layoutFirst), pane moved \(start) to \(clip.scrollPosition), expected \(expected)"
+      )
+      owner.flushMacScrollReports()
+      precondition(owner.scrollReports.postedCount == count + 1 && owner.ends.isEmpty)
+      precondition(
+        owner.lastStrip?.0 == expected.y && owner.lastStrip?.1 == 122, "reported the interim clip")
+      let writes = page.insetWrites
+      page.updateExtent(CGSize(width: size.width + 90, height: size.height + 90))
+      page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      pane.layoutSubtreeIfNeeded()
+      precondition(
+        clip.scrollPosition == expected, "an append moved the reader to \(clip.scrollPosition)")
+      precondition(page.insetWrites == writes, "unchanged clearance rewrote insets")
+    }
   }
 }
 

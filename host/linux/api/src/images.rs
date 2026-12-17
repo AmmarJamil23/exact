@@ -8,6 +8,9 @@ const MIB: usize = 1024 * 1024;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Images {
+    #[cfg(feature = "transfers")]
+    #[serde(skip)]
+    pub photos: photos::Photos,
     /// Installed from the binary section before checking the plan.
     #[serde(skip)]
     pub files: BTreeMap<String, Vec<u8>>,
@@ -256,6 +259,10 @@ impl Images {
 
     pub(super) fn collect(root: &Path, plan: &Plan) -> Result<Self, String> {
         let mut images = Self::baked(plan)?;
+        #[cfg(feature = "transfers")]
+        {
+            images.photos = photos::Photos::collect(root, plan)?;
+        }
         if !images.files.is_empty() {
             let base = root.canonicalize().map_err(|e| e.to_string())?;
             let mut remaining = 16 * MIB;
