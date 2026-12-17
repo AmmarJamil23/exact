@@ -140,7 +140,7 @@ def stage_android(app, stage, document, replay):
     return True
 
 
-def setup(app, *, web=False, android=False, replay=False, ios=False, ios_simulator=False, macos=False,
+def setup(app, *, web=False, android=False, replay=False, ai=False, ios=False, ios_simulator=False, macos=False,
           apple_archive=None):
     if replay and not android:
         raise ValueError("--replay requires --android")
@@ -169,6 +169,8 @@ def setup(app, *, web=False, android=False, replay=False, ios=False, ios_simulat
         stage = work / "install"
         stage.mkdir()
         stage_sources(app, stage, registered)
+        if ai:
+            shutil.copyfile(regular(SOURCE / "report-ai.ts"), stage / "report-ai.ts")
         if not registered:
             register(work, document)
         changed = not registered
@@ -200,6 +202,7 @@ if __name__ == "__main__":
     parser.add_argument("--web", action="store_true", help="bundle the pinned browser SDK")
     parser.add_argument("--android", action="store_true", help="add the Android libraries and INTERNET permission")
     parser.add_argument("--replay", action="store_true", help="include Android's optional replay library")
+    parser.add_argument("--ai", action="store_true", help="add the optional TypeScript AI tracing helper")
     parser.add_argument("--ios", action="store_true", help="stage the iOS device framework")
     parser.add_argument("--ios-simulator", action="store_true", help="stage the iOS Simulator framework")
     parser.add_argument("--macos", action="store_true", help="stage the macOS framework")

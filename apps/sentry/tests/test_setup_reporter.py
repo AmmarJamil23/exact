@@ -126,6 +126,28 @@ class SetupTest(unittest.TestCase):
                 setup(self.app, ios=True, macos=True, apple_archive=archive)
             self.assertEqual(before, self.snapshot())
 
+    def test_ai_tracing_is_optional_and_can_be_added_after_setup(self):
+        helper = self.app / "report-ai.ts"
+        setup(self.app)
+        self.assertFalse(helper.exists())
+        setup(self.app, ai=True)
+        self.assertIn("function traceAI", helper.read_text())
+        before = self.snapshot()
+        setup(self.app, ai=True)
+        self.assertEqual(self.snapshot(), before)
+        helper.write_text("mine")
+        setup(self.app)
+        with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+            setup(self.app, ai=True)
+        self.assertEqual(helper.read_text(), "mine")
+
+    def test_conflicting_ai_helper_rolls_back_first_install(self):
+        (self.app / "report-ai.ts").write_text("mine")
+        before = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+            setup(self.app, ai=True)
+        self.assertEqual(self.snapshot(), before)
+
     def test_collision_or_redirect_leaves_the_app_untouched(self):
         for name in ("report.ts", "build-id.ts", str(MODULE), "modules/reporter-link"):
             with self.subTest(name=name):

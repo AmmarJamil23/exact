@@ -319,6 +319,50 @@ dots, underscores or hyphens. Keep `sentry.` reserved for the SDK.
 The iOS and Android SDKs can also include `frames_total`, `frames_slow`
 and `frames_frozen` when the transaction spans display frames.
 
+## Trace an AI operation
+
+Run [setup](README.md#use-the-pattern-in-an-app) with `--ai` and a
+positive `tracesSampleRate` in your app. Use the optional
+[traceAI helper](report-ai.ts) around your existing model call. The
+last callback reads usage from a successful result. For example,
+`ask` below returns a model name and token counts alongside the reply.
+
+```ts
+import { beginTrace, finishTrace } from 'local/reporter';
+import { traceAI } from './report-ai';
+
+export async function search() {
+  const recorder = { beginTrace, finishTrace };
+  const agent = 'ShopAssistant';
+  return traceAI(recorder, { operation: 'invoke_agent', agent }, async parent => {
+    return traceAI(recorder, {
+      operation: 'chat', agent, parent, provider: 'example', model: 'shop-2',
+    }, ask, reply => ({
+      responseModel: reply.model,
+      inputTokens: reply.inputTokens,
+      outputTokens: reply.outputTokens,
+    }));
+  });
+}
+```
+
+For a tool call use `{ operation: 'execute_tool', tool: 'findOrder',
+agent, parent }`. For a streamed result, await the whole stream inside
+the callback and pass `streaming: true` and the measured `firstChunkMs`.
+Use inclusive token counts. Break them down with `cacheReadTokens`,
+`cacheWriteTokens` and `reasoningTokens` if the provider reports them.
+The helper skips the usage callback on unsampled calls and ignores
+inconsistent subtotals. A failed operation retains its error.
+
+Use static identifiers for providers, agents, tools, pipelines and
+models. To group spans, pass the same opaque `conversationId` to each
+call, either a UUID or 32 hexadecimal digits. Never use a user ID, a
+credential or prompt text as a label. These
+[Sentry AI spans](https://develop.sentry.dev/sdk/telemetry/traces/modules/ai-agents/)
+omit prompts, responses, tool arguments and results. They can show
+timings and usage without a transcript. The app supplies the metadata
+explicitly and chooses which calls to trace.
+
 ## Logs, metrics and feedback
 
 The sample explicitly calls `log` and `metric` when the coupon fails.

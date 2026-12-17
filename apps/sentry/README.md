@@ -231,6 +231,11 @@ collisions. It leaves your Contract, TypeScript entry point, package
 manager and install scripts alone. Repeating the command keeps your
 edits to the implementation and checks that the declaration still matches.
 
+Add `--ai` to install [report-ai.ts](report-ai.ts) for
+[agent, model and tool spans](DIAGNOSTICS.md#trace-an-ai-operation).
+This can also be added later. Omit the flag on subsequent runs if
+you customize the helper.
+
 Omit `--web` to install just the sources. With `--web`, the helper
 bundles the browser SDK using this sample's pinned dependencies.
 Run it again after a fresh checkout to recreate the ignored bundle.

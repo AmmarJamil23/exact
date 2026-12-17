@@ -34,7 +34,7 @@ const statuses = Object.freeze([
 ] as const);
 export type ReportStatus = typeof statuses[number];
 type Outcome = { status: ReportStatus; attributes: ReportFields | null };
-type Tracing = {
+export type Tracing = {
   tracingSuppressed?: boolean;
   tracesSampler?(context: Pick<Span, 'name' | 'operation'>): number | boolean | null;
   beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null; sampleRate: number | null }): Promise<ReportTrace>;
