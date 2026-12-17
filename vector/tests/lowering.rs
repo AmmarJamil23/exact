@@ -110,6 +110,22 @@ fn a_fill_bound_to_state_is_a_row() {
     );
 }
 
+#[test]
+fn compiled_svg_tint_component_bakes_geometry_with_dynamic_color_row() {
+    let plan = contract::compile(
+        "component App\n  view\n    column\n      ShellIcon(size=16, color=\"#ef4444\")\n      ShellIcon(size=16, color=\"light-dark(#111111, #eeeeee)\")\ncomponent ShellIcon\n  props\n    size: number\n    color: string\n  view\n    svg width=size height=size viewBox=\"0 0 24 24\" color=color\n      path d=\"M2 2h20v20H2z\" fill=\"currentColor\"\n",
+    )
+    .unwrap();
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+    let (records, refusals) = lower_plan(&plan, None);
+    assert_eq!(refusals, vec![]);
+    assert_eq!(records.len(), 1);
+    let r = &records[0].record;
+    assert_eq!(r.rows.iter().map(|row| row.what).collect::<Vec<_>>(), vec![Dynamic::Color]);
+    assert_eq!(r.nodes[0].shape.as_ref().unwrap().fill, Paint::Row(0));
+}
+
 /// Each arc becomes cubics of at most 90°, whose radial error is at most
 /// 2.8e-4 of the radius (the bound of a 90° cubic is 2.73e-4).
 #[test]

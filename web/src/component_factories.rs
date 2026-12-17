@@ -16,15 +16,22 @@ use crate::{
     expr::{lower, Scope},
     plan::Plan,
     projection::styles::{css_name, disposition, Disposition, Printer},
+    projection::{enclosing_arm, enclosing_region_arm},
+    resource::quote,
 };
 use exact_kernel_style::StyleId;
-use exact_plan::{BindingsRow, Code, ComponentDefsId, ComponentUsesId, Opcode, TypeKind};
+use exact_plan::{
+    ArmsId, BindingsRow, Code, ComponentDefsId, ComponentUsesId, DerivesId, Opcode, RegionKind,
+    TypeKind,
+};
 
-/// Runtime helper formatting a dynamic numeric style binding inside a compiled-once component.
+/// Runtime helper formatting a dynamic numeric or SVG tint style binding inside a compiled-once
+/// component.
 pub(crate) fn dynamic_numeric_style(
     plan: &Plan,
     b: &BindingsRow,
     scope: &Scope,
+    leaf: &mut impl FnMut(&exact_plan::Value) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
     if scope.component_def.is_none() {
         return Ok(None);
@@ -39,7 +46,7 @@ pub(crate) fn dynamic_numeric_style(
         printer,
         Printer::Px | Printer::Length | Printer::Number | Printer::Percent
     ) {
-        return Ok(None);
+        return svg_tint_style(plan, b, scope, leaf);
     }
     // A numeric prop can feed a string like `25%`. Let the checked length
     // printer keep the expression's unit, just as it does for an inline use.
@@ -70,6 +77,107 @@ pub(crate) fn dynamic_numeric_style(
         _ => unreachable!(),
     };
     Ok(Some(expr))
+}
+
+// The scope around a use site, across slot fills, lets `finite` lower its argument's conditions.
+fn use_arg_scope(plan: &Plan, u: &exact_plan::ComponentUsesRow) -> Scope {
+    let site = |arm: Option<ArmsId>, node: Option<exact_plan::NodesId>| {
+        arm.or_else(|| node.and_then(|n| enclosing_arm(plan, n)))
+    };
+    let (mut arm, mut chain) = (site(u.arm, u.parent), vec![]);
+    while let Some(a) = arm.filter(|a| !chain.contains(a)) {
+        chain.push(a);
+        arm = enclosing_region_arm(plan, plan.region(plan.arm(a).region)).or_else(|| {
+            let uf = plan
+                .component_use_frames
+                .iter()
+                .find(|f| f.slot_arm == Some(a))?;
+            let used = plan.component_use(uf.use_id);
+            site(used.arm, used.parent)
+        });
+    }
+    let mut s = Scope::default();
+    let mut defs = plan.component_defs.iter().enumerate();
+    if let Some((i, d)) = defs.find(|(_, d)| Some(&d.arm) == chain.last()) {
+        s.component_def = Some((
+            i as u32,
+            d.props.start,
+            d.props.len,
+            plan.arm(d.arm).region.0,
+        ));
+    }
+    for &a in chain.iter().rev() {
+        let (id, first) = (plan.arm(a).region, |r: &exact_plan::RegionsRow| {
+            r.arms.iter().next() == Some(a)
+        });
+        let (v, i) = match plan.region(id).kind {
+            RegionKind::Each => (Some("v".into()), Some("i".into())),
+            RegionKind::Match if first(plan.region(id)) => (Some("v".into()), None),
+            _ => (None, None),
+        };
+        s = s.with(v, i, false).in_region(id.0);
+    }
+    s
+}
+
+/// Print a direct string prop bound to `color` inside a compiled-once component as a lookup
+/// over every finite string its uses pass, each formatted by `leaf` (`LLP 1191` S4a,
+/// `LLP 1243.002` D4).
+fn svg_tint_style(
+    plan: &Plan,
+    b: &BindingsRow,
+    scope: &Scope,
+    leaf: &mut impl FnMut(&exact_plan::Value) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    let (Some((def, start, len, _)), Some(StyleId::TextColor)) =
+        (scope.component_def, StyleId::from_bit(u32::from(b.id)))
+    else {
+        return Ok(None);
+    };
+    let ops = exact_plan::bytecode::instructions(plan.code(b.expr)).collect::<Vec<_>>();
+    let prop = match ops.as_slice() {
+        [Ok(load), Ok(ret)] if load.op == Opcode::LoadDerive && ret.op == Opcode::Return => {
+            u32::try_from(load.args[0])
+                .ok()
+                .filter(|d| (start..start + len).contains(d))
+        }
+        _ => None,
+    };
+    let Some(prop) =
+        prop.filter(|&d| plan.type_(plan.derive(DerivesId(d)).ty).kind == TypeKind::String)
+    else {
+        return Ok(None);
+    };
+    let mut values = std::collections::BTreeSet::new();
+    for u in plan.component_uses.iter().filter(|u| u.def.0 == def) {
+        let Some(arg) = u.args.iter().nth((prop - start) as usize) else {
+            return Ok(None);
+        };
+        let mut add = |v: &exact_plan::Value| {
+            values.insert(v.as_str().ok_or("tint")?.to_owned());
+            Ok(String::new())
+        };
+        if crate::expr::finite(plan, plan.arg(arg).expr, &use_arg_scope(plan, u), &mut add).is_err()
+        {
+            return Ok(None);
+        }
+    }
+    let leaves = values
+        .iter()
+        .map(|v| Ok((quote(v), leaf(&exact_plan::Value::str(v))?)));
+    let map = leaves.collect::<Result<Vec<_>, String>>()?;
+    Ok(match map.as_slice() {
+        [] => None,
+        [(_, css)] => Some(css.clone()),
+        _ => {
+            let map: Vec<_> = map.iter().map(|(k, css)| format!("{k}:{css}")).collect();
+            Some(format!(
+                "({{{}}}[$p[{}]]??\"\")",
+                map.join(","),
+                prop - start
+            ))
+        }
+    })
 }
 
 fn def_has_slot(plan: &Plan, def_id: ComponentDefsId) -> bool {

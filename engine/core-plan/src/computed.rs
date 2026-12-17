@@ -599,6 +599,18 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
             }
         }
     }
+    if property == exact_core::style_ir::StylePropId::COLOR {
+        let raw = value.as_str()?.trim();
+        if raw.eq_ignore_ascii_case("currentcolor")
+            || raw.eq_ignore_ascii_case("inherit")
+            || raw.eq_ignore_ascii_case("unset")
+        {
+            return Some(Declaration::Clear);
+        }
+        let resolved = crate::theme::colour(_p, raw).unwrap_or(raw);
+        let lit = exact_core::style_ir::literal::Literal::Str(resolved);
+        return exact_core::style_ir::literal::value_in(property, lit, None).map(Declaration::Set);
+    }
     let lit = match value {
         Value::Bool(b) => exact_core::style_ir::literal::Literal::Bool(*b),
         Value::Number(n) => exact_core::style_ir::literal::Literal::Number(*n),
