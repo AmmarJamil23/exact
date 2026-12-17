@@ -4,10 +4,10 @@ import type {
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
-type Span = { name: string; operation: string };
+type Span = { name: string; operation: string; parent?: ReportTrace | null };
 type Outcome = { failed: boolean; attributes: ReportTag[]; httpStatus: number | null };
 type Tracing = {
-  beginTrace(span: Span): Promise<ReportTrace>;
+  beginTrace(span: Span & { parent: ReportTrace | null }): Promise<ReportTrace>;
   finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
 };
 
@@ -18,7 +18,8 @@ export async function withTrace<T>(
   run: (trace: ReportTrace | null, outcome: Outcome) => T | Promise<T>,
 ): Promise<T> {
   let trace: ReportTrace | null = null;
-  try { trace = await recorder.beginTrace(span); } catch {}
+  const { name, operation } = span;
+  try { trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null }); } catch {}
   const outcome: Outcome = { failed: false, attributes: [], httpStatus: null };
   try {
     return await run(trace, outcome);
@@ -34,11 +35,12 @@ export async function withTrace<T>(
 
 export function traceRequest<T extends { status: number }>(
   recorder: Tracing & { traceHeaders(input: { trace: ReportTrace }): Promise<ReportHeaders> },
-  request: { method: string; route: string; url: string; trustedOrigins: string[] },
+  request: { method: string; route: string; url: string; trustedOrigins: string[]; parent?: ReportTrace | null },
   send: (url: string, headers: ReportHeaders | null) => Promise<T>,
 ): Promise<T> {
   const { method, route, url, trustedOrigins } = request;
-  return withTrace(recorder, { name: method + ' ' + route, operation: 'http.client' }, async (trace, result) => {
+  const span = { name: method + ' ' + route, operation: 'http.client', parent: request.parent };
+  return withTrace(recorder, span, async (trace, result) => {
     result.attributes = [{ key: 'http.request.method', value: method }];
     // match a complete authority. the transport must refuse redirects to another origin.
     const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
@@ -132,7 +134,7 @@ export function reportAction<T>(
   recover?: (eventId: string, trace: ReportTrace | null) => T | Promise<T>,
 ): Promise<T> {
   const { name, operation, details } = action;
-  return withTrace(recorder, { name, operation }, (trace, result) => withErrorReporting<T>(
+  return withTrace(recorder, action, (trace, result) => withErrorReporting<T>(
     () => {
       result.attributes = action.attributes ?? [];
       return run(trace);

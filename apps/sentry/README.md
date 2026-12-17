@@ -219,27 +219,27 @@ storage while keeping errors and the sampling decision on requests.
 
 ### Trace navigation and HTTP requests
 
-Give each screen a stable name. In this example `loadCheckout` loads
-the data for the screen and `sendRequest` calls the app's HTTP provider.
-The HTTP result must include a numeric `status`.
+Give each screen a stable name. Pass its trace as `parent` to
+`withTrace`, `reportAction` or `traceRequest` to see the work underneath
+it. Await each child before leaving the parent. Finishing a parent
+cancels any of its unfinished spans. Omit `parent` for independent work.
+Here `sendRequest` calls the app's HTTP provider and returns a numeric
+`status` with the response.
 
 ```ts
 import { beginTrace, finishTrace, traceHeaders } from 'local/reporter';
 import { withTrace, traceRequest } from './report';
 
-export async function openCheckout() {
+export async function openCheckout(orderUrl: string) {
   const checkout = { name: 'Checkout', operation: 'navigation' };
-  return withTrace({ beginTrace, finishTrace }, checkout, trace => loadCheckout(trace));
-}
-
-export async function getOrder(orderUrl: string) {
   const recorder = { beginTrace, finishTrace, traceHeaders };
-  return traceRequest(recorder, {
+  return withTrace(recorder, checkout, screen => traceRequest(recorder, {
+    parent: screen,
     method: 'GET',
     route: '/orders/:id',
     url: orderUrl,
     trustedOrigins: ['https://api.example.test'],
-  }, (url, headers) => sendRequest({ url, headers }));
+  }, (url, headers) => sendRequest({ url, headers })));
 }
 ```
 

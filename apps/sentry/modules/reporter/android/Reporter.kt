@@ -2,6 +2,7 @@ package exact.local.reporter
 
 import exact.android.ExactModuleContext
 import io.sentry.Breadcrumb
+import io.sentry.ISpan
 import io.sentry.ITransaction
 import io.sentry.ProfileLifecycle
 import io.sentry.PropagationContext
@@ -166,46 +167,62 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
     }
 }
 
+private class RunningSpan(val span: ISpan, val transaction: ITransaction)
+
 private class ActiveTraces : AutoCloseable {
-    private val active = mutableMapOf<String, ITransaction>()
+    private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
-    @Synchronized fun begin(name: String, operation: String): ReportTrace {
+    @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?): ReportTrace {
         check(!closed && active.size < 64)
-        val span = Sentry.startTransaction(name, operation)
+        val owner = parent?.let { running(it) }
+        val transaction = owner?.transaction ?: Sentry.startTransaction(name, operation)
+        val span = owner?.span?.startChild(operation, name) ?: transaction
         val trace = span.spanContext
         val id = trace.spanId.toString()
-        active[id] = span
+        check(!span.isNoOp && !span.isFinished && id !in active)
+        active[id] = RunningSpan(span, transaction)
         return ReportTrace(traceId = trace.traceId.toString(), spanId = id)
     }
 
-    @Synchronized fun running(trace: ReportTrace): ITransaction {
-        val span = checkNotNull(active[trace.spanId])
-        check(span.spanContext.traceId.toString() == trace.traceId)
-        return span
+    @Synchronized fun running(trace: ReportTrace): RunningSpan {
+        val current = checkNotNull(active[trace.spanId])
+        check(current.span.spanContext.traceId.toString() == trace.traceId)
+        return current
     }
 
-    @Synchronized fun take(trace: ReportTrace): ITransaction =
-        running(trace).also { active.remove(trace.spanId) }
+    @Synchronized fun take(trace: ReportTrace): ISpan {
+        val span = running(trace).span
+        val ending = mutableSetOf(trace.spanId)
+        // insertion order guarantees a parent precedes all its children.
+        for ((id, current) in active) {
+            if (current.span.spanContext.parentSpanId?.toString() in ending) ending.add(id)
+        }
+        for (id in ending.toList().asReversed()) {
+            val current = active.remove(id)
+            if (id != trace.spanId) current?.span?.finish(SpanStatus.CANCELLED)
+        }
+        return span
+    }
 
     override fun close() {
         val pending = synchronized(this) {
             closed = true
-            active.values.toList().also { active.clear() }
+            active.values.toList().asReversed().also { active.clear() }
         }
-        for (span in pending) span.finish(SpanStatus.CANCELLED)
+        for (current in pending) current.span.finish(SpanStatus.CANCELLED)
     }
 }
 
 private fun ExactModuleContext.traces() = sessionResource(ActiveTraces::class.java, ::ActiveTraces)
 
-suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String): ReportTrace {
+suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?): ReportTrace {
     start(context)
-    return context.traces().begin(name, operation)
+    return context.traces().begin(name, operation, parent)
 }
 
 suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): ReportHeaders {
-    val span = context.traces().running(trace)
+    val span = context.traces().running(trace).span
     return ReportHeaders(
         sentryTrace = span.toSentryTrace().value,
         baggage = span.toBaggageHeader(null)?.value
@@ -228,13 +245,13 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()
-    val span = details.trace?.let { context.traces().running(it) }
+    val current = details.trace?.let { context.traces().running(it) }
     val id = Sentry.captureEvent(event) { scope ->
-        if (span != null) {
+        if (current != null) {
             // the sdk writes a newly buffered replay id into the current transaction's baggage.
-            scope.setTransaction(span)
-            event.transaction = span.name
-            event.contexts.setTrace(SpanContext(span.spanContext))
+            scope.setTransaction(current.transaction)
+            event.transaction = current.transaction.name
+            event.contexts.setTrace(SpanContext(current.span.spanContext))
         } else {
             scope.setPropagationContext(PropagationContext())
         }
@@ -294,7 +311,7 @@ suspend fun captureMessage(
 private fun ExactModuleContext.fields(attributes: List<ReportTag>, trace: ReportTrace?): SentryAttributes {
     val fields = attributes.associateTo(mutableMapOf<String, Any>()) { it.key to it.value }
     if (trace != null) {
-        val live = traces().running(trace).spanContext
+        val live = traces().running(trace).span.spanContext
         fields["report.trace"] = live.traceId.toString()
         fields["report.span"] = live.spanId.toString()
     }

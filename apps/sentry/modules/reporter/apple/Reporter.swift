@@ -123,9 +123,15 @@ final class ReporterModule: ExactModule {
   {
     guard active.count < 64 else { throw ReportError.invalidTrace }
     start()
-    let span = SentrySDK.startTransaction(
-      name: args.name, operation: args.operation, bindToScope: false)
+    let span: any Span
+    if let parent = args.parent {
+      span = try running(parent).startChild(operation: args.operation, description: args.name)
+    } else {
+      span = SentrySDK.startTransaction(
+        name: args.name, operation: args.operation, bindToScope: false)
+    }
     let id = span.spanId.sentrySpanIdString
+    guard !span.isFinished, active[id] == nil else { throw ReportError.invalidTrace }
     active[id] = span
     return ReportTrace(traceId: span.traceId.sentryIdString, spanId: id)
   }
@@ -135,6 +141,15 @@ final class ReporterModule: ExactModule {
       throw ReportError.invalidTrace
     }
     return span
+  }
+
+  private func remove(_ span: any Span) {
+    let id = span.spanId.sentrySpanIdString
+    active[id] = nil
+    for child in active.values where child.parentSpanId?.sentrySpanIdString == id {
+      remove(child)
+      child.finish(status: .cancelled)
+    }
   }
 
   func traceHeaders(context: CallContext, args: LocalReporter_TraceHeadersArgs) async throws
@@ -147,7 +162,7 @@ final class ReporterModule: ExactModule {
 
   func finishTrace(context: CallContext, args: LocalReporter_FinishTraceArgs) async throws {
     let span = try running(args.trace)
-    active[args.trace.spanId] = nil
+    remove(span)
     for field in args.attributes { span.setData(value: field.value, key: field.key) }
     guard let code = args.httpStatus else {
       span.finish(status: args.failed ? .internalError : .ok)
@@ -172,8 +187,10 @@ final class ReporterModule: ExactModule {
   }
 
   override func destroy() {
-    for span in active.values { span.finish(status: .cancelled) }
-    active.removeAll()
+    while let span = active.values.first {
+      remove(span)
+      span.finish(status: .cancelled)
+    }
     super.destroy()
   }
 

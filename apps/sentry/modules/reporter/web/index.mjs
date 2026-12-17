@@ -88,12 +88,27 @@ export function createReporter(transport, retryOffline = false) {
     return scope;
   }
 
+  function running(trace) {
+    const current = active.get(trace.spanId);
+    if (!current || current.traceId !== trace.traceId) throw new Error('Inactive trace');
+    return current;
+  }
+
   function inTrace(trace, callback) {
     if (!trace) return callback(newScope());
-    const running = active.get(trace.spanId);
-    if (!running || running.traceId !== trace.traceId) throw new Error('Inactive trace');
+    const { scope, span } = running(trace);
     // keep the sdk's ambient scope limited to the synchronous call that records the item.
-    return withScope(running.scope.clone(), () => withActiveSpan(running.span, callback));
+    return withScope(scope.clone(), () => withActiveSpan(span, callback));
+  }
+
+  function cancelChildren(parentId) {
+    for (const [id, current] of active) {
+      if (current.parentId !== parentId) continue;
+      cancelChildren(id);
+      active.delete(id);
+      current.span.setStatus({ code: 2, message: 'cancelled' });
+      withScope(current.scope, () => current.span.end());
+    }
   }
 
   function capture(scope, { userId, tags, contexts, fingerprint, breadcrumbs }, event) {
@@ -110,14 +125,15 @@ export function createReporter(transport, retryOffline = false) {
     async initialize({ deployment }) {
       start(deployment);
     },
-    async beginTrace({ name, operation }) {
+    async beginTrace({ name, operation, parent }) {
       if (active.size >= 64) throw new Error('Too many active traces');
+      const parentSpan = parent ? running(parent).span : null;
       const scope = newScope();
       const span = withScope(scope, () => startInactiveSpan({
-        name, op: operation, scope, forceTransaction: true, parentSpan: null,
+        name, op: operation, scope, forceTransaction: !parentSpan, parentSpan,
       }));
       const { traceId, spanId } = span.spanContext();
-      active.set(spanId, { span, scope, traceId });
+      active.set(spanId, { span, scope, traceId, parentId: parent?.spanId });
       return { traceId, spanId };
     },
     async traceHeaders({ trace }) {
@@ -129,6 +145,7 @@ export function createReporter(transport, retryOffline = false) {
     async finishTrace({ trace, failed, attributes, httpStatus }) {
       inTrace(trace, () => {
         const { span } = active.get(trace.spanId);
+        cancelChildren(trace.spanId);
         active.delete(trace.spanId);
         span.setAttributes(fields(attributes));
         if (httpStatus != null) setHttpStatus(span, httpStatus);
@@ -170,11 +187,7 @@ export function createReporter(transport, retryOffline = false) {
     },
     destroy() {
       lifetime.abort();
-      for (const { span, scope } of active.values()) {
-        span.setStatus({ code: 2, message: 'cancelled' });
-        withScope(scope, () => span.end());
-      }
-      active.clear();
+      cancelChildren(undefined);
       if (session) {
         closeSession(session);
         client.captureSession(session);

@@ -228,6 +228,55 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   }
 });
 
+test('nested actions and requests keep their own span IDs in the same trace', async () => {
+  const { reporter, items } = receiver();
+  const origin = 'https://api.example.test';
+  let header;
+  const id = await withTrace(reporter, { name: 'Open', operation: 'navigation' }, screen =>
+    reportAction(reporter, { name: 'Load', operation: 'task', parent: screen }, async action => {
+      await traceRequest(reporter, {
+        parent: action, method: 'GET', route: '/cart', url: origin, trustedOrigins: [origin],
+      }, async (_, fields) => {
+        header = fields;
+        return { status: 200 };
+      });
+      return reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: action } });
+    }));
+  await reporter.destroy();
+  const spans = items.filter(([item]) => item.type === 'span').flatMap(([, batch]) => batch.items);
+  expect(spans).toHaveLength(3);
+  const screen = spans.find(s => s.name === 'Open');
+  const action = spans.find(s => s.name === 'Load');
+  const request = spans.find(s => s.name === 'GET /cart');
+  expect(action).toMatchObject({ trace_id: screen.trace_id, parent_span_id: screen.span_id });
+  expect(request).toMatchObject({ trace_id: screen.trace_id, parent_span_id: action.span_id });
+  expect(header.sentryTrace).toBe(`${screen.trace_id}-${request.span_id}-1`);
+  const message = items.find(([, event]) => event.event_id === id)[1];
+  expect(message.contexts.trace).toMatchObject({ trace_id: screen.trace_id, span_id: action.span_id });
+});
+
+test('closing a parent cancels only its own unfinished descendants', async () => {
+  const { reporter, items } = receiver();
+  const begin = parent => reporter.beginTrace({ name: 'Task', operation: 'task', parent });
+  const one = await begin(null);
+  const two = await begin(null);
+  const child = await begin(one);
+  const nested = await begin(child);
+  await expect(begin({ ...one, traceId: two.traceId })).rejects.toThrow();
+  await reporter.finishTrace({ trace: one, failed: false, attributes: [] });
+  for (const trace of [one, child, nested]) {
+    await expect(reporter.traceHeaders({ trace })).rejects.toThrow();
+    await expect(begin(trace)).rejects.toThrow();
+  }
+  const other = await begin(two);
+  expect(other.traceId).toBe(two.traceId);
+  await reporter.destroy();
+  const spans = items.filter(([item]) => item.type === 'span').flatMap(([, batch]) => batch.items);
+  expect(spans.map(s => s.span_id).sort()).toEqual(
+    [one, two, child, nested, other].map(trace => trace.spanId).sort()
+  );
+});
+
 test('unmounting one app closes its abandoned spans without affecting another app', async () => {
   const left = receiver();
   const right = receiver();
