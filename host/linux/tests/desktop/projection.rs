@@ -576,8 +576,13 @@ fn counter() -> (Host<(), impl Http>, Target) {
     #[cfg(not(feature = "reader-trial"))]
     let provider = ();
     let host = Host::boot(plan, "/", (), provider, (240, 96)).unwrap();
-    let node = host.find("go").unwrap();
-    let target = Target {
+    let go = target(&host, "go");
+    (host, go)
+}
+
+fn target(host: &Host<(), impl Http>, id: &str) -> Target {
+    let node = host.find(id).unwrap();
+    Target {
         visit: 1,
         node,
         generation: host
@@ -588,11 +593,72 @@ fn counter() -> (Host<(), impl Http>, Target) {
             .unwrap()
             .node
             .generation,
+    }
+}
+
+#[cfg(all(feature = "local", feature = "commands"))]
+#[test]
+fn seeded_data_commands_save_before_close_with_a_paint_pending() {
+    use crate::local::Local;
+    use exact_engine_api::Reply;
+    let notes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let folder = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let file = folder.path().join("app.contract");
+    std::fs::copy(notes.join("app.forma"), folder.path().join("app.forma")).unwrap();
+    std::fs::write(
+        &file,
+        source.replace("press=save", r#"press=save -exact-menu="file""#),
+    )
+    .unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    let app = api::describe(&notes, &plan, false).unwrap();
+    let options = Options::single(&app, &plan, LaunchUrl::default(), false);
+    let binding = app.binding.unwrap();
+    let db = folder.path().join("data");
+    let local = Local::open(&db, binding.clone()).unwrap();
+    let host = Host::boot_product(
+        plan,
+        "/notes/1",
+        (),
+        local,
+        (540, 480),
+        api::desktop_links(),
+    )
+    .unwrap();
+    let field = target(&host, "title");
+    let save = target(&host, "save");
+    replies_with(
+        host,
+        [
+            Action::Presented(1),
+            Action::Edit(field, 1, "Packing".into()),
+            // The edit staged another frame. Close can cancel its paint forever.
+            Action::Command(save, None),
+            Action::End,
+        ],
+        options,
+    );
+    let url = format!("{}/1", binding.url);
+    let mut reopened = Local::open(&db, binding).unwrap();
+    let Reply::Response { body, .. } = reopened.fetch("GET", &url, &[]) else {
+        panic!("missing note")
     };
-    (host, target)
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["title"],
+        "Packing"
+    );
 }
 
 fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>) -> Vec<Frame> {
+    replies_with(host, actions, Options::default())
+}
+
+fn replies_with(
+    host: Host<(), impl Http>,
+    actions: impl IntoIterator<Item = Action>,
+    options: Options,
+) -> Vec<Frame> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     for action in actions {
@@ -606,10 +672,11 @@ fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>)
         16.,
         Instant::now(),
         Channels {
+            drain_on_close: options.drain_on_close,
             system: Default::default(),
             entry: Default::default(),
             #[cfg(feature = "commands")]
-            commands: false,
+            commands: options.commands.is_some(),
             #[cfg(feature = "commands")]
             port: None,
             input,

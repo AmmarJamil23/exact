@@ -3,7 +3,7 @@
 mod bounds;
 mod caret;
 mod visible;
-use super::{prepare::Preparation, require, viewport::Layout, Motion, Reveal, Store, VIEW};
+use super::{prepare::Preparation, require, viewport::Layout, Motion, Store, VIEW};
 use std::{
     cell::Cell,
     ops::Range,
@@ -639,6 +639,7 @@ impl Line {
                 store.ready_rows.replace(Some(view.clone()));
                 return Ok(view.shaped);
             }
+            let pin = view.pin(store.reveal.get(), scroll)?;
             let focused = GetFocus() == store.hwnd;
             let caret = if focused && selection.is_empty() {
                 view.caret(store.active_end(&selection))?
@@ -748,7 +749,7 @@ impl Line {
                 ReleaseDC(Some(store.hwnd), dc);
                 result
             })?;
-            store.reveal.set(Reveal::Pinned);
+            store.reveal.set(pin);
             let resumed = store.waiting.take().is_some();
             store.moved.set(false);
             let previous = self.keep_layout(store, &view);

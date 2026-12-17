@@ -460,6 +460,9 @@ component App
   resource content = exactGeometry("sa-mac-content") as shape Box
   resource screen = exactGeometry("sa-mac-screen") as shape Box
   state covered = false
+  state margins = false
+  action adjust
+    margins = !margins
   state rows = range(80)
   state answer = ""
   action sample
@@ -479,7 +482,12 @@ component App
       text answer testId="answer"
       button "Sample" press=sample testId="sample"
       button "Toggle" press=toggle testId="toggle"
-      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40
+      button "Adjust" press=adjust testId="adjust"
+      list virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
+        -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
+        -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")
+        -exact-scroll-vertical-indicator-insets=(margins ? "18px 90px 17px" : "unset")
+        -exact-scroll-horizontal-indicator-insets=(margins ? "80px 11px 70px 8px" : "unset")
         for i in rows key=`r${i}`
           row height=40
             text `Message ${i}`

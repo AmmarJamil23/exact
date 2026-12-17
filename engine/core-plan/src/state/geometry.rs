@@ -16,6 +16,7 @@ pub(crate) struct Reading {
     regions: Option<[[i32; 4]; 5]>,
     minimum: Option<[i32; 4]>,
     keyboard: Option<Keyboard>,
+    adjusted: Option<[f32; 4]>,
     generation: u64,
 }
 
@@ -179,9 +180,14 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
         "keyboard" => keyboard(fields, ty, reading.keyboard),
         // Validate the requested schema even for capabilities without a report.
         // An absent native adjustment is distinct from a measured zero.
-        "scroll" => fields.optional(ty, false, |ty| {
+        "scroll" => fields.optional(ty, reading.adjusted.is_some(), |ty| {
             record(plan, ty, |field, ty| match field {
-                "adjustedContentInset" => lengths(plan, ty, EDGES, [0; 4]),
+                "adjustedContentInset" => record(plan, ty, |edge, _| {
+                    let index = EDGES.iter().position(|key| *key == edge)?;
+                    Some(Value::Number(f64::from(
+                        reading.adjusted.unwrap_or_default()[index],
+                    )))
+                }),
                 _ => None,
             })
         }),
@@ -209,6 +215,8 @@ pub(crate) fn valid(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -
 
 struct Entry {
     target: Option<SlotId>,
+    wants_scroll: bool,
+    adjustment: Option<(u32, [f32; 4])>,
     reading: Reading,
     answer: Value,
 }
@@ -244,6 +252,13 @@ impl Samples {
                     index,
                     Entry {
                         target: None,
+                        wants_scroll: plan.str(row.source) == "exactGeometry"
+                            && plan
+                                .type_(row.ty)
+                                .fields
+                                .iter()
+                                .any(|i| plan.str(plan.field(i).name) == "scroll"),
+                        adjustment: None,
                         reading: Reading::default(),
                         answer,
                     },
@@ -338,6 +353,37 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|g| g.safe)
     }
 
+    /// Walk only requested boxes. A reader may name an unmounted or non-scroll node.
+    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<SlotId> {
+        let samples = self.state.as_ref()?.geometry.as_ref()?;
+        let (&index, entry) = samples
+            .entries
+            .range(*cursor..)
+            .find(|(_, entry)| entry.wants_scroll && entry.target.is_some())?;
+        *cursor = index + 1;
+        entry.target
+    }
+
+    pub fn set_scroll_adjustment(
+        &mut self,
+        slot: SlotId,
+        generation: u32,
+        edges: Option<[f32; 4]>,
+    ) -> bool {
+        let Some(samples) = self.state.as_mut().and_then(|s| s.geometry.as_mut()) else {
+            return false;
+        };
+        let adjustment = edges.map(|v| (generation, v));
+        let mut changed = false;
+        for entry in samples.entries.values_mut() {
+            if entry.wants_scroll && entry.target == Some(slot) && entry.adjustment != adjustment {
+                entry.adjustment = adjustment;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn read_box(&self, slot: SlotId, document: Option<OwnerBlock>) -> Option<Reading> {
         let frame = self.owner_frame(slot, document)?;
         let [x, y, width, height] = frame.rect;
@@ -350,6 +396,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         Some(Reading {
             chain: None,
+            adjusted: None,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
@@ -415,6 +462,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .and_then(|id| self.read_box(id, document))
                         .unwrap_or_default()
                 };
+                // A recycled row can retain its slot while changing mount generation.
+                let adjustment = entry.adjustment.filter(|(generation, _)| {
+                    let Some(slot) = target else { return false };
+                    if entry.target != target || reading.frame.is_none() {
+                        return false;
+                    }
+                    let stamp = if const { SELECT & crate::WINDOWS != 0 } {
+                        self.style_reader().list_generation(slot)
+                    } else {
+                        None
+                    };
+                    stamp.or_else(|| reader.get(slot).map(|node| node.mount_generation))
+                        == Some(*generation)
+                });
+                reading.adjusted = adjustment.map(|(_, edges)| edges);
                 reading.generation = entry.reading.generation;
                 let project = |reading: &Reading| {
                     (samples.project)(&self.plan, row, Some(reading)).expect("admitted geometry")
@@ -429,6 +491,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     index,
                     Entry {
                         target,
+                        wants_scroll: entry.wants_scroll,
+                        adjustment,
                         answer: project(&reading),
                         reading,
                     },
