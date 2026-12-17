@@ -36,6 +36,7 @@ final class SessionView: SessionViewBase {
   var menuHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
   var glassBackdrops = MacGlassBackdrops()
+  var fieldMaterials = MacFieldMaterials()
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
   let scrollGeometry = MacScrollGeometry()
@@ -154,6 +155,7 @@ final class SessionView: SessionViewBase {
     cancelAppScrollReports(self)
     fieldStorage = nil
     glassBackdrops = MacGlassBackdrops()
+    fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
     cancelAppClock(self)
     callsStorage = nil

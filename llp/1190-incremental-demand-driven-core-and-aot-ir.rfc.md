@@ -204,6 +204,15 @@ Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
 for the row, including zero (`seeded_bound_field_capacity_excludes_text_and_test_id`).
 
+An identifier walk visits each list itself and its siblings. If no arm
+declares a test identifier, skip the mounted rows of virtual lists. Check
+the declarations and their ancestors once on the first lookup, including
+inactive arms and slot fills. Keep only the answer to that question in
+the mounted region. A change of window or a refused turn cannot change
+the declarations. Two unnamed windows separated by a named sibling
+require four collection checks, including the parent. A nested identifier
+must leave and return with its row.
+
 Check the requested index against the corresponding logical or rendered
 count before descending. Selection returns the handle and offset from
 the leaf it reaches. Removal uses one walk to find the entry and its

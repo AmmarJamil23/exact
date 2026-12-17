@@ -90,6 +90,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         WindowReader::new(self.state.as_ref())
     }
 
+    pub(in crate::state) fn unnamed_windows(&self) -> Option<WindowReader<'_>> {
+        let windows = self.window_reader()?;
+        let region = self.state.as_ref()?.region.as_ref()?;
+        let p = &self.plan;
+        // A row can mount a different arm later. Look for declarations,
+        // including descendants of a component or a slot fill.
+        let named = region.row_names.get_or_init(|| {
+            p.nodes.iter().any(|n| {
+                n.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == crate::vocab::PropId::TestId as u16
+                }) && core::iter::successors(Some(n), |a| a.parent.map(|id| p.node(id)))
+                    .any(|a| a.arm.is_some())
+            })
+        });
+        (!named).then_some(windows)
+    }
+
     pub(super) fn list(&self, id: SlotId) -> Option<&List> {
         self.window_reader()?.get(id).map(|(list, _)| list)
     }

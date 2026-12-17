@@ -5,7 +5,7 @@ use exact_apple_session::{
     SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Mailbox, Notification, Worker};
+use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -15,6 +15,7 @@ use std::slice;
 use std::sync::{Arc, Condvar, Mutex};
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
+type PendingShown = Arc<Mutex<BTreeMap<Sequence, ShownIdentity>>>;
 
 /// `Send + 'static` capability token crossing between the worker thread and main transport host.
 #[derive(Clone, Debug)]
@@ -156,7 +157,7 @@ struct WorkerCore {
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
-    pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
+    pending_shown: PendingShown,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(all(exact_host_appkit, exact_native))]
     requests: mac::WindowRequests,
@@ -283,7 +284,7 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some(identity) = self.pending_shown.lock().unwrap().pop_front() else {
+                let Some((_, identity)) = self.pending_shown.lock().unwrap().pop_first() else {
                     return Verdict::WrongSession;
                 };
                 #[cfg(exact_mac_reader)]
@@ -531,7 +532,7 @@ pub struct WorkerSession {
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
-    pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
+    pending_shown: PendingShown,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     output: String,
     error: String,
@@ -561,7 +562,7 @@ impl WorkerSession {
             fixtures_rx: Arc::new(Mutex::new(None)),
             clock: Arc::new(Mutex::new(SharedClock::new())),
             pending_signals: Arc::new(Mutex::new(VecDeque::new())),
-            pending_shown: Arc::new(Mutex::new(VecDeque::new())),
+            pending_shown: PendingShown::default(),
             pending_kept_seed: Arc::new(Mutex::new(None)),
             output: String::new(),
             error,
@@ -586,8 +587,7 @@ impl WorkerSession {
         let clock = Arc::new(Mutex::new(SharedClock::new()));
         let pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>> =
             Arc::new(Mutex::new(VecDeque::new()));
-        let pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
+        let pending_shown = PendingShown::default();
         let pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let meta_construct = meta.clone();
         let fixtures_construct = fixtures_rx.clone();
@@ -1287,19 +1287,16 @@ impl WorkerSession {
             generation: target.generation,
             input: Box::new(input),
         };
+        // Hold the lock through admission so the worker cannot consume a shown
+        // input before its identity is installed at the returned sequence.
         let mut identities = self.pending_shown.lock().unwrap();
-        identities.push_back(identity);
         match worker.post_pointer_coalesced(event) {
-            Ok((_sequence, replaced)) => {
-                if replaced {
-                    // The replaced input's identity immediately precedes the new one.
-                    let replaced = identities.len() - 2;
-                    identities.remove(replaced);
-                }
+            Ok((sequence, _)) => {
+                identities.insert(sequence, identity);
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     self.edits
-                        .insert(target.node, (target.generation, _sequence));
+                        .insert(target.node, (target.generation, sequence));
                 }
                 if let Some(q) = queued.as_mut() {
                     *q = true
@@ -1308,12 +1305,8 @@ impl WorkerSession {
             }
             // The observer keeps the unposted reading and reports it on a later pass.
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
-            Err(Verdict::QueueFull) if geometry => {
-                identities.pop_back();
-                false
-            }
+            Err(Verdict::QueueFull) if geometry => false,
             Err(v) => {
-                identities.pop_back();
                 self.error = format!("worker input {v:?}");
                 false
             }

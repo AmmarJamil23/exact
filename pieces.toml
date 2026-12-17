@@ -3609,6 +3609,7 @@ grow = [
   [7, "Keep Markdown edits local around paired backticks and exclude padding from the marker count (LLP 1197 D2)."],
   [23, "Resolve Windows selections before layout and distinguish line breaks from font changes on painted rows (LLP 1197 D2)."],
   [24, "Follow the leading or trailing edge of a letter during Windows arrow movement before layout (LLP 1197 D2)."],
+  [32, "Retain fenced code styles across local Windows edits and recheck possible closing fences (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -4226,6 +4227,7 @@ grow = [
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
   [475, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
+  [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
 ]
 
 [[piece]]
