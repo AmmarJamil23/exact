@@ -42,6 +42,8 @@ final class ReporterModule: ExactModule {
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     guard (0...1).contains(args.deployment.tracesSampleRate),
       (0...1).contains(args.deployment.nativeProfileSampleRate),
+      (0...1).contains(args.deployment.androidAnr?.nonFatalSampleRate ?? 0),
+      (0...1).contains(args.deployment.androidAnr?.profileSampleRate ?? 0),
       (0...1).contains(args.deployment.webProfile?.sampleRate ?? 0)
     else { throw ReportError.invalidSampleRate }
     for replay in [args.deployment.mobileReplay, args.deployment.webReplay].compactMap({ $0 }) {
@@ -120,6 +122,20 @@ final class ReporterModule: ExactModule {
       if let release = deployment?.release { options.releaseName = release }
       if let dist = deployment?.dist { options.dist = dist }
       options.enableAutoSessionTracking = deployment?.trackSessions == true
+      if deployment?.appleMetricKit == true {
+        // avoid a second hang or crash from the same incident.
+        options.enableAppHangTracking = false
+        options.enableMetricKitRawPayload = false
+        let reports = options.experimental.metrickit
+        reports.enabledDiagnosticReports = [
+          .hang, .appLaunch, .cpuException, .diskWriteException, .memoryException,
+        ]
+        reports.enabledMetricReports = [
+          .launchTimeToFirstDraw, .launchResumeTime, .launchOptimizedTimeToFirstDraw,
+          .launchExtended, .responsivenessHangTime, .animationHitchTimeRatio,
+          .animationScrollHitchTimeRatio,
+        ]
+      }
       options.enableAutoBreadcrumbTracking = false
       options.enableAutoPerformanceTracing = false
       options.enableNetworkTracking = false

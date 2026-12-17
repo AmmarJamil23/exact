@@ -60,6 +60,9 @@ export function createReporter(transport, retryOffline = false, context) {
     if (deployment) {
       const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
       if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
+      if (deployment.androidAnr) {
+        rates.push(deployment.androidAnr.nonFatalSampleRate, deployment.androidAnr.profileSampleRate);
+      }
       for (const config of [deployment.mobileReplay, deployment.webReplay]) {
         if (config) rates.push(config.sessionSampleRate, config.onErrorSampleRate);
       }

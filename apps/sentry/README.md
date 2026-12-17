@@ -421,6 +421,49 @@ These profiles show native stacks. They do not attribute samples to
 individual TypeScript functions running in Ibex. Use action traces
 for time spent inside a specific application operation.
 
+### Investigate a frozen screen
+
+Android already checks for [fatal ANRs](https://docs.sentry.io/platforms/android/responsiveness/fatal-anrs/).
+On Android 11 or later, set the following in `startReporting` for a local
+test. Both rates are independent of transaction sampling.
+
+```ts
+androidAnr: { nonFatalSampleRate: 1, profileSampleRate: 1 },
+```
+
+The first rate reports [hangs that recover](https://docs.sentry.io/platforms/android/responsiveness/non-fatal-anrs/).
+Look for a warning with mechanism `NonFatalAnr`, the main thread's stack
+and `contexts.non_fatal_anr.duration_ms`. The SDK's default threshold is
+700 ms. The second rate records main-thread samples for a foreground
+ANR. After relaunch, compare `contexts.profile.profiler_id` on the
+fatal event with the profile chunk. If Android terminates the app long
+after sampling stops, the SDK can report the ANR without a profile.
+The raw thread dump stays off. Set `androidAnr` back to `null` to
+disable both additions.
+
+[ActivityState.kt](modules/reporter/android/ActivityState.kt) supplies
+foreground changes to the SDK's hang sampler. Exact's library build
+omits AndroidX startup providers. This adapter uses internal APIs in
+Sentry Android 8.69.0. Retest it when changing SDK versions. In a
+temporary emulator copy only, add this to the end of `initialize` in
+`Reporter.kt`. Launch without a debugger. A warning should arrive after
+the screen unfreezes. Remove the line after testing.
+
+```kt
+Handler(Looper.getMainLooper()).postDelayed({ SystemClock.sleep(3200) }, 2000)
+```
+
+On iOS and macOS, `appleMetricKit: true` switches from the SDK's older
+hang detector to [Apple's hang reports](https://docs.sentry.io/platforms/apple/guides/ios/responsiveness/).
+It requests launch, CPU, disk write and memory diagnostics plus launch,
+hang and animation metrics where available. The regular crash handler
+continues to report crashes. The module excludes MetricKit crash reports
+and raw payload attachments. Apple controls which reports arrive and
+when. A successful simulator launch only verifies SDK setup.
+
+The extra sampling settings use experimental SDK APIs. Try them on test
+devices before choosing rates and reviewing the resulting error volume.
+
 ### Profile a web action
 
 On a test page you control, opt in to the

@@ -98,6 +98,22 @@ test('startup sets release metadata once per app without sending anything', asyn
   }
 });
 
+test('rejects invalid hang sampling rates before starting the client', async () => {
+  const { reporter, items } = receiver();
+  const deployment = { tracesSampleRate: 1, nativeProfileSampleRate: 0, tags: [], contexts: [] };
+  const rates = { nonFatalSampleRate: 1, profileSampleRate: 0 };
+  for (const key of Object.keys(rates)) {
+    for (const value of [-0.01, 1.01, NaN, Infinity]) {
+      const androidAnr = { ...rates, [key]: value };
+      await expect(reporter.initialize({ deployment: { ...deployment, androidAnr } }))
+        .rejects.toThrow('Invalid sample rate');
+    }
+  }
+  await reporter.initialize({ deployment: { ...deployment, androidAnr: rates, appleMetricKit: true } });
+  await reporter.destroy();
+  expect(items).toHaveLength(0);
+});
+
 test('sampling out a trace keeps the error and forwards the sampling decision', async () => {
   const { reporter, items } = receiver();
   const deployment = {

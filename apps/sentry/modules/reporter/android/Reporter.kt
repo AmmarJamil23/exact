@@ -1,5 +1,6 @@
 package exact.local.reporter
 
+import android.app.Activity
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +45,9 @@ import kotlin.coroutines.suspendCoroutine
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
     deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
+    deployment.androidAnr?.let {
+        require(it.nonFatalSampleRate in 0.0..1.0 && it.profileSampleRate in 0.0..1.0)
+    }
     for (replay in listOfNotNull(deployment.mobileReplay, deployment.webReplay)) {
         require(replay.sessionSampleRate in 0.0..1.0 && replay.onErrorSampleRate in 0.0..1.0)
     }
@@ -113,7 +117,8 @@ private fun restoreUpdate(event: SentryEvent) {
 private fun start(context: ExactModuleContext, deployment: ReportDeployment? = null) {
     synchronized(Sentry::class.java) {
         if (!Sentry.isEnabled()) {
-            val app = checkNotNull(context.androidContext).applicationContext
+            val host = checkNotNull(context.androidContext)
+            val app = host.applicationContext
             SentryAndroid.init(app) { options ->
                 options.dsn = "http://public@127.0.0.1:48761/1"
                 options.environment = deployment?.environment ?: "development"
@@ -130,6 +135,16 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isEnableScopePersistence = false
                 options.isTombstoneEnabled = true
                 options.isAttachRawTombstone = false
+                options.isAttachAnrThreadDump = false
+                deployment?.androidAnr?.let { anr ->
+                    options.nonFatalAnrSampleRate = anr.nonFatalSampleRate
+                    options.anrProfilingSampleRate = anr.profileSampleRate
+                    if (host is Activity && Build.VERSION.SDK_INT >= 30 &&
+                        (anr.nonFatalSampleRate > 0 || anr.profileSampleRate > 0)
+                    ) {
+                        options.integrations.add(0, HangTracking(host))
+                    }
+                }
                 options.isEnableAutoSessionTracking = deployment?.trackSessions == true
                 if (options.isEnableAutoSessionTracking) {
                     // the sdk moves the old session on its executor. wait on the module worker

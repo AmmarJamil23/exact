@@ -11,6 +11,8 @@ export async function startReporting(): Promise<boolean> {
       trackSessions: false,
       tracesSampleRate: 1,
       nativeProfileSampleRate: 0,
+      appleMetricKit: false,
+      androidAnr: null,
       webProfile: webProfile(0),
       mobileReplay: null,
       webReplay: null,

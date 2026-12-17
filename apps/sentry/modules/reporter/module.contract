@@ -36,6 +36,11 @@ type ReportReplay = {
   onErrorSampleRate: number,
 }
 
+type ReportAnr = {
+  nonFatalSampleRate: number,
+  profileSampleRate: number,
+}
+
 type ReportWebProfile = {
   sampleRate: number,
   asset: string,
@@ -49,6 +54,8 @@ type ReportDeployment = {
   trackSessions: bool,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,
+  appleMetricKit: bool,
+  androidAnr: ReportAnr?,
   webProfile: ReportWebProfile?,
   mobileReplay: ReportReplay?,
   webReplay: ReportReplay?,
