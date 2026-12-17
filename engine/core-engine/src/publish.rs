@@ -311,6 +311,14 @@ where
                 .sites
                 .project::<EDITS>(core, &self.view.entries, &mut numbers)?,
         };
+        #[cfg(exact_host_appkit)]
+        let projection = {
+            let mut projection = projection;
+            if let Some(history) = &self.view.entries.history {
+                history.publish(&mut projection.tables, &numbers, session);
+            }
+            projection
+        };
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
             let reader = session.reader();
             let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = projection

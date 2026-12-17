@@ -8,110 +8,177 @@ use exact_apple_tool::{
 use exact_plan::{Opcode, Plan};
 use exact_schema::{NodeType, PropId};
 
-/// Resolved single-archive build selection for a macOS Core product (`P11`).
-#[derive(Clone, Debug)]
-pub struct SelectedPlan {
-    pub archive_plan: CoreArchivePlan,
-    pub typography: bool,
-    pub custom_fonts: bool,
-    pub font_families: bool,
-    pub worker_font_weights: Vec<u32>,
-    pub native_hints: bool,
-    pub scene_admission: bool,
-    pub caret_color: bool,
-    pub appearance: bool,
-    pub visual_effects: bool,
-    pub snap: bool,
-    pub scroll_indicators: bool,
-    pub scroll: bool,
-    pub virtual_lists: bool,
-    pub pinned_headers: bool,
-    pub grouped_rows: bool,
-    pub viewport: bool,
-    pub opening_cover: bool,
-    pub window_page: bool,
-    pub window_name: bool,
-    pub keep_running: bool,
-    pub accessory: bool,
-    pub image_edges: bool,
-    pub image_events: exact_apple_tool::build::ImageEvents,
-    pub symbol_paint: bool,
-    pub field: bool,
-    pub recipient_fields: bool,
-    pub markdown_editor: bool,
-    pub textarea: bool,
-    pub growing_textarea: bool,
-    pub form_controls: bool,
-    pub tab_strips: bool,
-    pub radio_strips: bool,
-    pub choice_states: bool,
-    pub vectors: bool,
-    pub transport: bool,
-    pub clock: bool,
-    pub frame_timers: bool,
-    pub heading: bool,
-    pub test_identifiers: bool,
-    pub router: bool,
-    pub route_sheets: bool,
-    pub menus: bool,
-    pub dock: bool,
-    pub status_items: bool,
-    pub tooltips: bool,
-    pub tab_indices: bool,
-    pub return_presses: bool,
-    pub retain_focus: bool,
-    pub dialogs: bool,
-    pub dialog_commands: bool,
-    pub shortcuts: bool,
-    pub opening_keys: bool,
-    pub ordered_keys: bool,
-    pub prepare_editor: bool,
-    pub select_text: bool,
-    pub context_menus: bool,
-    pub multi_window: bool,
-    pub host_commands: bool,
-    pub share: bool,
-    pub open_url: bool,
-    pub reveal: bool,
-    pub window_commands: bool,
-    pub nav_chrome: bool,
-    pub header_search: bool,
-    pub hrefs: bool,
-    pub drag_links: bool,
-    pub local_drops: bool,
-    pub spring_links: bool,
-    pub material: bool,
-    pub box_shadow: bool,
-    pub gradient: bool,
-    pub text_selection: bool,
-    pub inline_paragraphs: bool,
-    pub transform: bool,
-    pub fades: bool,
-    pub transitions: bool,
-    pub layout_transitions: bool,
-    pub hover: bool,
-    pub pointer: bool,
-    pub mouse_press: bool,
-    pub field_keys: bool,
-    pub editor_keys: bool,
-    pub key_capture: bool,
-    pub focus_ring_override: bool,
-    pub video: bool,
-    pub webview: bool,
-    pub prewarm_reader: bool,
-    pub reader_loads: Vec<usize>,
-    pub reader_messages: Vec<usize>,
-    pub reader_closes: Vec<usize>,
-    pub native_views: bool,
-    pub launch: Vec<String>,
-    pub worlds: bool,
-    pub origin: bool,
-    pub workspace: bool,
-    pub captured: Option<CapturedInputs>,
-    pub styled_measure: bool,
-    pub worker_engine: bool,
-    pub no_std: bool,
-    pub tier2: bool,
+// Each capability declares whether the cached development host includes it.
+// A standalone product still has to select every field from its own plan.
+macro_rules! selected_plan {
+    ($($flag:ident: $dynamic:literal,)*) => {
+        /// Resolved single-archive build selection for a macOS Core product (`P11`).
+        #[derive(Clone, Debug)]
+        pub struct SelectedPlan {
+            $(pub $flag: bool,)*
+            pub archive_plan: CoreArchivePlan,
+            pub worker_font_weights: Vec<u32>,
+            pub image_events: exact_apple_tool::build::ImageEvents,
+            pub reader_loads: Vec<usize>,
+            pub reader_messages: Vec<usize>,
+            pub reader_closes: Vec<usize>,
+            pub launch: Vec<String>,
+            pub captured: Option<CapturedInputs>,
+        }
+
+        /// Full-capability selection for the cached dynamic-core `ExactDevHost.app` template.
+        pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
+            SelectedPlan {
+                $($flag: $dynamic,)*
+                archive_plan: CoreArchivePlan {
+                    target: macos_target_triple().to_owned(),
+                    deployment_target: Some(minimum_os.to_owned()),
+                    development: true,
+                    catalogue: "rust-vectors-admission-images".to_owned(),
+                    piece: "inputs".to_owned(),
+                    images: true,
+                    worlds: false,
+                    tier2: false,
+                    gestures: false,
+                    tier2_stress_lab: false,
+                    literal_colours: true,
+                    debug_info: false,
+                    appkit_host: true,
+                    mac_reader: false,
+                    host_requires_std: true,
+                    ibex_carrier: false,
+                    app_modules: false,
+                    app_module_views: false,
+                    worker_haptics: false,
+                    wakelock: false,
+                    clipboard_writer: false,
+                    bar_menus: false,
+                    arrangement: false,
+                    file_picker: false,
+                    bound_path: false,
+                    date_picker: false,
+                    select_control: false,
+                    wall_clock: false,
+                    button_metrics: false,
+                    root_settings: false,
+                    mac_store: None,
+                    mac_store_package: None,
+                    mac_store_sources: Vec::new(),
+                },
+                worker_font_weights: Vec::new(),
+                image_events: exact_apple_tool::build::ImageEvents {
+                    load: true,
+                    error: true,
+                },
+                reader_loads: Vec::new(),
+                reader_messages: Vec::new(),
+                reader_closes: Vec::new(),
+                launch: Vec::new(),
+                captured: Some(CapturedInputs {
+                    clock: true,
+                    shown: true,
+                }),
+            }
+        }
+    };
+}
+
+selected_plan! {
+    typography: true,
+    custom_fonts: true,
+    font_families: true,
+    native_hints: true,
+    scene_admission: true,
+    caret_color: true,
+    appearance: true,
+    visual_effects: true,
+    snap: true,
+    scroll_indicators: true,
+    scroll: true,
+    virtual_lists: true,
+    pinned_headers: true,
+    grouped_rows: true,
+    viewport: true,
+    opening_cover: false,
+    window_page: true,
+    window_name: true,
+    keep_running: true,
+    accessory: true,
+    image_edges: true,
+    symbol_paint: true,
+    field: true,
+    recipient_fields: true,
+    markdown_editor: true,
+    textarea: true,
+    growing_textarea: true,
+    form_controls: true,
+    tab_strips: true,
+    radio_strips: true,
+    choice_states: true,
+    vectors: true,
+    transport: true,
+    clock: true,
+    frame_timers: true,
+    heading: true,
+    test_identifiers: true,
+    router: true,
+    route_sheets: true,
+    menus: true,
+    dock: true,
+    status_items: true,
+    tooltips: true,
+    tab_indices: true,
+    return_presses: true,
+    retain_focus: true,
+    dialogs: true,
+    dialog_commands: true,
+    shortcuts: true,
+    opening_keys: false,
+    ordered_keys: false,
+    prepare_editor: false,
+    select_text: true,
+    context_menus: true,
+    multi_window: true,
+    host_commands: true,
+    share: true,
+    open_url: true,
+    reveal: true,
+    window_commands: true,
+    nav_chrome: true,
+    header_search: true,
+    hrefs: true,
+    drag_links: true,
+    local_drops: true,
+    spring_links: true,
+    material: true,
+    box_shadow: true,
+    gradient: true,
+    text_selection: true,
+    inline_paragraphs: true,
+    transform: true,
+    fades: true,
+    transitions: true,
+    layout_transitions: true,
+    hover: true,
+    pointer: true,
+    wheel: true,
+    history_swipe: true,
+    mouse_press: true,
+    field_keys: true,
+    editor_keys: true,
+    key_capture: true,
+    focus_ring_override: true,
+    video: true,
+    webview: false,
+    prewarm_reader: false,
+    native_views: false,
+    worlds: false,
+    origin: false,
+    workspace: true,
+    styled_measure: true,
+    worker_engine: false,
+    no_std: false,
+    tier2: false,
 }
 
 impl SelectedPlan {
@@ -355,6 +422,8 @@ pub(crate) fn select_with_modules(
     local_views: bool,
     app_modules: bool,
 ) -> SelectedPlan {
+    let listens_for = |event| plan.handlers.iter().any(|h| h.event == event);
+    use exact_plan::EventKind as Event;
     let vectors = selection::native(plan, "Svg");
     let images = selection::native(plan, "Image") || vectors;
     let custom_fonts = exact_core_link::plan_uses_custom_fonts(plan);
@@ -377,11 +446,7 @@ pub(crate) fn select_with_modules(
     let snap = selection::snap(plan);
     let dialog_commands = exact_core_link::dialog_commands_required(plan);
     let context_popover = plan_uses_prop(plan, PropId::ContextPopover);
-    let context_menus = context_popover
-        || plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Contextmenu);
+    let context_menus = context_popover || listens_for(Event::Contextmenu);
     let tooltips = plan_uses_prop(plan, PropId::Title);
     let tab_indices = plan_uses_prop(plan, PropId::TabIndex);
     let return_presses = plan_uses_prop(plan, PropId::ReturnPresses);
@@ -421,20 +486,23 @@ pub(crate) fn select_with_modules(
     let video = exact_core_link::plan_uses_video(plan);
     let viewport = selection::appkit_viewport(plan);
     let mouse_press = takes_mouse_record(plan);
-    let pointer = plan.handlers.iter().any(|h| {
-        use exact_plan::EventKind::{Pan, Pointerdown, Pointermove, Pointerup};
-        matches!(h.event, Pan | Pointerdown | Pointermove | Pointerup)
-    }) || plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style && b.id == exact_schema::StyleId::Cursor as u16
-    });
-    let hover = plan
-        .handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Hover);
-    let key_capture = plan
-        .handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Keycapture);
+    let wheel = listens_for(Event::Wheel);
+    let history_swipe = listens_for(Event::Historyswipe);
+    let pointer = wheel
+        || history_swipe
+        || [
+            Event::Pan,
+            Event::Pointerdown,
+            Event::Pointermove,
+            Event::Pointerup,
+        ]
+        .into_iter()
+        .any(listens_for)
+        || plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Style && b.id == exact_schema::StyleId::Cursor as u16
+        });
+    let hover = listens_for(Event::Hover);
+    let key_capture = listens_for(Event::Keycapture);
     let field_keys = key_capture
         || plan.handlers.iter().any(|h| {
             matches!(
@@ -747,6 +815,8 @@ pub(crate) fn select_with_modules(
         layout_transitions,
         hover,
         pointer,
+        wheel,
+        history_swipe,
         mouse_press,
         field_keys,
         key_capture,
@@ -767,152 +837,5 @@ pub(crate) fn select_with_modules(
         styled_measure: !no_std,
         no_std,
         tier2,
-    }
-}
-
-/// Full-capability selection for the cached dynamic-core `ExactDevHost.app` template.
-pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
-    SelectedPlan {
-        worker_engine: false,
-        archive_plan: CoreArchivePlan {
-            target: macos_target_triple().to_owned(),
-            deployment_target: Some(minimum_os.to_owned()),
-            development: true,
-            catalogue: "rust-vectors-admission-images".to_owned(),
-            piece: "inputs".to_owned(),
-            images: true,
-            worlds: false,
-            tier2: false,
-            gestures: false,
-            tier2_stress_lab: false,
-            literal_colours: true,
-            debug_info: false,
-            appkit_host: true,
-            mac_reader: false,
-            host_requires_std: true,
-            ibex_carrier: false,
-            app_modules: false,
-            app_module_views: false,
-            worker_haptics: false,
-            wakelock: false,
-            clipboard_writer: false,
-            bar_menus: false,
-            arrangement: false,
-            file_picker: false,
-            bound_path: false,
-            date_picker: false,
-            select_control: false,
-            wall_clock: false,
-            button_metrics: false,
-            root_settings: false,
-            mac_store: None,
-            mac_store_package: None,
-            mac_store_sources: Vec::new(),
-        },
-        typography: true,
-        custom_fonts: true,
-        font_families: true,
-        worker_font_weights: Vec::new(),
-        native_hints: true,
-        scene_admission: true,
-        caret_color: true,
-        appearance: true,
-        visual_effects: true,
-        snap: true,
-        scroll_indicators: true,
-        scroll: true,
-        virtual_lists: true,
-        pinned_headers: true,
-        grouped_rows: true,
-        viewport: true,
-        opening_cover: false,
-        window_page: true,
-        window_name: true,
-        keep_running: true,
-        accessory: true,
-        image_edges: true,
-        image_events: exact_apple_tool::build::ImageEvents {
-            load: true,
-            error: true,
-        },
-        symbol_paint: true,
-        field: true,
-        recipient_fields: true,
-        markdown_editor: true,
-        textarea: true,
-        growing_textarea: true,
-        form_controls: true,
-        tab_strips: true,
-        radio_strips: true,
-        choice_states: true,
-        vectors: true,
-        transport: true,
-        clock: true,
-        frame_timers: true,
-        heading: true,
-        test_identifiers: true,
-        router: true,
-        route_sheets: true,
-        menus: true,
-        dock: true,
-        status_items: true,
-        tooltips: true,
-        tab_indices: true,
-        return_presses: true,
-        retain_focus: true,
-        dialogs: true,
-        dialog_commands: true,
-        shortcuts: true,
-        opening_keys: false,
-        ordered_keys: false,
-        prepare_editor: false,
-        select_text: true,
-        context_menus: true,
-        multi_window: true,
-        host_commands: true,
-        share: true,
-        open_url: true,
-        reveal: true,
-        window_commands: true,
-        nav_chrome: true,
-        header_search: true,
-        hrefs: true,
-        drag_links: true,
-        local_drops: true,
-        spring_links: true,
-        material: true,
-        box_shadow: true,
-        gradient: true,
-        text_selection: true,
-        inline_paragraphs: true,
-        transform: true,
-        fades: true,
-        transitions: true,
-        layout_transitions: true,
-        hover: true,
-        pointer: true,
-        mouse_press: true,
-        field_keys: true,
-        editor_keys: true,
-        key_capture: true,
-        focus_ring_override: true,
-        video: true,
-        webview: false,
-        prewarm_reader: false,
-        reader_loads: Vec::new(),
-        reader_messages: Vec::new(),
-        reader_closes: Vec::new(),
-        native_views: false,
-        launch: Vec::new(),
-        worlds: false,
-        origin: false,
-        workspace: true,
-        captured: Some(CapturedInputs {
-            clock: true,
-            shown: true,
-        }),
-        styled_measure: true,
-        no_std: false,
-        tier2: false,
     }
 }

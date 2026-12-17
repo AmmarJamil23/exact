@@ -99,11 +99,35 @@ fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
     out
 }
 
+fn wheel_refusal(plan: &Plan) -> Option<MacosAdmissionRefusal> {
+    let mut sites = BTreeSet::new();
+    for (index, node) in plan.nodes.iter().enumerate() {
+        for id in node.handlers.iter() {
+            let handler = plan.handler(id);
+            if handler.event == exact_plan::EventKind::Wheel
+                && exact_core_plan::wheel_consumption(plan, handler.action).is_none()
+            {
+                sites.insert(AdmissionSite::Handler(
+                    exact_plan::NodesId(index as u32),
+                    id,
+                ));
+            }
+        }
+    }
+    (!sites.is_empty()).then(|| MacosAdmissionRefusal {
+        key: Some("handlers.event.wheel".into()),
+        sites,
+        message: "AppKit must decide whether to scroll before the wheel handler runs".into(),
+        guidance: Some("move preventDefault() before any branch or leave the wheel passive".into()),
+    })
+}
+
 pub(super) fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     let motion = motion_refusals(plan);
     let has_motion = !motion.is_empty();
     let refusals = pull_to_refresh_refusal(plan)
         .into_iter()
+        .chain(wheel_refusal(plan))
         .chain(motion)
         .collect();
     (refusals, has_motion)

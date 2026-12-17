@@ -698,6 +698,8 @@ where
                     | exact_scene::NativeEvent::PointerDown
                     | exact_scene::NativeEvent::PointerMove
                     | exact_scene::NativeEvent::PointerUp
+                    | exact_scene::NativeEvent::Wheel
+                    | exact_scene::NativeEvent::HistorySwipe
                     | exact_scene::NativeEvent::DetentRelease
                     | exact_scene::NativeEvent::HeightRelease
                     | exact_scene::NativeEvent::TransformRelease
@@ -708,8 +710,14 @@ where
                     | exact_scene::NativeEvent::PanCancel
                     | exact_scene::NativeEvent::PanRelease),
                 value,
-                ..
+                request,
             } => {
+                #[cfg(exact_host_appkit)]
+                if *kind == exact_scene::NativeEvent::HistorySwipe {
+                    return self.history_swipe(*target, *request, value, writes);
+                }
+                #[cfg(not(exact_host_appkit))]
+                let _ = request;
                 let Some((event_kind, args)) =
                     gesture_commit::parse_core_gesture_commit(*kind, value)
                 else {
@@ -1416,6 +1424,9 @@ where
 fn secure(control: Option<&str>) -> bool {
     control.is_some_and(|c| c.eq_ignore_ascii_case("password"))
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+pub(crate) mod wheel;
 
 #[path = "input_scroll.rs"]
 pub(crate) mod input_scroll;

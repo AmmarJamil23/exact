@@ -65,6 +65,8 @@ pub(super) fn parse_core_gesture_commit(
         NativeEvent::DoubleTap => value.is_empty().then(|| (EventKind::Dblclick, Vec::new())),
         NativeEvent::LongPress => value.is_empty().then(|| (EventKind::Longpress, Vec::new())),
         #[cfg(exact_host_appkit)]
+        NativeEvent::Wheel => super::wheel::parse(kind, value),
+        #[cfg(exact_host_appkit)]
         NativeEvent::PointerDown | NativeEvent::PointerMove | NativeEvent::PointerUp => {
             let nums = parse_n(value, 7)?;
             let [x, y, client_x, client_y, pressure, buttons, flags] = nums[..] else {

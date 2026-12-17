@@ -1047,6 +1047,8 @@ pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
         "handlers.event.pointerdown",
         "handlers.event.pointermove",
         "handlers.event.pointerup",
+        "handlers.event.wheel",
+        "handlers.event.historyswipe",
     ]
     .iter()
     .any(|key| uses.contains_key(*key))
@@ -1095,8 +1097,18 @@ pub(super) fn pointer_target(
     }
     let item = plan.node(NodesId(site.declaration));
     let (mut down, mut motion, mut up) = (0, 0, 0);
+    let (mut wheel, mut history) = (0, 0);
     for id in item.handlers.iter() {
-        match plan.handler(id).event {
+        let handler = plan.handler(id);
+        match handler.event {
+            EventKind::Wheel => {
+                wheel = match exact_core_plan::wheel_consumption(plan, handler.action) {
+                    Some(false) => 1,
+                    Some(true) => 2,
+                    None => unreachable!("conditional wheel veto refused at admission"),
+                };
+            }
+            EventKind::Historyswipe => history = 1,
             EventKind::Pointerdown => down = 1,
             EventKind::Pointermove => motion = 1,
             EventKind::Pointerup => up = 1,
@@ -1114,10 +1126,10 @@ pub(super) fn pointer_target(
             exact_core_plan::direct(plan.code(b.expr), Opcode::Str).map(|i| plan.str(StrId(i)))
         })
         .unwrap_or("");
-    if down | motion | up != 0 || !cursor.is_empty() {
+    if down | motion | up | wheel | history != 0 || !cursor.is_empty() {
         crate::publication::insert(
             sides,
-            exact_scene::PointerTarget::new(node, down, motion, up),
+            exact_scene::PointerTarget::new(node, down, motion, up, wheel, 0, 0),
             cursor.into(),
         );
     }

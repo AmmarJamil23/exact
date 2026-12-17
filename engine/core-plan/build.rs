@@ -100,6 +100,7 @@ macro_rules! admission {
             $($(writeln!(out, "{} if metadata => {},", PropId::$scene_reader as u16, $scene_bit).unwrap();)*)*
             out.push_str("_ => 0, } }\n");
             writeln!(out, "pub(crate) const ROOT_FONT_COMMAND: &str = {ROOT_FONT_COMMAND:?};\npub(crate) const ROOT_FONT_KEY: &str = \"command.{ROOT_FONT_COMMAND}\";").unwrap();
+            writeln!(out, "pub(crate) const APPKIT_EVENTS: &[&str] = &{APPKIT_EVENTS:?};").unwrap();
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
             $(writeln!(out, "({:?}, {}),", $list, stringify!($list_rule)).unwrap();)*
             out.push_str("];\n");

@@ -2,11 +2,12 @@ struct MacPointerTarget {
   var down = false
   var motion = false
   var up = false
+  var wheel = false
   var cursor: NSCursor?
   var touch: UInt32 = 0
 
   var listens: Bool { down || motion || up || touch & 4 != 0 }
-  var hits: Bool { listens || cursor != nil }
+  var hits: Bool { listens || wheel || cursor != nil }
 }
 
 func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
@@ -43,10 +44,13 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   default: cursor = nil
   }
   box.pointerTarget = MacPointerTarget(
-    down: row.down != 0, motion: row.motion != 0, up: row.up != 0, cursor: cursor, touch: touch)
+    down: row.down != 0, motion: row.motion != 0, up: row.up != 0,
+    wheel: row.wheel != 0 || row.history != 0, cursor: cursor, touch: touch)
 }
 
 @MainActor final class MacPointerInput {
+  private let wheelInput = MacWheelInput()
+
   private final class Contact {
     weak var owner: SceneBoxView?
     let node: UInt32
@@ -226,6 +230,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   }
 
   func cancel() {
+    wheelInput.cancel()
     frame?.invalidate()
     frame = nil
     pending = nil
@@ -235,6 +240,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 
   @discardableResult func end(_ host: SessionView, release: NSEvent? = nil) -> Bool {
     // A final delta can open a dialog. Keep the contact cancellable through each callback.
+    if release == nil { wheelInput.cancel() }
     guard let c = held ?? pending, !c.ending else { return false }
     c.ending = true
     if pending != nil { step() }
@@ -255,13 +261,13 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   }
 
   func route(_ host: SessionView, _ event: NSEvent, from sender: NSWindow? = nil) -> Bool {
+    if event.type == .scrollWheel {
+      return wheelInput.route(host, event, sender ?? host.window)
+    }
     guard
       event.type == .leftMouseDown || event.type == .leftMouseDragged || event.type == .leftMouseUp
     else { return false }
-    // An offscreen window can receive an event with no associated window object.
-    guard let window = sender ?? host.window,
-      event.window === window || (event.window == nil && event.windowNumber == window.windowNumber)
-    else { return false }
+    guard let window = sender ?? host.window, event.belongs(to: window) else { return false }
     func active() -> Bool {
       host.activePointerRoot(in: window) != nil
     }

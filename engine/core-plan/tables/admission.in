@@ -442,5 +442,13 @@ admission! {
     }
 }
 
+const APPKIT_EVENTS: &[&str] = &[
+    "handlers.event.pointerdown",
+    "handlers.event.pointermove",
+    "handlers.event.pointerup",
+    "handlers.event.wheel",
+    "handlers.event.historyswipe",
+];
+
 // This command changes layout in the action's own turn.
 const ROOT_FONT_COMMAND: &str = "setRootFontSize";

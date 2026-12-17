@@ -28,7 +28,7 @@ pub mod baked;
 pub use code::{
     admit_clipboard, clipboard_command, clipboard_module, clipboard_writer_required,
     deferred_evaluation_order, derive_evaluation_order, native_action_entries,
-    resource_evaluation_order, ClipboardSite,
+    resource_evaluation_order, wheel_consumption, ClipboardSite,
 };
 mod code;
 #[cfg(exact_host_appkit)]
@@ -312,9 +312,8 @@ impl Links {
                 .or_else(|| self.wake_lookup(host, key))
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| {
-                    (appkit && matches!(key,
-                        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "command.stopPropagation" | "timers.wait.2"))
+                    (appkit && (support::APPKIT_EVENTS.contains(&key)
+                        || matches!(key, "command.stopPropagation" | "timers.wait.2")))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {

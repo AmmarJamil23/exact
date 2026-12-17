@@ -1392,9 +1392,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     );
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || (host == AdmissionHost::AppKit
-                && key == "command.stopPropagation"
-                && code::non_key_stop(p))
+            || (host == AdmissionHost::AppKit && code::unsupported_appkit_command(p, key))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
         {
             a.missing.insert(key.clone(), n);
