@@ -2443,6 +2443,15 @@ shaped range for medium and long previews, wide labels, unbroken words,
 neutral prefixes and right-to-left paragraphs. Both list font windows
 compare the visible lines and their positions with a full frame.
 
+For a full paragraph of at least 64 UTF-16 units that is too short
+for a prefix or has no clamp, both Mac measurement paths can reuse
+one Core Text typesetter. Shape the whole line to test the fit. If it
+overflows, create the framesetter from that typesetter with the same
+line height. This applies to finite offers of at least one point.
+Keep one-line titles, tabs and mandatory breaks on their own paths.
+The two system label tests check the wrapped frame and compare its
+metrics with an independent full layout at fractional width.
+
 For a single run with zero spacing, a finite offer of at least one
 point and a positive clamp, both Mac measurement paths can use a
 prefix to rule out a fit. For a one-line title, shape the prefix as
