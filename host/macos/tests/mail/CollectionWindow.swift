@@ -210,11 +210,49 @@ extension ExactMacAppDelegate {
       host.fades.play(appear, sample, opacityKey, 0, true, false, 1)
       precondition(sample.animation(forKey: opacityKey) == nil, "redundant final fill")
       host.fades.play(vanish, sample, opacityKey, 0, true, false, 1)
-      let hold = sample.animation(forKey: opacityKey) as? CABasicAnimation
-      precondition(hold?.fromValue as? Float == 0 && hold?.toValue as? Float == 0)
+      let hold = sample.animation(forKey: opacityKey) as? CAKeyframeAnimation
+      let held = hold?.values as? [Double]
+      guard held == [0, 0] else { fatalError("final hold \(String(describing: hold?.values))") }
       let entry = face.animation(forKey: opacityKey) as? CAKeyframeAnimation
       guard reduced ? entry == nil : abs((entry?.duration ?? 0) - 0.2) < 0.001
       else { fatalError("missing opacity animation on entry") }
+      // A spinner turns about its centre although AppKit anchors the layer
+      // at its origin. A toast rises from the static translation it keeps.
+      guard let spinner = view("spinner")?.layer, let toast = view("toast")?.layer else {
+        fatalError("missing keyframe transforms")
+      }
+      let turn = "exact.keyframe.0.transform"
+      let spin = spinner.animation(forKey: turn) as? CAKeyframeAnimation
+      let rise = toast.animation(forKey: "exact.keyframe.0.transform.translation.y")
+      if reduced {
+        guard spin == nil && rise == nil else { fatalError("reduced motion played transforms") }
+      } else {
+        let pins = ["1.0", "-1.0"].map { spinner.animation(forKey: "\(turn).\($0)") }
+        guard let spin, spin.isAdditive, spin.repeatCount == .infinity,
+          let turns = spin.values as? [Double], turns.count == 2, turns[0] == 0,
+          abs(turns[1] - 2 * .pi) < 1e-9,
+          spin.valueFunction != nil,
+          pins.allSatisfy({ ($0 as? CAKeyframeAnimation).map { $0.valueFunction == nil } == true }),
+          let rise = rise as? CAKeyframeAnimation, rise.isAdditive,
+          rise.values as? [Double] == [8, 0],
+          (toast.animation(forKey: "exact.keyframe.0.transform.translation.x")
+            as? CAKeyframeAnimation)?.values as? [Double] == [0, 0]
+        else {
+          fatalError(
+            "missing planar keyframe transforms: \(String(describing: spinner.animationKeys())) \(String(describing: toast.animationKeys())) \(String(describing: spin?.values)) \(String(describing: (rise as? CAKeyframeAnimation)?.values))"
+          )
+        }
+        // In-process presentation composes additive transforms differently
+        // from the window server, so check the order the window server
+        // applies: move the centre to the origin, turn, move it back.
+        let keys = spinner.animationKeys() ?? []
+        let order = ["\(turn).-1.0", turn, "\(turn).1.0"].compactMap { keys.firstIndex(of: $0) }
+        let first = (pins[1] as? CAKeyframeAnimation)?.values?.first as? NSValue
+        guard order.count == 3, order == order.sorted(),
+          first?.caTransform3DValue.m41 == -spinner.bounds.width / 2,
+          first?.caTransform3DValue.m42 == -spinner.bounds.height / 2
+        else { fatalError("spinner pivot out of order: \(keys)") }
+      }
       root.timeOffset += 0.05
       present()
       let sampled = face.presentation()?.opacity
