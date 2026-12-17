@@ -50,11 +50,11 @@ fn macos_locates_unpresented_roles_and_field_types_before_packaging() {
 
 #[test]
 fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
-    let source = r#"component App:
-  state d = "M0 0L4 4"
+    let refused = r#"component App:
+  state pts = "0,0 4,4"
   view:
     svg(width=24, height=24):
-      path(d=d)
+      polyline(points=pts)
 "#;
     let key = "host.macos.vector";
     let check = |command: &str, text: &str, token: &str, repair: &str| {
@@ -63,7 +63,7 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
         let issue = finding(&out, key).unwrap_or_else(|| panic!("{command}: {:?}", out.findings));
         let span = issue.range.as_ref().unwrap();
         assert_eq!(span.line, 5);
-        assert_eq!(span.column, if token == "d" { 12 } else { 7 });
+        assert_eq!(span.column, if token == "points" { 16 } else { 7 });
         assert_eq!(&text[span.start..span.end], token);
         let fix = issue.expected.as_deref().unwrap();
         assert!(
@@ -74,21 +74,31 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
         assert!(!scratch.0.join(".exact/build/macos").exists());
     };
     let command = "exact check macos --strict";
-    check(command, source, "d", "Use literal geometry");
+    check(command, refused, "points", "Use literal geometry");
     if cfg!(target_os = "macos") {
         check(
             "exact build macos --unsigned",
-            source,
-            "d",
+            refused,
+            "points",
             "Use literal geometry",
         );
     }
-    let invalid = source.replace("d=d", r#"d="M0 0Lbroken""#);
+    let bound_path = r#"component App:
+  state d = "M0 0L4 4"
+  view:
+    svg(width=24, height=24):
+      path(d=d)
+"#;
+    let invalid = bound_path.replace("d=d", r#"d="M0 0Lbroken""#);
     check(command, &invalid, "path", "Correct the path data");
-    let literal = source.replace("d=d", r#"d="M0 0L4 4", stroke=(d == "" ? "red" : "blue")"#);
-    for (host, text) in [(command, literal.as_str()), ("exact check ios", source)] {
+    let literal = bound_path.replace("d=d", r#"d="M0 0L4 4", stroke=(d == "" ? "red" : "blue")"#);
+    for (host, text) in [
+        (command, bound_path),
+        (command, literal.as_str()),
+        ("exact check ios", bound_path),
+    ] {
         let (out, _) = run(host, &[("app.contract", text.as_bytes())]);
-        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
 }
 

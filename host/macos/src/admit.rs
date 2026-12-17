@@ -83,7 +83,7 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
         "use opacity keyframes with fixed timing choices or target iOS",
     );
     if exact_core_link::plan_uses_vectors(plan) {
-        let (_, issues) = exact_vector::lower::lower_catalogue(plan, None, false);
+        let (_, issues) = exact_vector::lower::lower_catalogue(plan, None, true);
         for issue in issues {
             let node = exact_plan::NodesId(issue.site);
             let site = match issue.binding {

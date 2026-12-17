@@ -4007,6 +4007,7 @@ grow = [
   [-6, "Remove the Linux development handshake allowance from AppKit because the GTK trial has its own exception (LLP 1231.000 D30)."],
   [23, "Preserve native segment identifiers across selection, replacement and accessibility changes (LLP 1252 D3)."],
   [40, "Locate unsupported roles, fields and SVG bindings and classify window manifest failures before AppKit packaging (LLP 1252 D2)."],
+  [104, "Support bound SVG paths and shape metrics on AppKit retained layers (LLP 1177.019, LLP 1252)."],
 ]
 
 [[piece]]

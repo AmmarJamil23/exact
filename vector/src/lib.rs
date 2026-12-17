@@ -2,12 +2,12 @@
 pub mod lower;
 pub mod record;
 
-/// Android and AppKit can update only the colour rows of a baked drawing.
+/// Android updates only the colour rows of a baked drawing.
 pub fn bake(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, false)
 }
 
-/// UIKit also updates retained shape layers from rows naming their target node.
+/// UIKit and AppKit also update retained shape layers from rows naming their target node.
 pub fn bake_uikit(plan: &exact_plan::Plan) -> Result<Vec<u8>, String> {
     bake_catalogue(plan, true)
 }
