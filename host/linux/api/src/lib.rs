@@ -22,6 +22,8 @@ pub mod providers;
 pub mod regions;
 #[cfg(feature = "script")]
 pub mod script;
+#[cfg(feature = "transfers")]
+mod transfers;
 pub mod workspace;
 mod world;
 pub use world::{Descriptor, World};
@@ -121,6 +123,8 @@ pub enum Provider {
     Documents,
     Regions,
     Plain,
+    #[cfg(feature = "transfers")]
+    Transfer,
     Commands,
     World(World),
     Origin,
@@ -584,6 +588,16 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     }
     app.images.check(p)?;
     let presenter = app.provider(p);
+    #[cfg(feature = "transfers")]
+    if transfers::requested(p) {
+        if presenter != Provider::Transfer {
+            return Err(
+                "Linux transfers need a self-contained desktop window without gesture bindings"
+                    .into(),
+            );
+        }
+        transfers::validate(p)?;
+    }
     #[cfg(feature = "drawing-activities")]
     let drawing = presenter.has_drawing();
     #[cfg(not(feature = "drawing-activities"))]
@@ -1009,6 +1023,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                     }
                     continue;
                 }
+                #[cfg(feature = "transfers")]
+                if presenter == Provider::Transfer && transfers::property(prop) {
+                    continue;
+                }
                 if prop == BackgroundMaterial {
                     if exact_core_plan::binding_closed_values(p, &b, |v| {
                         matches!(v.as_str(), Some("glass" | "glass-clear" | "none")).then_some(())
@@ -1088,6 +1106,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ImageSource
                         | Href
                         | Id
+                        | AccessibilityExpanded
                         | AccessibilitySelected
                         | AccessibilityChecked
                         | AccessibilityPressed

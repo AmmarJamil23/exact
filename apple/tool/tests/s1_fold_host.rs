@@ -1163,6 +1163,7 @@ struct FoldHostProbeMain {
     cards.applyReportedInsets()
     sampleList()
     check(g[4] == 154 && g[5] == 704 && g[8] == 0, "lost native travel after padding switched")
+    exerciseSignedClearance(cards, list)
     // The nested port owns its own clearance, even under the scrolled list.
     let inner = SessionView(frame: CGRect(x: 80, y: 180, width: 180, height: 120))
     list.addSubview(inner)
@@ -1281,7 +1282,9 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let hooks = include_str!("../src/build/window_hooks.rs");
     let clip = &hooks[hooks.find("@MainActor func stripClipWidth").unwrap()
         ..hooks.find("@MainActor func scrollPaddingHook").unwrap()];
-    let axis = format!("{clip}\n{axis}");
+    let completion = &reports[..reports.find("struct ScrollReport").unwrap()];
+    let axis =
+        format!("typealias ReportingScrollBase = UIScrollView\n{completion}\n{clip}\n{axis}");
     let backing = axis.replace("stripClipWidth(s as UIView, port.width)", "port.width");
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
