@@ -174,3 +174,85 @@ component App
         assert_eq!(selection::appkit_window_insets(&plan), (false, false));
     }
 }
+
+#[test]
+fn view_observations_select_only_requested_native_measurements() {
+    for (field, selected) in [
+        ("safeArea", false),
+        ("systemMinimumLayoutMargins", false),
+        ("layoutMargins", true),
+        ("layoutMarginsCorners", true),
+        ("readableContent", true),
+        ("readableContentCorners", true),
+        ("readableContentGuide", true),
+    ] {
+        let plan = contract::compile(
+            &r#"
+type Insets = { left: number }
+type Facts = { FIELD: Insets? }
+type Box = { observations: Facts? }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    column id="card"
+      text "Contents"
+"#
+            .replace("FIELD", field),
+        )
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            viewport: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("exact_session_update_view_geometry("),
+            selected,
+            "{field}"
+        );
+        assert!(!out.contains("class GeometryScroll:"));
+    }
+}
+
+#[test]
+fn authored_view_margins_select_the_writer_only_on_demand() {
+    for (decl, enabled) in [
+        ("", false),
+        ("padding=8", false),
+        (r#"-exact-layout-margins="2px 5 0 9.25""#, true),
+        (r#"-exact-directional-layout-margins="0 30 0 5""#, true),
+        (r#"-exact-preserves-superview-layout-margins="true""#, true),
+        (
+            r#"-exact-insets-layout-margins-from-safe-area="false""#,
+            true,
+        ),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    column {decl}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(out.contains("ExactSceneViewMargins"), enabled);
+        assert!(!out.contains("exact_session_update_view_geometry("));
+    }
+    for decl in [
+        r#"-exact-layout-margins="nan""#,
+        r#"-exact-layout-margins="0 1 2 3 4""#,
+        r#"-exact-directional-layout-margins="8%""#,
+        r#"-exact-directional-layout-margins="8" -exact-layout-margins="9""#,
+        r#"-exact-preserves-superview-layout-margins="auto""#,
+        r#"-exact-insets-layout-margins-from-safe-area="1""#,
+    ] {
+        assert!(
+            contract::compile(&format!("component App\n  view\n    column {decl}\n")).is_err(),
+            "{decl}"
+        );
+    }
+}
