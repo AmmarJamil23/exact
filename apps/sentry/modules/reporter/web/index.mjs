@@ -2,7 +2,7 @@ import {
   BrowserClient, Scope, captureFeedback, defaultStackParser, featureFlagsIntegration, logger, makeFetchTransport, metrics,
   setHttpStatus, spanToBaggageHeader, spanToTraceHeader, startInactiveSpan, withActiveSpan, withScope,
 } from '@sentry/browser';
-import { closeSession, makeSession } from '@sentry/core';
+import { closeSession, getRootSpan, makeSession } from '@sentry/core';
 import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
 import { webReplay } from './replay.mjs';
@@ -11,6 +11,12 @@ const dsn = 'http://public@127.0.0.1:48761/1';
 
 function fields(attributes) {
   return Object.fromEntries(attributes.map(({ key, value }) => [key, value]));
+}
+
+function checkValue(value, unit) {
+  if (!Number.isFinite(value) || (unit != null && !/^[a-z][a-z0-9_]{0,14}$/.test(unit))) {
+    throw new Error('Invalid value or unit');
+  }
 }
 
 function applyContexts(scope, contexts) {
@@ -183,6 +189,16 @@ export function createReporter(transport, retryOffline = false, context) {
       active.set(spanId, { span, scope, traceId, parentId: parent?.spanId, profileId });
       return { traceId, spanId };
     },
+    async setMeasurement({ trace, name, value, unit }) {
+      checkValue(value, unit);
+      if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(name) || name.startsWith('sentry.')) {
+        throw new Error('Invalid measurement name');
+      }
+      // streamed spans use numeric attributes for custom measurements.
+      const root = getRootSpan(running(trace).span);
+      root.setAttribute(name, value);
+      root.setAttribute(name + '.unit', unit ?? undefined);
+    },
     async traceHeaders({ trace }) {
       return inTrace(trace, () => {
         const { span } = active.get(trace.spanId);
@@ -229,14 +245,15 @@ export function createReporter(transport, retryOffline = false, context) {
       }
       inTrace(trace, scope => logger[level](message, fields(attributes), { scope }));
     },
-    async metric({ kind, name, value, attributes, trace }) {
-      if (!['count', 'gauge', 'distribution'].includes(kind) || !Number.isFinite(value)) {
+    async metric({ kind, name, value, unit, attributes, trace }) {
+      checkValue(value, unit);
+      if (!['count', 'gauge', 'distribution'].includes(kind)) {
         throw new Error('Invalid metric');
       }
       if (kind === 'count' && (!Number.isSafeInteger(value) || value < 0)) {
         throw new Error('A count must be a nonnegative integer');
       }
-      inTrace(trace, scope => metrics[kind](name, value, { attributes: fields(attributes), scope }));
+      inTrace(trace, scope => metrics[kind](name, value, { unit: unit ?? undefined, attributes: fields(attributes), scope }));
     },
     async feedback({ eventId, message }) {
       if (!/^[0-9a-f]{32}$/.test(eventId) || /^0+$/.test(eventId) || !message.trim()) {

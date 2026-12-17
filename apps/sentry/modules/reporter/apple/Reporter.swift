@@ -210,6 +210,27 @@ final class ReporterModule: ExactModule {
     }
   }
 
+  private func checkValue(_ value: Double, _ unit: String?) throws {
+    guard value.isFinite else { throw ReportError.invalidMetric }
+    if let unit, unit.range(of: #"^[a-z][a-z0-9_]{0,14}\z"#, options: .regularExpression) == nil {
+      throw ReportError.invalidMetric
+    }
+  }
+
+  func setMeasurement(context: CallContext, args: LocalReporter_SetMeasurementArgs) async throws {
+    try checkValue(args.value, args.unit)
+    guard !args.name.hasPrefix("sentry."),
+      args.name.range(of: #"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}\z"#, options: .regularExpression) != nil
+    else { throw ReportError.invalidMetric }
+    let span = try running(args.trace)
+    let value = NSNumber(value: args.value)
+    if let unit = args.unit {
+      span.setMeasurement(name: args.name, value: value, unit: MeasurementUnit(unit: unit))
+    } else {
+      span.setMeasurement(name: args.name, value: value)
+    }
+  }
+
   func traceHeaders(context: CallContext, args: LocalReporter_TraceHeadersArgs) async throws
     -> ReportHeaders
   {
@@ -367,9 +388,10 @@ final class ReporterModule: ExactModule {
   }
 
   func metric(context: CallContext, args: LocalReporter_MetricArgs) async throws {
-    guard args.value.isFinite else { throw ReportError.invalidMetric }
+    try checkValue(args.value, args.unit)
     start()
     var options = SentryMetricOptions()
+    if let unit = args.unit { options.unit = SentryUnit(rawValue: unit) }
     if let trace = args.trace {
       let scope = Scope()
       scope.span = try running(trace)

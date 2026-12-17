@@ -340,10 +340,33 @@ to the `sentry-trace` header and pass `baggage` when present. Refuse
 cross-origin redirects before forwarding these headers. On the web the
 server must allow the headers in its CORS policy.
 
+### Measure work inside a trace
+
+Use `setMeasurement` from `local/reporter` before finishing a trace.
+For example, pass the size of the response body after a request.
+
+```ts
+if (trace) {
+  await setMeasurement({ trace, name: 'cart.payload', value: byteCount, unit: 'byte' });
+}
+```
+
+Even if `trace` identifies a child span, the measurement goes on the
+root. Look for `measurements['cart.payload']` on a native transaction
+or the numeric `cart.payload` and string `cart.payload.unit` attributes
+on a streamed browser span. Use up to ten stable names per transaction.
+Start each name with a letter and use up to 64 ASCII letters, digits,
+dots, underscores or hyphens. Keep `sentry.` reserved for the SDK.
+The iOS and Android SDKs can also include `frames_total`, `frames_slow`
+and `frames_frozen` when the transaction spans display frames.
+
 ### Logs, metrics and feedback
 
-The module accepts counters, gauges and distributions.
-Use a nonnegative whole number for a count.
+The module accepts counters, gauges and distributions. Use a nonnegative
+whole number for a count. Pass a unit such as `'millisecond'`, `'byte'`
+or `'percent'` on a metric or measurement, or `unit: null` for no unit.
+Custom units start with a lowercase letter and use at most 15 lowercase
+ASCII letters, digits or underscores.
 Keep customer IDs, free text and other high-cardinality values out of
 metric attributes.
 

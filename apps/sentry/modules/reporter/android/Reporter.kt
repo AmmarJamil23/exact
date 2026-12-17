@@ -8,6 +8,7 @@ import io.sentry.Attachment
 import io.sentry.Breadcrumb
 import io.sentry.ISpan
 import io.sentry.ITransaction
+import io.sentry.MeasurementUnit
 import io.sentry.ProfileLifecycle
 import io.sentry.PropagationContext
 import io.sentry.ScopeType
@@ -271,6 +272,20 @@ suspend fun beginTrace(context: ExactModuleContext, name: String, operation: Str
     return context.reporter().begin(name, operation, parent)
 }
 
+private fun checkValue(value: Double, unit: String?) {
+    require(value.isFinite() && (unit == null || unit.matches(Regex("[a-z][a-z0-9_]{0,14}"))))
+}
+
+suspend fun setMeasurement(
+    context: ExactModuleContext, trace: ReportTrace, name: String, value: Double, unit: String?
+) {
+    checkValue(value, unit)
+    require(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")) && !name.startsWith("sentry."))
+    val root = context.reporter().running(trace).transaction
+    if (unit == null) root.setMeasurement(name, value)
+    else root.setMeasurement(name, value, MeasurementUnit.Custom(unit))
+}
+
 suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): ReportHeaders {
     val span = context.reporter().running(trace).span
     return ReportHeaders(
@@ -394,19 +409,19 @@ suspend fun log(
 }
 
 suspend fun metric(
-    context: ExactModuleContext, kind: String, name: String, value: Double, attributes: List<ReportTag>,
-    trace: ReportTrace?
+    context: ExactModuleContext, kind: String, name: String, value: Double, unit: String?,
+    attributes: List<ReportTag>, trace: ReportTrace?
 ) {
-    require(value.isFinite())
+    checkValue(value, unit)
     start(context)
     val params = SentryMetricsParameters.create(context.fields(attributes, trace))
     when (kind) {
         "count" -> {
             require(value in 0.0..9_007_199_254_740_991.0 && value % 1.0 == 0.0)
-            Sentry.metrics().count(name, value, null, params)
+            Sentry.metrics().count(name, value, unit, params)
         }
-        "gauge" -> Sentry.metrics().gauge(name, value, null, params)
-        "distribution" -> Sentry.metrics().distribution(name, value, null, params)
+        "gauge" -> Sentry.metrics().gauge(name, value, unit, params)
+        "distribution" -> Sentry.metrics().distribution(name, value, unit, params)
         else -> error("Invalid metric")
     }
 }

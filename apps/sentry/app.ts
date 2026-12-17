@@ -43,7 +43,9 @@ export async function applyCoupon(): Promise<string> {
   const reporter = { beginTrace, finishTrace, captureException };
   return reportAction(reporter, action, rejectCoupon, async (eventId, trace) => {
     try { await log({ level: 'warn', message: 'Coupon rejected', attributes, trace }); } catch {}
-    try { await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes, trace }); } catch {}
+    try {
+      await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, unit: null, attributes, trace });
+    } catch {}
     return eventId;
   });
 }

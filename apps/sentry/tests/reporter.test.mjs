@@ -122,6 +122,36 @@ test('sampling out a trace keeps the error and forwards the sampling decision', 
   expect(items.filter(([header]) => header.type === 'span')).toHaveLength(0);
 });
 
+test('measurements belong to the root of the supplied span and metrics retain units', async () => {
+  const { reporter, items } = receiver();
+  const start = (name, parent = null) => reporter.beginTrace({ name, operation: 'task', parent });
+  const a = await start('Cart');
+  const b = await start('Search');
+  const child = await start('Query', a);
+  const measurement = { name: 'cart.query_time', value: 12.75, unit: 'millisecond', trace: child };
+  for (const invalid of [{ name: 'sentry.op' }, { value: NaN }, { unit: 'bad unit' }]) {
+    await expect(reporter.setMeasurement({ ...measurement, ...invalid })).rejects.toThrow();
+  }
+  await reporter.setMeasurement(measurement);
+  await reporter.setMeasurement({ name: 'cart.lines', value: 3, unit: null, trace: a });
+  const metric = { kind: 'distribution', name: 'cart.size', value: 997, unit: 'byte', attributes: [], trace: a };
+  await expect(reporter.metric({ ...metric, unit: '' })).rejects.toThrow();
+  await reporter.metric(metric);
+  for (const trace of [child, b, a]) await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await expect(reporter.setMeasurement(measurement)).rejects.toThrow();
+  await reporter.destroy();
+  const sent = type => items.filter(([h]) => h.type === type).flatMap(([, data]) => data.items);
+  const spans = sent('span');
+  expect(spans).toHaveLength(3);
+  for (const { span_id, attributes } of spans) {
+    expect(attributes['cart.query_time']?.value).toBe(span_id === a.spanId ? 12.75 : undefined);
+    expect(attributes['cart.query_time.unit']?.value).toBe(span_id === a.spanId ? 'millisecond' : undefined);
+    expect(attributes['cart.lines']?.value).toBe(span_id === a.spanId ? 3 : undefined);
+    expect(attributes['cart.lines.unit']).toBeUndefined();
+  }
+  expect(sent('trace_metric')[0]).toMatchObject({ trace_id: a.traceId, value: 997, unit: 'byte' });
+});
+
 test('mobile replay rates are validated without starting a browser recording', async () => {
   const { reporter, items } = receiver();
   const deployment = {
