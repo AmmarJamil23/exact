@@ -91,13 +91,60 @@ try {
       return counts;
     }, events);
     assert.ok(boxes[0] > 0 && boxes[1] > boxes[0]);
+    await page.evaluate(async id => {
+      const control = action => reporter.controlReplay({ action });
+      const check = (value, message) => { if (!value) throw new Error(message); };
+      const button = document.querySelector('section button');
+      const tap = () => {
+        const { x, y } = button.getBoundingClientRect();
+        button.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x + 2, clientY: y + 2 }));
+      };
+      const flush = () => reporter.flush({ timeoutMs: 1000 });
+      const clicks = () => items.filter(([h]) => h.type === 'replay_recording')
+        .flatMap(([, bytes]) => JSON.parse(new TextDecoder().decode(bytes).split('\n')[1]))
+        .filter(event => event.type === 3).length;
+      check(await reporter.replayId() === id, 'linked id');
+      check(!await control('unknown'), 'unknown action');
+      await control('pauseTouchTracking');
+      await control('stop');
+      items.length = 0;
+      check(await reporter.replayId() === null, 'id after stop');
+      await control('startBuffering');
+      tap();
+      await flush();
+      check(!items.length && await reporter.replayId() === null, 'general flush promoted the buffer');
+      await control('flush');
+      const nextId = await reporter.replayId();
+      check(nextId && nextId !== id && items.length === 2 && !clicks(), 'manual buffer flush');
+      await control('pause');
+      await control('start');
+      tap();
+      await flush();
+      check(items.length === 2, 'recorded while paused');
+      await control('resume');
+      tap();
+      await flush();
+      check(items.length === 4 && !clicks(), 'resuming also resumed touch tracking');
+      await control('resumeTouchTracking');
+      tap();
+      await flush();
+      check(clicks() === 1, 'missing click after resuming touch tracking');
+      await control('stop');
+      await control('start');
+      const finalId = await reporter.replayId();
+      check(finalId && finalId !== nextId, 'restart reused the previous id');
+      items.length = 0;
+    }, tags.replayId);
     await page.evaluate(async () => {
       const root = document.querySelector('section');
       root.replaceWith(root.cloneNode(true));
       document.querySelector('section button').click();
+      if (await reporter.replayId()) throw new Error('old recording still active');
+      if (await reporter.controlReplay({ action: 'start' })) throw new Error('recording a replacement');
       await reporter.destroy();
+      if (await reporter.controlReplay({ action: 'start' })) throw new Error('recording after destroy');
     });
-    assert.equal(await page.evaluate(() => items.filter(([h]) => h.type === 'replay_event').length), metadata.length);
+    assert.equal(await page.evaluate(() => items.filter(([h]) => h.type === 'replay_event').length), 0);
     assert.deepEqual(failures, []);
     await page.close();
   }

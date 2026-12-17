@@ -1,5 +1,8 @@
 package exact.local.reporter
 
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import exact.android.ExactModuleContext
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
@@ -30,6 +33,8 @@ import io.sentry.protocol.SentryId
 import io.sentry.protocol.SentryStackFrame
 import io.sentry.protocol.SentryStackTrace
 import io.sentry.protocol.User
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
@@ -49,6 +54,35 @@ suspend fun crashedLastRun(context: ExactModuleContext): Boolean? =
 suspend fun flush(context: ExactModuleContext, timeoutMs: Long) {
     require(timeoutMs in 1L..10_000L)
     if (Sentry.isEnabled()) Sentry.flush(timeoutMs)
+}
+
+suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean {
+    if (!context.reporter().replayConfigured || !Sentry.isEnabled()) return false
+    val replay = Sentry.replay()
+    when (action) {
+        "start" -> replay.start()
+        "startBuffering" -> replay.startBuffering()
+        "stop" -> replay.stop()
+        "pause" -> replay.pause()
+        "resume" -> replay.resume()
+        "pauseTouchTracking" -> replay.pauseTouchTracking()
+        "resumeTouchTracking" -> replay.resumeTouchTracking()
+        "flush" -> replay.flush()
+        else -> return false
+    }
+    // wait behind the sdk's main queue command before a subsequent capture or screen change.
+    return suspendCoroutine { continuation ->
+        val posted = Handler(Looper.getMainLooper()).post { continuation.resume(true) }
+        if (!posted) continuation.resume(false)
+    }
+}
+
+suspend fun replayId(context: ExactModuleContext): String? {
+    if (!context.reporter().replayConfigured || !Sentry.isEnabled()) return null
+    // the android hybrid sdk scope only exposes an id once the replay can be linked.
+    var id: SentryId? = null
+    Sentry.configureScope { id = it.replayId }
+    return id?.takeUnless { it == SentryId.EMPTY_ID }?.toString()
 }
 
 private fun ReportSection.values(): Map<String, Any> = buildMap {
@@ -172,6 +206,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 }
             }
             if (deployment != null) {
+                context.reporter().replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
                 Sentry.configureScope(ScopeType.GLOBAL) { scope ->
                     for (section in deployment.contexts) scope.setContexts(section.name, section.values())
                 }
@@ -182,7 +217,8 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
 
 private class RunningSpan(val span: ISpan, val transaction: ITransaction)
 
-private class ActiveTraces : AutoCloseable {
+private class ReporterSession : AutoCloseable {
+    @Volatile var replayConfigured = false
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
@@ -220,6 +256,7 @@ private class ActiveTraces : AutoCloseable {
 
     override fun close() {
         val pending = synchronized(this) {
+            replayConfigured = false
             closed = true
             active.values.toList().asReversed().also { active.clear() }
         }
@@ -227,15 +264,15 @@ private class ActiveTraces : AutoCloseable {
     }
 }
 
-private fun ExactModuleContext.traces() = sessionResource(ActiveTraces::class.java, ::ActiveTraces)
+private fun ExactModuleContext.reporter() = sessionResource(ReporterSession::class.java, ::ReporterSession)
 
 suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?): ReportTrace {
     start(context)
-    return context.traces().begin(name, operation, parent)
+    return context.reporter().begin(name, operation, parent)
 }
 
 suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): ReportHeaders {
-    val span = context.traces().running(trace).span
+    val span = context.reporter().running(trace).span
     return ReportHeaders(
         sentryTrace = span.toSentryTrace().value,
         baggage = span.toBaggageHeader(null)?.value
@@ -246,7 +283,7 @@ suspend fun finishTrace(
     context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: List<ReportTag>,
     httpStatus: Long?
 ) {
-    val span = context.traces().take(trace)
+    val span = context.reporter().take(trace)
     for (field in attributes) span.setData(field.key, field.value)
     val status = if (failed) SpanStatus.INTERNAL_ERROR else SpanStatus.OK
     if (httpStatus != null) span.setData("http.response.status_code", httpStatus)
@@ -267,7 +304,7 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()
-    val current = details.trace?.let { context.traces().running(it) }
+    val current = details.trace?.let { context.reporter().running(it) }
     val id = Sentry.captureEvent(event) { scope ->
         for (file in attachments) scope.addAttachment(file)
         for (flag in details.featureFlags) {
@@ -338,7 +375,7 @@ suspend fun captureMessage(
 private fun ExactModuleContext.fields(attributes: List<ReportTag>, trace: ReportTrace?): SentryAttributes {
     val fields = attributes.associateTo(mutableMapOf<String, Any>()) { it.key to it.value }
     if (trace != null) {
-        val live = traces().running(trace).span.spanContext
+        val live = reporter().running(trace).span.spanContext
         fields["report.trace"] = live.traceId.toString()
         fields["report.span"] = live.spanId.toString()
     }

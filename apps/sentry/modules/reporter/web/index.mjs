@@ -153,6 +153,12 @@ export function createReporter(transport, retryOffline = false, context) {
     async crashedLastRun() {
       return null;
     },
+    async controlReplay({ action }) {
+      return replay?.control(action) ?? false;
+    },
+    async replayId() {
+      return replay?.id() ?? null;
+    },
     async flush({ timeoutMs }) {
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10_000) {
         throw new Error('Invalid flush timeout');
@@ -241,6 +247,7 @@ export function createReporter(transport, retryOffline = false, context) {
     async destroy() {
       replay?.flush();
       replay?.stop();
+      replay = undefined;
       lifetime.abort();
       cancelChildren(undefined);
       await profiler?.close();

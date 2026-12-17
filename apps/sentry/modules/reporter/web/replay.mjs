@@ -21,12 +21,49 @@ export function sendSegment(client, replay, recording) {
 
 export function webReplay(client, options, mount) {
   if (!options || !mount || typeof MutationObserver === 'undefined') return;
-  const session = Math.random() < options.sessionSampleRate;
-  if (!session && !options.onErrorSampleRate) return;
   const selector = ':scope > [data-testid="sentry-replay"]';
   const roots = mount.querySelectorAll(selector);
   if (roots.length !== 1) return;
   const root = roots[0];
+  const state = { paused: false, touches: true };
+  let current;
+  function attached() {
+    return root.isConnected && root.parentNode === mount && root.matches('[data-testid="sentry-replay"]');
+  }
+  function start(session) {
+    if (!current?.active() && attached()) {
+      current = record(client, root, attached, state, session, options.onErrorSampleRate);
+    }
+  }
+  function stop() {
+    current?.stop();
+    current = undefined;
+    state.paused = false;
+  }
+  function control(action) {
+    if (!attached()) {
+      stop();
+      return false;
+    }
+    switch (action) {
+      case 'start': start(true); break;
+      case 'startBuffering': start(false); break;
+      case 'pause': state.paused = true; break;
+      case 'resume': state.paused = false; current?.sample(); break;
+      case 'pauseTouchTracking': state.touches = false; break;
+      case 'resumeTouchTracking': state.touches = true; break;
+      case 'stop': stop(); break;
+      case 'flush': start(true); current?.promote(); break;
+      default: return false;
+    }
+    return true;
+  }
+  const session = Math.random() < options.sessionSampleRate;
+  if (session || options.onErrorSampleRate) start(session);
+  return { control, stop, id: () => current?.id(), flush: () => current?.flush() };
+}
+
+function record(client, root, attached, state, session, errorRate) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const replayId = uuid4();
@@ -42,8 +79,7 @@ export function webReplay(client, options, mount) {
   function active() {
     if (signal.aborted) return false;
     const now = Date.now();
-    if (!root.isConnected || root.parentNode !== mount || !root.matches('[data-testid="sentry-replay"]') ||
-        now - started >= 3_600_000 || now - lastInput >= 900_000) {
+    if (!attached() || now - started >= 3_600_000 || now - lastInput >= 900_000) {
       stop();
       return false;
     }
@@ -51,7 +87,7 @@ export function webReplay(client, options, mount) {
   }
 
   function sample(event) {
-    if (!active() || document.hidden || !navigator.onLine) return;
+    if (!active() || state.paused || document.hidden || !navigator.onLine) return;
     let picture;
     try { picture = layout(root); } catch { return stop(); }
     if (!picture) return;
@@ -61,7 +97,7 @@ export function webReplay(client, options, mount) {
     if (!last || key !== last.key || now - last.timestamp >= 5000) {
       rows.push({ key, timestamp: now, events: picture.map(item => ({ ...item, timestamp: now })) });
     }
-    if (event) {
+    if (event && state.touches) {
       const hit = click(root, event);
       if (hit && rows.at(-1).events.length < 64) rows.at(-1).events.push({ ...hit, timestamp: now });
     }
@@ -97,7 +133,7 @@ export function webReplay(client, options, mount) {
   }
 
   function changed() {
-    if (timer || signal.aborted) return;
+    if (timer || signal.aborted || state.paused) return;
     timer = setTimeout(() => {
       timer = undefined;
       sample();
@@ -113,7 +149,7 @@ export function webReplay(client, options, mount) {
     subtree: true, childList: true, characterData: true, attributes: true,
     attributeFilter: ['style', 'class', 'hidden', 'disabled', 'data-testid'],
   });
-  observer.observe(mount, { childList: true });
+  observer.observe(root.parentNode, { childList: true });
   const interval = setInterval(flush, 5000);
   root.addEventListener('click', event => {
     activity();
@@ -125,8 +161,8 @@ export function webReplay(client, options, mount) {
   window.addEventListener('resize', changed, { signal });
   document.addEventListener('visibilitychange', () => document.hidden ? flush() : changed(), { signal });
   const unsubscribe = client.on('beforeSendEvent', event => {
-    if (!event.exception || !active() || !navigator.onLine) return;
-    if (!streaming && Math.random() >= options.onErrorSampleRate) return;
+    if (!event.exception || !active() || state.paused || !navigator.onLine) return;
+    if (!streaming && Math.random() >= errorRate) return;
     sample();
     if (!rows.length) return;
     streaming = true;
@@ -136,5 +172,9 @@ export function webReplay(client, options, mount) {
     if (traceId && traces.size < 100) traces.add(traceId);
   });
   sample();
-  return { flush, stop };
+  return {
+    active, flush, stop, sample,
+    id: () => active() && streaming ? replayId : null,
+    promote() { streaming = true; flush(); },
+  };
 }

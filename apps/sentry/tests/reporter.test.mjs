@@ -134,6 +134,9 @@ test('mobile replay rates are validated without starting a browser recording', a
     await expect(reporter.initialize({ deployment: { ...deployment, mobileReplay } })).rejects.toThrow();
   }
   await reporter.initialize({ deployment });
+  expect(await reporter.controlReplay({ action: 'start' })).toBe(false);
+  expect(await reporter.controlReplay({ action: 'flush' })).toBe(false);
+  expect(await reporter.replayId()).toBeNull();
   await reporter.destroy();
   expect(items.map(([item]) => item.type)).toEqual(['session', 'session']);
 });

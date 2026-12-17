@@ -74,9 +74,46 @@ final class ReporterModule: ExactModule {
     await Task.detached { SentrySDK.flush(timeout: seconds) }.value
   }
 
+  func controlReplay(context: CallContext, args: LocalReporter_ControlReplayArgs) async throws
+    -> Bool
+  {
+    #if os(iOS)
+      guard deployment?.mobileReplay != nil, SentrySDK.isEnabled else { return false }
+      let replay = SentrySDK.replay
+      switch args.action {
+      case "start": replay.start()
+      case "startBuffering": replay.startBuffering()
+      case "stop": replay.stop()
+      case "pause": replay.pause()
+      case "resume": replay.resume()
+      case "pauseTouchTracking": replay.pauseTouchTracking()
+      case "resumeTouchTracking": replay.resumeTouchTracking()
+      case "flush": replay.flush()
+      default: return false
+      }
+      // wait behind the sdk's main queue command before a subsequent capture or screen change.
+      return await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume(returning: true) }
+      }
+    #else
+      return false
+    #endif
+  }
+
+  func replayId(context: CallContext, args: LocalReporter_ReplayIdArgs) async throws -> String? {
+    #if os(iOS)
+      guard deployment?.mobileReplay != nil, SentrySDK.isEnabled else { return nil }
+      var id: String?
+      SentrySDK.configureScope { id = $0.replayId }
+      return id
+    #else
+      return nil
+    #endif
+  }
+
   private func start(_ deployment: ReportDeployment? = nil) {
-    if let deployment { self.deployment = deployment }
     guard !SentrySDK.isEnabled else { return }
+    self.deployment = deployment
     SentrySDK.start { options in
       options.dsn = "http://public@127.0.0.1:48761/1"
       options.environment = deployment?.environment ?? "development"

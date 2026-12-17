@@ -457,6 +457,35 @@ locally with Playwright Chromium installed, run the browser fixture.
 bun apps/sentry/tests/replay.browser.mjs
 ```
 
+### Pause a replay for a sensitive screen
+
+After enabling replay for the platform, import `controlReplay` and
+`replayId` from `local/reporter`. Await the change before showing the
+screen. To keep recording the layout while hiding taps on a keypad,
+use `pauseTouchTracking` and then `resumeTouchTracking`. A regular
+`resume` leaves touches paused, even across a stop and restart.
+
+```ts
+const paused = await controlReplay({ action: 'pause' });
+// show the sensitive screen only after a successful pause.
+// once the screen has been dismissed, resume recording.
+if (paused) await controlReplay({ action: 'resume' });
+```
+
+The command returns `false` for an unknown action, an unconfigured
+recorder or an unsupported platform such as macOS. A `true` result
+means the command was issued. It cannot guarantee masking or delivery.
+`await replayId()` returns the ID available for linking, or `null`
+while unavailable. On Android this reads the pinned SDK's hybrid
+scope API. Recheck that call when upgrading the SDK.
+
+`stop` ends the current replay. `start` and `startBuffering` can begin
+a fresh session regardless of sampling. `controlReplay({ action: 'flush' })`
+sends the buffer and continues recording, or starts a session if
+stopped. Use the separate `flush({ timeoutMs: 2000 })` to drain reports
+without promoting a buffer. Native SDKs may start a new replay when a
+new session begins. Keep replay disabled until the user has consented.
+
 ### Retry an offline report
 
 Stop the receiver, send a message and copy the ID. Give the SDK time
