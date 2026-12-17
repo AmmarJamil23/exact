@@ -135,6 +135,7 @@ selection_flags! {
         viewport: true,
         window_content_insets: true,
         screen_insets: true,
+        native_chain: true,
         opening_cover: false,
         window_page: true,
         window_name: true,
@@ -711,6 +712,7 @@ pub(crate) fn select_with_modules(
         viewport,
         window_content_insets,
         screen_insets,
+        native_chain: selection::native_chain(plan),
         // Only the first unconditional root is known before the worker opens its URL.
         opening_cover: worker_engine
             && viewport

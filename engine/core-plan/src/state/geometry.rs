@@ -3,10 +3,14 @@ use super::*;
 use exact_core::scene_delta::{ReaderProjection, StringProperty};
 use exact_plan::{ResourcesRow, TypeKind, TypesId};
 
-pub(crate) type Project = fn(&Plan, TypesId, Reading) -> Option<Value>;
+mod chain;
+pub use chain::NativeBand;
 
-#[derive(Default, Clone, Copy, PartialEq)]
+pub(crate) type Project = fn(&Plan, &ResourcesRow, &Reading) -> Option<Value>;
+
+#[derive(Default, Clone, PartialEq)]
 pub(crate) struct Reading {
+    chain: Option<alloc::rc::Rc<[NativeBand]>>,
     frame: Option<[f64; 4]>,
     safe: Option<[i32; 4]>,
     regions: Option<[[i32; 4]; 5]>,
@@ -52,7 +56,11 @@ fn optional(
     })
 }
 
-pub(crate) fn project(plan: &Plan, ty: TypesId, reading: Reading) -> Option<Value> {
+pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: &Reading) -> Option<Value> {
+    let ty = row.ty;
+    if plan.str(row.source) == "exactNativeChain" {
+        return chain::project(plan, ty, reading);
+    }
     let available = reading.frame.is_some();
     let [x, y, width, height] = reading.frame.unwrap_or_default();
     record(plan, ty, |name, ty| match name {
@@ -107,7 +115,7 @@ pub(crate) fn valid(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -
         && row.placeholder_value.len == 0
         && exact_core_data::host_facts::literal_target(plan, row).is_some_and(|s| !s.is_empty())
         && project
-            .and_then(|f| f(plan, row.ty, Reading::default()))
+            .and_then(|f| f(plan, row, &Reading::default()))
             .is_some()
 }
 
@@ -120,6 +128,8 @@ struct Entry {
 pub(super) struct Samples {
     project: Project,
     safe: bool,
+    chain: bool,
+    document: Option<alloc::rc::Rc<[NativeBand]>>,
     entries: BTreeMap<usize, Entry>,
     generation: u64,
 }
@@ -131,15 +141,17 @@ impl Samples {
         };
         let mut entries = BTreeMap::new();
         let mut safe = false;
+        let mut chain = false;
         for (index, row) in plan.resources.iter().enumerate() {
-            if plan.str(row.source) == "exactGeometry" {
+            if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+                chain |= plan.str(row.source) == "exactNativeChain";
                 safe |= plan
                     .type_(row.ty)
                     .fields
                     .iter()
                     .any(|i| plan.str(plan.field(i).name) == "observations");
                 let answer =
-                    project(plan, row.ty, Reading::default()).ok_or("invalid geometry shape")?;
+                    project(plan, row, &Reading::default()).ok_or("invalid geometry shape")?;
                 entries.insert(
                     index,
                     Entry {
@@ -155,6 +167,8 @@ impl Samples {
                 project,
                 entries,
                 safe,
+                chain,
+                document: None,
                 generation: 0,
             })
         }))
@@ -212,6 +226,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         DATA && self.state.as_ref().is_some_and(|s| s.geometry.is_some())
     }
 
+    pub fn reads_native_chain(&self) -> bool {
+        DATA && self
+            .state
+            .as_ref()
+            .and_then(|s| s.geometry.as_ref())
+            .is_some_and(|g| g.chain)
+    }
+
     pub fn reads_safe_geometry(&self) -> bool {
         DATA && self
             .state
@@ -231,6 +253,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         };
         Some(Reading {
+            chain: None,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             regions: frame
@@ -245,12 +268,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub fn prepare_geometry(
         &mut self,
         host: &mut exact_core::HostPublication,
-        environment: impl FnOnce() -> exact_core::layout_seam::LayoutEnv,
+        environment: impl FnOnce() -> (exact_core::layout_seam::LayoutEnv, Option<[NativeBand; 6]>),
     ) -> Result<(), String> {
         if !DATA || !host.dirty() || host.in_flight() || !self.reads_geometry() {
             return Ok(());
         }
-        let env = environment();
+        let (env, bands) = environment();
+        let samples = self.state.as_mut().unwrap().geometry.as_mut().unwrap();
+        let next = bands.as_ref().map(|b| b.as_slice());
+        if samples.chain && samples.document.as_deref() != next {
+            samples.document = next.map(Into::into);
+        }
         let mut document =
             OwnerBlock::from_points(env.viewport[0], env.viewport[1], env.safe_area, true);
         if let Some(owner) = &mut document {
@@ -267,15 +295,23 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let row = &self.plan.resources[index];
                 let name = exact_core_data::host_facts::literal_target(&self.plan, row).unwrap();
                 let target = ids[name];
-                let mut reading = target
-                    .and_then(|id| self.read_box(id, document))
-                    .unwrap_or_default();
+                let mut reading = if self.plan.str(row.source) == "exactNativeChain" {
+                    Reading {
+                        chain: target
+                            .and_then(|id| self.native_chain(id, samples.document.as_ref())),
+                        ..Reading::default()
+                    }
+                } else {
+                    target
+                        .and_then(|id| self.read_box(id, document))
+                        .unwrap_or_default()
+                };
                 reading.generation = entry.reading.generation;
-                let project = |reading| {
-                    (samples.project)(&self.plan, row.ty, reading).expect("admitted geometry")
+                let project = |reading: &Reading| {
+                    (samples.project)(&self.plan, row, reading).expect("admitted geometry")
                 };
                 if entry.target == target
-                    && (reading == entry.reading || project(reading) == entry.answer)
+                    && (reading == entry.reading || project(&reading) == entry.answer)
                 {
                     continue;
                 }
@@ -284,8 +320,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     index,
                     Entry {
                         target,
+                        answer: project(&reading),
                         reading,
-                        answer: project(reading),
                     },
                 );
             }

@@ -699,6 +699,28 @@ pub(super) unsafe fn check(
     );
     assert_eq!(note.store().value()?, format!("{long}WX"));
 
+    // Leave room for both the pre-edit layout and the last paragraph.
+    // Ctrl+End should restore the edited caret before another paint.
+    note.store().invalidate_layout();
+    let draft = "Latin עברית كتب ".repeat(512);
+    let text = format!("{draft}\n{draft}Z");
+    let end = text.encode_utf16().count();
+    paste(form, &text)?;
+    let before = settle(hwnd)?;
+    note.handle(window, WM_CHAR, WPARAM(b'W' as usize), LPARAM(1))?;
+    assert_eq!(drain(form, None), [(end..end, "W".into())]);
+    let edited = settle(hwnd)?;
+    press(VK_HOME, true, 1)?;
+    settle(hwnd)?;
+    press(VK_END, true, 1)?;
+    assert!(!note.store().preparing());
+    assert_eq!(caret(hwnd)?, edited);
+    assert!(drain(form, None).is_empty());
+    press(VK_Z, true, 1)?;
+    assert_eq!(caret(hwnd)?, before);
+    assert_eq!(drain(form, None), [(end..end + 1, String::new())]);
+    assert_eq!(note.store().value()?, text);
+
     let mut late = Vec::new();
     for tail in [" ", "🦊", "👩‍🚒", "e\u{301}", "🇬🇧"] {
         let text = format!("{long}{tail}");
