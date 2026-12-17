@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { getSpanStatusFromHttpCode } from '@sentry/core';
-import { reportFields, traceRequest, withTrace } from '../report.ts';
+import { reportAction, reportFields, suppressTracing, traceRequest, withScope, withTrace } from '../report.ts';
 import { readyReceiver } from './receiver.mjs';
 
 const root = { name: 'Cart', operation: 'checkout' };
@@ -110,4 +110,51 @@ test('sampling is readable on both handles and the sdk owns the decision', async
   }
   await reporter.destroy();
   expect(spans(items).map(span => span.trace_id)).toEqual(['a'.repeat(32), 'a'.repeat(32)]);
+});
+
+test('suppression keeps errors and breadcrumbs without affecting sibling work or sending headers', async () => {
+  const { reporter, items } = await readyReceiver();
+  const request = { method: 'GET', route: '/cart', url: 'https://shop.test/cart', trustedOrigins: ['https://shop.test'] };
+  const original = new Error('private');
+  await withTrace(reporter, root, async parent => {
+    const [ignored, sent] = await Promise.all([
+      suppressTracing(reporter, silent => withScope(silent, async scoped => {
+        scoped.scope.setTag('mode', 'quiet');
+        const failed = await traceRequest(scoped, { ...request, captureFailures: scoped, parent }, async (_, headers) => {
+          expect(headers).toBeNull();
+          return { status: 502 };
+        });
+        expect(failed.status).toBe(502);
+        return reportAction(scoped, { name: 'Retry', operation: 'cart.retry', parent },
+          () => { throw original; }, (id, trace) => ({ id, trace }));
+      })),
+      withTrace(reporter, { name: 'Refresh', operation: 'cart.refresh', parent }, trace => trace),
+    ]);
+    expect(ignored.id).toHaveLength(32);
+    expect(ignored.trace).toBeNull();
+    expect(sent.traceId).toBe(parent.traceId);
+    expect(sent.sampled).toBe(true);
+  });
+  await reporter.destroy();
+  expect(spans(items)).toHaveLength(2);
+  const events = items.filter(([header]) => header.type === 'event').map(([, data]) => data);
+  expect(events).toHaveLength(2);
+  for (const event of events) {
+    expect(event.tags.mode).toBe('quiet');
+    expect(event.breadcrumbs[0].category).toBe('http');
+  }
+  expect(events[0].exception.values.at(-1).type).toBe('HttpClientError');
+  expect(events[1].exception.values.at(-1).type).toBe('ActionError');
+});
+
+test('nested suppression never starts a span and preserves sync and async returns', async () => {
+  const calls = [];
+  const recorder = { beginTrace() { calls.push('begin'); }, finishTrace() { calls.push('end'); } };
+  const original = new Error('workflow failed');
+  expect(suppressTracing(recorder, () => 3)).toBe(3);
+  expect(() => suppressTracing(recorder, () => { throw original; })).toThrow(original);
+  await expect(suppressTracing(recorder, quiet => suppressTracing(quiet, inner => withTrace(inner, root, async () => {
+    throw original;
+  })))).rejects.toBe(original);
+  expect(calls).toEqual([]);
 });

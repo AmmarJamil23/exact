@@ -35,6 +35,7 @@ const statuses = Object.freeze([
 export type ReportStatus = typeof statuses[number];
 type Outcome = { status: ReportStatus; attributes: ReportFields | null };
 type Tracing = {
+  tracingSuppressed?: boolean;
   beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null }): Promise<ReportTrace>;
   finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
 };
@@ -56,6 +57,11 @@ export function traceparent(headers: ReportHeaders): string | null {
   return '00-' + value.traceId + '-' + value.parentSpanId + (value.sampled ? '-01' : '-00');
 }
 
+// suppression travels with the recorder. other requests may be running at the same time.
+export function suppressTracing<R extends Tracing, T>(recorder: R, run: (silent: R) => T): T {
+  return run({ ...recorder, tracingSuppressed: true });
+}
+
 // a failed recorder must never change the result of the operation being measured.
 export async function withTrace<T>(
   recorder: Tracing,
@@ -65,7 +71,9 @@ export async function withTrace<T>(
   let trace: ReportTrace | null = null;
   const { name, operation } = span;
   try {
-    trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null, remote: span.remote ?? null });
+    if (!recorder.tracingSuppressed) {
+      trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null, remote: span.remote ?? null });
+    }
   } catch {}
   const outcome: Outcome = { status: 'ok', attributes: null };
   try {

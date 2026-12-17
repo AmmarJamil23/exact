@@ -132,6 +132,25 @@ present. Never trust an arbitrary URL or deep link to supply this data.
 The helper ignores incoming baggage. Each SDK builds its own outgoing
 baggage from the local transaction.
 
+### Skip tracing for an operation
+
+Pass the recorder from `suppressTracing` to `withTrace`, `reportAction`
+or `traceRequest`. Those calls run with a null trace and send no trace
+headers, even with an explicit parent. For example, a health check can
+still report failures.
+
+```ts
+return suppressTracing(recorder, quiet => traceRequest(quiet, {
+  method: 'GET', route: '/health', url: 'https://api.example.test/health',
+  trustedOrigins: ['https://api.example.test'], captureFailures: quiet,
+}, (url, headers) => sendRequest({ url, headers })));
+```
+
+Use `import { suppressTracing } from './report'` and include
+`captureException` on `recorder` in this example. Other operations,
+breadcrumbs, raw module calls and automatic SDK instrumentation keep
+their own settings. Pass the quiet recorder to each nested operation.
+
 ## Measure work inside a trace
 
 Inside `withTrace`, check `trace?.sampled` before doing expensive work
