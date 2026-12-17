@@ -988,14 +988,14 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 let new_page = previous
                     .as_ref()
                     .is_none_or(|old| old.0 != scope.0 || old.1 != scope.1);
-                visits.change(new_page, scope.2.is_some());
-                previous = Some(scope);
                 #[cfg(feature = "transfers")]
-                if transfers.active() {
-                    host.transfer(&mut transfers, drag::Event::Close)?;
+                if transfers.leaves(scope.0, scope.2.is_some()) {
+                    host.transfer(&mut transfers, drag::Event::Revoke)?;
                     changed = true;
                     continue;
                 }
+                visits.change(new_page, scope.2.is_some());
+                previous = Some(scope);
             }
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.

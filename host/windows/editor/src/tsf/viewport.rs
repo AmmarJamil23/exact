@@ -1209,13 +1209,31 @@ impl Store {
                 at: if right { range.end } else { range.start },
                 trailing: false,
             };
-            if self.multiline && self.preparing() && !self.is_composing() {
-                // Across a hard break, the two ends are on different rows
-                // even if the runs on both sides read right to left.
+            if self.preparing() && !self.is_composing() {
                 let doc = self.document.borrow();
-                let line = |i| doc.text.char_to_line(doc.text.utf16_cu_to_char(i));
-                if line(range.start) != line(range.end) {
-                    return Ok(boundary);
+                let text = &doc.text;
+                let start = text.utf16_cu_to_char(range.start);
+                let end = text.utf16_cu_to_char(range.end);
+                if text.char_to_line(start) != text.char_to_line(end) {
+                    // A hard break puts the endpoints on different rows.
+                    if self.multiline {
+                        return Ok(boundary);
+                    }
+                } else if layout.is_none() {
+                    // A visible level-zero letter at either edge separates
+                    // the two hits even if the intervening runs reverse.
+                    let last = text.char(end - 1);
+                    let inside_break = last == '\r' && text.get_char(end) == Some('\n');
+                    if !inside_break
+                        && (super::edge::base_letter(text.char(start))
+                            || super::edge::base_letter(last))
+                        && self.implicit(&doc)
+                    {
+                        return Ok(Hit {
+                            trailing: right,
+                            ..boundary
+                        });
+                    }
                 }
             }
             if let Some(view) = layout {
@@ -1223,7 +1241,15 @@ impl Store {
                 if range.start >= p.start && range.end <= p.end() {
                     let (x1, y1, _) = p.position(range.start, false)?;
                     let (x2, y2, _) = p.position(range.end, true)?;
-                    let end = right == ((y2, x2) > (y1, x1));
+                    // Fallback fonts can give two hits on one line different
+                    // heights. If the last hit is no farther right, check for
+                    // a line break before treating it as a later row.
+                    let forward = x2 > x1
+                        || (y1 != y2
+                            && view
+                                .line_stop(p.number, range.start, true)?
+                                .is_some_and(|stop| stop < range.end));
+                    let end = right == forward;
                     return Ok(Hit {
                         at: if end { range.end } else { range.start },
                         trailing: end,

@@ -225,6 +225,30 @@ extension FoldHostProbeMain {
       check(strip.contentOffset.x == 1 - left, "a replacement extent inherited the old position")
       strip.contentSize.width = width + 40
     }
+    // A compact window may finish with no side bands on either edge.
+    let credit = host.sideCredit
+    for interim in [CGFloat(1), 0] {
+      for start in [CGFloat(21), 40] {
+        strip.contentOffset.x = start - left
+        host.sideCredit = nil
+        apply()
+        strip.frame.size.width = strip.contentSize.width - interim
+        apply()
+        check(strip.contentOffset.x == interim, "expected an interim UIKit clamp")
+        strip.frame.size.width = strip.contentSize.width - 10
+        apply()
+        check(strip.contentOffset.x == 10, "compact strip lost the reader during resize")
+        strip.frame.size.width = width - 28
+        apply()
+        let expected: CGFloat = start == 40 ? 68 : start
+        check(
+          strip.contentOffset.x == expected,
+          "compact strip lost the reader at \(start), got \(strip.contentOffset.x)")
+        strip.frame = group.bounds
+        host.sideCredit = credit
+        apply()
+      }
+    }
     strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()

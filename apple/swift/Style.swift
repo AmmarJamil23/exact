@@ -174,6 +174,11 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     return inside ? view : nil
   #endif
 }
+@MainActor func needsFullscreenBackdrop(_ host: SessionView, _ id: UInt32) -> Bool {
+  guard let paint: ExactScenePaint = host.snapshot?.row(id, .paint) else { return true }
+  return paint.background_light & 255 != 255 || paint.background_dark & 255 != 255
+}
+
 extension SessionView {
   #if HOVER
     func acceptsPointerInput(_ view: UIView, _ node: ExactSceneNode) -> Bool {

@@ -60,8 +60,8 @@ pub(crate) mod wall;
 #[cfg(feature = "commands")]
 mod windows;
 mod worker;
-use entry::package;
 pub use entry::LaunchUrl;
+use entry::{new_window, package};
 #[cfg(feature = "commands")]
 mod workspace;
 #[cfg(feature = "world-trial")]
@@ -924,6 +924,8 @@ fn show<const MOTION: bool, H: Http + 'static>(
 
 #[derive(Default)]
 struct Options {
+    #[cfg(feature = "transfers")]
+    photos: api::photos::Photos,
     entry: LaunchUrl,
     system_titlebar: bool,
     #[cfg(feature = "signed-updates")]
@@ -981,6 +983,8 @@ impl Options {
         Self {
             entry,
             dev,
+            #[cfg(feature = "transfers")]
+            photos: app.images.photos.clone(),
             system_titlebar: entry::system_titlebar(plan),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
             #[cfg(feature = "commands")]
@@ -1000,11 +1004,11 @@ fn window(
     glib::MainContext::default().block_on(session(name, options, launch))
 }
 
-use entry::new_window;
-
 async fn session(
     name: String,
     Options {
+        #[cfg(feature = "transfers")]
+        photos,
         entry,
         system_titlebar,
         #[cfg(feature = "signed-updates")]
@@ -1244,7 +1248,7 @@ async fn session(
         #[cfg(feature = "commands")]
         workspace,
         #[cfg(feature = "transfers")]
-        transfers: drag::Controller::new(&root, input.clone()),
+        transfers: drag::Controller::new(&root, input.clone(), photos),
         #[cfg(feature = "commands")]
         commands,
         gesture,

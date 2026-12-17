@@ -166,20 +166,12 @@ extension SessionView {
     var dirtyParentViews: [ObjectIdentifier: NSView] = [:]
     revisitAppScrollOrder(self, &dirtyParentViews)
     let detachedRecycled = detachAppRecycledViews(self, recyclePlan)
-    if whole {
-      for id in views.keys where snapshot.node(id) == nil {
-        if hoveredNode == id { hoveredNode = nil }
-        if fieldFocus?.node == id { fieldFocus = nil }
-        retireAppBoxShadow(self, id)
-        retireView(id)
-      }
-    } else {
-      for id in removed {
-        if hoveredNode == id { hoveredNode = nil }
-        if fieldFocus?.node == id { fieldFocus = nil }
-        retireAppBoxShadow(self, id)
-        retireView(id)
-      }
+    let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
+    for id in retiring {
+      if hoveredNode == id { hoveredNode = nil }
+      if fieldFocus?.node == id { fieldFocus = nil }
+      retireAppBoxShadow(self, id)
+      retireView(id)
     }
     adoptAppRecycledViews(self, detachedRecycled)
 
@@ -392,61 +384,46 @@ extension SessionView {
   private func ensureView(
     for id: UInt32, node: ExactSceneNode, focusChanged: inout Bool
   ) -> NSView {
+    func install(_ view: NSView) -> NSView {
+      views[id] = view
+      createdViewCount += 1
+      focusChanged = true
+      return view
+    }
+
     if isImageSceneKind(node.kind) {
       if let existing = views[id], isMacImageView(existing) { return existing }
       retireView(id)
-      let created = makeMacImageView(id)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacImageView(id))
     }
     if isSvgSceneKind(node.kind) {
       if let existing = views[id], isMacVectorView(existing) { return existing }
       retireView(id)
-      let created = makeMacVectorView(id)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacVectorView(id))
     }
     if let surface = macReaderView(node.kind, views[id]) ?? macNativeView(node.kind, views[id]) {
       if views[id] !== surface {
         retireView(id)
-        views[id] = surface
-        createdViewCount += 1
-        focusChanged = true
+        return install(surface)
       }
       return surface
     }
     if isVideoSceneKind(node.kind) {
       if let existing = views[id], isMacVideoView(existing) { return existing }
       retireView(id)
-      let created = makeMacVideoView(id)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacVideoView(id))
     }
     if isWorldSceneKind(node.kind) {
       if let existing = views[id], isMacWorldView(existing) { return existing }
       retireView(id)
-      let created = makeMacWorldView()
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacWorldView())
     }
     if isFormControlSceneKind(node.kind) {
       if let existing = views[id], matchesMacFormControlView(existing, kind: node.kind) {
         return existing
       }
       retireView(id)
-      let created = makeMacFormControlView(id, kind: node.kind, host: self)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacFormControlView(id, kind: node.kind, host: self))
     }
     let kind = SceneKind(rawValue: node.kind) ?? .box
     let wantedType: NSView.Type
@@ -456,11 +433,7 @@ extension SessionView {
       if isInteractiveText {
         if let existing = views[id], existing is SceneLinkTextView { return existing }
         retireView(id)
-        let created = SceneLinkTextView(nodeId: id, frame: .zero)
-        views[id] = created
-        createdViewCount += 1
-        focusChanged = true
-        return created
+        return install(SceneLinkTextView(nodeId: id, frame: .zero))
       }
       let wantGlyph = snapshot.map { hasGlyphLinesRow($0, id) } ?? false
       if let existing = views[id] {
@@ -468,11 +441,7 @@ extension SessionView {
         if !wantGlyph && existing is SceneTextView { return existing }
       }
       retireView(id)
-      let created = wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero))
     case .field:
       let multiline = (node.flags & SceneFlag.fieldMultiline) != 0
       let hints = multiline ? nil : snapshot.flatMap { snapshotFieldHints($0, id) }
@@ -490,11 +459,7 @@ extension SessionView {
     case .scroll:
       if let existing = views[id], isMacScrollView(existing) { return existing }
       retireView(id)
-      let created = makeMacScrollView(id, host: self)
-      views[id] = created
-      createdViewCount += 1
-      focusChanged = true
-      return created
+      return install(makeMacScrollView(id, host: self))
     case .progress:
       wantedType = SceneProgressView.self
     case .pressable, .button:
@@ -508,28 +473,13 @@ extension SessionView {
       return existing
     }
     retireView(id)
-    let created: NSView
-    switch kind {
-    case .text:
-      created = SceneTextView(frame: .zero)
-    case .field:
-      created = SceneBoxView(nodeId: id, frame: .zero)
-    case .scroll:
-      created = makeMacScrollView(id, host: self)
-    case .progress:
-      created = SceneProgressView(nodeId: id, frame: .zero)
-    case .pressable, .button:
-      created = AppSceneControl(nodeId: id, frame: .zero)
-    default:
-      created =
-        (node.flags & SceneFlag.pressable != 0)
-        ? AppSceneControl(nodeId: id, frame: .zero)
-        : SceneBoxView(nodeId: id, frame: .zero)
+    if wantedType == SceneProgressView.self {
+      return install(SceneProgressView(nodeId: id, frame: .zero))
     }
-    views[id] = created
-    createdViewCount += 1
-    focusChanged = true
-    return created
+    if wantedType == AppSceneControl.self {
+      return install(AppSceneControl(nodeId: id, frame: .zero))
+    }
+    return install(SceneBoxView(nodeId: id, frame: .zero))
   }
 
   private struct ButtonCaption {
@@ -834,7 +784,8 @@ extension SessionView {
           let hasBackdrop =
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
           let face = control.applyNativeButton(
-            title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop)
+            title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop,
+            bezels: buttonBezels)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
           control.clearNativeButton()
