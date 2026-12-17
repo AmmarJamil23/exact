@@ -189,6 +189,7 @@ struct Builder<'a> {
     width: f32,
     key: Key,
     navigation: Navigation,
+    queued_span: Option<usize>,
     shaped: usize,
 }
 
@@ -268,7 +269,7 @@ impl Builder<'_> {
                         source,
                         &self.renderer.factory,
                         &self.format,
-                        !matches!(self.navigation, Navigation::Immediate(_)),
+                        self.queued_span,
                     )?,
                 Text::Local(units) => self.local_layout(units, &decorations)?,
             }
@@ -432,6 +433,15 @@ impl Layout {
             format,
             width: wrap_width.unwrap_or(width),
             navigation,
+            queued_span: match navigation {
+                Navigation::Immediate(_) => None,
+                // Each hard paragraph occupies at least one row. Allow one
+                // extra row on either side of the field for movement.
+                Navigation::Paint if matches!(store.reveal.get(), Reveal::Caret) => {
+                    Some(((height / pitch).ceil() + 2.) as usize)
+                }
+                _ => Some(usize::MAX),
+            },
             key: Key {
                 revision,
                 font_epoch: store.font_epoch.get(),
@@ -1135,6 +1145,15 @@ impl Store {
             at,
             trailing: false,
         })
+    }
+
+    /// A navigation hint only. Paint still checks the size, font and target.
+    pub fn caret_in_last_view(&self) -> bool {
+        !self.moved.get()
+            && self.layout.borrow().as_ref().is_some_and(|view| {
+                view.revision == self.document.borrow().revision()
+                    && view.paragraph(self.caret_offset()).is_ok()
+            })
     }
 
     /// Text services can move the selection during the layout notification.

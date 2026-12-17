@@ -3482,6 +3482,7 @@ grow = [
   [116, "Offer Windows spelling suggestions for one selected word in an editable field (LLP 1197 D2)."],
   [47, "Finish pending Windows edits before close and wait on the engine thread while draining frame replies (LLP 1197 D2)."],
   [2, "Pass the full Windows UI Automation word count to the editor (LLP 1197 D2)."],
+  [2, "Redraw the Windows field when a key changes the destination during layout (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3523,6 +3524,7 @@ grow = [
   [59, "Reuse Japanese segmentation within a Windows word request and reject edits during lookup or release (LLP 1197 D2)."],
   [1, "Keep a Windows keystroke for Backspace when typing starts before the paste is drawn (LLP 1197 D2)."],
   [9, "Reuse a long paragraph after a jump or resize while preserving a saved Windows undo view (LLP 1197 D2)."],
+  [21, "Recognize a return to the displayed paragraph and stop distant Windows layout work after a jump (LLP 1197 D2)."],
 ]
 
 [[piece]]
