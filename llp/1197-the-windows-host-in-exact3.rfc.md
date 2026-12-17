@@ -551,17 +551,21 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   collection, family, weight, style and stretch. Try reuse with at least
   floor(length / 8) transitions into or out of kana or Khmer blocks.
   Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
-  interleaved with Latin text. Distinct names can change scripts just
-  as often while providing few repeated font requests.
+  separated by other scripts or tabs. Distinct names can change scripts
+  just as often while providing few repeated font requests.
   For this sample a label is a maximal run drawn from U+0900–0EFF,
   U+1000–109F, U+3400–4DBF, U+4E00–9FFF and U+AC00–D7A3. This includes
   Indic, Thai, Lao and Myanmar labels. The worker uses a separate
   count of switches from ASCII letters or digits to Han or Hangul.
   Consider a run of at most 16 units when the text since the previous
-  run or paragraph start contains an ASCII letter. On a miss, remember
-  the label and evict the oldest of 16 entries if full. Require at
-  least floor(length / 32) hits. Discard this sample before measurement.
-  Only a matching whole request can supply a font.
+  run or paragraph start contains a tab or an alphabetic character in
+  the Basic Multilingual Plane. On a miss, remember the label and evict
+  the oldest of 16 entries if full. Require at least floor(length / 32)
+  hits. Han and Hangul can touch within the same run. If Han and
+  another label script occur together, also try the same rule with
+  just the two Han ranges as labels. Keep the counts separate.
+  Discard the samples before measurement. Only a matching whole request
+  can supply a font.
 - On a worker, also reuse whole requests for recurring pairs of short
   runs in paragraphs of at least 16,384 UTF-16 units. Split the sample
   on entry to and exit from U+0590–06FF. Match the run inside that
@@ -734,19 +738,36 @@ reused answer against system fallback in a separate run. Compare
 length, face and scale before and after a middle insertion.
 
 For [bilingual fields](../host/windows/editor/tests/shaping/reference.rs),
-compare both sides of each UTF-16 position with system layout. Include
-distinct labels and text with only numbers between labels. Neither
-qualifies for reuse through this sample. Place the caret halfway
-through the paragraph in a 406 × 110 field at 96 DPI. Type W and X
-alternately. Discard the first four edits. Time the next 40 from
-character delivery through the local drawing flush. Take the
-38th sorted time. Compare four pairs of optimized builds and reverse
-the order for the middle two. On Windows 11 x64 build 26300 the median
-p95 fell from 11.76 to 8.89 ms with 160 copies of
+compare both sides of each UTF-16 position with system layout. Repeat
+after inserting a letter and a supplementary character. Include Han
+next to Hangul, Thai and Arabic, Cyrillic with Hangul or Devanagari,
+and columns of Han names separated by tabs. Neither distinct labels
+nor repeated labels separated only by spaces, digits or emoji should
+qualify through this sample.
+
+Place the caret halfway through the paragraph in a 406 × 110 field at
+96 DPI. Type W and X alternately. Discard the first four edits.
+Time the next 40 from character delivery through the local drawing
+flush. Take the 38th sorted time. Compare four pairs of optimized
+builds and reverse the order for the middle two. On Windows 11 x64
+build 26300 the median p95 fell from 11.76 to 8.89 ms with 160 copies of
 `नाम Name पता Address शहर City ईमेल Email ` and from 9.38 to 6.41 ms
 with 200 copies of `A ภูเก็ต B กรุงเทพ C เชียงใหม่ `. With 420 copies
 of `A भारत B दिल्ली C मुंबई ` it fell from 23.12 to 17.44 ms.
 These times exclude keyboard hardware and presentation.
+
+For [first paint and typing](../host/windows/tests/multiline/reflow/dense.rs),
+start with a fresh 406 × 110 field and the caret at the end. Paint,
+then type W and X with a paint request after each. Time each phase
+through the local GDI flush. Use 96 and 192 DPI, two repetitions per
+scale in each of four optimized pairs and the same build order as
+above. On Windows 11 x64 build 26300, with 382 copies of
+`東京역 서울駅 南京駅 경로道 北駅 `, median first paint fell from
+29.61 to 14.82 ms and typing from 28.82 to 13.70 ms. With 605 copies
+of four tab-terminated names (東京, 新宿, 品川, 北区), first paint fell
+from 22.75 to 10.21 ms and typing from 21.89 to 9.19 ms. Compare
+the caret, text service hit, selection and pixels with fresh layout
+after Undo and Redo. These times exclude presentation.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the

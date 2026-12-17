@@ -326,6 +326,7 @@ pub(crate) struct OwnerPolicy {
     pub scroll_credit: bool,
     pub reorder_credit: bool,
     pub element_scroll: bool,
+    pub scroll_geometry: bool,
     pub scroll_indicators: bool,
     pub scroll_completion: bool,
     pub routed: bool,
@@ -427,6 +428,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 b.kind == exact_plan::BindingKind::Prop
                     && b.id == exact_schema::PropId::SearchResultsPlacement as u16
             }),
+        scroll_geometry: crate::selection::geometry_scroll(plan),
         scroll_indicators: crate::selection::scroll_indicators(plan),
         scroll_completion: plan
             .handlers

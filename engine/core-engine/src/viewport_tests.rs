@@ -52,6 +52,7 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
         alignment: 0,
         field: false,
         single_line_field: false,
+        markdown: false,
         white_space: 0,
         text_overflow: 0,
         face: TextFace::default(),
