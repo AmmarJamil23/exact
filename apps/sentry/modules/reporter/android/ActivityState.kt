@@ -29,7 +29,7 @@ import java.lang.ref.WeakReference
 
 internal fun observeActivity(activity: Activity, options: SentryAndroidOptions, deployment: ReportDeployment) {
     val anr = deployment.androidAnr
-    val hangs = Build.VERSION.SDK_INT >= 30 && anr != null &&
+    val hangs = deployment.enableNativeCrashHandling && Build.VERSION.SDK_INT >= 30 && anr != null &&
         (anr.nonFatalSampleRate > 0 || anr.profileSampleRate > 0)
     val profiles = deployment.nativeProfileSampleRate > 0 && (deployment.manualProfiling || deployment.tracesSampleRate > 0)
     val sessions = deployment.trackSessions || deployment.mobileReplay != null || profiles

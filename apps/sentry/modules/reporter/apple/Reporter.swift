@@ -204,7 +204,7 @@ final class ReporterModule: ExactModule {
   func crashedLastRun(context: CallContext, args: LocalReporter_CrashedLastRunArgs) async throws
     -> Bool?
   {
-    guard enabled else { return nil }
+    guard enabled, deployment?.enableNativeCrashHandling == true else { return nil }
     switch SentrySDK.lastRunStatus {
     case .didCrash: return true
     case .didNotCrash: return false
@@ -305,7 +305,9 @@ final class ReporterModule: ExactModule {
       if let interval = deployment.sessionTrackingIntervalMillis {
         options.sessionTrackingIntervalMillis = UInt(interval)
       }
-      options.enableWatchdogTerminationTracking = deployment.enableWatchdogTerminationTracking
+      options.enableCrashHandler = deployment.enableNativeCrashHandling
+      options.enableWatchdogTerminationTracking =
+        deployment.enableNativeCrashHandling && deployment.enableWatchdogTerminationTracking
       options.enableAppHangTracking = deployment.enableAppHangTracking && !deployment.appleMetricKit
       if let seconds = deployment.appHangTimeoutInterval {
         options.appHangTimeoutInterval = seconds

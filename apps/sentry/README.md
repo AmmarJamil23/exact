@@ -201,7 +201,8 @@ data remains until a later access or the user clears site data.
 After initialization, call `await crashedLastRun()` from `local/reporter`
 to decide whether to offer recovery. The native SDKs return `true` or
 `false` for a known result. An unknown result, including on web, is
-`null`. This check covers crashes the SDK detects. A normal exit, an OS
+`null`. Disabling native crash handling also returns `null`.
+This check covers crashes the SDK detects. A normal exit, an OS
 kill or a handled exception can leave no crash marker.
 
 Before replacing the running bundle, call
@@ -886,6 +887,16 @@ Retry with the same artifacts. Keep the token out of the app and logs.
 
 ## Test crash reporting
 
+Once initialized, the reporter enables native crash handling by
+default. To disable it, pass `enableNativeCrashHandling: false` in
+`reportingOptions`. This disables the Apple crash and watchdog
+handlers and the Android uncaught exception, native crash and ANR
+integrations. Explicit reports still work. An app can also choose
+[Apple hang tracking](DIAGNOSTICS.md#investigate-a-frozen-screen)
+independently. Test on a disposable build with synthetic data. A
+report in flight when the process ends can arrive again on relaunch
+with the same event ID.
+
 ### iOS Simulator
 
 This optional test deliberately terminates the sample. Use only the
@@ -928,7 +939,7 @@ on the new thread terminates the sample. Check the receiver for a fatal
 
 On Android 12 or later, the SDK also reads native crash records on launch
 through `ApplicationExitInfo`. To check this path, insert this line before
-`it.level = SentryLevel.INFO` in the temporary copy.
+`level = SentryLevel.INFO` in the temporary copy.
 
 ```kt
 android.system.Os.kill(android.os.Process.myPid(), android.system.OsConstants.SIGABRT)
@@ -941,6 +952,14 @@ it again. If Android retained the crash record, look for a fatal
 checkout trace, screen tag, customer ID and action breadcrumb. The SDK
 omits the raw crash file and skips older crashes. Restart once more to
 check that the crash appears only once. Reinstall an unmodified build.
+
+To skip Android's saved native crash records, set `enableTombstone: false`.
+With this integration enabled, the SDK can read the most recent
+retained native crash even if it predates initialization. Only set
+`enableHistoricalTombstoneReporting: true` if you also intend to
+collect earlier crashes. The app must have permission to send data
+from those launches. Historical records have less context and may
+come from another release.
 
 ### Export an existing Exact fault
 

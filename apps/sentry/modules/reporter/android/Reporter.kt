@@ -94,8 +94,11 @@ suspend fun shutdown(context: ExactModuleContext) {
     }
 }
 
-suspend fun crashedLastRun(context: ExactModuleContext): Boolean? =
-    if (context.reporter().enabled) Sentry.isCrashedLastRun() else null
+suspend fun crashedLastRun(context: ExactModuleContext): Boolean? {
+    val reporter = context.reporter()
+    if (!reporter.enabled || !reporter.settings().enableNativeCrashHandling) return null
+    return Sentry.isCrashedLastRun()
+}
 
 suspend fun flush(context: ExactModuleContext, timeoutMs: Long) {
     require(timeoutMs in 1L..10_000L)
@@ -223,7 +226,13 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.dataCollection.userInfo = false
                 // crash recovery must not reuse the scope of the last handled event.
                 options.isEnableScopePersistence = false
-                options.isTombstoneEnabled = true
+                val crashes = deployment.enableNativeCrashHandling
+                options.isEnableUncaughtExceptionHandler = crashes
+                options.isEnableNdk = crashes
+                options.isAnrEnabled = crashes
+                options.isTombstoneEnabled = crashes && deployment.enableTombstone
+                options.isReportHistoricalTombstones =
+                    options.isTombstoneEnabled && deployment.enableHistoricalTombstoneReporting
                 options.isAttachRawTombstone = false
                 options.isAttachAnrThreadDump = false
                 options.isAttachThreads = deployment.attachThreads
@@ -232,7 +241,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.isAttachScreenshot = false
                 options.isAttachViewHierarchy = deployment.mobileViewHierarchy
                 options.isEnableAnrFingerprinting = deployment.enableAnrFingerprinting
-                deployment.androidAnr?.let { anr ->
+                deployment.androidAnr?.takeIf { crashes }?.let { anr ->
                     anr.nonFatalThresholdMs?.let { options.nonFatalAnrThresholdMs = it }
                     options.nonFatalAnrSampleRate = anr.nonFatalSampleRate
                     options.anrProfilingSampleRate = anr.profileSampleRate
