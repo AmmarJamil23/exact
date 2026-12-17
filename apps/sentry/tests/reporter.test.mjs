@@ -22,6 +22,7 @@ test('a minimal deployment records errors with fresh metadata and no optional te
   expect(deployment).toEqual({
     ...options, release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null,
     maxBreadcrumbs: 100, maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
+    sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
     attachThreads: false, attachAllThreads: false,

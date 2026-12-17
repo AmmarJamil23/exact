@@ -154,7 +154,9 @@ and failure. If recording fails, the operation still runs. Use `null`
 for an unrelated report. Set `tracesSampleRate` between 0 and 1 at
 startup. The sample records every trace. A value of 0 skips local root
 traces while keeping errors and the sampling decision on requests.
-The browser SDK can still report a count of discarded spans.
+The SDK can still send a `client_report` with counts and reasons for
+discarded items. Set `sendClientReports: false` in `reportingOptions`
+to omit those counts.
 
 `errorSampleRate` controls the fraction of errors and messages the SDK
 keeps, independently of traces. Leave it at 1 to verify event IDs. At

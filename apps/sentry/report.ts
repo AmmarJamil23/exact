@@ -14,6 +14,7 @@ export function reportingOptions(
   return {
     release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null,
     maxBreadcrumbs: 100, maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
+    sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false,
     attachThreads: false, attachAllThreads: false,

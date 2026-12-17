@@ -250,8 +250,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     event.contexts.device?.id = null
                     event
                 }
-                options.logs.isEnabled = true
-                options.metrics.isEnabled = true
+                options.isSendClientReports = deployment.sendClientReports
+                options.logs.isEnabled = deployment.enableLogs
+                options.metrics.isEnabled = deployment.enableMetrics
                 if (deployment.errorSampleRate < 1.0) options.sampleRate = deployment.errorSampleRate
                 options.tracesSampleRate = deployment.tracesSampleRate
                 if (host is Activity && deployment.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
@@ -347,16 +348,13 @@ private class ReporterSession : AutoCloseable {
         val bound = owner?.get() ?: return false
         return globalScope() === bound
     }
-    @Volatile var replayConfigured = false
-        private set
-    @Volatile var nativeTree = false
-        private set
-    private var tracing = false
+    @Volatile private var deployment: ReportDeployment? = null
+    val replayConfigured get() = deployment?.mobileReplay != null && Build.VERSION.SDK_INT >= 26
+    val nativeTree get() = deployment?.mobileViewHierarchy == true
+    val maxBreadcrumbs get() = deployment?.maxBreadcrumbs?.toInt() ?: 0
     private var manualProfiling = false
     private var requested = false
     private val breadcrumbs = ArrayDeque<ReportBreadcrumb>()
-    @Volatile var maxBreadcrumbs = 0
-        private set
     private var lastId: String? = null
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
@@ -364,16 +362,18 @@ private class ReporterSession : AutoCloseable {
     @Synchronized fun enable(scope: IScope, deployment: ReportDeployment) {
         check(!closed)
         active.clear()
-        replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
-        nativeTree = deployment.mobileViewHierarchy
-        maxBreadcrumbs = deployment.maxBreadcrumbs.toInt()
-        tracing = deployment.tracesSampleRate > 0.0
+        this.deployment = deployment
         manualProfiling = deployment.manualProfiling && deployment.nativeProfileSampleRate > 0 &&
             scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
         requested = false
         breadcrumbs.clear()
         lastId = null
         owner = WeakReference(scope)
+    }
+
+    @Synchronized fun settings(): ReportDeployment {
+        check(enabled)
+        return checkNotNull(deployment)
     }
 
     @Synchronized fun lastEventId(): String? = if (enabled) lastId else null
@@ -410,7 +410,7 @@ private class ReporterSession : AutoCloseable {
                 require(parent == null && remote.traceId.matches(Regex("[a-f0-9]{32}")) &&
                     remote.parentSpanId.matches(Regex("[a-f0-9]{16}")) &&
                     remote.traceId.any { it != '0' } && remote.parentSpanId.any { it != '0' })
-                val sampled = if (tracing) remote.sampled else false
+                val sampled = if (settings().tracesSampleRate > 0) remote.sampled else false
                 val incoming = TransactionContext(
                     SentryId(remote.traceId), SpanId(), SpanId(remote.parentSpanId),
                     sampled?.let { TracesSamplingDecision(it) }, null,
@@ -458,7 +458,7 @@ private class ReporterSession : AutoCloseable {
             if (requested) controlProfiler(false)
             if (!enabled) active.clear()
             owner = null
-            replayConfigured = false
+            deployment = null
             active.values.toList().asReversed().also { active.clear() }
         }
         for (current in pending) current.span.finish(SpanStatus.CANCELLED)
@@ -708,7 +708,8 @@ suspend fun log(
     trace: ReportTrace?
 ) {
     val severity = SentryLogLevel.values().first { it.name.lowercase() == level }
-    check(context.reporter().enabled)
+    // the sdk switches control automatic integrations. direct calls always record.
+    if (!context.reporter().settings().enableLogs) return
     val params = SentryLogParameters.create(context.fields(attributes, trace))
     params.isMessageAlreadyFormatted = true
     Sentry.logger().log(severity, params, message)
@@ -719,7 +720,7 @@ suspend fun metric(
     attributes: ReportFields?, trace: ReportTrace?
 ) {
     checkValue(value, unit)
-    check(context.reporter().enabled)
+    if (!context.reporter().settings().enableMetrics) return
     val params = SentryMetricsParameters.create(context.fields(attributes, trace))
     when (kind) {
         "count" -> {

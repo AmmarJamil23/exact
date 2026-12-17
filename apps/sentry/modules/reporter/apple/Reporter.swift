@@ -355,8 +355,9 @@ final class ReporterModule: ExactModule {
         applyContexts(deployment.contexts, to: scope)
         return scope
       }
-      options.enableLogs = true
-      options.enableMetrics = true
+      options.sendClientReports = deployment.sendClientReports
+      options.enableLogs = deployment.enableLogs
+      options.enableMetrics = deployment.enableMetrics
       options.beforeSend = { event in
         (event as? ScriptEvent)?.attachScript()
         if let user = event.user, user.userId == nil, user.username == nil, user.email == nil,
@@ -702,6 +703,8 @@ final class ReporterModule: ExactModule {
 
   func log(context: CallContext, args: LocalReporter_LogArgs) async throws {
     try requireEnabled()
+    // the sdk still records direct calls when automatic collection is disabled.
+    guard deployment?.enableLogs == true else { return }
     var fields: [String: Any] = args.attributes?.telemetry ?? [:]
     if let trace = args.trace {
       let span = try running(trace)
@@ -723,6 +726,7 @@ final class ReporterModule: ExactModule {
   func metric(context: CallContext, args: LocalReporter_MetricArgs) async throws {
     try checkValue(args.value, args.unit)
     try requireEnabled()
+    guard deployment?.enableMetrics == true else { return }
     var options = SentryMetricOptions()
     if let unit = args.unit { options.unit = SentryUnit(rawValue: unit) }
     if let trace = args.trace {

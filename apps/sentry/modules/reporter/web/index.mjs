@@ -144,6 +144,8 @@ export function createReporter(transport, retryOffline = false, context) {
   let closing;
   let destroyed = false;
   let client;
+  let logsEnabled;
+  let metricsEnabled;
   let tags;
   let contexts;
   let session;
@@ -172,6 +174,7 @@ export function createReporter(transport, retryOffline = false, context) {
       stackParser: defaultStackParser,
       integrations: [],
       maxBreadcrumbs: deployment.maxBreadcrumbs ?? 100,
+      sendClientReports: deployment.sendClientReports ?? true,
       dataCollection: {
         userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
       },
@@ -179,6 +182,8 @@ export function createReporter(transport, retryOffline = false, context) {
       tracesSampleRate: deployment.tracesSampleRate,
     });
     next.init();
+    logsEnabled = deployment.enableLogs !== false;
+    metricsEnabled = deployment.enableMetrics !== false;
     tags = fields(deployment.tags ?? []);
     contexts = deployment.contexts ?? [];
     client = next;
@@ -483,7 +488,9 @@ export function createReporter(transport, retryOffline = false, context) {
       if (!['trace', 'debug', 'info', 'warn', 'error', 'fatal'].includes(level)) {
         throw new Error('Unknown log level');
       }
-      inTrace(trace, scope => logger[level](message, telemetryFields(attributes), { scope }));
+      inTrace(trace, scope => {
+        if (logsEnabled) logger[level](message, telemetryFields(attributes), { scope });
+      });
     },
     async metric({ kind, name, value, unit, attributes, trace }) {
       checkValue(value, unit);
@@ -493,9 +500,11 @@ export function createReporter(transport, retryOffline = false, context) {
       if (kind === 'count' && (!Number.isSafeInteger(value) || value < 0)) {
         throw new Error('A count must be a nonnegative integer');
       }
-      inTrace(trace, scope => metrics[kind](name, value, {
-        unit: unit ?? undefined, attributes: telemetryFields(attributes), scope,
-      }));
+      inTrace(trace, scope => {
+        if (metricsEnabled) metrics[kind](name, value, {
+          unit: unit ?? undefined, attributes: telemetryFields(attributes), scope,
+        });
+      });
     },
     async feedback({ eventId, message, name, email, attachments = [] }) {
       if (!message.trim() || (eventId !== null && (!/^[0-9a-f]{32}$/.test(eventId) || /^0+$/.test(eventId)))) {

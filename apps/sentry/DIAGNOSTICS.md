@@ -175,6 +175,12 @@ and `frames_frozen` when the transaction spans display frames.
 
 ## Logs, metrics and feedback
 
+The sample explicitly calls `log` and `metric` when the coupon fails.
+To skip either stream across the app, set `enableLogs: false` or
+`enableMetrics: false` in `reportingOptions` before startup. Valid calls
+then return without sending that data. Errors, feedback, spans and
+measurements on spans still use their own settings.
+
 The module accepts counters, gauges and distributions. Use a nonnegative
 whole number for a count. Pass a unit such as `'millisecond'`, `'byte'`
 or `'percent'` on a metric or measurement, or `unit: null` for no unit.
