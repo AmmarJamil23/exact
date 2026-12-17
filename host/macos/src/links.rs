@@ -1389,9 +1389,19 @@ func configureMacVectorView(
   ) { relSite, what in
     guard let val = subValues[relSite] else { return nil }
     switch what {
-    case 0: return val.fill != 0 ? (val.fill_light, val.fill_dark) : nil
-    case 1: return val.stroke != 0 ? (val.stroke_light, val.stroke_dark) : nil
-    default: return val.current != 0 ? (val.light, val.dark) : nil
+    case 0: return val.fill != 0 ? .color(val.fill_light, val.fill_dark) : nil
+    case 1: return val.stroke != 0 ? .color(val.stroke_light, val.stroke_dark) : nil
+    case 2: return val.current != 0 ? .color(val.light, val.dark) : nil
+    case 3:
+      let wire = stringBytes {
+        exact_snapshot_side_text(
+          snapshot.raw, SceneTable.vectorpaint.rawValue, UInt64(val.node), $0)
+      }
+      return .path(wire)
+    case 4: return .metric(CGFloat(val.radius))
+    case 5: return .metric(CGFloat(val.stroke_width))
+    case 6: return .metric(CGFloat(val.stroke_opacity))
+    default: return nil
     }
   }
   vecView.setAccessibilityIdentifier(testId ?? "")

@@ -806,10 +806,10 @@ fn dynamic_recipe(
     ] {
         flags.extend(["--cfg", cfg]);
     }
+    if catalogue.starts_with("rust-vectors") {
+        flags.extend(["--cfg", "exact_bound_path"]);
+    }
     if !extra_cfgs.contains(&"exact_host_appkit") {
-        if catalogue.starts_with("rust-vectors") {
-            flags.extend(["--cfg", "exact_bound_path"]);
-        }
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_select_control", "--cfg", "exact_wall_clock"]);
     }

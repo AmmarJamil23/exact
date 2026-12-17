@@ -6,10 +6,14 @@ import QuartzCore
 final class MacVectorStore {
   private var records: [UInt32: VectorRecord] = [:]
 
-  init() {
-    guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin"),
-      let data = try? Data(contentsOf: url, options: .mappedIfSafe)
-    else { return }
+  convenience init() {
+    let data =
+      Bundle.main.url(forResource: "vectors", withExtension: "bin")
+      .flatMap { url in try? Data(contentsOf: url, options: .mappedIfSafe) } ?? Data()
+    self.init(data: data)
+  }
+
+  init(data: Data) {
     var at = 0
     func readU32() -> UInt32? {
       guard at + 4 <= data.count else { return nil }
@@ -42,6 +46,12 @@ final class MacVectorStore {
   }
 }
 
+enum MacVectorRowValue {
+  case color(UInt32, UInt32)
+  case path(String)
+  case metric(CGFloat)
+}
+
 final class SceneVectorView: NSView {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
@@ -49,6 +59,8 @@ final class SceneVectorView: NSView {
   private let rootLayer = CALayer()
   private var shapeLayers: [CALayer] = []
   private var rowColors: [(UInt32, UInt32)?] = []
+  private var pathWires: [Int: String] = [:]
+  private var metricValues: [Int: CGFloat] = [:]
   private var currentColorLight: UInt32 = 0x0000_00ff
   private var currentColorDark: UInt32 = 0xffff_ffff
   private var hasAuthoredCurrent = false
@@ -86,11 +98,13 @@ final class SceneVectorView: NSView {
     for sub in rootLayer.sublayers ?? [] { sub.removeFromSuperlayer() }
     shapeLayers.removeAll(keepingCapacity: true)
     rowColors.removeAll(keepingCapacity: true)
+    pathWires.removeAll(keepingCapacity: true)
+    metricValues.removeAll(keepingCapacity: true)
   }
 
   func configure(
     site: UInt32, store: MacVectorStore, currentLight: UInt32, currentDark: UInt32,
-    hasCurrent: Bool, label: String, rowProvider: (UInt32, UInt8) -> (UInt32, UInt32)?
+    hasCurrent: Bool, label: String, rowProvider: (UInt32, UInt8) -> MacVectorRowValue?
   ) {
     self.currentColorLight = currentLight
     self.currentColorDark = currentDark
@@ -99,12 +113,32 @@ final class SceneVectorView: NSView {
       if site != lastSite || record == nil {
         lastSite = site
         record = rec
+        pathWires.removeAll(keepingCapacity: true)
+        metricValues.removeAll(keepingCapacity: true)
         rebuildLayers(for: rec)
       }
       var nextRows: [(UInt32, UInt32)?] = []
       nextRows.reserveCapacity(rec.rows.count)
-      for r in rec.rows {
-        nextRows.append(rowProvider(r.site, r.what))
+      for (index, r) in rec.rows.enumerated() {
+        if let node = rec.boundShapes[index] {
+          nextRows.append(nil)
+          switch rowProvider(r.site, r.what) {
+          case .path(let wire):
+            setPath(node, wire: wire)
+          case .metric(let value):
+            setMetric(index, node: node, what: r.what, value: value)
+          case .color, nil:
+            if r.what == 3 {
+              setPath(node, wire: "")
+            } else {
+              setMetric(index, node: node, what: r.what, value: 0)
+            }
+          }
+        } else if case .color(let l, let d) = rowProvider(r.site, r.what) {
+          nextRows.append((l, d))
+        } else {
+          nextRows.append(nil)
+        }
       }
       rowColors = nextRows
       let ax = label.isEmpty ? (rec.label ?? "") : label
@@ -112,6 +146,59 @@ final class SceneVectorView: NSView {
       setAccessibilityRole(.image)
       repaint()
       updateTransform()
+    }
+  }
+
+  private func setPath(_ node: Int, wire: String) {
+    guard shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
+      pathWires[node] != wire
+    else { return }
+    pathWires[node] = wire
+    let path: CGPath
+    if !wire.isEmpty, let data = Data(base64Encoded: wire),
+      let decoded = try? VectorRecord.decodeRuntime(data),
+      decoded.nodes.count == 1, let shape = decoded.nodes[0].shape
+    {
+      path = shape.path
+    } else {
+      path = CGMutablePath()
+    }
+    record?.nodes[node].shape?.path = path
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    layer.path = path
+    CATransaction.commit()
+  }
+
+  private func setMetric(_ index: Int, node: Int, what: UInt8, value: CGFloat) {
+    guard shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
+      let shape = record?.nodes[node].shape
+    else { return }
+    if let prev = metricValues[index], prev == value || (prev.isNaN && value.isNaN) {
+      return
+    }
+    metricValues[index] = value
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    switch what {
+    case 4:
+      let box = shape.path.boundingBoxOfPath
+      if value > 0 && max(abs(box.midX), abs(box.midY)) + value <= runtimeMaxCoord {
+        let rect = CGRect(
+          x: box.midX - value, y: box.midY - value, width: 2 * value, height: 2 * value)
+        layer.path = CGPath(ellipseIn: rect, transform: nil)
+      } else {
+        layer.path = CGMutablePath()
+      }
+    case 5:
+      let width = value >= 0 && value <= runtimeMaxStrokeWidth ? value : 0
+      record?.nodes[node].shape?.width = width
+      layer.lineWidth = width
+    case 6:
+      let opacity = value.isFinite ? min(1, max(0, value)) : 0
+      record?.nodes[node].shape?.strokeOpacity = opacity
+    default: break
     }
   }
 
@@ -135,7 +222,9 @@ final class SceneVectorView: NSView {
           shape.lineDashPattern = s.dashes.map { NSNumber(value: Double($0)) }
           shape.lineDashPhase = s.dashOffset
         }
-        shape.actions = ["fillColor": NSNull(), "strokeColor": NSNull(), "path": NSNull()]
+        shape.actions = [
+          "fillColor": NSNull(), "strokeColor": NSNull(), "path": NSNull(), "lineWidth": NSNull(),
+        ]
         l = shape
       } else {
         l = CALayer()

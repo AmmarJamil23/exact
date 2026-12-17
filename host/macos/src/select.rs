@@ -57,7 +57,7 @@ macro_rules! selected_plan {
                     bar_menus: false,
                     arrangement: false,
                     file_picker: false,
-                    bound_path: false,
+                    bound_path: true,
                     date_picker: false,
                     select_control: false,
                     wall_clock: false,
@@ -646,6 +646,11 @@ pub(crate) fn select_with_modules(
     let development = !release;
     let ibex_carrier = (!config.store || !config.store_sources.is_empty())
         && exact_core_plan::has_app_sources(plan);
+    let bound_path = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .any(|(i, _)| exact_vector::lower::has_bound_path(plan, i as u32));
     let mut archive_plan = CoreArchivePlan {
         target: macos_target_triple().to_owned(),
         deployment_target: Some(config.minimum_os.clone()),
@@ -669,6 +674,7 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
+        bound_path,
         wall_clock: plan.locale.is_some(),
         localized: plan.locale.is_some(),
         root_settings: plan.root_settings_required(),
