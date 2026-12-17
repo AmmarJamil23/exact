@@ -75,7 +75,7 @@ component App:
       if pending(receipt):
         text "Capturing event..."
       elif failed(receipt):
-        text "Couldn’t capture the event. Try again."
+        text "No event ID. Check the reporting settings."
       elif eventId != "":
         column gap=5:
           text "Event ID" font-weight=600

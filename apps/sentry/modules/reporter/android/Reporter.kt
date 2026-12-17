@@ -50,6 +50,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
+    require(deployment.errorSampleRate in 0.0..1.0)
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
     deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
     deployment.androidAnr?.let {
@@ -198,6 +199,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 }
                 options.logs.isEnabled = true
                 options.metrics.isEnabled = true
+                if (deployment.errorSampleRate < 1.0) options.sampleRate = deployment.errorSampleRate
                 options.tracesSampleRate = deployment.tracesSampleRate
                 if (host is Activity && deployment.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
                 val profileRate = deployment.nativeProfileSampleRate

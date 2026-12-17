@@ -9,6 +9,7 @@ export async function startReporting(): Promise<boolean> {
     deployment: {
       environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
       trackSessions: false,
+      errorSampleRate: 1,
       tracesSampleRate: 1,
       nativeProfileSampleRate: 0,
       mobileViewHierarchy: false,

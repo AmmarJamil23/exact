@@ -41,7 +41,8 @@ final class ReporterModule: ExactModule {
   private weak var boundScope: Scope?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
-    guard (0...1).contains(args.deployment.tracesSampleRate),
+    guard (0...1).contains(args.deployment.errorSampleRate),
+      (0...1).contains(args.deployment.tracesSampleRate),
       (0...1).contains(args.deployment.nativeProfileSampleRate),
       (0...1).contains(args.deployment.androidAnr?.nonFatalSampleRate ?? 0),
       (0...1).contains(args.deployment.androidAnr?.profileSampleRate ?? 0),
@@ -192,6 +193,7 @@ final class ReporterModule: ExactModule {
           options.sessionReplay.onErrorSampleRate = Float(replay.onErrorSampleRate)
         }
       #endif
+      options.sampleRate = NSNumber(value: deployment.errorSampleRate)
       let rate = deployment.tracesSampleRate
       options.tracesSampleRate = NSNumber(value: rate)
       if deployment.nativeProfileSampleRate > 0, rate > 0 {

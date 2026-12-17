@@ -192,13 +192,27 @@ test('rejects invalid hang sampling rates before starting the client', async () 
   expect(items).toHaveLength(0);
 });
 
+test('sampling out errors and messages preserves traces, feedback and application failures', async () => {
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: { ...defaults, errorSampleRate: 0 } });
+  const failure = new Error('expired');
+  await expect(reportAction(reporter, { name: 'Pay', operation: 'checkout' }, () => { throw failure; }))
+    .rejects.toBe(failure);
+  await expect(reporter.captureMessage({ message: 'Away', details: anonymous })).rejects.toThrow('sampled out');
+  await reporter.feedback({ message: 'Standalone', eventId: null });
+  await reporter.destroy();
+  expect(items.map(([header]) => header.type).sort()).toEqual(['client_report', 'feedback', 'span']);
+  const report = items.find(([header]) => header.type === 'client_report')[1];
+  expect(report.discarded_events).toEqual([{ category: 'error', quantity: 2, reason: 'sample_rate' }]);
+});
+
 test('sampling out a trace keeps the error and forwards the sampling decision', async () => {
   const { reporter, items } = receiver();
   const deployment = {
     environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: false,
     tracesSampleRate: 0, nativeProfileSampleRate: 0,
   };
-  for (const field of ['tracesSampleRate', 'nativeProfileSampleRate']) {
+  for (const field of ['errorSampleRate', 'tracesSampleRate', 'nativeProfileSampleRate']) {
     for (const value of [-0.1, 1.1, NaN]) {
       await expect(reporter.initialize({ deployment: { ...deployment, [field]: value } })).rejects.toThrow();
     }

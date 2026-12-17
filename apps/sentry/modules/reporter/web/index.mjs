@@ -44,7 +44,7 @@ function validate(deployment) {
   if (deployment.trackSessions && !deployment.release) {
     throw new Error('Release health requires a release');
   }
-  const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
+  const rates = [deployment.errorSampleRate ?? 1, deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
   if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
   if (deployment.androidAnr) {
     rates.push(deployment.androidAnr.nonFatalSampleRate, deployment.androidAnr.profileSampleRate);
@@ -91,6 +91,7 @@ export function createReporter(transport, retryOffline = false, context) {
       dataCollection: {
         userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
       },
+      sampleRate: deployment.errorSampleRate,
       tracesSampleRate: deployment.tracesSampleRate,
     });
     next.init();
@@ -178,7 +179,10 @@ export function createReporter(transport, retryOffline = false, context) {
     }
     for (const { key, value } of tags) scope.setTag(key, value);
     for (const crumb of breadcrumbs) scope.addBreadcrumb(crumb);
-    return scope.captureEvent(event);
+    const id = scope.captureEvent(event);
+    // the browser creates an id even when sampling discards every event. let it update release health.
+    if (client.getOptions().sampleRate === 0) throw new Error('Event sampled out');
+    return id;
   }
 
   async function drain() {

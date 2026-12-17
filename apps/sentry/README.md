@@ -313,6 +313,18 @@ for an unrelated report. Set `tracesSampleRate` between 0 and 1 at
 startup. The sample records every trace. A value of 0 skips trace
 storage while keeping errors and the sampling decision on requests.
 
+`errorSampleRate` controls the fraction of errors and messages the SDK
+keeps, independently of traces. Leave it at 1 to verify event IDs. At
+0, both capture calls reject without an ID. A failed action still sends
+its trace if sampled and rethrows the original error. Standalone feedback
+also works. This setting can affect native crash reports too. It is a
+volume control, so other data such as session counts can still be sent.
+
+With fractional rates, the native SDKs can return an empty ID, which
+the provider rejects. The browser SDK can allocate an ID even for an
+event it discards. Check the receiver before relying on an ID for
+linked feedback. Never retry a failed purchase to get a report.
+
 ### Time the first screen
 
 Open the sample and look for the `Checkout` navigation trace. It has

@@ -68,6 +68,7 @@ type ReportDeployment = {
   release: string?,
   dist: string?,
   trackSessions: bool,
+  errorSampleRate: number,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,
   mobileViewHierarchy: bool,
