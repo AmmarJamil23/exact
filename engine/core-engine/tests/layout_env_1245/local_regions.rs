@@ -613,6 +613,13 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     sync_snapshot(&mut engine, &mut scene);
     let owner = mounted(&mut engine, &scene, "screen-sa-scroll-policies");
     let port = mounted(&mut engine, &scene, "sa-scroll-list");
+    let edge = |engine: &mut CoreEngine, scene: &Snapshot| {
+        node_text(engine, scene, "sa-scroll-vertical-bar-edge")
+    };
+    assert_eq!(
+        edge(&mut engine, &scene),
+        "Preferred vertical bar edge  unavailable"
+    );
     let top = 82.;
     let bottom = 34.;
     let safe_area = SafeAreaInsets {
@@ -624,6 +631,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
     let band = NativeBand {
         frame: [0., 0., 466., 678.],
         insets: [top, 84., bottom, 0.],
+        vertical_bar_edge: 2,
         available: 1,
         ..Default::default()
     };
@@ -645,6 +653,11 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         Verdict::Accepted
     );
     sync_snapshot(&mut engine, &mut scene);
+    // The system preference need not agree with the wider physical inset.
+    assert_eq!(
+        edge(&mut engine, &scene),
+        "Preferred vertical bar edge  leading"
+    );
     let read = |engine: &mut CoreEngine, scene: &Snapshot| {
         node_text(engine, scene, "sa-scroll-adjusted-verdict")
     };
