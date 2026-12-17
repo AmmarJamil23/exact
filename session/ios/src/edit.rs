@@ -76,26 +76,19 @@ pub(super) fn prepare_style(
                 ));
         }
     }
-    let result = (|| {
-        let edit = exact_session::edit::locate_in_capture_with_design(
-            app,
-            "iOS",
-            test_id,
-            property,
-            value,
-            &[(source.to_owned(), before)],
-            design,
-        )?;
-        edit.entry_only()?;
-        Ok(edit)
-    })();
-    result.map_err(|r| {
-        let id = if matches!(r, Refusal::Target(_)) {
-            ids::SESSION_NO_TARGET
-        } else {
-            ids::SESSION_REFUSED
-        };
-        edit_refusal(id, r.message())
+    exact_session::edit::locate_in_capture_with_design(
+        app,
+        "iOS",
+        test_id,
+        property,
+        value,
+        &[(source.to_owned(), before)],
+        design,
+    )
+    .and_then(|edit| edit.entry_only().map(|()| edit))
+    .map_err(|r| match r {
+        Refusal::Target(_) => edit_refusal(ids::SESSION_NO_TARGET, r.message()),
+        _ => edit_refusal(ids::SESSION_REFUSED, r.message()),
     })
 }
 
