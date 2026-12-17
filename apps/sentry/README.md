@@ -737,7 +737,7 @@ bun apps/sentry/tests/replay.browser.mjs
 ### Pause a replay for a sensitive screen
 
 After enabling replay for the platform, import `controlReplay` and
-`replayId` from `local/reporter`. Await the change before showing the
+`replayId` from `local/reporter`. In an async function, await the change before showing the
 screen. To keep recording the layout while hiding taps on a keypad,
 use `pauseTouchTracking` and then `resumeTouchTracking`. A regular
 `resume` leaves touches paused, even across a stop and restart.
@@ -991,6 +991,39 @@ Pass the boolean experiments that affected the action in
 on the action span. The anonymous message has neither. The reporter
 does not store these flags on the installation or infer them at crash time.
 
+### Cover several TypeScript operations
+
+If your entry point exports only named source functions, the
+[instrumentation helper](instrument.mjs) can wrap them together. In a
+fresh build copy, keep your functions in `operations.ts` beside
+`report.ts`. Generate a new `app.ts` before building. For example, after
+[setup](#use-the-pattern-in-an-app) and adding `startReporting` to the
+entry point, make a fresh copy outside the app directory.
+
+```sh
+staged="$(mktemp -d)/app"
+cp -R "$app" "$staged"
+mv -n "$staged/app.ts" "$staged/operations.ts"
+bun apps/sentry/instrument.mjs "$staged" --skip startReporting
+exact check "$staged/app.contract" --strict
+```
+
+The helper scans the exports without running your app and refuses to
+overwrite an entry point. Use a separate `--skip name` for each function
+that already reports its own errors. A skipped call keeps its original
+signature. Each wrapped call returns a promise. It reports a thrown
+error or rejected promise once at the entry point and preserves the
+failure for the resource or mutation. Use stable public function names.
+These appear in traces, errors and breadcrumbs. Arguments and exception
+text stay out of these reports.
+
+Run the helper on a fresh copy for each build. Use `reportAction`
+directly if you declare entry grants, export values other than functions,
+need custom filters or must preserve synchronous calls. This covers
+errors that reach the wrapped function's caller. Detached work, code
+that catches its own errors and failures before startup need separate
+handling.
+
 ### Filter reports before capture
 
 Add a `beforeSend` function to the recorder passed to `reportAction`.
@@ -1001,13 +1034,16 @@ the original only to decide what to send. It can contain private data.
 import { beginTrace, captureException, finishTrace } from 'local/reporter';
 import { type ExceptionReport, reportAction } from './report';
 
-const recorder = {
-  beginTrace, captureException, finishTrace,
-  beforeSend(event: ExceptionReport, original: unknown) {
-    if (original instanceof Error && original.name === 'AbortError') return null;
-    return { ...event, details: { ...event.details, userId: null, attachments: [], layout: null } };
-  },
-};
+export async function submit(): Promise<string> {
+  const recorder = {
+    beginTrace, captureException, finishTrace,
+    beforeSend(event: ExceptionReport, original: unknown) {
+      if (original instanceof Error && original.name === 'AbortError') return null;
+      return { ...event, details: { ...event.details, userId: null, attachments: [], layout: null } };
+    },
+  };
+  return reportAction(recorder, { name: 'Submit order', operation: 'checkout.submit' }, saveOrder);
+}
 ```
 
 The filter can also return a promise. Returning `null` or throwing skips
@@ -1027,8 +1063,8 @@ have their own collection settings. Review those independently.
 ### Attach a diagnostic file
 
 Pass bytes you have reviewed in `details.attachments` on the error or
-message. The reporter never opens a file path. This example sends
-`{"ok":1}` with one report.
+message. The reporter never opens a file path. Inside the operation,
+create the following array to send `{"ok":1}` with one report.
 
 ```ts
 const attachments = [{

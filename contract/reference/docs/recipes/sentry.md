@@ -68,3 +68,8 @@ starts reporting. Before initialization, the operation still runs and
 the helper sends nothing. Use `await isEnabled()` from `local/reporter`
 to check the current state. Release health, profiling and replay are off
 by default.
+
+For several operations, the example's `instrument.mjs` generates
+`app.ts` from the named functions in `operations.ts` in a fresh build
+copy. Skip startup and operations you already report. The example's
+README covers the build steps and limitations.
