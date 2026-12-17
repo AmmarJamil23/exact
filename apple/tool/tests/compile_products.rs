@@ -213,6 +213,7 @@ count=0
 args=()
 for arg; do
     case "$arg" in
+        */apple/development/FrameObserver.swift) echo "unexpected frame recorder" >&2; exit 2;;
         */apple/swift/Observation.swift) ((count+=1));;
         *) args+=("$arg");;
     esac

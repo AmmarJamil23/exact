@@ -39,7 +39,7 @@ const UNENDED: &str =
 const CUT: &str = "the console cut a launch mark; run the reading again";
 const SECOND: &str = "the console carried more than one launch mark; run the reading again";
 
-/// What precedes a mark on the console (`apple/swift/Observation.swift`).
+/// What precedes a mark on the console (`apple/swift/LaunchMark.swift`).
 const MARK: &str = "exact-launch-mark ";
 
 /// The two products of a pair.
