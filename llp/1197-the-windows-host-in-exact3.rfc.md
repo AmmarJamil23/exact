@@ -455,7 +455,10 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
   interleaved with Latin text. Distinct names can change scripts just
   as often while providing few repeated font requests.
-  A label is a maximal run of U+3400–4DBF, U+4E00–9FFF or U+AC00–D7A3.
+  For this sample a label is a maximal run drawn from U+0900–0EFF,
+  U+1000–109F, U+3400–4DBF, U+4E00–9FFF and U+AC00–D7A3. This includes
+  Indic, Thai, Lao and Myanmar labels. The worker uses a separate
+  count of switches from ASCII letters or digits to Han or Hangul.
   Consider a run of at most 16 units when the text since the previous
   run or paragraph start contains an ASCII letter. On a miss, remember
   the label and evict the oldest of 16 entries if full. Require at
@@ -612,6 +615,21 @@ time from layout creation through measurement fell from 20.71 to
 from 6.70 to 4.03 ms. Exclude paint and presentation. Check every
 reused answer against system fallback in a separate run. Compare
 length, face and scale before and after a middle insertion.
+
+For [bilingual fields](../host/windows/editor/tests/shaping/reference.rs),
+compare both sides of each UTF-16 position with system layout. Include
+distinct labels and text with only numbers between labels. Neither
+qualifies for reuse through this sample. Place the caret halfway
+through the paragraph in a 406 × 110 field at 96 DPI. Type W and X
+alternately. Discard the first four edits. Time the next 40 from
+character delivery through the local drawing flush. Take the
+38th sorted time. Compare four pairs of optimized builds and reverse
+the order for the middle two. On Windows 11 x64 build 26300 the median
+p95 fell from 11.76 to 8.89 ms with 160 copies of
+`नाम Name पता Address शहर City ईमेल Email ` and from 9.38 to 6.41 ms
+with 200 copies of `A ภูเก็ต B กรุงเทพ C เชียงใหม่ `. With 420 copies
+of `A भारत B दिल्ली C मुंबई ` it fell from 23.12 to 17.44 ms.
+These times exclude keyboard hardware and presentation.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the
@@ -1308,6 +1326,25 @@ dismissal against the picker window itself.
     leaves both endpoints intact. Report the field’s read-only setting.
     Report hidden and italic as false. Return the unsupported value for
     other attributes.
+  - For a character move, [walk the requested distance](../host/windows/editor/src/lib.rs)
+    in graphemes and return the signed count reached. An endpoint or
+    collapsed range can reach the document end. A nonempty range needs
+    a character at its destination. [Check both limits](../host/windows/form/tests/desktop/runner.rs)
+    with the largest and smallest signed 32-bit counts in a field
+    ending in 🦊. [Check](../host/windows/editor/tests/tsf.rs) partial
+    steps from inside an accent or CRLF and a jump over two flags at
+    the end of 2,048 pairs of regional indicators.
+
+    On Windows 11 x64 build 26300 use a separate UI Automation client
+    on a private desktop. Follow 4,095 copies of `Latin עברית كتب `
+    with 14 copies of `a`. Collapse the range to the start. Time
+    `MoveEndpointByUnit` for the end of the range 65,534 characters
+    forward, then back. Check the count and text after each call.
+    Compare four pairs of optimized builds, reversing the order for
+    the middle two. Discard two warmups and take the 19th of 20 sorted
+    times per direction. The median p95 fell from 62.18 to 0.92 ms
+    forward and from 58.92 to 0.98 ms back. The interval covers the
+    provider call from the client. It excludes painting and speech.
   - [Check from another process](../host/windows/form/tests/desktop/ranges.rs)
     that scrolling a range leaves the caret in place. At 96 DPI the
     draft's 212-pixel field has 196 pixels between its insets. For 17
@@ -1533,9 +1570,11 @@ dismissal against the picker window itself.
     as a single word. Keep Shift+Delete on a selection as a cut.
   - [Resolve the range](../host/windows/editor/src/lib.rs) before
     changing text. For Backspace, restart the grapheme iterator at a
-    safe boundary before a block of preceding characters. Retain only
-    as many trailing starts as the request still needs. This avoids
-    rescanning a run of regional indicators for every flag.
+    safe boundary before a block of preceding scalars. Count the starts
+    up to the original position. If there are too few, keep counting
+    from the preceding block. If there are too many, replay the final
+    block to the requested start. This avoids storing the individual
+    offsets or rescanning a run of regional indicators for every flag.
     [Check](../host/windows/editor/tests/document.rs) every selection
     in a mixed string in both directions and remove 32,767 of 32,768
     flags. [Compare Ctrl deletion](../host/windows/editor/tests/words.rs)
