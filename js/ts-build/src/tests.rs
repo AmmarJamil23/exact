@@ -200,6 +200,15 @@ fn compile_to_ibc_emits_verified_ibex_bytecode_for_admitted_bundle() {
     };
     let ibc = compile_to_ibc(&built).expect("compile admitted bundle to .ibc");
     assert!(ibc.starts_with(b"IBC0"), "expected IBC0 magic header");
+    let map = r#"{"version":3,"sources":["app.ts"],"mappings":"AAAA"}"#;
+    let symbols = built.symbol_manifest(&ibc, map).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&symbols).unwrap();
+    assert_eq!(json["bytecode_sha256"], sha256_hex(&ibc));
+    assert_eq!(json["source_map_sha256"], sha256_hex(map.as_bytes()));
+    assert_eq!(
+        serde_json::from_str::<BundleManifest>(&symbols).unwrap(),
+        built.manifest
+    );
 }
 
 #[test]

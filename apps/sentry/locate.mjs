@@ -1,18 +1,13 @@
-import { readFileSync } from 'node:fs';
 import { SourceMap } from 'node:module';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { nativeSymbols } from './symbols.mjs';
 
 // enrich sentry local's event summaries without sending the map or source anywhere.
 const [directory, bytecode] = process.argv.slice(2);
 if (!directory || !bytecode) {
   throw new Error('Usage: bun locate.mjs <symbols directory> <app.ibc from the installed build>');
 }
-const expected = readFileSync(join(directory, 'app.ibc'));
-if (!expected.length || !expected.equals(readFileSync(bytecode))) {
-  throw new Error('The symbols do not match the application bytecode.');
-}
-const map = new SourceMap(JSON.parse(readFileSync(join(directory, 'app.bundle.mjs.map'), 'utf8')));
+const map = new SourceMap(nativeSymbols(directory, bytecode).map);
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
   const event = JSON.parse(line);

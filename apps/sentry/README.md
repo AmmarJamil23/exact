@@ -158,8 +158,9 @@ unzip -p "$work/sentry.apk" assets/app.ibc > "$bytecode"
 While the receiver is running, attach a second terminal to the same
 port. Press **Send test error** again. The [local reader](locate.mjs)
 adds an `original` field with the file, line and column in `app.ts`.
-It refuses a different bytecode build. Run only the matching app
-against this receiver.
+The reader checks the bytecode, bundle and private map against the
+hashes in `app.bundle.json`. Rebuild older symbol archives that lack
+those hashes. Run only the matching app against this receiver.
 
 ```sh
 bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json | bun apps/sentry/locate.mjs "$work/symbols" "$bytecode"

@@ -182,6 +182,27 @@ pub struct BuiltBundle {
     pub counts: AdmitCounts,
 }
 
+impl BuiltBundle {
+    /// bind private symbols to the emitted bundle and bytecode without changing either file.
+    pub fn symbol_manifest(&self, bytecode: &[u8], map: &str) -> Result<String, BuildError> {
+        #[derive(Serialize)]
+        struct Symbols<'a> {
+            #[serde(flatten)]
+            bundle: &'a BundleManifest,
+            bytecode_sha256: String,
+            source_map_sha256: String,
+        }
+        let symbols = Symbols {
+            bundle: &self.manifest,
+            bytecode_sha256: sha256_hex(bytecode),
+            source_map_sha256: sha256_hex(map.as_bytes()),
+        };
+        serde_json::to_string_pretty(&symbols)
+            .map(|json| format!("{json}\n"))
+            .map_err(|e| bundle_error(e.to_string()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Location {
     pub file: PathBuf,

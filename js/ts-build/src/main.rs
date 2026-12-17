@@ -55,11 +55,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .and_then(|(built, source_map)| {
         let ibc = compile_to_ibc(&built)?;
-        let mut parts = vec![
-            built.bundle_mjs.to_string(),
-            built.manifest_json,
-            encode_hex(&ibc),
-        ];
+        let manifest = match &source_map {
+            Some(map) => built.symbol_manifest(&ibc, map)?,
+            None => built.manifest_json,
+        };
+        let mut parts = vec![built.bundle_mjs.to_string(), manifest, encode_hex(&ibc)];
         parts.extend(source_map);
         Ok(parts)
     });
