@@ -281,6 +281,10 @@ fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
         include_str!("../swift/Vectors.swift"),
         scene_table,
         vector_links,
+        links_swift
+            .lines()
+            .find(|line| line.contains("func macRasterScale("))
+            .expect("unscaled vector raster helper"),
         include_str!("BoundVectors.swift"),
     ]
     .join("\n");
@@ -302,4 +306,20 @@ fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn root_order_stops_at_mounted_views() {
+    let applier = include_str!("../swift/Applier.swift");
+    let start = applier
+        .find("  private func orderedDirectChildren")
+        .unwrap();
+    let end = applier.find("  func refreshAllAppearances").unwrap();
+    run_appkit(&[
+        "import AppKit\nfinal class SessionView: NSView {\n  var views: [UInt32: NSView] = [:]",
+        &applier[start..end],
+        "}",
+        include_str!("RootOrder.swift"),
+    ]);
 }

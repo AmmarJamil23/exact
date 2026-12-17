@@ -2,14 +2,24 @@ import AppKit
 import QuartzCore
 
 @MainActor func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
-  place: () -> Void = {}
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
+  paneSize: CGSize? = nil, place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  scroll.updateExtent(extent(), paneSize: paneSize, place: place)
+  // A repaint can place a scroll ancestor without changing any input to its extent walk.
+  let size: CGSize
+  if let revision, scroll.measuredPort != .zero, revision.header.whole == 0,
+    revision.nodes.isEmpty, revision.removals.isEmpty, revision.scroll_extents.isEmpty,
+    !appDialogRowsChanged(revision)
+  {
+    size = scroll.flippedDoc.frame.size
+  } else {
+    size = extent()
+  }
+  scroll.updateExtent(size, paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -195,7 +205,7 @@ final class SceneScrollView: NSScrollView {
   var wheelState = MacWheelState()
   private var revealing = false
   private var revealTimer: Timer?
-  private var measuredPort: CGSize = .zero
+  fileprivate var measuredPort: CGSize = .zero
   private struct ListPosition {
     let generation: UInt32
     let offset, limit, bottom: CGFloat
