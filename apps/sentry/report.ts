@@ -297,6 +297,72 @@ export function traceModule<T>(
   });
 }
 
+type Query = {
+  system: 'sqlite' | 'postgresql' | 'mysql' | 'supabase';
+  operation: 'select' | 'insert' | 'upsert' | 'update' | 'delete';
+  table: string;
+  schema?: string;
+  parent?: ReportTrace | null;
+  captureFailures?: Exceptions;
+};
+
+// supabase normally resolves a failed query. inspect the status and error without reading rows.
+function queryFailure(result: unknown) {
+  if (!result || typeof result !== 'object') return null;
+  try {
+    const { error, status } = result as { error?: unknown; status?: number };
+    const code = typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 0;
+    if (error != null || code || status === 0) return { code, error };
+  } catch {}
+  return null;
+}
+
+export function traceQuery<T>(recorder: Tracing & Steps, query: Query, execute: () => T | PromiseLike<T>): Promise<T> {
+  const { system, operation, table, schema, parent, captureFailures } = query;
+  const identifier = (value: string) => typeof value === 'string' && /^[a-zA-Z_][a-zA-Z_0-9]{0,62}$/.test(value);
+  if (!['sqlite', 'postgresql', 'mysql', 'supabase'].includes(system) ||
+      !['select', 'insert', 'upsert', 'update', 'delete'].includes(operation) ||
+      !identifier(table) || (schema !== undefined && !identifier(schema))) return Promise.resolve().then(execute);
+  const source = captureFailures ? new Error() : null;
+  const backend = system === 'supabase' ? 'postgresql' : system;
+  const target = schema ? schema + '.' + table : table;
+  const verb = operation.toUpperCase();
+  const name = verb + ' ' + target;
+  const fields = reportFields({
+    'db.system': backend, 'db.operation': operation, 'db.table': table, ...(schema ? { 'db.schema': schema } : {}),
+    'db.system.name': backend, 'db.operation.name': verb, 'db.collection.name': table, 'db.query.summary': name,
+  });
+  return withTrace(recorder, { name, operation: 'db', parent }, async (trace, outcome) => {
+    outcome.attributes = fields;
+    async function finish(failure: { code: number; error: unknown } | null) {
+      if (failure) outcome.status = failure.code ? responseStatus(failure.code) : 'internal_error';
+      if (recorder.addBreadcrumb) await recordBreadcrumb(recorder, {
+        category: 'db.' + operation, kind: system === 'supabase' ? 'supabase' : 'query',
+        message: name, level: failure ? 'error' : 'info', data: fields,
+      });
+      if (!failure || !source || !captureFailures) return;
+      try {
+        await captureFailure(captureFailures, {
+          name: 'DatabaseError', message: name + ' failed', code: failure.code,
+          request: null, frames: callerFrames(source), causes: [], bundleDebugId,
+          details: context(captureFailures, {
+            trace, fingerprint: ['db', backend, operation, target],
+            contexts: [{ name: 'db', ...fields }],
+          }),
+        }, failure.error);
+      } catch {}
+    }
+    let result: T;
+    try { result = await execute(); }
+    catch (error) {
+      await finish({ code: 0, error });
+      throw error;
+    }
+    await finish(system === 'supabase' ? queryFailure(result) : null);
+    return result;
+  });
+}
+
 function matchesStatus(config: FailedRequests, status: number): boolean {
   if (!config.statusCodes) return status >= 500;
   return config.statusCodes.some(code => typeof code === 'number'

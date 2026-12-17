@@ -319,6 +319,39 @@ dots, underscores or hyphens. Keep `sentry.` reserved for the SDK.
 The iOS and Android SDKs can also include `frames_total`, `frames_slow`
 and `frames_frozen` when the transaction spans display frames.
 
+## Trace a database query
+
+Wrap an app's existing provider call with `traceQuery` to record a
+[database span](https://develop.sentry.dev/sdk/telemetry/traces/modules/queries/).
+Here `loadOrders` runs the query and returns a Supabase result.
+
+```ts
+import { addBreadcrumb, beginTrace, captureException, finishTrace, getBreadcrumbs } from 'local/reporter';
+import { traceQuery } from './report';
+
+export function orders() {
+  const recorder = { beginTrace, finishTrace, addBreadcrumb, getBreadcrumbs, captureException };
+  return traceQuery(recorder, {
+    system: 'supabase', operation: 'select', table: 'orders', schema: 'public',
+    captureFailures: recorder,
+  }, loadOrders);
+}
+```
+
+Use `select`, `insert`, `upsert`, `update` or `delete`. Keep table and
+optional schema names static. The span uses a summary such as
+`SELECT public.orders`. The helper never reads SQL, filter values,
+bodies or returned rows. It only observes the call you pass it.
+
+For a [Supabase response](https://supabase.com/docs/reference/javascript/select),
+the helper checks `error` and `status` even when the promise resolves.
+Sentry sees the database as PostgreSQL. Choose `postgresql`, `mysql`
+or `sqlite` for a provider that throws on failure. The same result or
+throw reaches the caller. Passing `captureFailures` reports a
+`DatabaseError` at the TypeScript call site. Use the
+[same scope](README.md#share-context-for-one-operation) on the outer
+action to avoid reporting a rethrown error twice.
+
 ## Trace an AI operation
 
 Run [setup](README.md#use-the-pattern-in-an-app) with `--ai` and a
