@@ -1110,6 +1110,34 @@ to the Sentry breadcrumb type. Levels follow event severity with
 `critical` also accepted as `fatal`. Keep text and data free of personal
 details. The last 100 entries include the action itself on failure.
 
+To keep selected steps between calls, store them in the reporter module
+and pass `getBreadcrumbs` to the helpers that should include them.
+
+```ts
+import { addBreadcrumb, captureMessage, clearBreadcrumbs, getBreadcrumbs } from 'local/reporter';
+import { reportBreadcrumb, reportMessage } from './report';
+
+export async function openedCart(): Promise<void> {
+  const item = reportBreadcrumb({ category: 'navigation', message: 'Opened cart' });
+  await addBreadcrumb({ item });
+}
+
+export async function reportRetry(): Promise<string> {
+  return reportMessage({ captureMessage, getBreadcrumbs }, 'Retried checkout');
+}
+
+export async function signedOut(): Promise<void> {
+  await clearBreadcrumbs();
+}
+```
+
+The module timestamps each step and keeps the last 100 in memory.
+Pass `getBreadcrumbs` with `captureException` for errors. The helper
+prepends the history to event-specific steps before calling `beforeSend`.
+Leave it out for an unrelated event. Clear the history when switching
+users. Shutdown and session disposal clear it too. Native crashes and
+direct SDK calls have no access to this history.
+
 ### Cover several TypeScript operations
 
 If your entry point exports only named source functions, the

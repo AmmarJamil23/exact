@@ -156,6 +156,9 @@ module:
   async shutdown() -> unit
   async crashedLastRun() -> bool?
   async flush(timeoutMs: int) -> unit
+  async addBreadcrumb(item: ReportBreadcrumb) -> unit
+  async getBreadcrumbs() -> ReportBreadcrumb[]
+  async clearBreadcrumbs() -> unit
   async controlProfiler(running: bool) -> bool
   async controlReplay(action: string) -> bool
   async replayId() -> string?

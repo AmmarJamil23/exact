@@ -58,6 +58,7 @@ final class ReporterModule: ExactModule {
   private var deployment: ReportDeployment?
   private weak var boundScope: Scope?
   private var requestedProfile = false
+  private var history: [ReportBreadcrumb] = []
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     let dsn = args.deployment.dsn
@@ -89,6 +90,7 @@ final class ReporterModule: ExactModule {
       return
     }
     active.removeAll()
+    history.removeAll()
     // the process sdk can outlive a window. identify the destination without tagging its url.
     let owner = "local/reporter/" + Data(SHA256.hash(data: Data(dsn.utf8))).base64EncodedString()
     if !SentrySDK.isEnabled { start(args.deployment, owner: owner) }
@@ -142,6 +144,29 @@ final class ReporterModule: ExactModule {
     guard enabled else { return }
     let seconds = Double(args.timeoutMs) / 1000
     await Task.detached { SentrySDK.flush(timeout: seconds) }.value
+  }
+
+  func addBreadcrumb(context: CallContext, args: LocalReporter_AddBreadcrumbArgs) async throws {
+    try requireEnabled()
+    let item = args.item
+    _ = try breadcrumb(item)
+    history.append(
+      ReportBreadcrumb(
+        category: item.category, message: item.message, kind: item.kind, level: item.level,
+        timestampMs: item.timestampMs ?? Int64(Date().timeIntervalSince1970 * 1000), data: item.data
+      ))
+    if history.count > 100 { history.removeFirst() }
+  }
+
+  func getBreadcrumbs(context: CallContext, args: LocalReporter_GetBreadcrumbsArgs) async throws
+    -> [ReportBreadcrumb]
+  {
+    enabled ? history : []
+  }
+
+  func clearBreadcrumbs(context: CallContext, args: LocalReporter_ClearBreadcrumbsArgs) async throws
+  {
+    history.removeAll()
   }
 
   func controlProfiler(context: CallContext, args: LocalReporter_ControlProfilerArgs) async throws
@@ -432,6 +457,7 @@ final class ReporterModule: ExactModule {
   }
 
   private func detach() {
+    history.removeAll()
     if requestedProfile && enabled { SentrySDK.stopProfiler() }
     requestedProfile = false
     if !enabled { active.removeAll() }

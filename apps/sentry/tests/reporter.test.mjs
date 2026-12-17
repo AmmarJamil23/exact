@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
 import {
-  remoteParent, reportAction, reportException, reportFields, reportMessage, reportingOptions, traceparent, traceRequest,
-  withErrorReporting, withExpoUpdate, withTrace,
+  remoteParent, reportAction, reportBreadcrumb, reportException, reportFields, reportMessage, reportingOptions,
+  traceparent, traceRequest, withErrorReporting, withExpoUpdate, withTrace,
 } from '../report.ts';
 
 function receiver() {
@@ -188,6 +188,52 @@ test('only explicit user fields travel with an event and never with release heal
   for (const [header, item] of items) {
     if (header.type !== 'event') expect(JSON.stringify(item)).not.toMatch(/shopper|silver|reporter@|192\.0\.2\.29/);
   }
+});
+
+test('breadcrumb history is bounded, isolated and visible to the filter before capture', async () => {
+  const { reporter, items } = await readyReceiver();
+  const other = await readyReceiver();
+  const entry = (message, extra = {}) => ({
+    item: reportBreadcrumb({ category: 'step', message, ...extra }),
+  });
+  for (let i = 0; i < 101; i++) await reporter.addBreadcrumb(entry(String(i), { timestampMs: i }));
+  const data = reportFields({ valid: false });
+  const start = Date.now();
+  await reporter.addBreadcrumb(entry('cart', { data }));
+  data.flags[0].value = true;
+  const history = await reporter.getBreadcrumbs();
+  expect(history).toHaveLength(100);
+  expect(history[0].message).toBe('2');
+  expect(history.at(-1).timestampMs).toBeGreaterThanOrEqual(start);
+  expect(history.at(-1).data.flags[0].value).toBe(false);
+  history.at(-1).message = 'mutated';
+  await expect(reporter.addBreadcrumb(entry('bad', { timestampMs: -1 }))).rejects.toThrow('timestamp');
+  expect(await other.reporter.getBreadcrumbs()).toEqual([]);
+  await reportMessage({ captureMessage: reporter.captureMessage }, 'No history');
+  await reportAction({
+    ...reporter,
+    beforeSend(event) {
+      const steps = event.details.breadcrumbs;
+      expect(steps).toHaveLength(100);
+      expect(steps[0].message).toBe('3');
+      expect(steps.slice(-2).map(step => step.message)).toEqual(['cart', 'save']);
+      return { ...event, details: { ...event.details, breadcrumbs: steps.slice(-1) } };
+    },
+  }, { name: 'save', operation: 'save' }, () => { throw new Error(); }, id => id);
+  await reportMessage(reporter, 'With history');
+  await reporter.clearBreadcrumbs();
+  await reportMessage(reporter, 'Signed out');
+  await reporter.addBreadcrumb(entry('new'));
+  await reporter.shutdown();
+  await expect(reporter.addBreadcrumb(entry('closed'))).rejects.toThrow('inactive');
+  await reporter.initialize({ deployment: defaults });
+  expect(await reporter.getBreadcrumbs()).toEqual([]);
+  await reporter.destroy();
+  await other.reporter.destroy();
+  const steps = items.filter(([h]) => h.type === 'event').map(([, e]) => e.breadcrumbs ?? []);
+  expect(steps.map(group => group.length)).toEqual([0, 1, 100, 0]);
+  expect(steps[1][0].message).toBe('save');
+  expect(steps[2].at(-1).message).toBe('cart');
 });
 
 test('typed breadcrumbs keep their original time on one event and leave space for the action', async () => {

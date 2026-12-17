@@ -93,6 +93,7 @@ export function implementation(context) {
 
 export function createReporter(transport, retryOffline = false, context) {
   const active = new Map();
+  const history = [];
   let lifetime;
   let closing;
   let destroyed = false;
@@ -227,6 +228,7 @@ export function createReporter(transport, retryOffline = false, context) {
   async function drain() {
     const previous = client;
     client = undefined;
+    history.length = 0;
     interactions?.stop();
     interactions = undefined;
     replay?.flush();
@@ -263,6 +265,18 @@ export function createReporter(transport, retryOffline = false, context) {
     },
     async crashedLastRun() {
       return null;
+    },
+    async addBreadcrumb({ item }) {
+      if (!client) throw new Error('Reporter is inactive');
+      breadcrumb(item);
+      history.push(structuredClone({ ...item, timestampMs: item.timestampMs ?? Date.now() }));
+      if (history.length > 100) history.shift();
+    },
+    async getBreadcrumbs() {
+      return structuredClone(history);
+    },
+    async clearBreadcrumbs() {
+      history.length = 0;
     },
     async controlProfiler({ running }) {
       return client && profiler ? profiler.control(running) : false;

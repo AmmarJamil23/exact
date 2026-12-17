@@ -240,7 +240,8 @@ export type ExceptionReport = MessageReport & Description & {
   frames: ReportFrame[]; causes: ReportCause[]; bundleDebugId: string | null; request: ReportRequest | null;
 };
 type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
-type Exceptions = {
+type History = { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
+type Exceptions = History & {
   captureException(input: ExceptionReport): Promise<string>;
   beforeSend?: Filter<ExceptionReport>;
 };
@@ -257,6 +258,10 @@ export function reportFields(values: Record<string, string | boolean | number>):
 }
 
 type Breadcrumb = Pick<ReportBreadcrumb, 'category' | 'message'> & Partial<ReportBreadcrumb>;
+export function reportBreadcrumb(item: Breadcrumb): ReportBreadcrumb {
+  return { kind: null, level: null, timestampMs: null, data: null, ...item };
+}
+
 export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs' | 'user'> & {
   breadcrumbs?: Breadcrumb[];
   user?: Partial<ReportUser> | null;
@@ -264,9 +269,7 @@ export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs' | 'user'>
 
 function context(details?: ReportDetails): ReportContext {
   const user = details?.user;
-  const breadcrumbs = (details?.breadcrumbs ?? []).slice(-100).map(item => ({
-    kind: null, level: null, timestampMs: null, data: null, ...item,
-  }));
+  const breadcrumbs = (details?.breadcrumbs ?? []).slice(-100).map(reportBreadcrumb);
   return {
     level: null, extra: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
     fingerprint: [], trace: null, ...details, breadcrumbs,
@@ -274,8 +277,15 @@ function context(details?: ReportDetails): ReportContext {
   };
 }
 
+async function includeHistory(recorder: History, details: ReportContext) {
+  if (!recorder.getBreadcrumbs || details.breadcrumbs.length === 100) return;
+  const recent = await recorder.getBreadcrumbs();
+  details.breadcrumbs = [...recent, ...details.breadcrumbs].slice(-100);
+}
+
 // keep the original thrown value inside the app. only the approved report crosses the module boundary.
 async function captureFailure(recorder: Exceptions, event: ExceptionReport, original?: unknown): Promise<string> {
+  await includeHistory(recorder, event.details);
   const approved = recorder.beforeSend ? await recorder.beforeSend(event, original) : event;
   if (!approved) throw new Error('Report filtered');
   return recorder.captureException(approved);
@@ -293,10 +303,11 @@ export async function reportException(
 }
 
 export async function reportMessage(
-  recorder: { captureMessage(event: MessageReport): Promise<string>; beforeSend?: Filter<MessageReport> },
+  recorder: History & { captureMessage(event: MessageReport): Promise<string>; beforeSend?: Filter<MessageReport> },
   message: string, details?: ReportDetails,
 ): Promise<string> {
   const event = { message, details: context(details) };
+  await includeHistory(recorder, event.details);
   const approved = recorder.beforeSend ? await recorder.beforeSend(event, undefined) : event;
   if (!approved) throw new Error('Report filtered');
   return recorder.captureMessage(approved);

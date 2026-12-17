@@ -111,6 +111,16 @@ suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean 
     }
 }
 
+suspend fun addBreadcrumb(context: ExactModuleContext, item: ReportBreadcrumb) {
+    context.reporter().remember(item)
+}
+
+suspend fun getBreadcrumbs(context: ExactModuleContext): List<ReportBreadcrumb> = context.reporter().history()
+
+suspend fun clearBreadcrumbs(context: ExactModuleContext) {
+    context.reporter().clearHistory()
+}
+
 suspend fun controlProfiler(context: ExactModuleContext, running: Boolean): Boolean =
     context.reporter().controlProfiler(running)
 
@@ -310,6 +320,7 @@ private class ReporterSession : AutoCloseable {
     private var tracing = false
     private var manualProfiling = false
     private var requested = false
+    private val breadcrumbs = ArrayDeque<ReportBreadcrumb>()
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
@@ -322,8 +333,20 @@ private class ReporterSession : AutoCloseable {
         manualProfiling = deployment.manualProfiling && deployment.nativeProfileSampleRate > 0 &&
             scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
         requested = false
+        breadcrumbs.clear()
         owner = WeakReference(scope)
     }
+
+    @Synchronized fun remember(item: ReportBreadcrumb) {
+        check(enabled)
+        item.breadcrumb()
+        breadcrumbs.addLast(item.copy(timestampMs = item.timestampMs ?: System.currentTimeMillis()))
+        if (breadcrumbs.size > 100) breadcrumbs.removeFirst()
+    }
+
+    @Synchronized fun history(): List<ReportBreadcrumb> = if (enabled) breadcrumbs.toList() else emptyList()
+
+    @Synchronized fun clearHistory() = breadcrumbs.clear()
 
     @Synchronized fun controlProfiler(running: Boolean): Boolean {
         if (!manualProfiling || !enabled || (!running && !requested)) return false
@@ -383,6 +406,7 @@ private class ReporterSession : AutoCloseable {
 
     fun detach() {
         val pending = synchronized(this) {
+            breadcrumbs.clear()
             if (requested) controlProfiler(false)
             if (!enabled) active.clear()
             owner = null
