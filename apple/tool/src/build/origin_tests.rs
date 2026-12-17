@@ -670,14 +670,7 @@ fn duo_lab_keeps_live_viewports_after_loading_fixed_answers() {
         .resources
         .iter()
         .any(|r| plan.str(r.source) == "exactViewport"));
-    for name in [
-        "paneSupport",
-        "items",
-        "rows",
-        "doc",
-        "feed",
-        "keyboardRows",
-    ] {
+    for name in ["items", "rows", "doc", "feed", "keyboardRows"] {
         assert!(
             plan.derives.iter().any(|row| plan.str(row.name) == name),
             "{name}"
@@ -733,9 +726,9 @@ fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
         panic!("expected ordinary Duo Lab plan");
     };
     crate::admit::admit_ios_plan(&live, &dir, false).unwrap();
-    let mut fixed = origin::fixed_answers(&dir, live).unwrap();
+    let fixed = origin::fixed_answers(&dir, live).unwrap();
     crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
-    // A broken submenu target can be ignored only while its branch cannot mount.
+    // A fixed data snapshot cannot disable a live capability guard.
     let mut broken = fixed.clone();
     let groups = fixed
         .nodes
@@ -760,16 +753,6 @@ fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
         .collect::<Vec<_>>();
     assert_eq!(groups.len(), 4);
     broken.bindings.to_mut()[groups[0].0 as usize].expr = fixed.binding(groups[1]).expr;
-    crate::admit::admit_ios_plan(&broken, &dir, false).unwrap();
-    let guard = fixed
-        .derives
-        .iter()
-        .find(|row| fixed.str(row.name) == "#app-data-guard-false")
-        .unwrap();
-    let offset = guard.body.offset as usize;
-    assert_eq!(fixed.code[offset], exact_plan::Opcode::Bool as u8);
-    broken.code.to_mut()[offset + 1] = 1;
-    broken.validate().unwrap();
     let errors = crate::admit::admit_ios_plan(&broken, &dir, false).unwrap_err();
     for expected in ["position_area", "menuitemradio", "popover"] {
         assert!(
@@ -777,9 +760,28 @@ fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
             "{expected}"
         );
     }
-    fixed.code.to_mut()[offset + 1] = 1;
-    fixed.validate().unwrap();
-    crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
+    // The same malformed target in a provably inactive arm is harmless.
+    let group = fixed
+        .nodes
+        .iter()
+        .find(|n| n.bindings.iter().any(|i| i == groups[0]))
+        .unwrap();
+    let region = fixed.region(fixed.arm(group.arm.unwrap()).region);
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(broken);
+    let ty = builder.primitive(exact_plan::TypeKind::Bool);
+    let body = builder.constant(&exact_plan::Value::Bool(false));
+    let guard = builder.derive("#app-data-guard-false", ty, body);
+    let mut asm = exact_plan::asm::Asm::new();
+    asm.load_derive(guard);
+    let code = builder.code(asm);
+    let mut inactive = builder.finish().unwrap();
+    for row in &mut inactive.regions {
+        if fixed.code(row.subject) == fixed.code(region.subject) {
+            row.subject = code;
+        }
+    }
+    inactive.validate().unwrap();
+    crate::admit::admit_ios_plan(&inactive, &dir, false).unwrap();
 }
 
 #[test]

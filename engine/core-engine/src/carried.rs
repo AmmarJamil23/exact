@@ -259,8 +259,10 @@ pub(super) fn native_view_payload(
         let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
             return None;
         };
-        let mode = data.with_str(exact_core_plan::presentation::pane_layout)?;
-        return Some(format!("arranged-panes\0{{\"pane-layout\":\"{mode}\"}}"));
+        return data.with_str(|dataset| {
+            exact_core_plan::presentation::pane_layout(dataset)?;
+            Some(format!("arranged-panes\0{dataset}"))
+        });
     }
     let set = properties.carried()?;
     let tag = match set.get(PropId::NativeViewModuleName as u16) {
