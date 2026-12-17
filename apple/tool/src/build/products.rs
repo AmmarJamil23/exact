@@ -1,5 +1,14 @@
 use super::*;
 
+pub(crate) fn build_preparing(
+    options: Options,
+    source: &Path,
+    prebuild: fn(bool) -> Result<PathBuf>,
+) -> Result<Product> {
+    let action = BuildAction::PrepareAndLink(prebuild);
+    app_product_at(options, ("hello", source), true, false, None, action, None)
+}
+
 /// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
 pub fn build(options: Options) -> Result<Product> {
     build_app(options, "hello")

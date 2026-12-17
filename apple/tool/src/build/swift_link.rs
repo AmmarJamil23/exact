@@ -280,6 +280,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub sdk: &'a str,
     pub triple: &'a str,
     pub minimum_os: &'a str,
+    pub combined_simulator: bool,
     pub swift_cache_root: &'a Path,
     pub archive_root: &'a Path,
     pub options: Options,
@@ -376,11 +377,55 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub request_catalogue: bool,
 }
 
-fn split_jobs(args: &mut Vec<String>, enabled: bool) {
-    if enabled && args.iter().any(|arg| arg == "-cache-compile-job") {
-        args.retain(|arg| arg != "-whole-module-optimization");
-        args.extend(strings(&["-j", "8"]));
+// Swift owns the dependency graph. Keep one set of objects and retire the
+// graph when a slot would name a different input, including a different app.
+fn incremental_jobs(out: &Path, sources: &[PathBuf], args: &mut Vec<String>) -> Result<()> {
+    let dir = out.join("swift-jobs");
+    let path = dir.join("outputs.json");
+    let stamps = dir.join("inputs");
+    let previous = fs::read_to_string(&stamps).unwrap_or_default();
+    let mut old = previous.lines();
+    let mut hashes = Vec::new();
+    let mut map = serde_json::json!({"": {"swift-dependencies": dir.join("master.swiftdeps")}});
+    for (i, source) in sources
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "swift"))
+        .enumerate()
+    {
+        // Swift can skip hashing a file whose timestamp was restored.
+        let hash = prebuilt::digest(&fs::read(source).map_err(|e| e.to_string())?);
+        let object = dir.join(format!("{i}.o"));
+        if old.next() != Some(hash.as_str()) && object.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_file(&object).map_err(|e| e.to_string())?;
+        }
+        hashes.push(hash);
+        map[source.to_str().ok_or("Swift input requires UTF-8")?] = serde_json::json!({
+            "object": object,
+            "swift-dependencies": dir.join(format!("{i}.swiftdeps")),
+        });
     }
+    let bytes = map.to_string();
+    if fs::read_to_string(&path).as_ref().ok() != Some(&bytes) {
+        if dir.exists() {
+            fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        }
+        fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    }
+    fs::write(stamps, hashes.join("\n")).map_err(|e| e.to_string())?;
+    args.retain(|arg| arg != "-whole-module-optimization");
+    args.extend(strings(&[
+        "-incremental",
+        "-enable-incremental-file-hashing",
+        "-enable-batch-mode",
+        "-driver-batch-count",
+        "8",
+        "-j",
+        "8",
+        "-output-file-map",
+    ]));
+    args.push(path.display().to_string());
+    Ok(())
 }
 
 pub(super) fn compile_and_link(
@@ -442,7 +487,6 @@ pub(super) fn compile_and_link(
         &mut sources,
     );
     sdui::attach(&root(), ctx.sdui, &mut bridge, &mut sources);
-    fs::write(ctx.out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let driver = ["--sdk", ctx.sdk_name, "swiftc"];
     let target = ["-sdk", ctx.sdk, "-target", ctx.triple];
     let mut args = strings(&driver);
@@ -464,22 +508,24 @@ pub(super) fn compile_and_link(
         && ctx.resident.is_none()
         && ctx.canvas_product.is_none()
         && ctx.own.packages.can_reuse_host();
-    source_paths(&mut args, ctx.out, ctx.sdk);
+    source_paths(&mut args, ctx.swift_cache_root, ctx.sdk);
     let mut link = Vec::new();
+    let mut incremental = false;
     if separate {
         link.extend(strings(&driver));
         link.extend(strings(&target));
         paths::link_paths(&mut link);
     } else {
         paths::link_paths(&mut args);
-        let combined = development
-            && ctx.own.packages.selected()
-            && ctx.resident.is_none()
-            && !ctx.sdui
-            && ctx.canvas_product.is_none();
-        if simulator && (ctx.own.is_core() || combined) && !ctx.compile_only {
-            args.extend(native_views::reuse::cache_flags(ctx.out)?);
-            split_jobs(&mut args, combined);
+        if simulator && !ctx.compile_only {
+            if ctx.combined_simulator {
+                let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
+                incremental = help
+                    .split_whitespace()
+                    .any(|f| f == "-enable-incremental-file-hashing");
+            } else if ctx.own.is_core() {
+                args.extend(native_views::reuse::cache_flags(ctx.out)?);
+            }
         }
     }
     if ctx.clipboard_writer {
@@ -528,13 +574,24 @@ pub(super) fn compile_and_link(
             args.extend(strings(&["-D", "CANVAS_DEVELOPMENT"]));
         }
     }
-    if ctx.images && ordinary_resident.is_none() {
-        args.extend(strings(SWIFT_IMAGES));
-    }
-    if ctx.vectors || ctx.sdui {
-        if ctx.vectors && ordinary_resident.is_none() {
-            args.extend(strings(SWIFT_VECTORS));
+    // Scope feature macros to the bridge so the host and its libraries
+    // can import the same Clang SDK modules.
+    if ordinary_resident.is_none() {
+        for (enabled, flag) in [
+            (ctx.images, SWIFT_IMAGES),
+            (ctx.vectors, SWIFT_VECTORS),
+            (ctx.native_hints, SWIFT_NATIVE_HINTS),
+            (ctx.scene_admission, SWIFT_SCENE_ADMISSION),
+        ] {
+            if enabled && incremental {
+                bridge.insert_str(0, &format!("#define {} 1\n", &flag[1][2..]));
+            } else if enabled {
+                args.extend(strings(flag));
+            }
         }
+    }
+    fs::write(ctx.out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
+    if ctx.vectors || ctx.sdui {
         let archive = vectors::swift(
             ctx.out,
             ctx.sdk,
@@ -548,12 +605,6 @@ pub(super) fn compile_and_link(
             linker.push(archive.display().to_string());
         }
         args.extend(["-I".into(), ctx.out.display().to_string()]);
-    }
-    if ctx.native_hints && ordinary_resident.is_none() {
-        args.extend(strings(SWIFT_NATIVE_HINTS));
-    }
-    if ctx.scene_admission && ordinary_resident.is_none() {
-        args.extend(strings(SWIFT_SCENE_ADMISSION));
     }
     if ctx.field_change && ordinary_resident.is_none() {
         args.extend(strings(&["-D", "FIELD_CHANGE"]));
@@ -700,6 +751,9 @@ pub(super) fn compile_and_link(
     }
     prebuilt::status_observation(simulator, ctx.app, ctx.app_dir, &mut sources, &mut args);
     seed_patches::stage_development_sources(development, &mut sources, ctx.out)?;
+    if incremental {
+        incremental_jobs(ctx.out, &sources, &mut args)?;
+    }
     if separate {
         let (swift, libraries): (Vec<_>, Vec<_>) = sources
             .into_iter()
@@ -908,7 +962,7 @@ fn link_and_finalize(
     }
     world::link_swift_product(
         &mut args,
-        ctx.out,
+        ctx.swift_cache_root,
         ctx.executable,
         !ctx.app_worlds.is_empty(),
     )?;

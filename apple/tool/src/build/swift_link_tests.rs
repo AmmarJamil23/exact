@@ -520,17 +520,45 @@ fn package_views_select_shown_input_before_a_view_mounts() {
 }
 
 #[test]
-fn simulator_edits_keep_size_optimization_and_split_only_with_compiler_support() {
-    for (dev, cached) in [(true, true), (false, true), (true, false)] {
+fn simulator_edits_keep_one_object_per_source_and_reset_on_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    let mut sources = vec![out.join("A.swift"), out.join("B.swift"), out.join("Core.a")];
+    let prepare = |sources: &[std::path::PathBuf]| {
         let mut args = vec!["-Osize".into(), "-whole-module-optimization".into()];
-        if cached {
-            args.push("-cache-compile-job".into());
-        }
-        super::split_jobs(&mut args, dev);
-        assert!(args.contains(&"-Osize".to_string()));
-        assert_eq!(
-            args.contains(&"-whole-module-optimization".to_string()),
-            !(dev && cached)
-        );
+        super::incremental_jobs(out, sources, &mut args).unwrap();
+        assert!(args.iter().any(|a| a == "-Osize"));
+        assert!(!args.iter().any(|a| a == "-whole-module-optimization"));
+        let map = args.iter().position(|a| a == "-output-file-map").unwrap();
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&args[map + 1]).unwrap()).unwrap()
+    };
+    for source in &sources {
+        fs::write(source, "first").unwrap();
     }
+    let first = prepare(&sources);
+    assert_eq!(first.as_object().unwrap().len(), 3);
+    let object = first[sources[0].to_str().unwrap()]["object"]
+        .as_str()
+        .unwrap();
+    fs::write(object, "old").unwrap();
+    assert_eq!(prepare(&sources), first);
+    assert!(Path::new(object).exists());
+    let other = first[sources[1].to_str().unwrap()]["object"]
+        .as_str()
+        .unwrap();
+    fs::write(other, "unchanged").unwrap();
+    let original = fs::metadata(&sources[0]).unwrap().modified().unwrap();
+    fs::write(&sources[0], "other").unwrap();
+    fs::File::open(&sources[0])
+        .unwrap()
+        .set_modified(original)
+        .unwrap();
+    prepare(&sources);
+    assert!(!Path::new(object).exists());
+    assert!(Path::new(other).exists());
+    fs::write(object, "second").unwrap();
+    sources[0] = out.join("Other.swift");
+    fs::write(&sources[0], "other").unwrap();
+    assert_ne!(prepare(&sources), first);
+    assert!(!Path::new(object).exists());
 }

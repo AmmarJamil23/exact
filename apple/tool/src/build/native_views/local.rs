@@ -567,7 +567,7 @@ impl Packages {
         let parallel = matches!(mode, Composition::Development)
             && ctx.sdk_name == "macosx"
             && self.independent_providers();
-        for group in self.providers.chunks(if parallel { 4 } else { 1 }) {
+        for group in self.providers.chunks(if parallel { 6 } else { 1 }) {
             let outputs = if let [only] = group {
                 vec![compile(only)?]
             } else {
@@ -639,10 +639,11 @@ impl Packages {
         let mut args = Vec::new();
         let mut flags = strings(&["-Osize"]);
         let mode = if separate {
-            flags.extend(
-                super::reuse::cache_flags(ctx.cache)
-                    .map_err(|e| format!("probe Swift compiler: {e:?}"))?,
-            );
+            if ctx.sdk_name == "macosx" {
+                flags[0] = "-Onone".into();
+            } else {
+                flags.extend(super::reuse::cache_flags(ctx.cache).map_err(|e| e.to_string())?);
+            }
             Composition::Development
         } else {
             Composition::Embedded
@@ -677,12 +678,6 @@ impl Packages {
                 args.push("-lExactRegistration".into());
             }
         }
-        if separate && ctx.sdk_name == "macosx" {
-            flags[0] = "-Onone".into();
-            if self.providers.len() == 1 || self.graph.has_packages() {
-                flags.truncate(1);
-            }
-        }
         if ctx.sdk_name == "iphoneos" && std::env::var_os("EXACT_DEVICE_DSYM").is_some() {
             flags.push("-gline-tables-only".into());
         }
@@ -705,9 +700,6 @@ impl Packages {
         }
         self.emit_registration(&mut registry, mode);
         if separate {
-            if ctx.sdk_name == "macosx" {
-                flags.truncate(1);
-            }
             ctx.compile_registration(registry, &search, Product::PublicAPI, &flags)?;
             registry =
                 "@_exported import ExactAppModules\n@_exported import ExactRegistration\n".into();

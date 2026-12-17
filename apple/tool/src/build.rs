@@ -87,6 +87,7 @@ pub use origin_product::{
 };
 mod app_bytecode;
 mod products;
+pub(crate) use products::build_preparing;
 use products::{app_product, app_product_at};
 pub use products::{
     build, build_app, build_app_from, build_image_field_probe, build_resident, build_resident_from,
@@ -157,15 +158,6 @@ enum BuildAction<'a> {
         archive: Option<&'a Path>,
     },
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
-}
-
-pub(crate) fn build_preparing(
-    options: Options,
-    source: &Path,
-    prebuild: fn(bool) -> Result<PathBuf>,
-) -> Result<Product> {
-    let action = BuildAction::PrepareAndLink(prebuild);
-    app_product_at(options, ("hello", source), true, false, None, action, None)
 }
 
 fn build_at(
@@ -368,7 +360,11 @@ fn build_at(
         BuildAction::OriginLinkSeed { out, .. } => out.to_path_buf(),
         _ => out,
     };
-    let swift_cache_root = matrix.as_deref().unwrap_or(&out);
+    let simulator_dev = simulator && development && !compile_only && resident.is_none();
+    let _output = simulator_dev
+        .then(|| publication::Output::claim(&out))
+        .transpose()?;
+    let mut cache = matrix;
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
     publication::prepare_bundle(&bundle)?;
@@ -1330,6 +1326,10 @@ fn build_at(
             root().join("apple/swift/ApplierApply.swift"),
             root().join("apple/swift/Snapshot.swift"),
         ]);
+        if simulator_dev && own.packages.selected() && !own.packages.can_reuse_host() && !sdui {
+            // Clang keys SDK modules on the prefix maps as well as the cache location.
+            cache = out.parent().map(Path::to_owned);
+        }
         if transport {
             let carrier_prefix = if worker_engine {
                 Some("exact_worker_")
@@ -1338,6 +1338,7 @@ fn build_at(
             };
             transport::select(
                 &plan,
+                cache.as_deref().unwrap_or(&out),
                 &out,
                 &sdk,
                 &triple,
@@ -1381,7 +1382,8 @@ fn build_at(
             sdk: &sdk,
             triple: &triple,
             minimum_os: &minimum_os,
-            swift_cache_root,
+            swift_cache_root: cache.as_deref().unwrap_or(&out),
+            combined_simulator: simulator_dev && cache.is_some(),
             archive_root: &archive_root,
             options,
             platform,
