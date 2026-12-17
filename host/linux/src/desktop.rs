@@ -22,7 +22,7 @@ pub mod canvas;
 mod commands;
 #[cfg(all(feature = "commands", any(feature = "local", feature = "reads")))]
 pub mod data;
-#[cfg(feature = "drag-trial")]
+#[cfg(feature = "transfers")]
 mod drag;
 #[cfg(feature = "providers")]
 pub mod editor;
@@ -156,7 +156,7 @@ type Gesture = fn(
 struct WindowState {
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     projected: canvas::Display,
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     transfers: drag::Controller,
     #[cfg(feature = "commands")]
     commands: Option<commands::Menus>,
@@ -387,7 +387,7 @@ impl WindowState {
         let mut extent = (320, 360);
         let mut mounts = Vec::new();
         let mut order = Vec::new();
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         self.transfers.reset(frame.receipt.id);
         let ordering = !frame.parts.is_empty();
         let mut parts = frame.parts;
@@ -483,7 +483,7 @@ impl WindowState {
             if let (Some(select), Some(choices)) = (&native.select, &c.choices) {
                 select.update(choices.clone(), frame.receipt.id, &c.name);
             }
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             self.transfers.mount(&native.widget, &c);
             #[cfg(feature = "showcase")]
             if native.mount(&c) {
@@ -1243,7 +1243,7 @@ async fn session(
         projected,
         #[cfg(feature = "commands")]
         workspace,
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         transfers: drag::Controller::new(&root, input.clone()),
         #[cfg(feature = "commands")]
         commands,

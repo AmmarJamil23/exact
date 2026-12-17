@@ -102,7 +102,9 @@ impl CoreEngine {
         }
         let source = DragSource { mount, offer };
         let (kind, _) = source.item();
-        if !kind.starts_with("x-exact/") || kind.len() == 8 || source.text().contains('\0') {
+        if (!kind.is_empty() && (!kind.starts_with("x-exact/") || kind.len() == 8))
+            || source.text().contains('\0')
+        {
             return None;
         }
         Some(source)
@@ -158,6 +160,17 @@ impl CoreEngine {
         receiver: &DropReceiver,
         point: [f64; 4],
     ) -> Result<bool, String> {
+        self.drop_item_if(drag, receiver, point, || true)
+    }
+
+    /// Claim a pending native release only after checking the mounted policy.
+    pub fn drop_item_if(
+        &mut self,
+        drag: &mut LocalDrag,
+        receiver: &DropReceiver,
+        point: [f64; 4],
+        claim: impl FnOnce() -> bool,
+    ) -> Result<bool, String> {
         if std::mem::replace(&mut drag.released, true) || !receiver.accepts(&drag.source) {
             return Ok(false);
         }
@@ -180,7 +193,7 @@ impl CoreEngine {
         else {
             return Ok(false);
         };
-        if session.handler(mount.slot, EventKind::Drop).is_none() {
+        if session.handler(mount.slot, EventKind::Drop).is_none() || !claim() {
             return Ok(false);
         }
         self.companion_event(mount.node, EventKind::Drop, Some(payload))?;
