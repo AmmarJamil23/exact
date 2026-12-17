@@ -144,6 +144,9 @@ selected_plan! {
     ordered_keys: false,
     prepare_editor: false,
     select_text: true,
+    field_selection: true,
+    document_selection: true,
+    range_frame: true,
     context_menus: true,
     multi_window: true,
     host_commands: true,
@@ -541,11 +544,33 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let range_frame = exact_core_plan::uses_range_frame(plan);
+    let listens_selection = |node_type: NodeType| {
+        plan.nodes.iter().any(|n| {
+            n.node_type == node_type as u8
+                && n.handlers
+                    .iter()
+                    .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
+        })
+    };
+    let field_selection = selection::native(plan, "Field")
+        && (range_frame
+            || exact_core_plan::any_command(plan, |name, _| {
+                matches!(name, "setSelectionRange" | "setRangeText")
+            })
+            || listens_selection(NodeType::TextInput));
+    let document_selection = exact_core_plan::uses_text_selection(plan)
+        && (range_frame
+            || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
+            || listens_selection(NodeType::Text));
+    let selection_input = field_selection || document_selection;
+    // These inputs need both native hints and captured input.
+    let shown_input = selection_input || native_views || dialogs || form_controls || context_menus;
     let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
         .iter()
         .any(|&key| plan_uses_prop(plan, key));
     let scroll_geometry = selection::geometry_scroll(plan);
-    let native_hints = native_views
+    let native_hints = shown_input
         || scroll_geometry
         || scroll_policy
         || image_events.any()
@@ -560,10 +585,7 @@ pub(crate) fn select_with_modules(
         || return_presses
         || retain_focus
         || scene_admission
-        || dialogs
-        || form_controls
         || shortcuts
-        || context_menus
         || host_commands
         || visual_effects
         || snap
@@ -591,7 +613,7 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        native_views || dialogs || form_controls || context_menus || pointer_or_field_keys || hrefs,
+        shown_input || pointer_or_field_keys || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
@@ -619,7 +641,8 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_reader: false,
-        host_requires_std: webview
+        host_requires_std: selection_input
+            || webview
             || markdown_editor
             || custom_fonts
             || multi_window
@@ -807,6 +830,9 @@ pub(crate) fn select_with_modules(
         ordered_keys,
         prepare_editor,
         select_text,
+        field_selection,
+        document_selection,
+        range_frame,
         context_menus,
         multi_window,
         host_commands,

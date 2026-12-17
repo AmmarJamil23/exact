@@ -1,0 +1,46 @@
+component App:
+  state rows = range(40)
+  state draft = "a🌊éz"
+  state line = "a🌊!"
+  state password = "a🌊"
+  state result = ""
+  state selected = ""
+  state reading = ""
+  state show = true
+  action pick:
+    setSelectionRange("line", 1, 3, "backward")
+    focus("line")
+  action replace:
+    setRangeText("draft", "o", 1, 3, "select")
+  action changed(e: InputEvent):
+    result = e.selectionDirection
+    if rangeFrame("line", e.selectionStart, e.selectionEnd).width > 0:
+      selected = e.value
+  action read(e: Selection):
+    reading = e.text
+  action clear:
+    removeAllRanges()
+  action toggle:
+    show = !show
+  action masked:
+    setSelectionRange("secret", 1, 99)
+    setRangeText("secret", "x")
+  view:
+    column width="100%" height="100%":
+      input id="line" testId="line" bind=line aria-label="Line" selectionchange=changed width=210 height=34
+      input id="secret" testId="secret" bind=password aria-label="Password" type="password" width=210 height=34
+      if show:
+        textarea id="draft" testId="draft" bind=draft aria-label="Draft" width=210 height=60
+      text "a🌊z" user-select="text" selectionchange=read testId="reader" width=210 height=36
+      button "Pick" press=pick testId="pick"
+      button "Replace" press=replace testId="replace"
+      button "Clear" press=clear testId="clear"
+      button "Toggle" press=toggle testId="toggle"
+      button "Mask" press=masked testId="mask"
+      text result testId="result"
+      text selected testId="selected"
+      text reading testId="reading"
+      list id="messages" virtualized=true listStyle="none" width=320 height=180 estimated-item-height=40:
+        for i in rows key=i:
+          row height=40:
+            text "Message"

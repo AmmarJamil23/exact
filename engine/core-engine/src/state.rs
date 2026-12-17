@@ -48,6 +48,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
     SelectText(Id),
+    TextRange(Id, Box<TextRange>),
+    RemoveAllRanges,
     Blur,
     FocusWindow,
     HideWindow,
@@ -62,6 +64,28 @@ pub enum HostCommand<Id = u32, Target = u32> {
     ScrollBy(Id, [u32; 2]),
     /// The authored URL. The host checks it, since only the host knows its schemes.
     OpenUrl(String),
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeMode {
+    None,
+    Forward,
+    Backward,
+    Preserve,
+    Select,
+    Start,
+    End,
+}
+
+#[cfg(not(exact_core_no_std))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextRange {
+    pub offsets: Option<[u32; 2]>,
+    pub replacement: Option<String>,
+    pub mode: RangeMode,
+    pub generation: u32,
+    pub revision: u64,
 }
 
 #[cfg(not(exact_core_no_std))]

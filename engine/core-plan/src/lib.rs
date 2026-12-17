@@ -68,7 +68,7 @@ mod queries;
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads, wakelock_required,
+    root_font_command_required, surface_resource_reads, uses_range_frame, wakelock_required,
 };
 mod regions;
 mod sites;
@@ -85,7 +85,7 @@ pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
 };
 #[cfg(not(exact_core_no_std))]
-pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
+pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
     geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,
@@ -322,6 +322,12 @@ impl Links {
                 && key == "command.deliveryCheck"
             {
                 return Some(Lower::Metadata);
+            }
+            if !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return (appkit
+                    && (!key.starts_with("command.")
+                        || SELECT & self.property_mask & HOST_COMMANDS != 0))
+                    .then_some(Lower::Metadata);
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {

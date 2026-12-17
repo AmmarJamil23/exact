@@ -2105,6 +2105,7 @@ grow = [
   [5, "Keep controller minimum policy independent of view promotion and layout (LLP 1263.000 D5.3)."],
   [13, "Publish listener axes with native scroll extents including short documents (LLP 1172.002 E7)."],
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
+  [386, "Resolve revision-bound text commands and read cached UTF-16 selection frames in Core (LLP 1258.001 D3)."],
 ]
 
 [[piece]]
@@ -4206,6 +4207,7 @@ grow = [
   [4, "Preserve covered AppKit edges when negative content margins shorten clip insets (LLP 1263.000 D5.1)."],
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
+  [475, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
 ]
 
 [[piece]]

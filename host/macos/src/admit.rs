@@ -83,6 +83,26 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
         "AppKit must decide whether to scroll before the wheel handler runs",
         "move preventDefault() before any branch or leave the wheel passive",
     );
+    report(
+        (0..)
+            .zip(plan.nodes.iter())
+            .filter(|&(index, node)| {
+                node.node_type != exact_schema::NodeType::TextInput as u8
+                    && node
+                        .handlers
+                        .iter()
+                        .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
+                    && !exact_core_plan::selectable_text::<{ u32::MAX }>(
+                        plan,
+                        exact_plan::NodesId(index),
+                    )
+            })
+            .map(|(index, _)| AdmissionSite::Node(exact_plan::NodesId(index)))
+            .collect(),
+        "handlers.event.selectionchange",
+        "selectionchange needs a text field or a selectable paragraph on macOS",
+        "Set user-select to text on a passive paragraph.",
+    );
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
         "host.macos.press-feedback",

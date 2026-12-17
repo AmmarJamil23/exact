@@ -135,7 +135,10 @@ where
             #[cfg(exact_native)]
             Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Key,
+                kind:
+                    exact_scene::NativeEvent::Key
+                    | exact_scene::NativeEvent::SelectionChange
+                    | exact_scene::NativeEvent::RangeReplacement,
                 ..
             } => target.node,
             #[cfg(exact_native)]
@@ -288,6 +291,17 @@ where
                 Verdict::Ended
             };
         };
+        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+        if matches!(
+            event,
+            Event::Text { .. }
+                | Event::Native {
+                    kind: exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur,
+                    ..
+                }
+        ) {
+            session.forget_selection_frame();
+        }
         match event {
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
             Event::Clock { by_ms } => {
@@ -645,6 +659,21 @@ where
                 };
                 self.deliver_action(id, event_kind, payload, writes)
             }
+            #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+            Event::Native {
+                target,
+                kind:
+                    kind @ (exact_scene::NativeEvent::SelectionChange
+                    | exact_scene::NativeEvent::RangeReplacement),
+                request,
+                value,
+            } => self.dispatch_selection(
+                *target,
+                *request,
+                value,
+                *kind == exact_scene::NativeEvent::RangeReplacement,
+                writes,
+            ),
             #[cfg(exact_native)]
             Event::Native {
                 target,
@@ -1444,3 +1473,6 @@ pub(super) mod controls;
 
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
+
+#[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+mod selection;

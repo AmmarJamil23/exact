@@ -118,3 +118,18 @@ impl StyledPlatform for ContextStyledMeasure {
         result
     }
 }
+
+#[cfg(all(exact_native, any(exact_host_appkit, test)))]
+impl WorkerSession {
+    // A shared field editor can detach while a newer scene is being applied.
+    pub(super) fn current_text_target(&self, target: Target, input: &Event) -> bool {
+        !matches!(
+            input,
+            Event::Native {
+                kind: exact_scene::NativeEvent::SelectionChange
+                    | exact_scene::NativeEvent::RangeReplacement,
+                ..
+            }
+        ) || self.frame_value(|frame| frame.revision == target.revision)
+    }
+}

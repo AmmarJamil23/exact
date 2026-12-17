@@ -5753,6 +5753,14 @@
     [
       "history-swipe",
       41
+    ],
+    [
+      "selection-change",
+      42
+    ],
+    [
+      "range-replacement",
+      43
     ]
   ],
   "native_field_events": [],

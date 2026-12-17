@@ -589,6 +589,8 @@ component App:
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
+            assert!(expected.remove("stdlib.rangeFrame"));
+            assert!(lookup("stdlib.rangeFrame").is_none());
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
