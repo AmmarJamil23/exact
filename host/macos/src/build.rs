@@ -111,6 +111,7 @@ fn host_sources(host: &SelectedPlan, ws: &Path, work: &Path) -> Vec<PathBuf> {
         sources.push(work.join("ShadowWire.swift"));
     }
     if host.tier2 {
+        sources.push(ws.join("apple/selection/GlyphLayout.swift"));
         sources.push(work.join("ExglWire.swift"));
     }
     sources.push(work.join("Scene.swift"));
@@ -1050,6 +1051,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
         hash.update([0]);
     }
     crate::links::hash_shared_images(&mut hash);
+    hash.update(crate::links_desktop::PICKER_VALUE);
     if swift_dir.is_dir() {
         let mut entries: Vec<PathBuf> = fs::read_dir(swift_dir)
             .map_err(|e| format!("read {}: {e}", swift_dir.display()))?

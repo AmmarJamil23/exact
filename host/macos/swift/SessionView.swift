@@ -9,6 +9,7 @@ import Foundation
 final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
+  lazy var buttonBezels = MacButtonBezels()
   var views: [UInt32: NSView] = [:]
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
@@ -35,6 +36,7 @@ final class SessionView: NSView {
   var menuHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
   var glassBackdrops = MacGlassBackdrops()
+  var fieldMaterials = MacFieldMaterials()
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
   let scrollGeometry = MacScrollGeometry()
@@ -150,6 +152,7 @@ final class SessionView: NSView {
     cancelAppScrollReports(self)
     fieldStorage = nil
     glassBackdrops = MacGlassBackdrops()
+    fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
     cancelAppClock(self)
     callsStorage = nil

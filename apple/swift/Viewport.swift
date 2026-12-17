@@ -38,16 +38,20 @@ import UIKit
           return
         }
         if sides == .zero {
+          // The compact window can narrow in stages without another side inset.
+          let reachable = saved.end ? limit : min(saved.x, limit)
+          let moved = reachable != saved.expected
+          saved.expected = reachable
           stripReader = saved
+          guard moved else { return }
         } else {
           stripReader = nil
-          if var position = previous {
-            position.offset.x = saved.x - position.leading.x
-            position.left = false
-            position.right = saved.end
-            previous = position
-          }
         }
+        var position = previous ?? .init(self)
+        position.offset.x = saved.x - position.leading.x
+        position.left = false
+        position.right = saved.end
+        previous = position
       }
     }
 
@@ -476,7 +480,15 @@ import UIKit
             content.top = -max(0, native.top)
           }
         #endif
-        if let policy { content = ViewportScrollInsets.add(content, policy.content) }
+        if let policy {
+          let margin = policy.content
+          content = ViewportScrollInsets.add(content, margin)
+          // A negative margin changes travel but cannot expose a covered edge.
+          if overlap.top > 0 { deducted.top -= min(0, margin.top) }
+          if overlap.left > 0 { deducted.left -= min(0, margin.left) }
+          if bottom > 0 { deducted.bottom -= min(0, margin.bottom) }
+          if overlap.right > 0 { deducted.right -= min(0, margin.right) }
+        }
         let indicators =
           scroll.automaticallyAdjustsScrollIndicatorInsets
           ? remainder(safe.top, safe.left, safe.bottom, safe.right)
@@ -493,6 +505,13 @@ import UIKit
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
+        // The docked keyboard can settle before this port receives its new inset.
+        defer {
+          if next.keyboard {
+            revealEditor(
+              self, scroll, old.keyboard ? old.indicators.bottom : nil, indicators.bottom)
+          }
+        }
         guard next.content != old.content || padding != old.padding else { continue }
         let rebase = returning != nil
         returning = nil
@@ -758,6 +777,9 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func scrollTermsHook<T: UIView>(
   _: T, _: UInt64, _: UInt32
 ) -> ExactScrollTerms? { nil }
+@inline(__always) private func revealEditor<T: UIView>(
+  _: T, _: UIScrollView, _: CGFloat?, _: CGFloat
+) {}
 @inline(__always) private func takeSearchOrigin<T: UIView>(
   _: T, _: UInt32, _: UIScrollView
 ) -> CGFloat? { nil }

@@ -171,6 +171,7 @@ pub(super) fn select_opt_in_hosts(
         (slider, "apple/swift/Slider.swift"),
         (switch_control, "apple/swift/Switch.swift"),
         (file_picker, "apple/swift/FilePicker.swift"),
+        (date_picker, "apple/scene/PickerValue.swift"),
         (date_picker, "apple/swift/DatePicker.swift"),
     ] {
         if selected {
