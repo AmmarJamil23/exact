@@ -865,6 +865,7 @@ fn dynamic_recipe(
         DYNAMIC,
         "--cfg",
         "exact_bar_menus",
+        "--cfg",
         "exact_arrangement",
         "--cfg",
         "exact_date_input",
