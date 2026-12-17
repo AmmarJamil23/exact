@@ -121,6 +121,12 @@ export const sections: NavSection[] = [
         source: '@main/apps/stocktake/README.md',
         description: 'Run an inventory app that counts products using a camera or a product code.',
       },
+      {
+        route: 'sentry',
+        path: '/docs/examples/sentry',
+        source: '@main/apps/sentry/README.md',
+        description: 'Capture a handled error on the web, iOS Simulator or macOS and verify its event ID in Sentry Local.',
+      },
     ],
   },
   {

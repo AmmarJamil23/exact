@@ -1,0 +1,141 @@
+# Report errors to Sentry
+
+Press **Send test error** to capture an expired coupon as a `CheckoutError`.
+The app shows the ID the SDK assigned. Find the same `event_id` in the
+terminal to confirm delivery. You can try this without a Sentry account.
+
+The [sample](https://github.com/expo/exact/tree/main/apps/sentry) uses one
+[app-owned module](../../modules/AUTHORING.md). Its `report()` operation
+returns a string. The [web provider](modules/reporter/web/index.mjs) calls
+`captureException` from `@sentry/browser`. The [Apple provider](modules/reporter/apple/Reporter.swift)
+calls `SentrySDK.capture(error:)` on iOS and macOS. Both send to a local
+Sentry receiver on the development machine.
+
+## Start the receiver
+
+In one terminal, run [Sentry Local](https://cli.sentry.dev/commands/local/)
+and leave it open.
+
+```sh
+bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json
+```
+
+In a second terminal, start at the root of an Exact 3 checkout with
+[Rust and Bun installed](https://exact.expo.dev/docs/start). Run the setup
+once, then choose a platform below.
+
+```sh
+bun install --frozen-lockfile
+cargo build --locked -p exact-cli --bin exact
+export PATH="$PWD/target/debug:$PATH"
+work=$(mktemp -d)
+exact check apps/sentry/app.contract --strict
+```
+
+## Run on the web
+
+Install the browser SDK in the sample so Exact can bundle it with the
+provider. The links let Exact find both the bundler and the native
+TypeScript checker.
+
+```sh
+(cd apps/sentry && bun install --frozen-lockfile)
+ln -s "$PWD/apps/sentry/node_modules" "$work/node_modules"
+ln -s "$work/node_modules/.bin" "$work/bin"
+EXACT_TS_TOOLS_DIR="$work" exact --static-web build apps/sentry --out "$work/web" --json > "$work/web.json"
+bun web/serve/serve.mjs --publication "$work/web"
+```
+
+Open the loopback URL the server prints. Press **Send test error** twice.
+Look for two different IDs and two matching errors in the first terminal.
+
+## Prepare the Apple SDK
+
+On a Mac with Xcode, download the [Sentry Cocoa 9.37.0 dynamic framework](https://github.com/getsentry/sentry-cocoa/releases/tag/9.37.0).
+Keep the Apple build in a copy of the sample so the web publisher never
+walks the Mac framework's directory links.
+
+```sh
+curl -fLsS https://github.com/getsentry/sentry-cocoa/releases/download/9.37.0/Sentry-Dynamic.xcframework.zip -o "$work/sentry.zip"
+sha=40097bd9529d42ac221e4a4de08b183cda39580d09744036ea66787f7edeba37
+printf '%s  %s\n' "$sha" "$work/sentry.zip" | shasum -a 256 -c -
+```
+
+Continue only if the checksum passes. Copy the shared provider and the
+framework slice for each Apple target.
+
+```sh
+unzip -q "$work/sentry.zip" -d "$work"
+mkdir -p "$work/sentry"
+cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/modules "$work/sentry/"
+sdk="$work/Sentry-Dynamic.xcframework"
+reporter="$work/sentry/modules/reporter"
+ditto "$sdk/ios-arm64_x86_64-simulator/Sentry.framework" "$reporter/ios/Frameworks/iphonesimulator/Sentry.framework"
+ditto "$sdk/macos-arm64_x86_64/Sentry.framework" "$reporter/macos/Frameworks/macosx/Sentry.framework"
+```
+
+### iOS Simulator
+
+On Apple silicon, boot one iPhone simulator. Build the app from source so
+the executable links the Swift provider and embeds the framework.
+
+```sh
+rustup target add aarch64-apple-ios-sim
+cargo run --locked -p exact-apple-tool --bin exact-apple-tool -- build simulator core development --app "$work/sentry/app.contract"
+bundle=target/skelios/simulator-sentry-core-development/Hello.app
+id=$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")
+xcrun simctl install booted "$bundle"
+xcrun simctl launch booted "$id"
+```
+
+Press **Send test error**. The simulator can reach the Mac at `127.0.0.1`.
+On a physical phone that address points to the phone itself.
+
+### macOS
+
+```sh
+(cd "$work/sentry" && exact build macos --out "$work/mac")
+open "$work/mac/SentrySample.app"
+```
+
+Press **Send test error** and match the ID as on the web. On Apple the
+terminal shows the error domain `CheckoutError` and numeric code `42`.
+
+## Test a native crash in the simulator
+
+This optional test deliberately terminates the sample. Use only the
+temporary simulator copy. In `$reporter/apple/Reporter.swift`, insert this
+line immediately before `let error = NSError(`.
+
+```swift
+if UserDefaults.standard.bool(forKey: "TriggerTestCrash") { SentrySDK.crash() }
+```
+
+Rebuild and reinstall the simulator app with the commands above. Launch
+it without a debugger, then press **Send test error** to trigger the crash.
+
+```sh
+xcrun simctl launch --terminate-running-process booted "$id" -TriggerTestCrash YES
+```
+
+Relaunch with the flag off and press **Send test error** again. The first
+press starts the SDK in this sample, so that press lets it send the saved
+crash as well as the new handled error. Check the receiver for a
+`"level":"fatal"` event. Discard the temporary edit when finished.
+
+```sh
+xcrun simctl launch booted "$id" -TriggerTestCrash NO
+```
+
+## Use the pattern in an app
+
+Replace the provider's loopback DSN with the client DSN of a Sentry test
+project and rebuild. Keep authentication tokens out of the app. Report
+the error you catch, and check the event in Sentry before sending real
+application data. An ID can appear even if the receiver is offline.
+
+This example initializes the SDK on demand. It misses errors before the
+first call. The browser example disables automatic integrations. For
+startup coverage, initialize the SDK earlier in the host's lifecycle.
+Source maps, native debug symbols and linking a project to the Expo
+dashboard are separate setup steps.

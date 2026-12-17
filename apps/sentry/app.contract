@@ -1,0 +1,27 @@
+use report from "local/reporter"
+
+component App:
+  mutation receipt as shape string
+  derive eventId = match receipt { case some(id) => id, case none => "" }
+  action submit:
+    if !pending(receipt):
+      send receipt = report()
+  view:
+    column padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
+      text "Sentry Local" font-size=26 font-weight=600
+      text "Send a handled error, then compare the event ID with the one in your terminal."
+      button(
+        "Send test error", press=submit, testId="send", disabled=pending(receipt),
+        height=46, display="flex", align-items="center", justify-content="center",
+        font-size=16, font-weight=600, appearance="none", border-width=0,
+        border-radius=10, color="light-dark(#ffffff, #17142e)",
+        background-color="light-dark(#5342bd, #bcafff)"
+      )
+      if pending(receipt):
+        text "Capturing error..."
+      elif failed(receipt):
+        text "Couldn’t capture the error. Try again."
+      elif eventId != "":
+        column gap=5:
+          text "Event ID" font-weight=600
+          text eventId testId="event-id" font-family="monospace" font-size=13

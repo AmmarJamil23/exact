@@ -1,0 +1,12 @@
+{
+  "name": "exact-sentry-sample",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@sentry/browser": "11.27.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}
