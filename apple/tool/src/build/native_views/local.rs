@@ -303,6 +303,20 @@ enum Product {
     InstalledRegistration,
 }
 
+fn development_flags(sdk: &str, cache: &Path, help: &str) -> Vec<String> {
+    if sdk == "macosx" {
+        let mut flags = strings(&["-Onone"]);
+        let combined = "-no-emit-module-separately-wmo";
+        if help.split_whitespace().any(|arg| arg == combined) {
+            flags.push(combined.into());
+        }
+        return flags;
+    }
+    let mut flags = strings(&["-Osize"]);
+    flags.extend(super::reuse::swift_cache_options(cache, help));
+    flags
+}
+
 impl Build<'_> {
     fn compile_registration(
         &self,
@@ -338,40 +352,25 @@ impl Build<'_> {
             self.triple,
         ]));
         let archive = matches!(product, Product::Archive | Product::PublicAPI);
+        let artifact = |ext: &str| self.out.join(format!("{name}.{ext}"));
         let output = if archive {
-            command.extend(strings(&[
-                "-I",
-                &self.out.display().to_string(),
-                "-emit-library",
-                "-static",
-            ]));
+            command.extend(["-I".into(), self.out.display().to_string()]);
+            command.extend(strings(&["-emit-library", "-static"]));
             self.out.join(format!("lib{name}.a"))
         } else {
             command.push("-emit-object".into());
-            self.out.join(format!("{name}.o"))
+            artifact("o")
         };
         if !matches!(product, Product::InstalledRegistration) {
-            command.extend(strings(&[
-                "-emit-module",
-                "-emit-module-path",
-                &self
-                    .out
-                    .join(format!("{name}.swiftmodule"))
-                    .display()
-                    .to_string(),
-            ]));
+            command.extend(strings(&["-emit-module", "-emit-module-path"]));
+            command.push(artifact("swiftmodule").display().to_string());
         }
         if matches!(product, Product::PublicAPI | Product::InstalledRegistration) {
             command.push("-enable-library-evolution".into());
         }
         if matches!(product, Product::PublicAPI) {
-            command.extend([
-                "-emit-module-interface-path".into(),
-                self.out
-                    .join(format!("{name}.swiftinterface"))
-                    .display()
-                    .to_string(),
-            ]);
+            command.push("-emit-module-interface-path".into());
+            command.push(artifact("swiftinterface").display().to_string());
         }
         command.extend_from_slice(search);
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -464,7 +463,7 @@ impl Packages {
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
     ) -> Result<Vec<String>, String> {
-        self.attach_swift(ctx, sources, false)
+        self.attach_swift(ctx, sources, None)
     }
 
     pub fn can_reuse_host(&self) -> bool {
@@ -481,7 +480,12 @@ impl Packages {
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
     ) -> Result<Vec<String>, String> {
-        self.attach_swift(ctx, sources, self.can_reuse_host())
+        if !self.can_reuse_host() {
+            return self.attach(ctx, sources);
+        }
+        let help = crate::run("xcrun", &strings(&["swiftc", "-help-hidden"]))
+            .map_err(|e| e.to_string())?;
+        self.attach_swift(ctx, sources, Some(&help))
     }
 
     fn write_receipt(&self, ctx: &Build<'_>) -> Result<(), String> {
@@ -618,12 +622,15 @@ impl Packages {
         }
     }
 
-    fn attach_swift(
+    /// Pass the active driver's help to select separate development targets.
+    pub fn attach_swift(
         &self,
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
-        separate: bool,
+        development_help: Option<&str>,
     ) -> Result<Vec<String>, String> {
+        let development = development_help.filter(|_| self.can_reuse_host());
+        let separate = development.is_some();
         let mut registry = String::new();
         if let Some(swift) =
             self.route_source(ctx.sdk_name == "macosx", separate.then_some(&mut registry))
@@ -637,16 +644,12 @@ impl Packages {
         }
         let sdk = root().join("modules/apple-runtime");
         let mut args = Vec::new();
-        let mut flags = strings(&["-Osize"]);
-        let mode = if separate {
-            if ctx.sdk_name == "macosx" {
-                flags[0] = "-Onone".into();
-            } else {
-                flags.extend(super::reuse::cache_flags(ctx.cache).map_err(|e| e.to_string())?);
-            }
-            Composition::Development
-        } else {
-            Composition::Embedded
+        let (mode, mut flags) = match development {
+            Some(help) => (
+                Composition::Development,
+                development_flags(ctx.sdk_name, ctx.cache, help),
+            ),
+            None => (Composition::Embedded, strings(&["-Osize"])),
         };
         if self.providers.is_empty() {
             sources.push(sdk.join("ExactAppModules.swift"));

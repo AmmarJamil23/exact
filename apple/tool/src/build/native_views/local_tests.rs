@@ -178,3 +178,15 @@ fn only_reachable_providers_supply_views_on_the_selected_host() {
         assert!(resolve(&plan, root, Target::Ios).is_err());
     }
 }
+
+#[test]
+fn seeded_mac_provider_emits_the_module_with_the_object_when_supported() {
+    let flag = "-no-emit-module-separately-wmo";
+    let flags = |sdk, help| development_flags(sdk, Path::new("cache"), help);
+    assert_eq!(
+        flags("macosx", "-no-emit-module-separately-wmo-other"),
+        ["-Onone"]
+    );
+    assert_eq!(flags("iphonesimulator", flag), ["-Osize"]);
+    assert_eq!(flags("macosx", flag), ["-Onone", flag]);
+}
