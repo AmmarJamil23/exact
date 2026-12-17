@@ -4,6 +4,7 @@ use exact_engine_api::{
 };
 
 mod keyboard;
+mod owner;
 mod window;
 
 fn inset_points(edges: [i32; 4]) -> SafeAreaInsets {
@@ -182,144 +183,6 @@ where
             self.view.status.changed(true);
         }
         Verdict::Accepted
-    }
-
-    /// Supply a mounted route's allocation, or withdraw it to resume projected sizing.
-    pub fn update_owner(&mut self, owner: ContentOwnerId, report: Option<OwnerSample>) -> Verdict {
-        self.report_owner(owner, report, None, None, None)
-    }
-
-    /// Report physical occupancy in the mounted controller's own coordinates.
-    pub fn update_owner_with_keyboard(
-        &mut self,
-        owner: ContentOwnerId,
-        report: Option<OwnerSample>,
-        keyboard: f32,
-    ) -> Verdict {
-        self.report_owner(owner, report, Some(keyboard), None, None)
-    }
-
-    /// Report one controller's allocation and physical minimum margins atomically.
-    pub fn update_controller(
-        &mut self,
-        owner: ContentOwnerId,
-        report: OwnerSample,
-        keyboard: Option<f32>,
-        minimum: [f32; 2],
-    ) -> Verdict {
-        self.report_owner(owner, Some(report), keyboard, Some(minimum), None)
-    }
-
-    /// Submit the measured regions with the same allocation and keyboard sample.
-    pub fn update_controller_regions(
-        &mut self,
-        owner: ContentOwnerId,
-        report: OwnerSample,
-        keyboard: Option<f32>,
-        minimum: [f32; 2],
-        regions: exact_engine_api::LayoutRegions,
-    ) -> Verdict {
-        let bands = to_core_regions(regions).units();
-        if regions.present && bands.is_none() {
-            return Verdict::AppRefused;
-        }
-        self.report_owner(owner, Some(report), keyboard, Some(minimum), bands)
-    }
-
-    fn report_owner(
-        &mut self,
-        owner: ContentOwnerId,
-        report: Option<OwnerSample>,
-        keyboard: Option<f32>,
-        minimum: Option<[f32; 2]>,
-        regions: Option<[[i32; 4]; 5]>,
-    ) -> Verdict {
-        let next = if let Some(sample) = report {
-            if sample.cover > 1 {
-                return Verdict::AppRefused;
-            }
-            let a = sample.safe_area;
-            let Some(mut block) = exact_core_plan::OwnerBlock::from_points(
-                sample.width,
-                sample.height,
-                [a.top, a.right, a.bottom, a.left],
-                sample.cover == 1,
-            ) else {
-                return Verdict::AppRefused;
-            };
-            block.regions = regions;
-            if let Some(height) = keyboard {
-                if !height.is_finite() || height < 0. || height > sample.height {
-                    return Verdict::AppRefused;
-                }
-                block.keyboard = Some((f64::from(height) * 64. + 0.5) as i32);
-            }
-            if let Some(sides) = minimum {
-                if sides
-                    .iter()
-                    .any(|&v| !v.is_finite() || v < 0. || v > sample.width)
-                {
-                    return Verdict::AppRefused;
-                }
-                block.minimum_margins = Some(sides.map(|v| (f64::from(v) * 64. + 0.5) as i32));
-            }
-            Some(block)
-        } else {
-            None
-        };
-        let resize_content = keyboard.is_some()
-            && matches!(
-                self.keyboard_policy(),
-                None | Some(KeyboardPolicy::ResizeContent)
-            );
-        self.drain();
-        let Some(session) = &mut self.session else {
-            return Verdict::Idle;
-        };
-        let Some(slot) = session.shown_target(&self.view.numbers, owner.node, owner.generation)
-        else {
-            return Verdict::AppRefused;
-        };
-        let reader = session.reader();
-        let Some(row) = reader.get(slot) else {
-            return Verdict::AppRefused;
-        };
-        let snapshot = self.view.scene.snapshot();
-        let mounted = row
-            .properties
-            .string(exact_core::scene_delta::StringProperty::NavigationKey)
-            .is_some();
-        #[cfg(exact_native)]
-        let mounted = mounted
-            || (next.is_none() && session.has_content_owner(slot))
-            || crate::carried::controller_child(snapshot, owner.node);
-        if !mounted || row.layout.and_then(|l| l.parent).is_none() {
-            return Verdict::AppRefused;
-        }
-        let epoch = reader.epoch();
-        let modal_route = self.view.owner_modal_route(
-            &snapshot,
-            owner.node,
-            #[cfg(all(test, not(exact_native)))]
-            &self.tests.entries_read,
-        );
-        // A transparent bar lets its content scroll underneath it. The sheet
-        // still reserves the controller's sides and bottom independently.
-        #[cfg(exact_native)]
-        let sheet_bar = minimum.zip(modal_route).and_then(|_| {
-            let (bar, _) = snapshot.row::<exact_scene::Chrome>(owner.node)?;
-            crate::native::sheet_scroll_bar(bar)
-        });
-        #[cfg(not(exact_native))]
-        let sheet_bar = None;
-        match session.update_owner(slot, next, modal_route, resize_content, sheet_bar) {
-            Ok(true) if session.reader().epoch() != epoch => {
-                self.view.status.changed(false);
-                Verdict::Accepted
-            }
-            Ok(_) => Verdict::Idle,
-            Err(_) => Verdict::CommitRefused,
-        }
     }
 
     /// The plan fixes the keyboard policy. Each owner supplies its own geometry.
@@ -606,7 +469,8 @@ where
                 }
                 return (Verdict::CommitRefused, None);
             }
-            published = epoch != session.reader().epoch();
+            published = epoch != session.reader().epoch()
+                || (insets.is_some() && session.reads_safe_geometry());
             let width_changed = ROUTES
                 && (routing::width_class(next) != routing::width_class(self.window.viewport)
                     || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
@@ -676,7 +540,20 @@ where
 
     /// Commit the host measurement and the clearance already supplied by placement together.
     pub fn resize_placed(&mut self, sample_in: ViewportSample, gap: f32) -> Verdict {
-        self.resize_placed_at::<true>(sample_in, gap, None)
+        self.resize_placed_at::<true>(sample_in, gap, None, None, true)
+    }
+
+    /// Install the document's native targets and viewport as a single sample.
+    pub fn resize_placed_chain(
+        &mut self,
+        sample: ViewportSample,
+        gap: f32,
+        bands: &[exact_core_plan::NativeBand],
+    ) -> Verdict {
+        if !exact_core_plan::NativeBand::valid_chain(bands) {
+            return Verdict::AppRefused;
+        }
+        self.resize_placed_at::<true>(sample, gap, None, Some(bands), true)
     }
 
     fn resize_placed_at<const DRAIN: bool>(
@@ -684,6 +561,8 @@ where
         sample_in: ViewportSample,
         gap: f32,
         window: Option<exact_engine_api::WindowInsets>,
+        document: Option<&[exact_core_plan::NativeBand]>,
+        reports_keyboard: bool,
     ) -> Verdict {
         self.log.resize_refused = None;
         if !gap.is_finite() || gap < 0. || sample_in.validate().is_err() {
@@ -705,6 +584,9 @@ where
         };
         let prev_env = self.window.layout_env();
         if let Some(window) = window {
+            if window.frames.is_some_and(|f| !window::valid_frames(f)) {
+                return Verdict::AppRefused;
+            }
             let points = |v: SafeAreaInsets| [v.top, v.right, v.bottom, v.left];
             core_env.window_content = window.content.map(points);
             core_env.screen = window.screen.map(points);
@@ -715,6 +597,41 @@ where
             core_env.window_content = prev_env.window_content;
             core_env.screen = prev_env.screen;
         }
+        // Keep one immutable answer through layout and publication. Updates to
+        // unrelated viewport facts (for example a keyboard event) retain it.
+        let previous = self.window.env.as_deref().and_then(|e| e.chain.as_ref());
+        let mac = window
+            .and_then(|w| w.frames)
+            .map(|f| window::appkit_bands(f, &core_env));
+        let bands = if window.is_some() {
+            mac.as_ref().map(|rows| rows.as_slice())
+        } else if let Some(entries) = document {
+            (!entries.is_empty()).then_some(entries)
+        } else {
+            previous.map(|p| p.as_ref())
+        };
+        let chain_changed = previous.map(|p| p.as_ref()) != bands;
+        let had_keyboard = self
+            .window
+            .env
+            .as_deref()
+            .is_some_and(|e| e.keyboard_reported);
+        let keyboard_reported = had_keyboard
+            || (reports_keyboard
+                && DATA
+                && self.session.as_ref().map_or_else(
+                    || exact_core_plan::geometry_keyboard(&self.plan),
+                    |s| s.reads_keyboard_geometry(),
+                ));
+        let keyboard_changed = keyboard_reported
+            && (!had_keyboard
+                || core_env.keyboard_height != prev_env.keyboard_height
+                || core_env.keyboard_gap != prev_env.keyboard_gap);
+        let chain = if chain_changed {
+            bands.map(Into::into)
+        } else {
+            previous.cloned()
+        };
         let points = [sample_in.width, sample_in.height];
         let viewport_changed = next != self.window.viewport
             || body != self.window.body
@@ -730,7 +647,28 @@ where
                 || routing::width_class(next) != routing::width_class(self.window.viewport)
                 || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
         if !viewport_changed && !env_changed && !split_changed {
-            return Verdict::Idle;
+            if !chain_changed && !keyboard_changed {
+                return Verdict::Idle;
+            }
+            // An ancestor can move without changing any layout constraints.
+            if self.window.env.is_some() {
+                if DRAIN {
+                    self.drain();
+                }
+                let env = self.window.env.as_deref_mut().unwrap();
+                env.chain = chain;
+                env.keyboard_reported = keyboard_reported;
+                if keyboard_changed
+                    || self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.reads_native_chain())
+                {
+                    self.view.status.changed(false);
+                    return Verdict::Accepted;
+                }
+                return Verdict::Idle;
+            }
         }
         if DRAIN {
             self.drain();
@@ -798,7 +736,12 @@ where
                 }
                 return Verdict::CommitRefused;
             }
-            published = epoch != session.reader().epoch();
+            published = epoch != session.reader().epoch()
+                || keyboard_changed
+                || (session.reads_native_chain() && chain_changed)
+                || ((core_env.safe_area != prev_env.safe_area
+                    || core_env.regions != prev_env.regions)
+                    && session.reads_safe_geometry());
             if split_changed {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
@@ -823,7 +766,9 @@ where
         self.window.body = body;
         self.window.insets = next_insets;
         let default_fold = exact_core::layout_seam::ViewportFold::continuous();
-        if core_env.window_content.is_some()
+        if chain.is_some()
+            || keyboard_reported
+            || core_env.window_content.is_some()
             || core_env.screen.is_some()
             || core_env.regions.present
             || core_env.fold != default_fold
@@ -832,6 +777,8 @@ where
             || self.window.env.is_some()
         {
             self.window.env = Some(Box::new(state::BoxedEnv {
+                chain,
+                keyboard_reported,
                 announced_keyboard: self
                     .window
                     .env

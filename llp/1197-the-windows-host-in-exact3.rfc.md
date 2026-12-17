@@ -463,10 +463,10 @@ from 91.0 to 3.2 ms. After replay, median process
 rose from 23.2 to 29.4 MiB. The new insertions still took about 90
 and 98 ms. These times exclude physical input and display refresh.
 
-If history needs no layout for Undo or Redo, save the start of a resize
-in one slot under the same limits. Keep it through intermediate widths
-and scales. Swap views on return and reuse only matching paragraphs.
-Editing gives undo priority again.
+Reserve both slots for Undo and Redo when needed. If one is free,
+use it to save the start of a resize. Count both views against the
+same limits. Keep the original size through intermediate widths and
+scales. Swap views on return and reuse only matching paragraphs.
 
 At a fixed width and scale, use that slot for a long paragraph
 that leaves the view. Keep it through moves within the current
@@ -489,6 +489,29 @@ Type at the end, jump to the start and undo. Require the original
 layout without a worker request. Separately insert 🦊 and CRLF
 before a distant paragraph. Check its shifted text service offset
 and unchanged screen location.
+
+[Return to an edited paragraph](../host/windows/tests/multiline/reflow/jumps.rs)
+with 65,535 UTF-16 units before a CRLF and 65,537 after it. Insert WX at
+offset two. The original and edited paragraphs now fill the budget.
+Go to the start, then the end. On three more jumps between them require
+no new layout. Match selection, caret, text service hits and pixels on
+return, Undo and Redo. Insert WXY instead. Only the second paragraph
+fits beside the original. With shorter paragraphs, resize twice and
+return without rebuilding the edited view. After another edit keep
+both Undo steps through a round trip. In the
+[Letter form](../host/windows/form/tests/desktop/reflow.rs), type W at
+the end. Ctrl+Home and Ctrl+End must restore the caret without sending
+edits. Ctrl+Z sends just the deletion of W.
+
+On Windows 11 x64 at 96 DPI, compare four pairs of optimized builds
+in a 406 × 110 field. Run the previous build first in pairs one and
+four. Start each cycle in a fresh editor. Discard two warmups, then
+measure the three repeat jumps after WX in each of ten cycles through
+GDI flush. Take the median per process, then across processes. Median
+time fell from 90.6 to 1.4 ms. New layouts fell from 120 to zero.
+Before the return, private commit rose from 14.2 to 18.2 MiB. The
+first trip to the end still took about 90 ms. These times exclude
+physical input and display refresh.
 
 [Restore a wrapped field](../host/windows/tests/multiline/reflow.rs) with
 65,536 UTF-16 units of Latin, Hebrew and Arabic text. Go from 406 to 328
@@ -759,6 +782,40 @@ result for another paragraph from an older revision, up to 131,072
 UTF-16 units. The paragraph number helps choose what to keep. Require
 the same text and formatting checks before reuse. Release unused
 results when the view is complete.
+
+A jump can change the destination without editing any text. When
+a key returns the active end of the selection to a paragraph in the
+last view of this revision, try painting immediately. A change of
+geometry rules out this shortcut. Paint still checks all layout inputs.
+Otherwise request a repaint so the latest movement can redirect the
+worker before its reply arrives.
+
+When revealing the caret, count the field height in rows, rounding
+up. Allow one more row on each side. Each hard paragraph occupies at
+least one row. If a missing paragraph is farther than this count from
+the one in flight in the same revision, stop that work unless the full
+text matches. Keep completed replies available. Page keys, scrolling
+and requests to reveal a text range can need rows outside this bound.
+
+[Hold a worker reply](../host/windows/editor/tests/shaping/worker.rs)
+for a five-row field. At seven paragraphs keep it. At nine with
+identical text keep it. At eight with different text cancel it.
+In [Letter](../host/windows/form/tests/desktop/reflow.rs), type W at
+the end. Reverse Ctrl+Home with Ctrl+End before submission. Repeat
+with Shift after submission. Require the caret and painted selection
+immediately, with no app edit. Redirect Ctrl+Home with 41 Ctrl+Down
+steps and require a new paint request. Return to W and undo it.
+
+On Windows 11 x64 separate three long paragraphs by 40 short rows
+each. Begin at the end. Submit the first paragraph and request an
+8 ms delay before the next key. Time that key through the local GDI
+flush. Compare four pairs of optimized builds in Letter, with the
+earlier build first in pairs one and four. Discard one cycle and take
+the median of six per process, then across processes. With 4,096
+copies of `Latin עברית كتب ` per long paragraph, returning to the
+last took 78.91 ms before and 0.22 ms after. Redirecting to the
+middle took 186.31 and 114.15 ms. A direct jump to the middle still
+took 87.27 ms. These times exclude physical input and presentation.
 
 When the pending paragraph no longer qualifies for reuse, signal its
 worker to stop. Keep the request slot until it replies. Check each

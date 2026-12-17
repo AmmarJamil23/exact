@@ -392,7 +392,7 @@ impl WindowState {
             .find_map(|(t, n)| n.widget.has_focus().then_some(*t));
         let mut focus = None;
         let mut autofocus = None;
-        let mut previous = HashMap::new();
+        let mut siblings = HashMap::<Fixed, Vec<Widget>>::new();
         let mut headers = Vec::new();
         #[cfg(feature = "showcase")]
         let mut covered = std::collections::HashSet::new();
@@ -515,11 +515,10 @@ impl WindowState {
                 });
             }
             let container = self.container(c.parent, c.modal);
-            // A retained control can change paint rank without changing identity.
-            let sibling = previous.insert((c.parent, c.modal), native.widget.clone());
-            if native.widget.prev_sibling() != sibling {
-                native.widget.insert_after(container, sibling.as_ref());
-            }
+            siblings
+                .entry(container.clone())
+                .or_default()
+                .push(native.widget.clone());
             if let Some(rest) = &native.pose {
                 let pose = photo::Pose::from_control(&c)?;
                 rest.set(pose);
@@ -593,20 +592,12 @@ impl WindowState {
                 }
             }
         }
-        for gone in old.values() {
-            self.editors.fields.borrow_mut().remove(&gone.widget);
-            if gone.widget.parent().as_ref() == Some(self.layers.root.upcast_ref()) {
-                self.layers.root.remove_overlay(&gone.widget);
-                continue;
-            }
-            if let Some(parent) = gone
-                .widget
-                .parent()
-                .and_then(|w| w.downcast::<Fixed>().ok())
-            {
-                parent.remove(&gone.widget);
-            }
-        }
+        native::restack(
+            siblings,
+            old.values().map(|n| &n.widget),
+            &self.layers.root,
+            &self.editors,
+        );
         for header in headers {
             if let Some(parent) = header.parent() {
                 header.insert_before(&parent, None::<&Widget>);
@@ -662,7 +653,7 @@ impl WindowState {
         ground.pending.replace(Some(frame.receipt.id));
         self.ground.queue_draw();
         if frame.activation {
-            native::draw_activation(&self.window);
+            native::draw_input(self.window.upcast_ref());
         }
         Ok(())
     }

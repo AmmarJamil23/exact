@@ -125,6 +125,47 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_departing_rows_leave_surviving_siblings_in_place() {
+    let fixed = Fixed::new();
+    let root = gtk4::Overlay::new();
+    let editors = native::Editors::default();
+    let [gone, first, next, last] = std::array::from_fn(|_| Button::new().upcast::<Widget>());
+    for child in [&gone, &first, &next, &last] {
+        fixed.put(child, 10., 20.);
+    }
+    let children = fixed.observe_children();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let record = changes.clone();
+    children.connect_items_changed(move |_, at, removed, added| {
+        record.borrow_mut().push((at, removed, added));
+    });
+    let order = |widgets| HashMap::from([(fixed.clone(), widgets)]);
+    native::restack(
+        order(vec![first.clone(), next.clone(), last.clone()]),
+        [&gone],
+        &root,
+        &editors,
+    );
+    assert_eq!(&*changes.borrow(), &[(0, 1, 0)], "extra sibling moves");
+    assert!(gone.parent().is_none());
+
+    native::restack(
+        order(vec![next.clone(), last.clone(), first.clone()]),
+        [],
+        &root,
+        &editors,
+    );
+    assert_eq!(fixed.first_child().as_ref(), Some(&next));
+    assert_eq!(next.next_sibling().as_ref(), Some(&last));
+    assert_eq!(last.next_sibling().as_ref(), Some(&first));
+    assert_eq!(
+        fixed.child_transform(&next).unwrap().to_translate(),
+        (10., 20.)
+    );
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 #[allow(deprecated)]
 fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
     let (host, target) = counter();

@@ -899,6 +899,7 @@ fn only_virtualized_local_lists_select_the_worker_without_a_store() {
 #[test]
 fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
     let plan = contract::compile(include_str!("mail/navigation.contract")).unwrap();
+    let sheets = contract::compile(include_str!("mail/sheet-chain.contract")).unwrap();
     let mut config = MacosAppConfig::defaults_for("Inbox");
     for worker in [true, false] {
         config.worker_engine = worker;
@@ -922,6 +923,10 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
                 "{entry}"
             );
         }
+        let (sheet_header, _) = emit_links(&select_for_plan(&sheets, &config, true));
+        assert_eq!(sheet_header.contains("exact_worker_update_sheet("), worker);
+        assert!(sheet_header.contains("ExactSheetGeometry"));
+        assert!(!header.contains("ExactSheetGeometry"));
         assert!(swift.contains("final class AppRoutePane"));
         assert!(swift.contains("final class MacRouteSheet: NSWindow"));
         let pushes = contract::compile(
@@ -933,6 +938,7 @@ fn routed_lists_post_navigation_and_read_only_the_shown_viewport() {
         let (header, swift) = emit_links(&select_for_plan(&pushes, &config, true));
         assert!(!header.contains("exact_worker_update_owner"));
         assert!(!swift.contains("exact_worker_update_owner"));
+        assert!(!swift.contains("reportSheet"));
         assert!(!swift.contains("AppRoutePane"));
         assert!(!swift.contains("MacRouteSheet"));
     }

@@ -230,6 +230,7 @@ pub struct TerminalCompanion {
 }
 
 // Choose the higher-contrast ink after compositing translucent accents on the canvas.
+#[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
 fn contrast_ink(accent: u32, dark: bool) -> u32 {
     let [r, g, b, a] = accent.to_be_bytes();
     let alpha = f32::from(a) / 255.;
@@ -251,6 +252,7 @@ fn contrast_ink(accent: u32, dark: bool) -> u32 {
 
 impl TerminalCompanion {
     /// Resolve neutral scene roles identically for a host and its drawing requests.
+    #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
     pub fn neutral_role(
         role: exact_scene::ColourRole,
         dark: bool,

@@ -459,13 +459,21 @@ where
         }
         let dark = scheme.unwrap_or_else(|| engine.platform_dark());
         let colour = if role {
-            let accent = match accent {
-                ScopeColor::Pair(pair) => Some(pair[usize::from(dark)]),
-                ScopeColor::Auto => system_accent,
-                ScopeColor::Inherit => None,
-            };
-            let role = exact_scene::ColourRole::of(layout.color)?;
-            TerminalCompanion::neutral_role(role, dark, accent).map(u32::to_be_bytes)
+            #[cfg(any(target_os = "ios", exact_no_scene_colours))]
+            {
+                let _ = system_accent;
+                None
+            }
+            #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
+            {
+                let accent = match accent {
+                    ScopeColor::Pair(pair) => Some(pair[usize::from(dark)]),
+                    ScopeColor::Auto => system_accent,
+                    ScopeColor::Inherit => None,
+                };
+                let role = exact_scene::ColourRole::of(layout.color)?;
+                TerminalCompanion::neutral_role(role, dark, accent).map(u32::to_be_bytes)
+            }
         } else if layout.text.paired_ink() {
             let rgba = if dark { layout.dark } else { layout.color };
             Some(rgba.to_be_bytes())
@@ -827,6 +835,15 @@ where
     /// Apply native placement before drawing the committed frame.
     pub fn resize_placed(&mut self, sample: exact_engine_api::ViewportSample, gap: f32) -> Verdict {
         self.update_viewport(|core| core.resize_placed(sample, gap))
+    }
+
+    pub fn resize_placed_chain(
+        &mut self,
+        sample: exact_engine_api::ViewportSample,
+        gap: f32,
+        bands: &[exact_core_plan::NativeBand],
+    ) -> Verdict {
+        self.update_viewport(|core| core.resize_placed_chain(sample, gap, bands))
     }
 
     pub fn keyboard_settled(&mut self, height: f32) -> Verdict {

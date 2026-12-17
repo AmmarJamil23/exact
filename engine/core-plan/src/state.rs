@@ -85,6 +85,7 @@ enum RegionChange {
 }
 #[derive(Default)]
 struct State {
+    geometry: Option<Box<geometry::Samples>>,
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
@@ -187,6 +188,7 @@ pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError
 mod actions;
 mod columns;
 mod data;
+pub(crate) mod geometry;
 mod guards;
 #[cfg(not(exact_core_no_std))]
 pub mod hooks;
@@ -195,6 +197,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
+pub use geometry::{geometry_keyboard, NativeBand};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;
