@@ -611,11 +611,20 @@ function copyUser(user: Partial<ReportUser> | null) {
 
 // an action owns its scope. no ambient user is installed on the native sdk or the page.
 function createScope(parent?: ScopeData) {
+  // rethrowing one failure through several handlers should produce one event for this operation.
+  const captures = new WeakMap<object, Promise<string>>();
   const data: ScopeData = parent ?? {
     processors: [], user: null, level: null, fingerprint: [],
     tags: new Map(), flags: new Map(), contexts: new Map(), extras: new Map(), attributes: new Map(),
   };
   return {
+    captureOnce(original: object, send: () => Promise<string>) {
+      const previous = captures.get(original);
+      if (previous) return previous;
+      const pending = send();
+      captures.set(original, pending);
+      return pending;
+    },
     addEventProcessor(processor: EventProcessor) { data.processors.push(processor); },
     processors() { return data.processors.slice(); },
     setUser(user: Partial<ReportUser> | null) { data.user = copyUser(user); },
@@ -796,12 +805,18 @@ async function processEvent(recorder: History, event: MessageReport | ExceptionR
 }
 
 // keep the original thrown value inside the app. only the approved report crosses the module boundary.
-async function captureFailure(recorder: Exceptions, event: ExceptionReport, original?: unknown): Promise<string> {
-  const prepared = await processEvent(recorder, event, original);
-  if (!('name' in prepared)) throw new Error('Expected an exception');
-  const approved = recorder.beforeSend ? await recorder.beforeSend(prepared, original) : prepared;
-  if (!approved) throw new Error('Report filtered');
-  return recorder.captureException(approved);
+function captureFailure(recorder: Exceptions, event: ExceptionReport, original?: unknown): Promise<string> {
+  async function send() {
+    const prepared = await processEvent(recorder, event, original);
+    if (!('name' in prepared)) throw new Error('Expected an exception');
+    const approved = recorder.beforeSend ? await recorder.beforeSend(prepared, original) : prepared;
+    if (!approved) throw new Error('Report filtered');
+    return recorder.captureException(approved);
+  }
+  if (recorder.scope && original !== null && (typeof original === 'object' || typeof original === 'function')) {
+    return recorder.scope.captureOnce(original, send);
+  }
+  return send();
 }
 
 export async function reportException(

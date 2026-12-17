@@ -478,6 +478,15 @@ it as `captureFailures` for HTTP errors. The original recorder, SDK
 crash handler, logs, and metrics stay independent. Do not retain the
 scoped recorder after the operation.
 
+When a failed HTTP request or module call throws through `reportAction`,
+pass the same scoped recorder to both layers. The first handler to
+capture the thrown object owns that report. Other handlers in that
+scope share its result, including the event ID or a filter's rejection.
+This keeps both spans and one error. Avoid reporting the same object
+from inside its own processor or filter. Create a fresh scope for a
+retry or a different user. New errors with identical messages, thrown
+primitives and ordinary messages are separate events.
+
 ### Cover several TypeScript operations
 
 For an entry point with named source functions, the

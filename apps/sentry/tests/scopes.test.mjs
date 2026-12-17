@@ -213,3 +213,69 @@ test('a rejected, dropped or misclassified event never reaches the final filter 
   expect(calls).toEqual([]);
   expect(events(items)).toEqual([]);
 });
+
+test('a request rejection rethrown through an action keeps one id and both spans', async () => {
+  const { reporter, items } = await readyReceiver();
+  const failure = Object.freeze(new Error('private failure'));
+  const origin = 'https://shop.test';
+  const action = { name: 'Checkout', operation: 'checkout.pay' };
+  const request = { method: 'POST', route: '/orders/:id', url: origin + '/orders/private', trustedOrigins: [origin] };
+  const id = await withScope(reporter, async scoped => {
+    const captureFailures = { ...scoped, networkErrors: true };
+    return reportAction(scoped, action, async parent => {
+      await traceRequest(scoped, { ...request, captureFailures, parent }, () => Promise.reject(failure));
+    }, eventId => eventId);
+  });
+  await reporter.destroy();
+  expect(events(items)).toHaveLength(1);
+  const [event] = events(items);
+  expect(event.event_id).toBe(id);
+  expect(event.exception.values.at(-1).type).toBe('HttpClientError');
+  const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
+  expect(spans.map(span => span.name)).toEqual(['POST /orders/:id', 'Checkout']);
+  expect(spans[0].parent_span_id).toBe(spans[1].span_id);
+  expect(event.contexts.trace.span_id).toBe(spans[0].span_id);
+  expect(JSON.stringify(items)).not.toContain('private');
+});
+
+test('one scope shares a pending capture and another scope can report the same frozen object', async () => {
+  const { reporter, items } = await readyReceiver();
+  const original = Object.freeze(new Error('private'));
+  let processed = 0;
+  const ids = await Promise.all(['a', 'b'].map(user => withScope(reporter, async scoped => {
+    scoped.scope.setUser({ id: user });
+    scoped.scope.addEventProcessor(async event => {
+      processed++;
+      await Promise.resolve();
+      return event;
+    });
+    const [a, b] = await Promise.all([reportException(scoped, original), reportException(scoped, original)]);
+    expect(b).toBe(a);
+    expect(await reportException(scoped, original)).toBe(a);
+    return a;
+  })));
+  await reporter.destroy();
+  expect(processed).toBe(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(events(items).map(e => [e.user.id, e.event_id]).sort()).toEqual([['a', ids[0]], ['b', ids[1]]]);
+});
+
+test('filtering one object also protects its rethrow, without hiding new failures, messages or primitive throws', async () => {
+  const { reporter, items } = await readyReceiver();
+  const rejected = new Error('private');
+  const action = { name: 'Checkout', operation: 'checkout.pay' };
+  await withScope(reporter, async scoped => {
+    const blocked = { ...scoped, beforeSend: () => null };
+    await expect(reportException(blocked, rejected)).rejects.toThrow('filtered');
+    await expect(reportAction(scoped, action, () => { throw rejected; }, () => 'wrong')).rejects.toBe(rejected);
+    expect(events(items)).toEqual([]);
+    for (let i = 0; i < 2; i++) {
+      await reportException(scoped, new Error('private'));
+      await reportException(scoped, 'private');
+      await reportMessage(scoped, 'Retry');
+    }
+  });
+  await reporter.destroy();
+  expect(events(items)).toHaveLength(6);
+  expect(JSON.stringify(items)).not.toContain('private');
+});
