@@ -1249,7 +1249,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(native_tables::uikit_scene(host, links.style_column)
                     && selectable_group(p, exact_plan::NodesId(i as u32), &b))
-                && !(host == AdmissionHost::AppKit && style_selection::outline_none(p, &b))
+                && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
                 && !((host == AdmissionHost::AppKit
                     || native_tables::uikit_scene(host, links.style_column))
                     && selection_binding(p, &b)
