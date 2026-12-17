@@ -23,8 +23,10 @@ type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 pub struct Bodies(Option<Lower>, RefCell<BTreeMap<u32, Rc<[Step]>>>);
 
 impl Bodies {
-    pub fn new<'p>(lower: Lower, mut all: impl Iterator<Item = &'p [u8]>) -> Result<Self, String> {
-        all.try_for_each(|bytes| lower(bytes).map(drop))?;
+    pub fn new<'p>(lower: Lower, all: impl Iterator<Item = &'p [u8]>) -> Result<Self, String> {
+        let mut seen = alloc::collections::BTreeSet::new(); // A shared code range is checked once.
+        let mut fresh = all.filter(|bytes| seen.insert((bytes.as_ptr(), bytes.len())));
+        fresh.try_for_each(|bytes| lower(bytes).map(drop))?;
         Ok(Self(Some(lower), RefCell::default()))
     }
     /// The steps of row `i`, whose code is `bytes`, lowered on first use.

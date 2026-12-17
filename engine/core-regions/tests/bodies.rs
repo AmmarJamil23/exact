@@ -106,3 +106,20 @@ fn boot_of_fifty_thousand_arguments_and_a_thousand_actions_keeps_no_steps() {
     drop(lazy);
     assert!(eager_cost.1 > (51_000 * core::mem::size_of::<Step>()) as isize);
 }
+
+static LOWERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn counting(bytes: &[u8]) -> Result<Vec<Step>, String> {
+    LOWERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    lower(bytes)
+}
+
+#[test]
+fn rows_sharing_one_code_range_check_it_once_and_a_bad_one_is_still_refused() {
+    let (shared, other, bad) = (body(7, 3), body(8, 1), vec![0xff]);
+    let rows = (0..1000)
+        .map(|_| shared.as_slice())
+        .chain([other.as_slice()]);
+    Bodies::new(counting, rows.clone()).unwrap();
+    assert_eq!(LOWERED.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert!(Bodies::new(counting, rows.chain((0..1000).map(|_| bad.as_slice()))).is_err());
+}
