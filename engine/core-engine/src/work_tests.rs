@@ -507,6 +507,7 @@ fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {
             host.apply(&Op::Open("/"));
             assert!(host.apply(&Op::Present).starts_with("taken"));
             assert!(host.engine.view.sites.dialogs);
+            assert!(host.engine.view.scene.acknowledged_tables().is_none());
             if full {
                 host.engine.tests.seed = Seed::FullProjection;
             }
@@ -554,9 +555,8 @@ fn list_changes_do_not_compare_the_window_for_an_unrelated_dialog() {
                 println!("{op}, {retained} retained, full {full}: {compared} entries");
                 in_place_equals_rebuild(&mut host.engine);
                 if matches!(op, "advance" | "swap") {
-                    assert_eq!(
-                        host.engine.view.scene.acknowledged_tables().is_some(),
-                        full,
+                    assert!(
+                        host.engine.view.scene.acknowledged_tables().is_none(),
                         "{op} retained a second copy of the projection"
                     );
                     assert!(host.engine.view.scene.based());
