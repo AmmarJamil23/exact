@@ -42,6 +42,60 @@ func command(_ name: String) -> ViewCommandEnvelope {
 @main
 struct Probe {
   @MainActor
+  static func checkReflow(_ checks: Checks) async {
+    let web = ExactWebViewReader(frame: CGRect(x: 0, y: 0, width: 400, height: 250))
+    var heights = [Double]()
+    let gate = ExactWebViewNavigationGate(
+      policy: ExactWebViewPolicy(allowedOrigins: []), onContentHeight: { heights.append($0) })
+    gate.reader = web
+    func waitFor(_ condition: () -> Bool) async {
+      for _ in 0..<200 {
+        if condition() { return }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+      }
+    }
+    web.loadHTMLString(
+      """
+      <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+      <style>body{margin:0;height:800px}@media(max-width:350px){body{height:1250px}}</style>
+      """, baseURL: nil)
+    await waitFor { !web.isLoading && web.scrollView.contentSize.height == 800 }
+    gate.webView(web, didFinish: nil)
+    await waitFor { !heights.isEmpty }
+    checks.that(heights == [800], "initial height missing")
+
+    func narrow(_ active: Bool) {
+      if #available(iOS 26.0, *) {
+        web.scrollView.contentInsetAdjustmentBehavior = .always
+        web.updateViewport(UIEdgeInsets(top: 0, left: active ? 100 : 0, bottom: 0, right: 0))
+      } else {
+        web.frame.size.width = active ? 300 : 400
+      }
+    }
+    narrow(true)
+    await waitFor { heights.last == 1250 }
+    checks.that(heights == [800, 1250], "a side inset left the old document height")
+    narrow(false)
+    await waitFor { heights.last == 800 }
+    checks.that(heights == [800, 1250, 800], "withdrawing the inset did not restore height")
+    gate.webView(web, didCommit: nil)
+    narrow(true)
+    await waitFor { web.scrollView.contentSize.height == 1250 }
+    _ = try? await web.evaluateJavaScript("document.body.offsetHeight")
+    checks.that(heights == [800, 1250, 800], "the prior observer survived commit")
+    narrow(false)
+    await waitFor { web.scrollView.contentSize.height == 800 }
+    gate.webView(web, didFinish: nil)
+    await waitFor { heights.count == 4 }
+    checks.that(heights == [800, 1250, 800, 800], "the new document lost its first height")
+    narrow(true)
+    gate.detach()
+    await waitFor { web.scrollView.contentSize.height == 1250 }
+    _ = try? await web.evaluateJavaScript("document.body.offsetHeight")
+    checks.that(heights == [800, 1250, 800, 800], "detached measurement delivered another height")
+  }
+
+  @MainActor
   static func main() async {
     let checks = Checks()
     let policy = ExactWebViewPolicy(allowedOrigins: ["https://Example.com", "https://a.test:8443"])
@@ -184,6 +238,7 @@ struct Probe {
         == "cancelled", "a mount after destroy was accepted")
     await instance.destroy(sessionId: 1)
     await ephemeral.destroy(sessionId: 2)
+    await checkReflow(checks)
     checks.finish()
   }
 }

@@ -691,3 +691,35 @@ extension FoldHostProbeMain {
       "withdrawal discarded another writer's contribution")
   }
 }
+
+extension FoldHostProbeMain {
+  static func exerciseSignedClearance(_ host: SessionView, _ list: ViewportScroll) {
+    let margin = UIEdgeInsets(top: -14, left: -5, bottom: -21, right: -9)
+    host.policy = .init(mode: .never, automaticIndicators: false, content: margin)
+    for paid in [false, true] {
+      host.padding = paid ? host.terms.overlap : ExactSafeAreaInsets()
+      if paid { host.padding.bottom = 140 }
+      host.applyReportedInsets()
+      list.contentOffset = CGPoint(x: 40, y: 90)
+      let queries = host.queries.count
+      let edges = host.scrollInsets.applied[11]?.reorder.edges ?? .zero
+      var g = [Double](repeating: 0, count: 9)
+      check(reorderViewport(list, in: host, &g, credit: edges), "missing signed inset list")
+      check(
+        Array(g.prefix(4)) == [24, 64, 320, 196],
+        "signed margins moved a drop under an obstruction: \(g)")
+      check(
+        g[4] == (paid ? 76 : 140) && g[5] == (paid ? 465 : 669)
+          && g[1] - g[8] - g[4] == -90 && g[7] == -40,
+        "visible edges changed native travel: \(g)")
+      check(host.queries.count == queries, "a drop queried layout again")
+    }
+    host.padding = ExactSafeAreaInsets()
+    host.policy?.content = UIEdgeInsets(top: 8, left: 6, bottom: 9, right: 4)
+    host.applyReportedInsets()
+    check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "credited a positive margin")
+    host.policy = nil
+    host.applyReportedInsets()
+    check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "retained a signed margin")
+  }
+}

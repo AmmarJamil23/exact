@@ -564,14 +564,16 @@ MainActor.assumeIsolated {
   pane.layoutSubtreeIfNeeded()
   let position = NSPoint(x: 194, y: 163)
   list.contentView.scrollToPosition(position)
-  let reading = list.visibleDocumentTop
   func verify(_ inset: NSEdgeInsets, _ delta: NSEdgeInsets) {
     pane.layoutSubtreeIfNeeded()
     precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, inset))
     precondition(NSEdgeInsetsEqual(list.scrollerInsets, delta))
     precondition(list.contentView.scrollPosition == position)
-    precondition(list.visibleDocumentTop == reading)
-    precondition(NSEdgeInsetsEqual(list.documentCredit, paid))
+    let visible = list.visibleDocumentTop - list.contentView.bounds.minY
+    precondition(visible == safe.top, "heading at \(visible), toolbar ends at \(safe.top)")
+    let credit = list.documentCredit
+    precondition(
+      credit.left == paid.left && credit.right == paid.right && credit.bottom == paid.bottom)
     precondition(list.verticalScroller!.frame.minY == inset.top + delta.top)
     precondition(list.horizontalScroller!.frame.minX == inset.left + delta.left)
   }
@@ -583,6 +585,52 @@ MainActor.assumeIsolated {
   policy.automaticIndicators = false
   list.setScrollPolicy(policy)
   verify(inset, NSEdgeInsets(top: -28, left: -9, bottom: -7, right: -6))
+  // The clip clamps signed insets at zero. Restore only what was actually lost.
+  policy.content = NSEdgeInsets(top: -90, left: -7, bottom: -8, right: -10)
+  list.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
+  let clip = list.contentView
+  precondition(
+    NSEdgeInsetsEqual(clip.contentInsets, NSEdgeInsets(top: 0, left: 7, bottom: 0, right: 2)))
+  let protected = NSEdgeInsets(top: 50, left: 13, bottom: 12, right: 12)
+  precondition(NSEdgeInsetsEqual(list.documentCredit, protected))
+  precondition(clip.scrollPosition == position)
+  precondition(clip.scrollRange.width == 1200 - clip.bounds.width + 9)
+  precondition(clip.scrollRange.height == 1200 - clip.bounds.height)
+
+  // A nested reveal crosses two native clips. Compare the final row in
+  // the outer clip with the pane's safe rectangle on all four edges.
+  let nested = SceneScrollView(nodeId: 2, frame: NSMakeRect(520, 510, 180, 110))
+  list.flippedDoc.addSubview(nested)
+  nested.updateExtent(CGSize(width: 640, height: 590))
+  nested.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
+  precondition(NSEdgeInsetsEqual(nested.documentCredit, zero))
+  let host = SessionView()
+  host.window = sheet
+  host.views[1] = list
+  host.views[2] = nested
+  let target = NSMakeRect(370, 310, 45, 36)
+  host.snapshot?.frames = [1: list.frame, 2: nested.frame, 3: target]
+  host.snapshot?.parents = [3: 2, 2: 1]
+  var commands = MacReveal()
+  for alignment: UInt32 in [0, 10] {
+    commands.apply(host, 3, alignment)
+    let row = nested.flippedDoc.convert(target, to: clip)
+    let visible = pane.convert(pane.safeAreaRect, to: clip)
+    if alignment == 0 {
+      precondition(row.origin == visible.origin, "row starts at \(row), safe area \(visible)")
+    } else {
+      precondition(
+        row.maxX == visible.maxX && row.maxY == visible.maxY,
+        "row ends at \(row), safe area \(visible)")
+    }
+  }
+  nested.removeFromSuperview()
+  clip.scrollToPosition(position)
+  policy.content = extra
+  list.setScrollPolicy(policy)
+  pane.layoutSubtreeIfNeeded()
   let writes = list.insetWrites
   list.setScrollPolicy(policy)
   list.layout()
@@ -619,6 +667,7 @@ MainActor.assumeIsolated {
     NSEdgeInsetsEqual(
       list.contentView.contentInsets,
       NSEdgeInsets(top: 0, left: 2, bottom: 8, right: 5)))
+  precondition(NSEdgeInsetsEqual(list.documentCredit, zero), "secondary port used the outer band")
   list.resetForRecycle(oldId: 1, newId: 2, host: nil)
   precondition(NSEdgeInsetsEqual(list.contentView.contentInsets, zero))
   precondition(NSEdgeInsetsEqual(list.scrollerInsets, zero))
