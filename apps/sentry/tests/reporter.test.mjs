@@ -3,7 +3,7 @@ import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
 import { clientOptions, defaults, readyReceiver, receiver } from './receiver.mjs';
 import {
-  remoteParent, reportAction, reportBreadcrumb, reportException, reportFields, reportMessage, reportingOptions,
+  remoteParent, reportAction, reportBreadcrumb, reportContractFailure, reportException, reportFields, reportMessage, reportingOptions,
   traceparent, traceRequest, withErrorReporting, withExpoUpdate, withTrace,
 } from '../report.ts';
 
@@ -88,6 +88,29 @@ test('a caught error keeps safe frames, causes and an event ID without starting 
   expect(second.exception.values.at(-1)).toEqual({
     type: 'PaymentError', value: 'Card declined', mechanism: { type: 'generic', handled: true },
   });
+  expect(JSON.stringify(items)).not.toContain('private');
+});
+
+test('settled Contract failures expose a stable subject and infrastructure code without private details', async () => {
+  const { reporter, items } = await readyReceiver();
+  for (const code of ['offline', 'timeout', 'refused', 'shape', 'storage', 'error', 'private']) {
+    const expected = code === 'private' ? 'domain' : code;
+    const failure = { kind: 'write', subject: 'saved', code, message: 'private', reason: 'private' };
+    const id = await reportContractFailure(reporter, failure, { level: 'warning' });
+    const event = items.at(-1)[1];
+    expect(event).toMatchObject({
+      event_id: id, level: 'warning', tags: { 'exact.failure': expected },
+      contexts: { contract: { kind: 'write', subject: 'saved', code: expected } },
+      fingerprint: ['exact.contract', 'write', 'saved', expected],
+    });
+    expect(event.exception.values[0].stacktrace).toBeUndefined();
+  }
+  const failure = { kind: 'resource', subject: 'cart', code: 'timeout' };
+  await expect(reportContractFailure(reporter, { ...failure, subject: 'private input' })).rejects.toThrow('name');
+  await expect(reportContractFailure(reporter, { ...failure, kind: 'private' })).rejects.toThrow('name');
+  await expect(reportContractFailure({ ...reporter, beforeSend: () => null }, failure)).rejects.toThrow('filtered');
+  await reporter.destroy();
+  expect(items).toHaveLength(7);
   expect(JSON.stringify(items)).not.toContain('private');
 });
 

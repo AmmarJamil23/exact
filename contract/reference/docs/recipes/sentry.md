@@ -73,3 +73,66 @@ For several operations, the example's `instrument.mjs` generates
 `app.ts` from the named functions in `operations.ts` in a fresh build
 copy. Skip startup and operations you already report. The example's
 README covers the build steps and limitations.
+
+## Report a request that failed in Contract
+
+When a source has no TypeScript wrapper, the root component can observe
+its result. Choose one place to report each failure. Watching a mutation
+and wrapping its source with `reportAction` can report the same error twice.
+
+For a small test, keep `startReporting` above. Put these functions beside
+it in `app.ts`. Replace `saveOrder` with your real source after testing.
+
+```ts
+import { captureException } from 'local/reporter';
+import { reportContractFailure } from './report';
+
+export async function saveOrder(): Promise<string> {
+  throw new Error('Example failure');
+}
+
+export async function recordFailure(code: string): Promise<string> {
+  return reportContractFailure({ captureException }, { kind: 'mutation', subject: 'saved', code });
+}
+```
+
+In `app.contract`, give the reporting call its own mutation. The user
+can retry a failed save even if the reporter is offline.
+
+```contract
+component App:
+  resource reporting = startReporting() as shape bool
+  mutation saved as shape string
+  mutation incident as shape string
+  derive issue = match failure(saved) { case some(f) => f.code, case none => "" }
+  task errorSeen when failed(saved) && !pending(reporting) && !failed(reporting) key=1:
+    change(reportFailedOrder)
+  action reportFailedOrder:
+    send incident = recordFailure(issue)
+  action save:
+    send saved = saveOrder()
+  view:
+    column padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
+      text "Checkout" font-size=26 font-weight=600
+      button(
+        "Save order", press=save, disabled=pending(saved), testId="save",
+        height=46, border-radius=10, border-width=0, appearance="none",
+        display="flex", align-items="center", justify-content="center",
+        font-size=16, font-weight=600, color="light-dark(#ffffff, #17142e)",
+        background-color="light-dark(#5342bd, #bcafff)"
+      )
+      if failed(saved):
+        text "Couldn’t save your order. Try again."
+```
+
+Press **Save order** twice. Check for two `ContractFailure` events in the
+same group. Each time the failure becomes active, `change` runs once.
+The task observes the order result, so a failed report cannot trigger a loop.
+
+Use a fixed declaration name for `subject`. Choose `resource`, `mutation`
+or `collection` as appropriate. Use `write` for a named write. The helper keeps the standard
+`offline`, `timeout`, `refused`, `shape`, `storage` and `error` codes.
+Other codes become `domain`. Look in `contexts.contract` and the
+`exact.failure` tag. The report omits the message, reason and inputs.
+A settled request has no JavaScript stack. Use the TypeScript wrapper
+above when you need the original throw site.

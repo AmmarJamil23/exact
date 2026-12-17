@@ -356,6 +356,31 @@ export async function reportException(
   }, original);
 }
 
+// a settled contract request has a code but no javascript exception or stack.
+export async function reportContractFailure(
+  recorder: Exceptions,
+  failure: { kind: 'resource' | 'mutation' | 'collection' | 'write'; subject: string; code: string },
+  details?: ReportDetails,
+): Promise<string> {
+  const { kind, subject, code: raw } = failure;
+  if (!['resource', 'mutation', 'collection', 'write'].includes(kind) ||
+      typeof subject !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(subject)) {
+    throw new Error('Expected a Contract request name');
+  }
+  // a source can put arbitrary text in its domain code. keep only the infrastructure vocabulary.
+  const known = ['offline', 'timeout', 'refused', 'shape', 'storage', 'error'];
+  const code = known.includes(raw) ? raw : 'domain';
+  return captureFailure(recorder, {
+    name: 'ContractFailure', message: kind + ' ' + subject + ' failed (' + code + ')',
+    code: 0, request: null, frames: [], causes: [], bundleDebugId: null,
+    details: context({
+      fingerprint: ['exact.contract', kind, subject, code], ...details,
+      tags: [...(details?.tags ?? []), { key: 'exact.failure', value: code }],
+      contexts: [...(details?.contexts ?? []), { name: 'contract', ...reportFields({ kind, subject, code }) }],
+    }),
+  });
+}
+
 export async function reportMessage(
   recorder: History & { captureMessage(event: MessageReport): Promise<string>; beforeSend?: Filter<MessageReport> },
   message: string, details?: ReportDetails,

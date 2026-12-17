@@ -1205,6 +1205,15 @@ errors that reach the wrapped function's caller. Detached work, code
 that catches its own errors and failures before startup need separate
 handling.
 
+### Observe a failed Contract request
+
+For a resource, mutation, collection or named write that has no
+TypeScript wrapper, see the [Contract example](../../contract/reference/docs/recipes/sentry.md#report-a-request-that-failed-in-contract).
+It uses `failure(saved)` and a `change` task to report each failed attempt
+once. Run `bun apps/sentry/tests/checkout.browser.mjs` with Chromium
+installed to compile the recipe and test retries with the receiver
+available and disconnected.
+
 ### Filter reports before capture
 
 Add a `beforeSend` function to the recorder passed to `reportAction`.
