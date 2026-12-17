@@ -19,6 +19,9 @@ mod conditional_attribute_selection;
 #[path = "../../tests/account.rs"]
 mod account;
 
+#[path = "behavior/action_bodies.rs"]
+mod action_bodies;
+
 #[path = "behavior/duo_lab.rs"]
 mod duo_lab;
 
@@ -110,7 +113,17 @@ component Leaf:
     button "Go" press=go testId="go"
 "#;
     let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
-    let params = |name: &str| {
+    // Expanded calls have no dispatch rows. Give both helpers a direct handler
+    // in a second plan so their individual capture lists remain observable.
+    for name in ["submit#1", "commit#1"] {
+        assert!(!plan.actions.iter().any(|a| plan.str(a.name) == name));
+    }
+    let direct = source.replace(
+        "      Leaf(run=submit)",
+        "      Leaf(run=submit)\n      button \"Submit\" press=submit\n      button \"Commit\" press=commit(1)",
+    );
+    let direct = Plan::decode(&contract::compile(&direct).unwrap().encode()).unwrap();
+    fn params<'a>(plan: &'a Plan, name: &str) -> Vec<&'a str> {
         let action = plan
             .actions
             .iter()
@@ -121,10 +134,10 @@ component Leaf:
             .iter()
             .map(|p| plan.str(p.name))
             .collect::<Vec<_>>()
-    };
-    assert_eq!(params("bump#1"), ["@capture:1:0"]);
+    }
+    assert_eq!(params(&plan, "bump#1"), ["@capture:1:0"]);
     assert_eq!(
-        params("submit#1"),
+        params(&direct, "submit#1"),
         [
             "@capture:1:0",
             "@capture:1:1",
@@ -133,12 +146,12 @@ component Leaf:
         ]
     );
     assert_eq!(
-        &params("commit#1")[..2],
+        &params(&direct, "commit#1")[..2],
         ["@capture:1:0", "@capture:1:a2:0"]
     );
-    assert_eq!(params("commit#1").len(), 3);
-    assert_eq!(params("clear#1"), ["@capture:1:a3:0"]);
-    assert_eq!(params("go#2").len(), 4);
+    assert_eq!(params(&direct, "commit#1").len(), 3);
+    assert_eq!(params(&plan, "clear#1"), ["@capture:1:a3:0"]);
+    assert_eq!(params(&plan, "go#2").len(), 4);
     assert_eq!(
         plan.handlers.iter().map(|h| h.args.len).collect::<Vec<_>>(),
         [1, 4, 1]

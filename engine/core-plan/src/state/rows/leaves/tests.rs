@@ -500,3 +500,59 @@ fn near_limit_translation_overflow_reports_same_binding_as_ordinary_render() {
     #[cfg(debug_assertions)]
     assert_eq!(incremental.retained(), prior);
 }
+
+#[test]
+fn projected_numbers_keep_field_and_item_order_until_the_last_row_relayouts() {
+    let source = r#"type Row = { id: number, speed: number }
+fn move(t: number, v: number) -> number = t * v > 10 ? 0.5 : floor((t + 1) * v)
+component App:
+  state t = 0
+  task animate mount:
+    every(8, advance)
+  action advance():
+    t = t + 1
+  derive data = [Row(id=1, speed=2), Row(id=2, speed=4)]
+  view:
+    column(width=160, height=100, position="relative", overflow="hidden"):
+      for r in data key=r.id:
+        box(position="absolute", top=move(t, r.speed), left=move(t, r.id), width=2, height=2)
+"#;
+    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    for mode in ["ordered", "reversed", "partial"] {
+        let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
+        let mut plain = crate::boot(&plan, 1, Default::default()).unwrap();
+        session.project_positions(|id| Some(id.slot)).unwrap();
+        let region = session.state.as_mut().unwrap().region.as_mut().unwrap();
+        let rows = region
+            .rows
+            .as_mut()
+            .unwrap()
+            .1
+            .downcast_mut::<Rows>()
+            .unwrap();
+        let numbers = &mut rows.projection.as_mut().unwrap().numbers;
+        assert_eq!(numbers.len(), 2);
+        // A reordered or incomplete set must use the checked binding lookup.
+        if mode == "reversed" {
+            numbers.reverse();
+        } else if mode == "partial" {
+            drop(numbers.remove(0));
+        }
+        for step in 1..=4 {
+            session.action(ActionsId(0), &[]).unwrap();
+            plain.action(ActionsId(0), &[]).unwrap();
+            if step <= 2 {
+                let (_, offsets) = session.presentation_offsets().unwrap();
+                assert_eq!(offsets.len(), 2);
+                assert_eq!((offsets[0].1, offsets[0].2), (step, 2 * step));
+                assert_eq!((offsets[1].1, offsets[1].2), (2 * step, 4 * step));
+            } else {
+                assert!(session.presentation_offsets().is_none());
+                for index in 1..=2 {
+                    let id = session.reader().node_at(index).unwrap().id;
+                    assert_eq!(session.row_fields(id), plain.row_fields(id));
+                }
+            }
+        }
+    }
+}

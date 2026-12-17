@@ -840,9 +840,16 @@ binding. Discard the prepared bindings with the projection.
 
 When every dynamic binding is prepared, each reads the same single slot
 before any branch. Projection setup already checked the numeric fields
-and the subscription of every row. Read the slot on each evaluation and
-record it directly in the enclosing read set. A mixed group still checks
-prior fields and tracks reads separately for each row.
+and the subscription of every row. Check the prepared binding ids
+against the current dynamic fields in order once per turn. With a
+complete match, walk those bindings directly for every row. Reuse
+one item frame, replacing the item and index before each row. Read
+the slot on every evaluation and record it in the enclosing read set.
+Retain the same NaN bits and binding site for traps. An incomplete or
+reordered group looks up bindings by id, checks prior fields and tracks
+reads separately for each row. Test both cases and a fractional change
+in the last row
+(`projected_numbers_keep_field_and_item_order_until_the_last_row_relayouts`).
 
 The core unit compares numeric results at signed zero, nonfinite values
 and finite extremes. It rejects a substituted handler, an altered
