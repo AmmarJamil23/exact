@@ -96,6 +96,92 @@ fn push_fill(css: &mut String, kind: Kind, rgba: u32) {
     }
 }
 
+glib::wrapper! {
+    pub(super) struct Caption(ObjectSubclass<CaptionData>)
+        @extends Button, Widget,
+        @implements gtk4::Accessible, gtk4::Actionable, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+#[derive(Default)]
+pub(super) struct CaptionData {
+    layout: RefCell<Option<pango::Layout>>,
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for CaptionData {
+    const NAME: &'static str = "ExactDesktopCaption";
+    type Type = Caption;
+    type ParentType = Button;
+}
+
+impl ObjectImpl for CaptionData {}
+impl ButtonImpl for CaptionData {}
+
+impl WidgetImpl for CaptionData {
+    #[allow(deprecated)]
+    fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        self.parent_snapshot(snapshot);
+        let widget = self.obj();
+        let Some(layout) = self.layout.borrow().clone() else {
+            return;
+        };
+        let width = widget.width();
+        let height = widget.height();
+        layout.set_width(width.saturating_mul(pango::SCALE));
+        let (_, logical) = layout.pixel_extents();
+        let (x, y) = caption_point(width, height, logical);
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+        snapshot.append_layout(&layout, &widget.style_context().color());
+        snapshot.restore();
+    }
+}
+
+pub(super) fn caption_point(width: i32, height: i32, logical: pango::Rectangle) -> (i32, i32) {
+    // Pango already offsets a right-to-left line within the allocated width.
+    let x = ((width - logical.width()).div_euclid(2) - logical.x()).max(0);
+    let y = (height - logical.height()).div_euclid(2) - logical.y();
+    (x, y)
+}
+
+impl Caption {
+    fn project(&self, c: &Control) -> bool {
+        // Keep a separate label when its text adds to the accessible name.
+        if c.symbol.is_some()
+            || c.graphic.is_some()
+            || c.photo.is_some()
+            || c.title.is_empty()
+            || c.title.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+            || (!c.name.is_empty()
+                && c.name != c.title
+                && c.name
+                    .split_ascii_whitespace()
+                    .ne(c.title.split_ascii_whitespace()))
+        {
+            if self.imp().layout.take().is_some() {
+                self.queue_draw();
+            }
+            return false;
+        }
+        if self.child().is_some() {
+            self.set_child(None::<&Widget>);
+        }
+        let mut stored = self.imp().layout.borrow_mut();
+        let layout = stored.get_or_insert_with(|| {
+            let layout = self.create_pango_layout(None);
+            layout.set_ellipsize(pango::EllipsizeMode::End);
+            layout
+        });
+        let attrs = text::attrs(c);
+        if layout.text().as_str() != c.title || layout.attributes().as_ref() != Some(&attrs) {
+            layout.set_text(&c.title);
+            layout.set_attributes(Some(&attrs));
+            self.queue_draw();
+        }
+        true
+    }
+}
+
 pub(super) struct Native {
     #[cfg(feature = "providers")]
     pub child: Option<views::Mount>,
@@ -510,13 +596,15 @@ impl Native {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
-                let mut builder = Button::builder().has_frame(c.kind == Kind::Button);
-                // A bare button already has an authored face. Matching theme selectors
-                // on hover would recompute styles for the button and its caption.
-                if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
-                    builder = builder.css_name(BARE_BUTTON);
-                }
-                let button = builder.build();
+                let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
+                    glib::Object::builder::<Caption>()
+                        .property("has-frame", false)
+                        .property("css-name", BARE_BUTTON)
+                        .build()
+                        .upcast::<Button>()
+                } else {
+                    Button::builder().has_frame(c.kind == Kind::Button).build()
+                };
                 if c.group {
                     let child = Fixed::new();
                     child.set_can_target(false);
@@ -712,6 +800,13 @@ impl Native {
             self.applying.set(true);
             forms::apply(w, form);
             self.applying.set(false);
+        }
+        if c.kind == Kind::Pressable
+            && w.downcast_ref::<Caption>()
+                .is_some_and(|button| button.project(c))
+        {
+            w.update_property(&[Property::Label(name)]);
+            return;
         }
         if c.kind == Kind::Button
             && !c.title.is_empty()

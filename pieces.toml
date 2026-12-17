@@ -3603,6 +3603,7 @@ grow = [
   [49, "Reuse intrinsic text measurements across remounted short Linux labels in two bounded groups on the desktop worker (LLP 1231.000 D3)."],
   [23, "Restrict label reuse to windowed plans and share the font and paragraph key across adjacent captions (LLP 1231.000 D3)."],
   [9, "Keep wheel scheduling specific to a port's active controller alongside the bare button focus rule (LLP 1231.000 D3, D27)."],
+  [46, "Draw a single caption on its existing GTK button and retain child widgets for complex content and distinct accessible names (LLP 1231.000 D27)."],
   [4, "Start the installed page edition after checking its WebKit process (LLP 1231.000 D30)."],
   [10, "Allow software Vulkan to prepare the painter on first use (LLP 1231.000 D30)."],
   [401, "Verify signed GTK content, pin the selected files and report health for the window that painted (LLP 1231.000 D30)."],

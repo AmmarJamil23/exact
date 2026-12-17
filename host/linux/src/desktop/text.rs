@@ -375,7 +375,7 @@ fn from_meta(m: &TerminalNodeMeta, end: u32, ink: Option<u32>) -> Run {
     }
 }
 
-pub(super) fn apply(label: &Label, c: &Control) {
+pub(super) fn attrs(c: &Control) -> pango::AttrList {
     let attrs = pango::AttrList::new();
     let mut start = 0;
     for run in &c.runs {
@@ -393,6 +393,11 @@ pub(super) fn apply(label: &Label, c: &Control) {
     if c.role == Role::Link {
         attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
     }
+    attrs
+}
+
+pub(super) fn apply(label: &Label, c: &Control) {
+    let attrs = attrs(c);
     if label.attributes().as_ref() != Some(&attrs) {
         label.set_attributes(Some(&attrs));
     }

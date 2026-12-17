@@ -175,6 +175,85 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
     }
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_bare_caption_changes_keep_one_button() {
+    let (host, target) = counter();
+    let mut frames = replies(host, [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.target == target)
+        .unwrap();
+    c.kind = Kind::Pressable;
+    c.role = Role::Button;
+    c.group = false;
+    c.runs.clear();
+    c.name.clear();
+    let (tx, rx) = mpsc::channel();
+    let mut control = Native::create(
+        c,
+        tx,
+        Rc::new(Cell::new(0)),
+        #[cfg(feature = "providers")]
+        &views::Registry::default(),
+    )
+    .unwrap();
+    for (title, icon, child) in [
+        ("First", None, false),
+        ("First\nSecond", None, true),
+        ("שלום", None, false),
+        ("", Some("edit-copy-symbolic"), true),
+        ("Café", None, false),
+    ] {
+        c.title = title.into();
+        c.symbol = icon;
+        assert!(control.reusable(c));
+        control.apply(c, 0);
+        let button = control.widget.downcast_ref::<Button>().unwrap();
+        assert_eq!(button.child().is_some(), child, "{title}");
+        assert_eq!(button.accessible_role(), gtk4::AccessibleRole::Button);
+        assert!(button.is_focusable());
+        button.emit_clicked();
+        assert!(matches!(rx.try_recv(), Ok(Action::Press(t)) if t == target));
+    }
+    c.title = "Open ticket".into();
+    c.name = "Open     ticket".into();
+    control.apply(c, 0);
+    assert!(control
+        .widget
+        .downcast_ref::<Button>()
+        .unwrap()
+        .child()
+        .is_none());
+    c.title = "Café".into();
+    c.name = "Advance".into();
+    control.apply(c, 0);
+    let button = control.widget.downcast_ref::<Button>().unwrap();
+    let label = button.child().and_downcast::<Label>().unwrap();
+    assert_eq!(label.text().as_str(), "Café");
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_bare_caption_matches_label_offsets() {
+    let label = Label::builder()
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
+    for title in ["Café", "שלום", "مرحبا", "Text that must be shortened"] {
+        label.set_text(title);
+        for (width, height) in [(260, 48), (261, 41), (55, 29)] {
+            label.allocate(width, height, -1, None);
+            let (_, logical) = label.layout().pixel_extents();
+            assert_eq!(
+                native::caption_point(width, height, logical),
+                label.layout_offsets(),
+                "{title} at {width}x{height}",
+            );
+        }
+    }
+}
+
 fn retained_label_and_position() {
     let (host, target) = counter();
     let mut frames = replies(host, [Action::End]);
