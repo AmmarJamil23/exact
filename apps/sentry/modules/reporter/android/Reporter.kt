@@ -60,12 +60,14 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     start(context, deployment)
 }
 
+suspend fun isEnabled(context: ExactModuleContext): Boolean = context.reporter().enabled
+
 suspend fun crashedLastRun(context: ExactModuleContext): Boolean? =
-    if (Sentry.isEnabled()) Sentry.isCrashedLastRun() else null
+    if (context.reporter().enabled) Sentry.isCrashedLastRun() else null
 
 suspend fun flush(context: ExactModuleContext, timeoutMs: Long) {
     require(timeoutMs in 1L..10_000L)
-    if (Sentry.isEnabled()) Sentry.flush(timeoutMs)
+    if (context.reporter().enabled) Sentry.flush(timeoutMs)
 }
 
 suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean {
@@ -117,18 +119,20 @@ private fun restoreUpdate(event: SentryEvent) {
     }
 }
 
-private fun start(context: ExactModuleContext, deployment: ReportDeployment? = null) {
+private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
     synchronized(Sentry::class.java) {
+        val reporter = context.reporter()
+        if (reporter.enabled) return
         if (!Sentry.isEnabled()) {
             val host = checkNotNull(context.androidContext)
             val app = host.applicationContext
             SentryAndroid.init(app) { options ->
                 options.dsn = "http://public@127.0.0.1:48761/1"
-                options.environment = deployment?.environment ?: "development"
+                options.environment = deployment.environment
                 if (MAPPING_ID.isNotEmpty()) options.proguardUuid = MAPPING_ID
-                deployment?.release?.let { options.release = it }
-                deployment?.dist?.let { options.dist = it }
-                deployment?.tags?.forEach { options.setTag(it.key, it.value) }
+                deployment.release?.let { options.release = it }
+                deployment.dist?.let { options.dist = it }
+                deployment.tags.forEach { options.setTag(it.key, it.value) }
                 // the local development apk has no version name.
                 if (options.release == "${app.packageName}@null+0") {
                     options.release = "${app.packageName}@local"
@@ -139,11 +143,11 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isTombstoneEnabled = true
                 options.isAttachRawTombstone = false
                 options.isAttachAnrThreadDump = false
-                deployment?.androidAnr?.let { anr ->
+                deployment.androidAnr?.let { anr ->
                     options.nonFatalAnrSampleRate = anr.nonFatalSampleRate
                     options.anrProfilingSampleRate = anr.profileSampleRate
                 }
-                options.isEnableAutoSessionTracking = deployment?.trackSessions == true
+                options.isEnableAutoSessionTracking = deployment.trackSessions
                 if (options.isEnableAutoSessionTracking) {
                     // the sdk moves the old session on its executor. wait on the module worker
                     // before foreground tracking writes a new session to the same file.
@@ -162,8 +166,8 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isEnableAppLifecycleBreadcrumbs = false
                 options.isEnableAppComponentBreadcrumbs = false
                 options.isEnableNetworkEventBreadcrumbs = false
-                if (host is Activity && deployment != null) observeActivity(host, options, deployment)
-                deployment?.mobileReplay?.let { replay ->
+                if (host is Activity) observeActivity(host, options, deployment)
+                deployment.mobileReplay?.let { replay ->
                     // exact draws text on a canvas. a view-only mask cannot see those glyphs.
                     options.sessionReplay.screenshotStrategy = ScreenshotStrategyType.CANVAS
                     options.sessionReplay.isNetworkCaptureBodies = false
@@ -178,10 +182,10 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 }
                 options.logs.isEnabled = true
                 options.metrics.isEnabled = true
-                options.tracesSampleRate = deployment?.tracesSampleRate ?: 1.0
-                if (host is Activity && deployment?.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
-                val profileRate = deployment?.nativeProfileSampleRate ?: 0.0
-                if (profileRate > 0 && deployment?.tracesSampleRate != 0.0) {
+                options.tracesSampleRate = deployment.tracesSampleRate
+                if (host is Activity && deployment.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
+                val profileRate = deployment.nativeProfileSampleRate
+                if (profileRate > 0 && deployment.tracesSampleRate != 0.0) {
                     options.profileSessionSampleRate = profileRate
                     options.profileLifecycle = ProfileLifecycle.TRACE
                 }
@@ -225,22 +229,36 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                     metric
                 }
             }
-            if (deployment != null) {
-                context.reporter().replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
-                Sentry.configureScope(ScopeType.GLOBAL) { scope ->
-                    for (section in deployment.contexts) scope.setContexts(section.name, section.values())
-                }
+            check(Sentry.isEnabled())
+            Sentry.configureScope(ScopeType.GLOBAL) { scope ->
+                scope.setTag("exact.module", "local/reporter")
+                for (section in deployment.contexts) scope.setContexts(section.name, section.values())
             }
+        } else {
+            // a recreated activity can join this app's sdk without taking over another client.
+            var owned = false
+            Sentry.configureScope(ScopeType.GLOBAL) { owned = it.tags["exact.module"] == "local/reporter" }
+            check(owned)
         }
+        reporter.enable(deployment)
     }
 }
 
 private class RunningSpan(val span: ISpan, val transaction: ITransaction)
 
 private class ReporterSession : AutoCloseable {
+    @Volatile private var initialized = false
+    val enabled: Boolean get() = initialized && Sentry.isEnabled()
     @Volatile var replayConfigured = false
+        private set
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
+
+    @Synchronized fun enable(deployment: ReportDeployment) {
+        check(!closed)
+        replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
+        initialized = true
+    }
 
     @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?): ReportTrace {
         check(!closed && active.size < 64)
@@ -276,6 +294,7 @@ private class ReporterSession : AutoCloseable {
 
     override fun close() {
         val pending = synchronized(this) {
+            initialized = false
             replayConfigured = false
             closed = true
             active.values.toList().asReversed().also { active.clear() }
@@ -287,7 +306,7 @@ private class ReporterSession : AutoCloseable {
 private fun ExactModuleContext.reporter() = sessionResource(ReporterSession::class.java, ::ReporterSession)
 
 suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?): ReportTrace {
-    start(context)
+    check(context.reporter().enabled)
     return context.reporter().begin(name, operation, parent)
 }
 
@@ -305,7 +324,7 @@ suspend fun reportDisplay(
     val fullMs = fullAt - startedAtMs
     if (!(epochAtZero > 0 && startedAtMs > 0 && fullAt <= now + 1000 &&
             initialMs >= 0 && initialMs <= fullMs && fullMs <= 30_000)) return
-    start(context)
+    check(context.reporter().enabled)
     val begin = (startedAtMs * 1_000_000).toLong()
     fun at(ms: Double) = SentryLongDate(begin + (ms * 1_000_000).toLong())
     val root = Sentry.startTransaction(name, "navigation", TransactionOptions().apply {
@@ -369,7 +388,7 @@ private fun checkedFiles(files: List<ReportAttachment>): List<Attachment> {
 
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
     val attachments = checkedFiles(details.attachments)
-    start(context)
+    check(context.reporter().enabled)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()
@@ -467,7 +486,7 @@ suspend fun log(
     trace: ReportTrace?
 ) {
     val severity = SentryLogLevel.values().first { it.name.lowercase() == level }
-    start(context)
+    check(context.reporter().enabled)
     val params = SentryLogParameters.create(context.fields(attributes, trace))
     params.isMessageAlreadyFormatted = true
     Sentry.logger().log(severity, params, message)
@@ -478,7 +497,7 @@ suspend fun metric(
     attributes: List<ReportTag>, trace: ReportTrace?
 ) {
     checkValue(value, unit)
-    start(context)
+    check(context.reporter().enabled)
     val params = SentryMetricsParameters.create(context.fields(attributes, trace))
     when (kind) {
         "count" -> {
@@ -505,6 +524,6 @@ suspend fun feedback(
     feedback.setName(name)
     feedback.setContactEmail(email)
     val hint = Hint.withAttachments(checkedFiles(attachments))
-    start(context)
+    check(context.reporter().enabled)
     check(Sentry.feedback().capture(feedback, hint) != SentryId.EMPTY_ID)
 }

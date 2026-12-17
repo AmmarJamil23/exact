@@ -17,12 +17,20 @@ function receiver() {
   return { reporter, items };
 }
 
+const defaults = { environment: 'test', tracesSampleRate: 1, nativeProfileSampleRate: 0 };
+
+async function readyReceiver() {
+  const target = receiver();
+  await target.reporter.initialize({ deployment: defaults });
+  return target;
+}
+
 const anonymous = {
   tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null,
 };
 
 test('attachments are copied into one event and excluded from the next capture on the same trace', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const trace = await reporter.beginTrace({ name: 'Submit', operation: 'checkout' });
   const data = new Uint8Array([10, 0, 255]);
   const file = { filename: 'details.bin', contentType: 'application/octet-stream', data };
@@ -41,7 +49,7 @@ test('attachments are copied into one event and excluded from the next capture o
 });
 
 test('attachments reject paths, active content, empty files and excess bytes before capture', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const file = { filename: 'debug.txt', contentType: 'text/plain', data: new Uint8Array([42]) };
   const send = attachments => reporter.captureMessage({ message: 'Test', details: { ...anonymous, attachments } });
   for (const change of [
@@ -60,7 +68,7 @@ test('attachments reject paths, active content, empty files and excess bytes bef
 });
 
 test('flushing drains buffered items and leaves the reporter available', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   expect(await reporter.crashedLastRun()).toBeNull();
   for (const timeoutMs of [NaN, 0, -1, 1.5, 10_001]) {
     await expect(reporter.flush({ timeoutMs })).rejects.toThrow();
@@ -74,6 +82,32 @@ test('flushing drains buffered items and leaves the reporter available', async (
   const id = await reporter.captureMessage({ message: 'Restart pending', details: anonymous });
   await reporter.destroy();
   expect(items.at(-1)[1].event_id).toBe(id);
+});
+
+test('no operation can start reporting before initialization or after unmount', async () => {
+  const { reporter, items } = receiver();
+  async function inactive() {
+    expect(await reporter.isEnabled()).toBe(false);
+    const details = anonymous;
+    const fields = { name: 'Save', attributes: [], message: 'Early', details };
+    await expect(reporter.beginTrace({ name: 'Save', operation: 'task' })).rejects.toThrow('inactive');
+    await expect(reporter.captureMessage(fields)).rejects.toThrow('inactive');
+    await expect(reporter.captureException({ ...fields, frames: [], causes: [] })).rejects.toThrow('inactive');
+    await expect(reporter.log({ ...fields, level: 'info' })).rejects.toThrow('inactive');
+    await expect(reporter.metric({ ...fields, kind: 'count', value: 1 })).rejects.toThrow('inactive');
+    await expect(reporter.feedback({ message: 'Note', eventId: null })).rejects.toThrow('inactive');
+    expect(await reportAction(reporter, { name: 'Save', operation: 'task' }, () => 7)).toBe(7);
+    const failure = new Error('Save failed');
+    await expect(reportAction(reporter, { name: 'Save', operation: 'task' }, () => { throw failure; }))
+      .rejects.toBe(failure);
+    expect(items).toHaveLength(0);
+  }
+  await inactive();
+  await reporter.initialize({ deployment: defaults });
+  expect(await reporter.isEnabled()).toBe(true);
+  await reporter.destroy();
+  await inactive();
+  await expect(reporter.initialize({ deployment: defaults })).rejects.toThrow('destroyed');
 });
 
 test('startup sets release metadata once per app without sending anything', async () => {
@@ -139,7 +173,7 @@ test('sampling out a trace keeps the error and forwards the sampling decision', 
 });
 
 test('screen timing uses the recorded frames and stays independent of an overlapping action', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const epochAtZero = Date.now() - 1000;
   const trace = await reporter.beginTrace({ name: 'Action', operation: 'task' });
   const launch = {
@@ -190,7 +224,7 @@ test('incomplete, reversed, late and unsampled screen timings are skipped', asyn
 });
 
 test('measurements belong to the root of the supplied span and metrics retain units', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const start = (name, parent = null) => reporter.beginTrace({ name, operation: 'task', parent });
   const a = await start('Cart');
   const b = await start('Search');
@@ -309,7 +343,7 @@ test('release health counts a handled error only in the session that captured it
 
 test('concurrent reports keep their own identity, breadcrumbs and deployment tags', async () => {
   const previous = getClient();
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const details = {
     ...anonymous,
     userId: 'user-7',
@@ -349,7 +383,7 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
 test('each trace binds only its own errors, logs and metrics across overlapping calls', async () => {
   const client = getClient();
   const previous = getActiveSpan();
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const start = name => reporter.beginTrace({ name, operation: 'task' });
   const [a, b] = await Promise.all([start('Checkout'), start('Search')]);
   expect(a.traceId).not.toBe(b.traceId);
@@ -392,7 +426,7 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
 });
 
 test('nested actions and requests keep their own span IDs in the same trace', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const origin = 'https://api.example.test';
   let header;
   const id = await withTrace(reporter, { name: 'Open', operation: 'navigation' }, screen =>
@@ -419,7 +453,7 @@ test('nested actions and requests keep their own span IDs in the same trace', as
 });
 
 test('closing a parent cancels only its own unfinished descendants', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const begin = parent => reporter.beginTrace({ name: 'Task', operation: 'task', parent });
   const one = await begin(null);
   const two = await begin(null);
@@ -441,8 +475,8 @@ test('closing a parent cancels only its own unfinished descendants', async () =>
 });
 
 test('unmounting one app closes its abandoned spans without affecting another app', async () => {
-  const left = receiver();
-  const right = receiver();
+  const left = await readyReceiver();
+  const right = await readyReceiver();
   const trace = await left.reporter.beginTrace({ name: 'Checkout', operation: 'task' });
   await expect(right.reporter.finishTrace({ trace, failed: false, attributes: [] })).rejects.toThrow();
   await left.reporter.destroy();
@@ -452,7 +486,7 @@ test('unmounting one app closes its abandoned spans without affecting another ap
 });
 
 test('requests use the same trace on the wire and report only the route template', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const request = {
     url: 'https://api.example.test/cart/123?private', method: 'GET', route: '/cart/:id',
     trustedOrigins: ['https://api.example.test'],
@@ -494,7 +528,7 @@ test('only an explicitly trusted authority receives tracing headers', async () =
 });
 
 test('failed requests report only opted-in targets, route templates and selected statuses', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const origin = 'https://api.example.test';
   const request = {
     method: 'GET', route: '/orders/:id', url: origin + '/orders/218?private', trustedOrigins: [origin],
@@ -569,7 +603,7 @@ test('telemetry failures do not mask application results or change the thrown er
 });
 
 test('one action reports a rejected promise with safe linked causes and a failed trace', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const action = { name: 'Open cart', operation: 'navigation' };
   const cause = new TypeError('private cart id');
   cause.stack = 'at open (/private/app.ts:7:3)';
@@ -594,7 +628,7 @@ test('one action reports a rejected promise with safe linked causes and a failed
 });
 
 test('cause chains are bounded and inaccessible stacks cannot mask the first error', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   let problem = new Error('inner');
   for (let i = 0; i < 12; i++) problem = new Error('outer', { cause: problem });
   Object.defineProperty(problem, 'stack', { get() { throw new Error('unavailable'); } });
@@ -609,7 +643,7 @@ test('cause chains are bounded and inaccessible stacks cannot mask the first err
 });
 
 test('an application failure keeps its original stack and is rethrown unchanged', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const problem = new Error('private input');
   problem.stack = [
     'Error: private input',
@@ -637,7 +671,7 @@ test('an application failure keeps its original stack and is rethrown unchanged'
 });
 
 test('a web debug ID applies only to matching app frames across the exception chain', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const bundleDebugId = 'bd71e5b8-861c-4c79-ad5e-0883fbe45670';
   const frame = { file: 'app.aabbccddeeff.mjs', functionName: 'pay', line: 2, column: 160 };
   const error = {
@@ -677,7 +711,7 @@ test('success, explicit recovery and transport failures preserve application con
 });
 
 test('structured logs, counters, gauges and distributions reach their own transport', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const attributes = [{ key: 'screen', value: 'cart' }];
   await reporter.log({ level: 'warn', message: 'Retry', attributes });
   for (const kind of ['count', 'gauge', 'distribution']) {
@@ -696,7 +730,7 @@ test('structured logs, counters, gauges and distributions reach their own transp
 });
 
 test('feedback references the selected event without copying the user', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const eventId = await reporter.captureMessage({ message: 'Hi', details: anonymous });
   await reporter.feedback({ eventId, message: 'Retry worked' });
   await reporter.destroy();
@@ -708,7 +742,7 @@ test('feedback references the selected event without copying the user', async ()
 });
 
 test('a standalone note can attach files and a reply address without changing later feedback', async () => {
-  const { reporter, items } = receiver();
+  const { reporter, items } = await readyReceiver();
   const file = { filename: 'note.txt', contentType: 'text/plain', data: new Uint8Array([65]) };
   const note = {
     eventId: null, name: 'Example', email: 'test@example.invalid', message: 'The spinner stopped',

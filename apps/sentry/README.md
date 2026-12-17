@@ -851,6 +851,18 @@ Pass `null` for a release or distribution you want the native SDK to
 infer. Use the same release and distribution when uploading symbols.
 Keep the deployment constant for the life of the app.
 
+Only `initialize` starts reporting. If the app needs consent, call it
+after the user opts in. Direct capture calls reject until then.
+`reportAction` still runs the operation and preserves its result or
+failure. Use `await isEnabled()` from `local/reporter` to decide when to
+offer feedback or other actions that depend on the SDK. This reports
+local readiness even when the receiver is offline.
+
+Each web mount owns its client. Native windows share the app's SDK.
+Each new window calls `initialize` before reporting. The module checks
+the `exact.module` scope tag before joining a running native SDK.
+Reserve that tag and keep one native SDK configuration per app.
+
 ### Identify an Expo Update
 
 If your host supplies the metadata of the **running** update, pass it

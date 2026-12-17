@@ -40,7 +40,8 @@ export async function submitOrder(): Promise<string> {
 
 The helper records the duration and reports a thrown error or rejection
 with the action breadcrumb. It returns the original value on success and
-rethrows the original failure even if reporting fails. Calls can start
-the SDK lazily. If consent is required, call `saveOrder()` directly
-until you have it. The example keeps release health, profiling and
-replay off by default.
+rethrows the original failure even if reporting fails. Only `initialize`
+starts reporting. Before initialization, the operation still runs and
+the helper sends nothing. Use `await isEnabled()` from `local/reporter`
+to check the current state. Release health, profiling and replay are off
+by default.

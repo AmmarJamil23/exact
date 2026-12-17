@@ -55,13 +55,33 @@ final class ReporterModule: ExactModule {
         throw ReportError.replayRequiresSessions
       }
     #endif
-    start(args.deployment)
+    if enabled { return }
+    if !SentrySDK.isEnabled {
+      start(args.deployment)
+    } else {
+      // a new window may join this app's existing sdk, never another provider's client.
+      var owned = false
+      SentrySDK.configureScope { owned = $0.tags["exact.module"] == "local/reporter" }
+      guard owned else { throw ReportError.sdkInUse }
+    }
+    guard SentrySDK.isEnabled else { throw ReportError.inactive }
+    deployment = args.deployment
+  }
+
+  private var enabled: Bool { deployment != nil && SentrySDK.isEnabled }
+
+  private func requireEnabled() throws {
+    guard enabled else { throw ReportError.inactive }
+  }
+
+  func isEnabled(context: CallContext, args: LocalReporter_IsEnabledArgs) async throws -> Bool {
+    enabled
   }
 
   func crashedLastRun(context: CallContext, args: LocalReporter_CrashedLastRunArgs) async throws
     -> Bool?
   {
-    guard SentrySDK.isEnabled else { return nil }
+    guard enabled else { return nil }
     switch SentrySDK.lastRunStatus {
     case .didCrash: return true
     case .didNotCrash: return false
@@ -71,7 +91,7 @@ final class ReporterModule: ExactModule {
 
   func flush(context: CallContext, args: LocalReporter_FlushArgs) async throws {
     guard (1...10_000).contains(args.timeoutMs) else { throw ReportError.invalidTimeout }
-    guard SentrySDK.isEnabled else { return }
+    guard enabled else { return }
     let seconds = Double(args.timeoutMs) / 1000
     await Task.detached { SentrySDK.flush(timeout: seconds) }.value
   }
@@ -113,16 +133,14 @@ final class ReporterModule: ExactModule {
     #endif
   }
 
-  private func start(_ deployment: ReportDeployment? = nil) {
-    guard !SentrySDK.isEnabled else { return }
-    self.deployment = deployment
+  private func start(_ deployment: ReportDeployment) {
     SentrySDK.start { options in
       options.dsn = "http://public@127.0.0.1:48761/1"
-      options.environment = deployment?.environment ?? "development"
-      if let release = deployment?.release { options.releaseName = release }
-      if let dist = deployment?.dist { options.dist = dist }
-      options.enableAutoSessionTracking = deployment?.trackSessions == true
-      if deployment?.appleMetricKit == true {
+      options.environment = deployment.environment
+      if let release = deployment.release { options.releaseName = release }
+      if let dist = deployment.dist { options.dist = dist }
+      options.enableAutoSessionTracking = deployment.trackSessions
+      if deployment.appleMetricKit {
         // avoid a second hang or crash from the same incident.
         options.enableAppHangTracking = false
         options.enableMetricKitRawPayload = false
@@ -143,7 +161,7 @@ final class ReporterModule: ExactModule {
       options.enableCaptureFailedRequests = false
       options.tracePropagationTargets = []
       #if os(iOS)
-        if let replay = deployment?.mobileReplay {
+        if let replay = deployment.mobileReplay {
           options.sessionReplay.maskAllText = true
           options.sessionReplay.maskAllImages = true
           options.sessionReplay.maskedViewClasses = customDrawingViews()
@@ -152,11 +170,11 @@ final class ReporterModule: ExactModule {
           options.sessionReplay.onErrorSampleRate = Float(replay.onErrorSampleRate)
         }
       #endif
-      let rate = deployment?.tracesSampleRate ?? 1
+      let rate = deployment.tracesSampleRate
       options.tracesSampleRate = NSNumber(value: rate)
-      if let profileRate = deployment?.nativeProfileSampleRate, profileRate > 0, rate > 0 {
+      if deployment.nativeProfileSampleRate > 0, rate > 0 {
         options.configureProfiling = { profiler in
-          profiler.sessionSampleRate = Float(profileRate)
+          profiler.sessionSampleRate = Float(deployment.nativeProfileSampleRate)
           profiler.lifecycle = .trace
         }
       }
@@ -164,8 +182,9 @@ final class ReporterModule: ExactModule {
       // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
       options.initialScope = { scope in
         scope.setUser(User())
-        for tag in deployment?.tags ?? [] { scope.setTag(value: tag.value, key: tag.key) }
-        applyContexts(deployment?.contexts ?? [], to: scope)
+        for tag in deployment.tags { scope.setTag(value: tag.value, key: tag.key) }
+        scope.setTag(value: "local/reporter", key: "exact.module")
+        applyContexts(deployment.contexts, to: scope)
         return scope
       }
       options.enableLogs = true
@@ -196,7 +215,7 @@ final class ReporterModule: ExactModule {
     -> ReportTrace
   {
     guard active.count < 64 else { throw ReportError.invalidTrace }
-    start()
+    try requireEnabled()
     let span: any Span
     if let parent = args.parent {
       span = try running(parent).startChild(operation: args.operation, description: args.name)
@@ -246,7 +265,7 @@ final class ReporterModule: ExactModule {
     guard args.epochAtZero > 0, startedAt > 0, args.fullAt <= now + 1000,
       initialMs >= 0, initialMs <= fullMs, fullMs <= 30_000
     else { return }
-    start()
+    try requireEnabled()
     let begin = Date(timeIntervalSince1970: startedAt / 1000)
     let root = SentrySDK.startTransaction(
       name: args.name, operation: "navigation", bindToScope: false)
@@ -349,7 +368,7 @@ final class ReporterModule: ExactModule {
   private func scope(for details: ReportContext) throws -> (Scope) -> Void {
     let files = try checkedFiles(details.attachments)
     let span = try details.trace.map { try running($0) }
-    start()
+    try requireEnabled()
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
       for file in files { scope.addAttachment(file) }
@@ -440,7 +459,7 @@ final class ReporterModule: ExactModule {
   }
 
   func log(context: CallContext, args: LocalReporter_LogArgs) async throws {
-    start()
+    try requireEnabled()
     var fields = args.attributes.reduce(into: [String: Any]()) { $0[$1.key] = $1.value }
     if let trace = args.trace {
       let span = try running(trace)
@@ -461,7 +480,7 @@ final class ReporterModule: ExactModule {
 
   func metric(context: CallContext, args: LocalReporter_MetricArgs) async throws {
     try checkValue(args.value, args.unit)
-    start()
+    try requireEnabled()
     var options = SentryMetricOptions()
     if let unit = args.unit { options.unit = SentryUnit(rawValue: unit) }
     if let trace = args.trace {
@@ -493,7 +512,7 @@ final class ReporterModule: ExactModule {
       return parsed
     }
     let files = try checkedFiles(args.attachments)
-    start()
+    try requireEnabled()
     SentrySDK.capture(
       feedback: SentryFeedback(
         message: args.message, name: args.name, email: args.email, source: .custom,
@@ -501,6 +520,7 @@ final class ReporterModule: ExactModule {
   }
 
   private enum ReportError: Error {
+    case inactive, sdkInUse
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
       replayRequiresSessions, invalidTimeout, invalidAttachment
   }

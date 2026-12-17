@@ -39,6 +39,23 @@ function exception({ name, frames }, message) {
   return value;
 }
 
+function validate(deployment) {
+  if (deployment.trackSessions && !deployment.release) {
+    throw new Error('Release health requires a release');
+  }
+  const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
+  if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
+  if (deployment.androidAnr) {
+    rates.push(deployment.androidAnr.nonFatalSampleRate, deployment.androidAnr.profileSampleRate);
+  }
+  for (const config of [deployment.mobileReplay, deployment.webReplay]) {
+    if (config) rates.push(config.sessionSampleRate, config.onErrorSampleRate);
+  }
+  for (const rate of rates) {
+    if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error('Invalid sample rate');
+  }
+}
+
 export function implementation(context) {
   return createReporter(makeFetchTransport, true, context);
 }
@@ -55,54 +72,40 @@ export function createReporter(transport, retryOffline = false, context) {
   let interactions;
 
   function start(deployment) {
+    if (lifetime.signal.aborted) throw new Error('Reporter destroyed');
     if (client) return;
-    if (deployment?.trackSessions && !deployment.release) {
-      throw new Error('Release health requires a release');
-    }
-    if (deployment) {
-      const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
-      if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
-      if (deployment.androidAnr) {
-        rates.push(deployment.androidAnr.nonFatalSampleRate, deployment.androidAnr.profileSampleRate);
-      }
-      for (const config of [deployment.mobileReplay, deployment.webReplay]) {
-        if (config) rates.push(config.sessionSampleRate, config.onErrorSampleRate);
-      }
-      for (const rate of rates) {
-        if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error('Invalid sample rate');
-      }
-    }
+    validate(deployment);
     const next = new BrowserClient({
       dsn,
-      environment: deployment?.environment ?? 'development',
-      release: deployment?.release ?? undefined,
-      dist: deployment?.dist ?? undefined,
+      environment: deployment.environment,
+      release: deployment.release ?? undefined,
+      dist: deployment.dist ?? undefined,
       transport: retryOffline ? offlineTransport(transport, dsn, lifetime.signal) : transport,
       stackParser: defaultStackParser,
       integrations: [],
       dataCollection: {
         userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
       },
-      tracesSampleRate: deployment?.tracesSampleRate ?? 1,
+      tracesSampleRate: deployment.tracesSampleRate,
     });
     next.init();
-    tags = fields(deployment?.tags ?? []);
-    contexts = deployment?.contexts ?? [];
+    tags = fields(deployment.tags ?? []);
+    contexts = deployment.contexts ?? [];
     client = next;
-    profiler = webProfiler(client, deployment?.webProfile);
-    if (deployment?.webReplay || deployment?.webInteractions) {
+    profiler = webProfiler(client, deployment.webProfile);
+    if (deployment.webReplay || deployment.webInteractions) {
       const surface = appSurface(context?.root);
       replay = webReplay(client, deployment.webReplay, surface);
       if (deployment.webInteractions && deployment.tracesSampleRate) interactions = webInteractions(surface, newScope);
     }
-    if (deployment?.trackSessions) {
+    if (deployment.trackSessions) {
       session = makeSession({ release: deployment.release, environment: deployment.environment });
       client.captureSession(session);
     }
   }
 
   function newScope() {
-    start();
+    if (!client || lifetime.signal.aborted) throw new Error('Reporter is inactive');
     const scope = new Scope();
     scope.setClient(client);
     scope.setTags(tags);
@@ -168,6 +171,9 @@ export function createReporter(transport, retryOffline = false, context) {
   return {
     async initialize({ deployment }) {
       start(deployment);
+    },
+    async isEnabled() {
+      return !!client && !lifetime.signal.aborted;
     },
     async crashedLastRun() {
       return null;
