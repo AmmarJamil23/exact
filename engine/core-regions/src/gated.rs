@@ -140,15 +140,7 @@ pub fn occurrence<G: Gate>(
             ScopePath::default(),
         )
     })();
-    let reads = match (scope.reads(), earlier) {
-        (Some(now), Some(mut earlier)) => {
-            let mine = core::mem::take(now);
-            earlier.extend(mine.iter().copied());
-            *now = earlier;
-            mine
-        }
-        _ => Default::default(),
-    };
+    let reads = crate::finish_reads(scope, earlier);
     result.map_err(|e| e.at(ReadSite::Region(region)))?;
     Ok(Rendered {
         nodes: rows,

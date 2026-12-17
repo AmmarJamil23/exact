@@ -113,14 +113,16 @@ pub fn component_fills(
 pub struct Call {
     scope: ComponentScope,
     start: u32,
-    args: Vec<Vec<Step>>,
+    args: Vec<Rc<[Step]>>,
 }
 
 pub(super) fn lower_calls(
     p: &Plan,
-    lower: Lower,
     scopes: &[ComponentScope],
+    lower: impl Fn(&[u8]) -> Result<Rc<[Step]>, String>,
 ) -> Result<Vec<Rc<Call>>, String> {
+    // A lazy call can outlive the forest borrow. Give each argument body one owner.
+    let mut shared = alloc::collections::BTreeMap::new();
     p.component_uses
         .iter()
         .zip(scopes)
@@ -128,7 +130,15 @@ pub(super) fn lower_calls(
             let args = u
                 .args
                 .iter()
-                .map(|id| lower(p.code(p.arg(id).expr)))
+                .map(|id| {
+                    let bytes = p.code(p.arg(id).expr);
+                    if let Some(body) = shared.get(bytes) {
+                        return Ok::<_, String>(Rc::clone(body));
+                    }
+                    let body = lower(bytes)?;
+                    shared.insert(bytes, Rc::clone(&body));
+                    Ok(body)
+                })
                 .collect::<Result<_, _>>()?;
             Ok(Rc::new(Call {
                 scope,

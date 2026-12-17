@@ -1,8 +1,10 @@
 //! A forest lowers each distinct binding body once and shares it among equal bindings.
+use exact_core_eval::{lower, Step};
 use exact_core_link::{admit, boot};
 use exact_plan::{ActionsId, Code, Opcode, Plan};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
 struct Counting;
 thread_local! {
@@ -79,17 +81,18 @@ fn start(p: &Plan) -> Result<exact_core_plan::Session, String> {
 
 #[test]
 fn shared_bodies_render_every_row_in_order_through_regions() {
-    let p = compile(&source(ROWS, false, false));
-    let mut s = start(&p).unwrap();
-    assert_eq!(visible(&s), ["a", "b", "c", "hidden"]);
-    s.action(ActionsId(0), &[]).unwrap();
-    let rows = visible(&s);
-    let expected = ["c", "a"]
-        .into_iter()
-        .map(String::from)
-        .chain((0..ROWS).map(|i| (i % 4).to_string()))
-        .collect::<Vec<_>>();
-    assert_eq!(rows, expected);
+    for distinct in [false, true] {
+        let p = compile(&source(ROWS, distinct, false));
+        let mut s = start(&p).unwrap();
+        assert_eq!(visible(&s), ["a", "b", "c", "hidden"]);
+        s.action(ActionsId(0), &[]).unwrap();
+        let expected = ["c", "a"]
+            .into_iter()
+            .map(String::from)
+            .chain((0..ROWS).map(|i| (if distinct { i } else { i % 4 }).to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(visible(&s), expected);
+    }
 }
 
 #[test]
@@ -156,4 +159,110 @@ fn distinct_literals_share_the_same_instruction_pair() {
         distinct_held - equal_held < pair as f64,
         "{distinct_held} against {equal_held}"
     );
+}
+
+/// Per row, the allocations boot makes and the bytes the session holds after it.
+fn boot_cost(distinct: bool) -> (f64, f64) {
+    let at = |rows| {
+        let p = compile(&source(rows, distinct, false));
+        COUNT.with(|c| c.set((0, 0)));
+        let s = start(&p).unwrap();
+        let cost = COUNT.with(Cell::get);
+        drop(s);
+        cost
+    };
+    let ((small, small_held), (large, large_held)) = (at(ROWS / 2), at(ROWS));
+    let rows = (ROWS / 2) as f64;
+    (
+        (large - small) as f64 / rows,
+        (large_held - small_held) as f64 / rows,
+    )
+}
+
+#[test]
+fn flat_tables_bound_boot_cost_for_repeated_and_distinct_text() {
+    let (equal, equal_held) = boot_cost(false);
+    let (distinct, distinct_held) = boot_cost(true);
+    println!(
+        "per row: equal {equal:.2} allocations, {equal_held:.0} bytes held; \
+         distinct {distinct:.2} allocations, {distinct_held:.0} bytes held"
+    );
+    assert!(equal < 12.0, "{equal} allocations per repeated row");
+    assert!(equal_held < 180.0 && distinct_held < 180.0);
+}
+
+fn check_lowering(p: &Plan) {
+    thread_local! {
+        static CALLS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    }
+    fn counted(wire: &[u8]) -> Result<Vec<Step>, String> {
+        CALLS.with_borrow_mut(|calls| calls.push(wire.to_vec()));
+        lower(wire)
+    }
+    let mut expected = BTreeSet::new();
+    for binding in p.bindings.iter() {
+        expected.insert(p.code(binding.expr));
+    }
+    for region in &p.regions {
+        expected.insert(p.code(region.subject));
+        if region.kind == exact_plan::RegionKind::Each {
+            expected.insert(p.code(region.key));
+        }
+    }
+    for arg in &p.args {
+        expected.insert(p.code(arg.expr));
+    }
+    for slot in &p.slots {
+        if slot.owner.is_some() {
+            expected.insert(p.code(slot.init));
+        }
+    }
+    (exact_core_plan::REGIONS.lower)(p, counted, None, None, None).unwrap();
+    let mut calls = CALLS.take();
+    println!(
+        "{} lower calls for {} distinct bodies",
+        calls.len(),
+        expected.len()
+    );
+    assert_eq!(calls.len(), expected.len());
+    calls.sort_unstable();
+    assert_eq!(calls, expected.into_iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn repeated_rows_lower_each_distinct_body_once() {
+    let mut p = compile(&source(ROWS, false, false));
+    check_lowering(&p);
+    // One repeated binding has a separate wire range with identical contents.
+    let i = p.bindings.len() - 1;
+    let code = p.bindings.iter().last().unwrap().expr;
+    let bytes = p.code(code).to_vec();
+    let offset = p.code.len() as u32;
+    p.code.to_mut().extend(bytes);
+    p.bindings.to_mut()[i].expr.offset = offset;
+    check_lowering(&p);
+}
+
+#[test]
+fn arguments_and_initializers_share_bodies_with_bindings() {
+    let p = contract::compile_at_tier(
+        r#"component App:
+  view:
+    view:
+      if true:
+        text "one" testId="two"
+        Label(value="two")
+        Label(value="three")
+        Label(value="three")
+component Label(value: string):
+  state local = "two"
+  view:
+    text value testId=local
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    assert_eq!(p.component_uses.len(), 3);
+    assert!(p.slots.iter().any(|s| s.owner.is_some()));
+    check_lowering(&p);
 }
