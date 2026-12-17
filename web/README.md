@@ -16,7 +16,7 @@ cargo run -p exact-cli --bin exact -- --static-web build apps/web-fixture/counte
 cargo run -p exact-cli --bin exact -- --static-web build apps/hello --out target/site/left --fragment left --json
 ```
 
-### Serve a publication
+## Serve a publication
 
 From an Exact checkout, run `exact --static-web build APP --out dist --json > dist.json`
 and then `bun web/serve/serve.mjs --publication dist`. The server reads the
@@ -24,7 +24,7 @@ build record in `dist.json` and sends each document’s Content Security Policy.
 Only this device can connect by default. Pass `--lan` to listen on all IPv4
 interfaces. On your own server, return `404.html` with status 404 for unknown paths.
 
-### Private TypeScript source maps
+## Private TypeScript source maps
 
 Run `exact --static-web build APP --out dist --map --json > dist.json`.
 Keep the build report private. Its `result.app_source_maps` keys are the paths of
@@ -33,7 +33,7 @@ the emitted app modules. Each entry includes the asset's `sha256` and a version 
 The maps omit source contents and stay outside `dist`. Apps with no emitted
 TypeScript modules return an empty object.
 
-### Build output
+## Build output
 
 The output destination must be new. A build stages all its files beside that
 destination and renames the complete directory into place. An existing path
