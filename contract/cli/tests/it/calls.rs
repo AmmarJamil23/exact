@@ -1072,10 +1072,8 @@ component Child:
     contract::compile(record).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// What an action prop was curried with is a hidden parameter of every
-/// lifted action of the use (D7). One action a handler binds types it for
-/// its siblings, one nothing binds included; when none is bound or called,
-/// the refusal names the prop's binding, never the capture.
+/// A sibling handler supplies the scope for typing a curried value (D7).
+/// Without a binding the refusal names the prop, never the capture.
 #[test]
 fn a_childs_hidden_capture_is_typed_by_any_bound_sibling_and_never_named() {
     let src = r#"component App
@@ -1111,6 +1109,29 @@ component Leaf
     let mut r = boot(src);
     press(&mut r, "go");
     assert_eq!(text_of(&r, "last"), "Panel a");
+    // Even a sibling that passes no captures supplies the binding scope.
+    let idle = contract::compile(&src.replace("press=go", "press=idle")).unwrap();
+    assert_eq!(idle.handlers[0].args.len, 0);
+    let forwarded = src.replace(
+        "    button \"Go\" press=go testId=\"go\"",
+        r#"    Button(run=idle)
+component Button
+  props
+    run: action
+  action invoke
+    run()
+  view
+    button "Go" press=invoke"#,
+    );
+    let plan = contract::compile(&forwarded).unwrap();
+    assert_eq!(plan.handlers[0].args.len, 0);
+    let then = src
+        .replace(
+            "  state n = 0",
+            "  state n = 0\n  mutation saved as shape string then idle",
+        )
+        .replace(" press=go", "");
+    contract::compile(&then).unwrap();
     // Nothing binds or calls any of Leaf's actions: one refusal, at
     // `tell=note`, naming the first action that calls `tell`.
     let unbound = src.replace(" press=go", "");
