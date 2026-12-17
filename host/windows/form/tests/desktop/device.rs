@@ -244,7 +244,10 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         "🦊 Bogotá 東京 שלום!",
         "🦊 Bogotá 東京 e\u{301}",
     ];
+    // A replacement near the top can leave the remaining wraps in place.
+    let wrapped = " 👩🏾‍🔬 e\u{301} אב 🦊 12 z ".repeat(32);
     for (head, edits, after) in [
+        ("Paris ", &["1", "2", "東", "🦊", ""][..], wrapped.as_str()),
         (
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
             &end[..],
