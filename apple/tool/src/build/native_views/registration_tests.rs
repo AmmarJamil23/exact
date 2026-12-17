@@ -130,9 +130,11 @@ fn seeded_relink_adds_and_removes_providers_against_the_same_host_object() {
             sdk_name: "macosx",
             triple,
             clipboard: false,
+            reuse_host: true,
+            line_tables: false,
         };
         let mut sources = vec![];
-        let links = providers.attach_development(&ctx, &mut sources).unwrap();
+        let links = providers.attach(&ctx, &mut sources).unwrap();
         let interface = out.join("ExactRegistration.swiftinterface");
         assert!(interface.is_file(), "missing registration interface");
         let text = fs::read_to_string(&interface).unwrap();
@@ -194,6 +196,8 @@ fn clipboard_writer_keeps_providers_private_to_registration() {
         sdk_name: "macosx",
         triple: "arm64-apple-macos14",
         clipboard: true,
+        reuse_host: true,
+        line_tables: false,
     };
     let mut args = vec![];
     let mut link = vec![];
@@ -206,7 +210,7 @@ fn clipboard_writer_keeps_providers_private_to_registration() {
         .is_file());
     let mut sources = vec![];
     let links = packages(dir, &["one"], "first")
-        .attach_development(&ctx, &mut sources)
+        .attach(&ctx, &mut sources)
         .unwrap();
     assert!(links.iter().any(|s| s == "-lExactRegistration"));
     assert!(out.join("ExactModules.swiftinterface").is_file());
@@ -271,12 +275,14 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         sdk_name: "macosx",
         triple: "arm64-apple-macos14",
         clipboard: false,
+        reuse_host: true,
+        line_tables: false,
     };
     let mut template = packages(dir, &["one"], "template");
     template.routes.clear();
     template.enable_installed_abi();
     let mut sources = vec![];
-    template.attach_development(&ctx, &mut sources).unwrap();
+    template.attach(&ctx, &mut sources).unwrap();
     let api = fs::read_to_string(out.join("ExactAppModules.swiftinterface")).unwrap();
     assert!(api.contains("func authenticate(") && api.contains("func request("));
     for name in ["ExactModules", "ExactAppModules"] {

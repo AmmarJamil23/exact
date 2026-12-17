@@ -466,6 +466,7 @@ pub(super) fn compile_and_link(
             separate.then_some(&mut link),
         )?;
     }
+    let symbols_out = std::env::var_os("EXACT_DEVICE_DSYM").filter(|_| !simulator && !development);
     let package_build = native_views::local::Build {
         out: ctx.out,
         cache: ctx.swift_cache_root,
@@ -474,16 +475,11 @@ pub(super) fn compile_and_link(
         sdk_name: ctx.sdk_name,
         triple: ctx.triple,
         clipboard: ctx.clipboard_writer,
+        reuse_host: separate,
+        line_tables: symbols_out.is_some(),
     };
-    if separate {
-        link.extend(
-            ctx.own
-                .packages
-                .attach_development(&package_build, &mut sources)?,
-        );
-    } else {
-        args.extend(ctx.own.packages.attach(&package_build, &mut sources)?);
-    }
+    let linker = if separate { &mut link } else { &mut args };
+    linker.extend(ctx.own.packages.attach(&package_build, &mut sources)?);
     for directory in [ctx.out.to_path_buf(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
@@ -702,7 +698,7 @@ pub(super) fn compile_and_link(
         run_swift(&args, ctx.swift_cache_root)?;
         return Ok(None);
     }
-    link_and_finalize(ctx, piece, args, action)
+    link_and_finalize(ctx, piece, args, action, symbols_out)
 }
 
 fn select_piece(ctx: &SwiftLinkInputs<'_>) -> &'static str {
@@ -739,6 +735,7 @@ fn link_and_finalize(
     piece: &str,
     mut args: Vec<String>,
     action: BuildAction<'_>,
+    symbols_out: Option<std::ffi::OsString>,
 ) -> Result<Option<Product>> {
     let Options {
         simulator,
@@ -868,7 +865,6 @@ fn link_and_finalize(
         args.extend(strings(&["-Xlinker", "-objc_stubs_small"]));
     }
     // Preserve line tables before the device executable is stripped (LLP 1265.000 D1).
-    let symbols_out = std::env::var_os("EXACT_DEVICE_DSYM").filter(|_| !simulator && !development);
     if symbols_out.is_some() {
         args.push("-gline-tables-only".into());
     }

@@ -159,6 +159,8 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         sdk: &sdk,
         sdk_name,
         triple: &triple,
+        reuse_host: false,
+        line_tables: false,
         clipboard: exact_apple_stamp::clipboard_writer(plan, &manifest.json)?,
     };
     let mut args = strings(&[

@@ -293,6 +293,8 @@ pub struct Build<'a> {
     pub sdk_name: &'a str,
     pub triple: &'a str,
     pub clipboard: bool,
+    pub reuse_host: bool,
+    pub line_tables: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -459,24 +461,8 @@ impl Packages {
         !self.providers.is_empty() || !self.legacy.is_empty()
     }
 
-    pub fn attach(
-        &self,
-        ctx: &Build<'_>,
-        sources: &mut Vec<PathBuf>,
-    ) -> Result<Vec<String>, String> {
-        self.attach_swift(ctx, sources, false)
-    }
-
     pub fn can_reuse_host(&self) -> bool {
         !self.providers.is_empty() && self.legacy.is_empty() && self.legacy_root.is_none()
-    }
-
-    pub fn attach_development(
-        &self,
-        ctx: &Build<'_>,
-        sources: &mut Vec<PathBuf>,
-    ) -> Result<Vec<String>, String> {
-        self.attach_swift(ctx, sources, self.can_reuse_host())
     }
 
     fn write_receipt(&self, ctx: &Build<'_>) -> Result<(), String> {
@@ -576,12 +562,12 @@ impl Packages {
         }
     }
 
-    fn attach_swift(
+    pub fn attach(
         &self,
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
-        separate: bool,
     ) -> Result<Vec<String>, String> {
+        let separate = ctx.reuse_host && self.can_reuse_host();
         let mut registry = String::new();
         if let Some(swift) =
             self.route_source(ctx.sdk_name == "macosx", separate.then_some(&mut registry))
@@ -639,7 +625,7 @@ impl Packages {
         if separate && ctx.sdk_name == "macosx" {
             flags = strings(&["-Onone"]);
         }
-        if ctx.sdk_name == "iphoneos" && std::env::var_os("EXACT_DEVICE_DSYM").is_some() {
+        if ctx.line_tables {
             flags.push("-gline-tables-only".into());
         }
         let (links, search) = self.compile_providers(ctx, mode, &flags, &mut registry)?;
@@ -950,6 +936,8 @@ final class NAMEModule: ExactModule {
                 sdk_name: "macosx",
                 triple: "arm64-apple-macos14",
                 clipboard: false,
+                reuse_host: false,
+                line_tables: true,
             },
             &mut sources,
         )
@@ -1168,6 +1156,10 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     command.extend(sources.iter().map(|p| p.display().to_string()));
     command.extend(links);
     run_swift(&command, app).unwrap();
+    let library = app.join("libLocalOne.a");
+    let args = strings(&["dwarfdump", "--debug-line", library.to_str().unwrap()]);
+    let lines = crate::run("xcrun", &args).unwrap();
+    assert!(lines.contains("Provider.swift"));
     crate::run(bin.to_str().unwrap(), &[]).unwrap();
 }
 

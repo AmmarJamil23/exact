@@ -733,12 +733,10 @@ fn build_compiled(
         sdk_name: "macosx",
         triple: &swift_triple,
         clipboard: selected.archive_plan.clipboard_writer,
+        reuse_host,
+        line_tables: options.release,
     };
-    let package_links = if reuse_host {
-        packages.attach_development(&ctx, &mut swift_sources)?
-    } else {
-        packages.attach(&ctx, &mut swift_sources)?
-    };
+    let package_links = packages.attach(&ctx, &mut swift_sources)?;
     let mut swift_args = driver.clone();
     swift_args.extend_from_slice(&clipboard_args);
     swift_args.extend(strings(&[
