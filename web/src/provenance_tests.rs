@@ -283,3 +283,79 @@ fn consulted_inputs_skip_absent_watches_and_refuse_outside_app() {
     let err = consulted_input(&app, &absent_outside).unwrap_err();
     assert!(err.message.contains("outside the app directory"), "{err:?}");
 }
+
+#[test]
+fn watch_filter_keeps_shared_inputs_and_unrelated_directories() {
+    let app = Path::new("app");
+    let paths = [
+        "modules/meter/module.contract",
+        "modules/meter/web/index.mjs",
+        "modules/meter/types/base.ts",
+        "modules/other/apple/variables.json",
+        "modules/web/ios/logo.svg",
+        "app.ts",
+        "modules/meter/android/meter.jar",
+        "modules/meter/apple/Meter.swift",
+        "modules/Package.resolved",
+    ]
+    .map(|name| app.join(name));
+    assert_eq!(
+        web_watches(app, &paths).collect::<Vec<_>>(),
+        paths[..6].iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn web_receipts_ignore_native_provider_watches_and_versioned_framework_aliases() {
+    use std::{fs, os::unix::fs::symlink};
+    let (_dir, request) = fixture(
+        r#"use read from "local/meter"
+component App:
+  mutation result as shape string
+  action measure:
+    send result = read()
+  view:
+    button "Read" press=measure
+"#,
+    );
+    fs::write(
+        request.app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},"packages":["local/meter"]}"#,
+    )
+    .unwrap();
+    let module = request.app.join("modules/meter");
+    fs::create_dir_all(module.join("web")).unwrap();
+    fs::write(
+        module.join("module.contract"),
+        "module:\n  async read() -> string\n",
+    )
+    .unwrap();
+    let provider = module.join("web/index.mjs");
+    fs::write(&provider, "export async function read(){return 'one'}").unwrap();
+    let receipt = |output: &str| {
+        let result = build(&crate::Build {
+            out: request.out.with_file_name(output),
+            ..request.clone()
+        });
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        result.receipt.input["inputs_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    fs::create_dir_all(module.join("apple")).unwrap();
+    fs::write(module.join("apple/Meter.swift"), "// initial").unwrap();
+    let baseline = receipt("baseline");
+    fs::write(module.join("apple/Meter.swift"), "// updated").unwrap();
+    fs::write(request.app.join("modules/Package.resolved"), "{}").unwrap();
+    let framework = module.join("macos/Frameworks/macosx/Meter.framework");
+    fs::create_dir_all(framework.join("Versions/A/Headers")).unwrap();
+    fs::write(framework.join("Versions/A/Meter"), "binary").unwrap();
+    symlink("A", framework.join("Versions/Current")).unwrap();
+    symlink("Versions/Current/Headers", framework.join("Headers")).unwrap();
+    symlink("Versions/Current/Meter", framework.join("Meter")).unwrap();
+    assert_eq!(receipt("with-mac"), baseline);
+    fs::write(&provider, "export async function read(){return 'two'}").unwrap();
+    assert_ne!(receipt("changed-web"), baseline);
+}

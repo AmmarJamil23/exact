@@ -1,4 +1,8 @@
-use std::{borrow::Cow, collections::BTreeMap, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use exact_diag::{Diagnostic, Range};
 use serde::{Deserialize, Serialize};
@@ -331,6 +335,36 @@ pub(crate) fn input<'a>(app: &Path, path: &'a Path) -> Result<&'a Path, Box<Diag
             "Keep this static app's sources inside its directory",
         )
         .into()
+    })
+}
+
+// the compiler watches local providers for every host. only the web adapter and
+// shared declarations contribute to this receipt (llp 1172.008.003 d3).
+pub(crate) fn web_watches<'a>(
+    app: &Path,
+    paths: &'a [PathBuf],
+) -> impl Iterator<Item = &'a PathBuf> {
+    use exact_module_schema::Target;
+    let modules = app.join("modules");
+    let mut native = BTreeSet::new();
+    for root in paths
+        .iter()
+        .filter(|file| file.ends_with("module.contract"))
+        .filter_map(|file| file.parent())
+        .filter(|dir| dir.parent() == Some(&modules))
+    {
+        native.insert(modules.join("Package.resolved"));
+        native.insert(root.join("apple"));
+        for target in Target::ALL {
+            if target != Target::Web {
+                native.insert(root.join(target.as_str()));
+            }
+        }
+    }
+    paths.iter().filter(move |path| {
+        native.is_empty()
+            || !path.starts_with(&modules)
+            || !path.ancestors().any(|p| native.contains(p))
     })
 }
 

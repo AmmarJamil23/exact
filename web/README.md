@@ -150,6 +150,11 @@ same files with the `brotli` dev dependency.
 
 `receipt.input.inputs_sha256` hashes length-delimited source names and
 contents, the manifest, encoded plan and content-affecting build options.
+For a local module, the receipt covers the shared declaration and web
+provider. The compiler can watch other platforms for edits. Their SDK
+files, framework aliases and Swift package lock stay out of the web
+input hash. Adding or removing support for a platform can still change
+the declaration recorded in the plan.
 An unresolved graph or an input outside the app directory is refused.
 The output directory does not affect this hash.
 

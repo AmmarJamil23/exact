@@ -464,7 +464,7 @@ fn prepare_inner(
             input.insert(bytes);
         }
     }
-    for path in &graph.consulted {
+    for path in provenance::web_watches(&app, &graph.consulted) {
         let Some(name) = provenance::consulted_input(&app, path)? else {
             continue;
         };
