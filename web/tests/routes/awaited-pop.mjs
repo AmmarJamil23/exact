@@ -76,8 +76,8 @@ async function popHistoryWork(page, size, mode) {
   })()`);
   console.info('HISTORY_POP_WORK',JSON.stringify({mode,size,...work}));
   const {ms,reads,...effects} = work;
-  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.equal(effects.requested,1,'a burst submits one initial traversal');
+  assert.equal(reads,1,'the final authored Back receipt decodes its destination once');
   assert.deepEqual(effects,{intermediate:{writes:0,row:`0:${size}`},settled:['/','/','/'],
     row:`0:${size}`,requested:1,traversals:Math.min(2,size),writes:1,receipts:Math.min(2,size),historyWrites:0,errors:[]},'queued receipts publish once across the awaited window');
 }
@@ -494,6 +494,41 @@ async function entryRecordWork(page, size, scroll, mode) {
   assert.ok(work.restore.reads<=3, 'Back shares its decoded entry records');
 }
 
+async function adjacentBack(page, change) {
+  const result=await page.evaluate(`(async()=>{
+    const field=matrix.node('draft');
+    field.focus();
+    const source=navigation.currentEntry;
+    const state=source.getState();
+    state.host='saved';
+    const change=${JSON.stringify(change)};
+    if(change==='visit')state.router.stack.at(-1)[0]+=100;
+    if(change==='scope')state.scope+='other';
+    navigation.updateCurrentEntry({state});
+    matrix.node('push').click();
+    if(change==='restore')dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    if(change==='duplicate')history.pushState(null,'','/detail');
+    if(change==='intervening')navigation.updateCurrentEntry({state:navigation.currentEntry.getState()});
+    (${holdRequests})();
+    matrix.enumerations=matrix.historicalReads=0;
+    matrix.node('back').click();
+    const counts=[matrix.enumerations,matrix.historicalReads,matrix.pendingRequests()];
+    if(matrix.pendingRequests())await matrix.deliver();
+    return {counts,path:location.pathname,same:source===navigation.currentEntry,
+      host:navigation.currentEntry.getState().host,focus:document.activeElement===field};
+  })()`);
+  if(change==='visit'||change==='scope'){
+    assert.deepEqual(result.counts,[1,1,0],'a foreign record cannot select a traversal');
+    assert.equal(result.same,false);
+  }else{
+    assert.deepEqual(result.counts,change?[1,1,1]:[0,0,1],'an adjacent Back uses the last verified push');
+    assert.equal(result.same,true);
+    assert.equal(result.host,'saved');
+    assert.equal(result.focus,true);
+  }
+  assert.equal(result.path,'/');
+}
+
 async function focusHistoryWork(page, mode) {
   const result = await page.evaluate(`(async()=>{
     matrix.node('draft').focus();
@@ -565,6 +600,25 @@ async function nativeDoubleBack(page, {click,wait}) {
 }
 
 export function awaitedPopTests(test,run,mode,helpers,deadline) {
+  for(const change of ['', 'visit', 'scope', 'intervening', 'restore', 'duplicate']){
+    test(`history commits adjacent Back ${change||'direct'}/${mode}`,
+      ()=>run(({page})=>adjacentBack(page,change),mode,{fixture:'window'}),deadline);
+  }
+  for(const [change,from,to] of [
+    ['', 'at>0&&recentPush?.visit===id', 'false'],
+    ['visit', 'recentPush?.visit===id', 'recentPush'],
+    ['scope', 'from&&record?.scope===routeScope', 'from'],
+    ['restore', 'recentPush=null;', ''],
+    ['intervening', 'recentPush=navigationType===', 'if(navigationType)recentPush=navigationType==='],
+  ]){
+    test(`history commits adjacent Back seed ${change||'lookup'}/${mode}`,async()=>{
+      const seed=html=>once(html,from,to);
+      const why=change==='visit'||change==='scope'?'a foreign record cannot select a traversal':
+        'an adjacent Back uses the last verified push';
+      await assert.rejects(()=>run(({page})=>adjacentBack(page,change),mode,{fixture:'window',seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.startsWith(why));
+    },deadline);
+  }
   test(`history commits focus reuse/${mode}`,()=>run(({page})=>focusHistoryWork(page,mode),mode,{fixture:'window'}),deadline);
   for(const [field,from,to] of [
     ['write','if(fields.focus&&old.router','if(false&&fields.focus&&old.router'],

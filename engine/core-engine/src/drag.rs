@@ -1,6 +1,8 @@
 //! In-process link transfers (LLP 1263.003 and LLP 1231.000 D21).
+pub use super::transfer::LiftStyle;
 use super::{transfer, CoreEngine};
 use exact_core::SlotId;
+pub use exact_core_plan::native_tables::LiftBackground;
 use exact_engine_api::Engine;
 use exact_plan::EventKind;
 use exact_scene::Target;
@@ -228,6 +230,14 @@ impl CoreEngine {
             drag.destination = Some(visit);
         }
         Ok(Some(visit))
+    }
+
+    /// Read the current appearance without rebuilding the offered data.
+    /// An appearance change alone does not publish a scene revision.
+    pub fn lift_style(&self, node: u32) -> Option<LiftStyle> {
+        let mount = self.drag_mount(node)?;
+        let reader = self.session.as_ref()?.reader();
+        transfer::lift(&reader.get(mount.slot)?.properties)
     }
 
     pub fn drag_source(&self, node: u32) -> Option<DragSource> {

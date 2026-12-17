@@ -401,14 +401,9 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
 }
 
 pub(crate) fn back_or_select(plan: &Plan) -> bool {
-    use exact_plan::{Opcode, Stdlib};
-    let calls = [
-        Stdlib::Back as u64,
-        Stdlib::Select as u64,
-        Stdlib::Reset as u64,
-    ];
+    let calls = [Stdlib::Back, Stdlib::Select, Stdlib::Reset].map(|op| op as u64);
     plan.actions.iter().any(|action| {
-        exact_plan::bytecode::instructions(plan.code(action.body))
+        instructions(plan.code(action.body))
             .flatten()
             .any(|i| i.op == Opcode::Call && calls.contains(&i.args[0]))
     })

@@ -244,6 +244,9 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      for a region. For other roles, a second lookup can walk a button’s
      caption subtree again. Read a link’s name once and use its text when
      the name is empty. Write only the properties that change.
+     Read the native subrole when installing a role because the default
+     can depend on that role. Until the next role change compare against
+     the last assignment, including direct writes to the native view.
      When recycling, restore the native group role and clear the subrole,
      name and identifier. Restore the enabled state and reset hidden state.
      Every button remembers native selection assignments and clears

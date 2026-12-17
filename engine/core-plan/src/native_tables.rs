@@ -1,6 +1,33 @@
 //! Optional native scene readers selected from property and style declarations.
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
 
+/// Ordinals of the lift background on a native DragOffer (LLP 1263.003).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LiftBackground {
+    #[default]
+    Auto,
+    Transparent,
+    Background,
+    Grouped,
+    SecondaryGrouped,
+    TertiaryGrouped,
+}
+
+impl LiftBackground {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "auto" => Self::Auto,
+            "transparent" => Self::Transparent,
+            "-exact-background" => Self::Background,
+            "-exact-grouped-background" => Self::Grouped,
+            "-exact-secondary-grouped-background" => Self::SecondaryGrouped,
+            "-exact-tertiary-grouped-background" => Self::TertiaryGrouped,
+            _ => return None,
+        })
+    }
+}
+
 /// Asset paths must resolve inside the app bundle on every host.
 pub fn bundled_tab_icon(src: &str) -> bool {
     src.starts_with("assets/")

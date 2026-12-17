@@ -275,6 +275,12 @@ spaces and punctuation within left-to-right text. Try pasting a long
 line ending in “Hello!”, then press Left and type immediately. The new
 text goes before the exclamation point.
 
+In Notes, paste a long paragraph starting with a word in English.
+Press Ctrl+A, then Right and type X. The field can append X while
+the paragraph is still wrapping. Undo and try Left instead. X should
+appear at the start. If both ends read right to left, the arrow
+waits for Windows to order the selection on screen.
+
 In Notes, paste a long paragraph ending in `Done.`, press Left and
 immediately type X. The note should end in `DoneX.`. Press Ctrl+Z to
 restore the sentence. Repeat with `v2.0`, `(end)` and `東京。`. Look for

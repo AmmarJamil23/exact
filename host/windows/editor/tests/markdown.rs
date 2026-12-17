@@ -184,6 +184,12 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("https://example.org ", true),
         ("[text](url) ![pic](img)", true),
         ("[see\nthis](ref)", true),
+        ("`name 🦊` ", true),
+        ("` padded ` **open", false),
+        ("`` padded `` ", true),
+        ("`line\nline` ", true),
+        ("` unfinished", false),
+        ("```rust\n", false),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),
@@ -199,10 +205,19 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         let mut expected = vec![0; doc.units()];
         for span in parsed.spans {
             let mut style = span.style & (md::BOLD | md::ITALIC | md::STRIKE);
-            if span.style & (md::LINK | md::IMAGE) != 0 && span.style & md::MARKER == 0 {
+            if span.style & md::MARKER != 0 {
+                style |= md::MARKER;
+            } else if span.style & md::CODE != 0 {
+                style |= md::CODE;
+            } else if span.style & (md::LINK | md::IMAGE) != 0 {
                 style |= md::LINK;
             }
             expected[span.range.start as usize..span.range.end as usize].fill(style);
+        }
+        for block in parsed.paragraphs {
+            if matches!(block.kind, md::ParagraphKind::Code(_)) {
+                expected[block.range.start as usize..block.range.end as usize].fill(md::CODE);
+            }
         }
         let mut view = doc.markdown().unwrap();
         assert_eq!(view.context(97).len() <= 64, local, "{add:?}");
@@ -217,6 +232,8 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
                 let flags = (u8::from(run.italic) * md::ITALIC)
                     | (u8::from(run.bold) * md::BOLD)
                     | (u8::from(run.strike) * md::STRIKE)
+                    | (u8::from(run.rgba == 0x596679ff) * md::MARKER)
+                    | (u8::from(run.rgba == 0x126553ff) * md::CODE)
                     | (u8::from(run.rgba == 0x1558b2ff) * md::LINK);
                 actual[run.range].fill(flags);
             }
