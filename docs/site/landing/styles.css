@@ -1376,18 +1376,3 @@ header {
     padding-right: 4px;
   }
 }
-
-.icon.marionette,
-.icon.vue,
-.icon.angular {
-  font-weight: 700;
-}
-.icon.marionette {
-  color: #287a9a;
-}
-.icon.vue {
-  color: #26946b;
-}
-.icon.angular {
-  color: #dd0031;
-}

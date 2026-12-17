@@ -179,8 +179,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       framework.id, metric.values[index] === null ? '—' : metric.values[index].toFixed(metric.digits) + (metric.unit ? ` ${metric.unit}` : ''),
     ]));
   };
-  const exactId = comparison.frameworks.find(framework => framework.name === 'Exact').id;
-  const exactResult = page => page.locator(`#results tr[data-framework="${exactId}"]`).evaluate(row => ({
+  const frameworkResult = (page, id) => page.locator(`#results tr[data-framework="${id}"]`).evaluate(row => ({
     value: row.querySelector('.median').textContent.trim(),
     rank: row.cells[0].textContent.trim(),
     bars: row.querySelectorAll('.bar').length,
@@ -189,11 +188,11 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
 
   test('landing keeps recorded benchmark values and the docs link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
     await visit(page, '/', false);
-    expect(await tableValues(page)).toEqual(expectedValues('feed-desktop'));
-    expect(await exactResult(page)).toEqual(unmeasured);
+    expect(await tableValues(page)).toEqual(expectedValues('lcp-home'));
+    expect(await frameworkResult(page, 'exact')).toEqual({ value: '56 ms', rank: '1', bars: 1 });
+    expect(await frameworkResult(page, 'vanilla')).toEqual({ value: '68 ms', rank: '3=', bars: 1 });
     expect(await page.getByTestId('landing-page').innerText()).toContain(comparison.label);
-    expect(await page.getByTestId('landing-page').innerText()).toMatch(/Exact[^.]*not (?:been )?measured/i);
-    expect(await page.locator(`a[href="${comparison.source.url}"]`).count()).toBeGreaterThan(0);
+    expect(await page.getByTestId('landing-page').innerText()).toContain('Initial Conduit benchmark supplied with the prototype. Not yet reproduced against the current repo.');
     await openLandingDocs(page);
     await page.getByTestId('home-page').waitFor();
   }));
@@ -204,27 +203,28 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await visit(page, '/');
-    expect(await tableValues(page)).toEqual(expectedValues('feed-desktop'));
-    expect(await exactResult(page)).toEqual(unmeasured);
+    expect(await tableValues(page)).toEqual(expectedValues('lcp-home'));
+    expect(await frameworkResult(page, 'exact')).toEqual({ value: '56 ms', rank: '1', bars: 1 });
+    expect(await frameworkResult(page, 'vanilla')).toEqual({ value: '68 ms', rank: '3=', bars: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     const metrics = page.getByRole('tablist', { name: 'Benchmark metrics' });
     await metrics.getByRole('tab', { selected: true }).focus();
     await page.keyboard.press('ArrowRight');
-    expect(await metrics.getByRole('tab', { selected: true }).getAttribute('data-metric')).toBe('feed-mobile');
-    expect(await tableValues(page)).toEqual(expectedValues('feed-mobile'));
-    expect(await exactResult(page)).toEqual(unmeasured);
+    expect(await metrics.getByRole('tab', { selected: true }).getAttribute('data-metric')).toBe('lcp-article');
+    expect(await tableValues(page)).toEqual(expectedValues('lcp-article'));
     expect(await metrics.getByRole('tab', { selected: true }).evaluate(node => node === document.activeElement)).toBe(true);
 
     const categories = page.getByRole('tablist', { name: 'Benchmark categories' });
     for (const [group, ids] of [
-      ['Interaction', ['article-desktop', 'article-mobile']],
-      ['Memory and weight', ['heap', 'js-gzip']],
+      ['Load', ['cls-home']],
+      ['Interaction', ['favourite', 'open-article']],
+      ['Memory and weight', ['heap', 'page-bytes', 'js-bytes', 'requests']],
     ]) {
       await categories.getByRole('tab', { name: group, exact: true }).click();
       for (const id of ids) {
         await metrics.locator(`[data-metric="${id}"]`).click();
         expect(await tableValues(page)).toEqual(expectedValues(id));
-        expect(await exactResult(page)).toEqual(unmeasured);
+        if (id === 'open-article') expect(await frameworkResult(page, 'datastar')).toEqual(unmeasured);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       }
     }

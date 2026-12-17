@@ -8,7 +8,7 @@ This directory is the Exact documentation site (`exact.expo.dev`), built directl
 
 ## Landing page
 
-Edit `landing/index.html`, `landing/styles.css`, `landing/script.js` and `landing/theme.js` for the root page. `landing/benchmarks.ts` reads `landing/conduit-results.json` at build time. The imported Conduit dataset links to a pinned public report and identifies Exact as unmeasured. Add an Exact result only from the same workload and measurement protocol. Keep the page copy in `pages/root.md` in sync; its benchmark content is generated from the same measurements. The main CTA opens `/docs`.
+Edit `landing/index.html`, `landing/styles.css`, `landing/script.js` and `landing/theme.js` for the root page. `landing/benchmarks.ts` reads `landing/conduit-results.json` at build time. The Conduit dataset preserves the initial results supplied with the prototype, with the archive hash and source path. Keep its preliminary label until the benchmark has been reproduced against the current repo. Keep the page copy in `pages/root.md` in sync; its benchmark content is generated from the same measurements. The main CTA opens `/docs`.
 
 ## Publishing
 

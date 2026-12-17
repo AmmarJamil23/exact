@@ -1,188 +1,151 @@
 {
   "schemaVersion": 1,
-  "label": "October 2026",
+  "label": "Preliminary results",
   "source": {
-    "repository": "marionettejs/marionette-realworld-example-app",
-    "revision": "00dc2c8e469f3d62470b1a63a66ff9892eb3fdff",
-    "path": "docs/metrics/full-final-run/summary.json",
-    "url": "https://github.com/marionettejs/marionette-realworld-example-app/blob/00dc2c8e469f3d62470b1a63a66ff9892eb3fdff/docs/metrics/full-final-run/summary.json",
-    "methodUrl": "https://github.com/marionettejs/marionette-realworld-example-app/blob/00dc2c8e469f3d62470b1a63a66ff9892eb3fdff/docs/benchmark-comparison.md",
-    "rawUrl": "https://github.com/marionettejs/marionette-realworld-example-app/blob/00dc2c8e469f3d62470b1a63a66ff9892eb3fdff/docs/metrics/full-final-run/results.json",
-    "licenseUrl": "https://github.com/marionettejs/marionette-realworld-example-app/blob/00dc2c8e469f3d62470b1a63a66ff9892eb3fdff/LICENSE"
+    "kind": "prototype",
+    "archive": "exact-shareout-deploy.tar.gz",
+    "path": "dist/script.js",
+    "sha256": "f82395f2a6adcf056c346f433d1d6fd8c8b7670440e024e40b5c532299f40bed"
   },
-  "samples": 10,
-  "warmups": 2,
-  "memoryTrials": 3,
-  "memoryWarmupCycles": 10,
-  "memoryCycles": 100,
-  "measuredAt": "2026-10-04T15:01:32.910Z",
-  "browser": "153.0.8010.12",
-  "node": "v24.19.0",
-  "machine": {
-    "platform": "darwin",
-    "arch": "arm64",
-    "cpus": "Apple M2 Pro",
-    "memoryBytes": 17179869184
-  },
-  "profiles": {
-    "desktop": {
-      "name": "Desktop",
-      "viewport": [1440, 900],
-      "cpuSlowdown": 1,
-      "latencyMs": 0,
-      "downloadMbps": null,
-      "uploadMbps": null
-    },
-    "mobile": {
-      "name": "Mobile lab",
-      "viewport": [390, 844],
-      "cpuSlowdown": 4,
-      "latencyMs": 80,
-      "downloadMbps": 1.6,
-      "uploadMbps": 0.75
-    }
-  },
-  "apiDelayMs": 40,
   "frameworks": [
     {
       "id": "exact",
       "name": "Exact",
-      "icon": "exact",
-      "measured": false
+      "icon": "exact"
     },
     {
-      "id": "marionette",
-      "name": "Marionette",
-      "icon": "marionette",
-      "measured": true
-    },
-    {
-      "id": "vue",
-      "name": "Vue",
-      "icon": "vue",
-      "measured": true
+      "id": "vanilla",
+      "name": "vanilla",
+      "icon": "js"
     },
     {
       "id": "react",
-      "name": "React FSD",
-      "icon": "react",
-      "measured": true
+      "name": "React",
+      "icon": "react"
     },
     {
-      "id": "angular",
-      "name": "Angular",
-      "icon": "angular",
-      "measured": true
+      "id": "next",
+      "name": "Next",
+      "icon": "next"
     },
     {
       "id": "svelte",
+      "name": "Svelte",
+      "icon": "svelte"
+    },
+    {
+      "id": "sveltekit",
       "name": "SvelteKit",
-      "icon": "svelte",
-      "measured": true
+      "icon": "sveltekit"
+    },
+    {
+      "id": "solid",
+      "name": "Solid",
+      "icon": "solid"
+    },
+    {
+      "id": "solidstart",
+      "name": "SolidStart",
+      "icon": "solid"
+    },
+    {
+      "id": "qwik",
+      "name": "Qwik",
+      "icon": "qwik"
+    },
+    {
+      "id": "datastar",
+      "name": "Datastar",
+      "icon": "rocket"
+    },
+    {
+      "id": "expo",
+      "name": "Expo",
+      "icon": "expo"
     }
   ],
   "metrics": [
     {
-      "id": "feed-desktop",
+      "id": "lcp-home",
       "group": "Load",
-      "label": "Feed, desktop",
-      "description": "Time until the 20 article previews and tags are present, followed by two animation frames. Desktop profile.",
+      "label": "LCP, home",
+      "description": "Largest Contentful Paint on the home page.",
       "unit": "ms",
-      "digits": 1,
-      "profile": "desktop",
-      "values": [
-        null,
-        141.35000002384186,
-        140.89999997615814,
-        408.4499999284744,
-        175.85000002384186,
-        139.20000004768372
-      ]
+      "digits": 0,
+      "values": [56, 68, 84, 356, 72, 72, 76, 72, 76, 64, 68]
     },
     {
-      "id": "feed-mobile",
+      "id": "lcp-article",
       "group": "Load",
-      "label": "Feed, mobile lab",
-      "description": "Time until the 20 article previews and tags are present, followed by two animation frames. Simulated mobile profile.",
+      "label": "LCP, article",
+      "description": "Largest Contentful Paint on the article page.",
       "unit": "ms",
-      "digits": 1,
-      "profile": "mobile",
-      "values": [
-        null,
-        792.9500000476837,
-        832.2500001192093,
-        1404.0500000715256,
-        1292.2999999523163,
-        589.9500000476837
-      ]
+      "digits": 0,
+      "values": [40, 76, 84, 360, 76, 68, 80, 68, 68, 60, 68]
     },
     {
-      "id": "article-desktop",
-      "group": "Interaction",
-      "label": "Article, desktop",
-      "description": "Article readiness after a synthetic click, including two animation frames. Initial modules have settled. Desktop profile.",
-      "unit": "ms",
-      "digits": 1,
-      "profile": "desktop",
-      "values": [
-        null,
-        73.30000007152557,
-        82.85000002384186,
-        335.10000002384186,
-        100.85000002384186,
-        78.94999992847443
-      ]
+      "id": "cls-home",
+      "group": "Load",
+      "label": "CLS, home",
+      "description": "Cumulative Layout Shift on the home page (unitless).",
+      "unit": "",
+      "digits": 3,
+      "values": [0, 0.228, 0.005, 0.188, 0.225, 0.006, 0.212, 0.006, 0.006, 0.048, 0.002]
     },
     {
-      "id": "article-mobile",
+      "id": "favourite",
       "group": "Interaction",
-      "label": "Article, mobile lab",
-      "description": "Article readiness after a synthetic click, including two animation frames. Initial modules have settled. Simulated mobile profile.",
+      "label": "Favourite tap → frame",
       "unit": "ms",
-      "digits": 1,
-      "profile": "mobile",
-      "values": [
-        null,
-        174.5,
-        425.15000009536743,
-        458.0499999523163,
-        637.2500001192093,
-        158.29999995231628
-      ]
+      "digits": 0,
+      "values": [23, 38, 26, 26, 25, 24, 25, 24, 39, 39, 23],
+      "description": "Time from a favourite tap to a rendered frame."
+    },
+    {
+      "id": "open-article",
+      "group": "Interaction",
+      "label": "Open article",
+      "unit": "ms",
+      "digits": 0,
+      "values": [30, 39, 37, 39, 37, 37, 32, 31, 77, null, 328],
+      "description": "Time to open an article.",
+      "missing": ["datastar"]
     },
     {
       "id": "heap",
       "group": "Memory and weight",
-      "label": "Heap after 100 cycles",
-      "description": "Median V8 heap after 100 home/article/home cycles across three trials. Garbage collected before measurement; excludes server and native DOM memory.",
-      "unit": "MiB",
-      "digits": 2,
-      "profile": null,
-      "values": [
-        null,
-        4.090610504150391,
-        5.346946716308594,
-        5.312835693359375,
-        7.163516998291016,
-        3.4074020385742188
-      ]
+      "label": "Heap after 10 pages",
+      "unit": "MB",
+      "digits": 1,
+      "values": [7.0, 5.4, 9.3, 13.9, 8.6, 9.7, 10.0, 11.0, 24.7, 12.6, 21.0],
+      "description": "JavaScript heap after 10 pages, in the prototype’s MB units."
     },
     {
-      "id": "js-gzip",
+      "id": "page-bytes",
       "group": "Memory and weight",
-      "label": "Initial JS, gzip",
-      "description": "Requested initial JavaScript, recompressed with gzip level 9. Excludes HTML, styles, images, headers and server output.",
-      "unit": "KiB",
-      "digits": 1,
-      "profile": null,
-      "values": [
-        null,
-        55.5556640625,
-        49.326171875,
-        111.1103515625,
-        98.42578125,
-        43.98046875
-      ]
+      "label": "Page bytes, Brotli",
+      "unit": "KB",
+      "digits": 0,
+      "values": [90, 230, 301, 355, 249, 251, 233, 251, 283, 225, 475],
+      "description": "Page bytes with Brotli compression, in the prototype’s KB units."
+    },
+    {
+      "id": "js-bytes",
+      "group": "Memory and weight",
+      "label": "JS bytes",
+      "unit": "KB",
+      "digits": 0,
+      "values": [71, 18, 88, 118, 36, 36, 21, 37, 38, 12, 254],
+      "description": "JavaScript bytes in the prototype’s KB units."
+    },
+    {
+      "id": "requests",
+      "group": "Memory and weight",
+      "label": "Requests",
+      "unit": "",
+      "digits": 0,
+      "values": [5, 15, 16, 33, 17, 30, 15, 18, 59, 14, 17],
+      "description": "Number of requests."
     }
   ]
 }
