@@ -553,37 +553,32 @@ final class ReporterModule: ExactModule {
     -> String
   {
     let scope = try scope(for: args.details)
-    if !args.frames.isEmpty || !args.causes.isEmpty || args.request != nil {
-      let event = Event(level: .error)
-      let image = args.bundleDebugId.map { id in
-        let info = DebugMeta()
-        info.type = "sourcemap"
-        info.codeFile = "app:///app.bundle.mjs"
-        info.debugID = id
-        return info
-      }
-      if let image { event.debugMeta = [image] }
-      let failure = exception(args.name, args.message, args.frames, image)
-      if let request = args.request {
-        let http = SentryRequest()
-        http.method = request.method
-        http.url = request.route
-        event.request = http
-        let mechanism = Mechanism(type: "auto.http.client.exact")
-        mechanism.handled = true
-        mechanism.synthetic = true
-        failure.mechanism = mechanism
-      }
-      event.exceptions =
-        args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames, image) }
-        + [failure]
-      event.extra = ["code": args.code]
-      return try eventId(SentrySDK.capture(event: event, block: scope))
+    // nserror capture replaces a stackless javascript exception's description with its code.
+    let event = Event(level: .error)
+    let image = args.bundleDebugId.map { id in
+      let info = DebugMeta()
+      info.type = "sourcemap"
+      info.codeFile = "app:///app.bundle.mjs"
+      info.debugID = id
+      return info
     }
-    let error = NSError(
-      domain: args.name, code: Int(args.code),
-      userInfo: [NSLocalizedDescriptionKey: args.message])
-    return try eventId(SentrySDK.capture(error: error, block: scope))
+    if let image { event.debugMeta = [image] }
+    let failure = exception(args.name, args.message, args.frames, image)
+    let mechanism = Mechanism(type: args.request == nil ? "generic" : "auto.http.client.exact")
+    mechanism.handled = true
+    if let request = args.request {
+      let http = SentryRequest()
+      http.method = request.method
+      http.url = request.route
+      event.request = http
+      mechanism.synthetic = true
+    }
+    failure.mechanism = mechanism
+    event.exceptions =
+      args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames, image) }
+      + [failure]
+    event.extra = ["code": args.code]
+    return try eventId(SentrySDK.capture(event: event, block: scope))
   }
 
   func captureMessage(context: CallContext, args: LocalReporter_CaptureMessageArgs) async throws

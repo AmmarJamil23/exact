@@ -188,6 +188,17 @@ export function maskedLayout(root: ScreenFrame, controls: Control[]): ReportLayo
   return { width, height, boxes, hierarchy };
 }
 
+function errorType(error: unknown): string {
+  // custom errors and thrown objects can expose application data through name or getters.
+  try {
+    if (error instanceof TypeError) return 'TypeError';
+    if (error instanceof RangeError) return 'RangeError';
+    if (error instanceof SyntaxError) return 'SyntaxError';
+    if (error instanceof ReferenceError) return 'ReferenceError';
+  } catch {}
+  return 'Error';
+}
+
 function causesOf(error: unknown): ReportCause[] {
   const result: ReportCause[] = [];
   const seen = [error];
@@ -196,11 +207,7 @@ function causesOf(error: unknown): ReportCause[] {
       const cause: unknown = (error as Error & { cause?: unknown }).cause;
       if (!(cause instanceof Error) || seen.includes(cause)) break;
       seen.push(cause);
-      const name = cause instanceof TypeError ? 'TypeError' :
-        cause instanceof RangeError ? 'RangeError' :
-        cause instanceof SyntaxError ? 'SyntaxError' :
-        cause instanceof ReferenceError ? 'ReferenceError' : 'Error';
-      result.push({ name, frames: framesOf(cause) });
+      result.push({ name: errorType(cause), frames: framesOf(cause) });
       error = cause;
     }
   } catch {}
@@ -272,6 +279,17 @@ async function captureFailure(recorder: Exceptions, event: ExceptionReport, orig
   const approved = recorder.beforeSend ? await recorder.beforeSend(event, original) : event;
   if (!approved) throw new Error('Report filtered');
   return recorder.captureException(approved);
+}
+
+export async function reportException(
+  recorder: Exceptions, original: unknown,
+  options: { error?: Description; details?: ReportDetails } = {},
+): Promise<string> {
+  const { name, message, code } = options.error ?? { name: errorType(original), message: 'Handled application error', code: 0 };
+  return captureFailure(recorder, {
+    name, message, code, frames: framesOf(original), causes: causesOf(original), bundleDebugId, request: null,
+    details: context(options.details),
+  }, original);
 }
 
 export async function reportMessage(

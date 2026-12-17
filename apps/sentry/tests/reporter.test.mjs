@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
 import {
-  remoteParent, reportAction, reportFields, reportMessage, reportingOptions, traceparent, traceRequest, withErrorReporting,
-  withExpoUpdate, withTrace,
+  remoteParent, reportAction, reportException, reportFields, reportMessage, reportingOptions, traceparent, traceRequest,
+  withErrorReporting, withExpoUpdate, withTrace,
 } from '../report.ts';
 
 function receiver() {
@@ -54,6 +54,39 @@ test('a minimal deployment records errors with fresh metadata and no optional te
   expect(items.map(([header]) => header.type)).toEqual(['event', 'client_report']);
   expect(items[1][1].discarded_events).toEqual([{ reason: 'sample_rate', category: 'span', quantity: 1 }]);
   expect(items[0][1]).toMatchObject({ event_id: id, environment: 'test' });
+});
+
+test('a caught error keeps safe frames, causes and an event ID without starting a trace', async () => {
+  const { reporter, items } = await readyReceiver();
+  const cause = new RangeError('private cause');
+  const original = new TypeError('private value', { cause });
+  original.name = 'private name';
+  original.stack = 'private name: private value\n    at save (app.bundle.mjs:19:2)';
+  const id = await reportException(reporter, original);
+  await reportException(reporter, 'private string', {
+    error: { name: 'PaymentError', message: 'Card declined', code: 42 },
+    details: { level: 'warning', tags: [{ key: 'screen', value: 'cart' }] },
+  });
+  const dropped = { ...reporter, beforeSend: (_, value) => {
+    expect(value).toBe(original);
+    return null;
+  } };
+  await expect(reportException(dropped, original)).rejects.toThrow('filtered');
+  await reporter.destroy();
+  expect(items.map(([h]) => h.type)).toEqual(['event', 'event']);
+  const [first, second] = items.map(([, event]) => event);
+  expect(first.event_id).toBe(id);
+  expect(first.exception.values.map(v => v.type)).toEqual(['RangeError', 'TypeError']);
+  expect(first.exception.values.at(-1)).toMatchObject({
+    value: 'Handled application error',
+    mechanism: { type: 'generic', handled: true },
+    stacktrace: { frames: [{ function: 'save', filename: 'app.bundle.mjs', lineno: 19, colno: 2 }] },
+  });
+  expect(second).toMatchObject({ level: 'warning', tags: { screen: 'cart' }, contexts: { error: { code: 42 } } });
+  expect(second.exception.values.at(-1)).toEqual({
+    type: 'PaymentError', value: 'Card declined', mechanism: { type: 'generic', handled: true },
+  });
+  expect(JSON.stringify(items)).not.toContain('private');
 });
 
 test('beforeSend can redact the final report without transmitting the original error', async () => {

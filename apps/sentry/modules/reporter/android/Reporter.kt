@@ -575,15 +575,15 @@ suspend fun captureException(
     }
     if (image != null) debugMeta = DebugMeta().apply { images = mutableListOf(image) }
     val failure = exception(name, message, frames, image)
+    failure.mechanism = Mechanism().apply {
+        type = if (request == null) "generic" else "auto.http.client.exact"
+        isHandled = true
+        if (request != null) synthetic = true
+    }
     if (request != null) {
         this.request = Request().apply {
             method = request.method
             url = request.route
-        }
-        failure.mechanism = Mechanism().apply {
-            type = "auto.http.client.exact"
-            isHandled = true
-            synthetic = true
         }
     }
     exceptions = causes.map { exception(it.name, "Caused by ${it.name}", it.frames, image) } + failure

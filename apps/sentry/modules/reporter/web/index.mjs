@@ -361,12 +361,12 @@ export function createReporter(transport, retryOffline = false, context) {
     },
     async captureException({ name, message, code, details, frames, causes, bundleDebugId, request }) {
       const values = causes.map(cause => exception(cause, 'Caused by ' + cause.name));
-      values.push(exception({ name, frames }, message));
+      const mechanism = request
+        ? { type: 'auto.http.client.exact', handled: true, synthetic: true }
+        : { type: 'generic', handled: true };
+      values.push({ ...exception({ name, frames }, message), mechanism });
       const event = { level: 'error', exception: { values } };
-      if (request) {
-        event.request = { method: request.method, url: request.route };
-        values.at(-1).mechanism = { type: 'auto.http.client.exact', handled: true, synthetic: true };
-      }
+      if (request) event.request = { method: request.method, url: request.route };
       if (bundleDebugId) {
         const appFrames = values.flatMap(value => value.stacktrace?.frames ?? [])
           .filter(frame => /^app\.[0-9a-f]{12}\.mjs$/.test(frame.filename));

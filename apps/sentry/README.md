@@ -1040,8 +1040,31 @@ severity change leaves the action's return value and failure path alone.
 
 The helper follows up to five linked causes. It keeps up to 32 code
 locations per error and omits exception text, directories and URL
-parameters. Use a static action name. For a handled error without a stack,
-call `captureException` directly with `frames: [], causes: [], bundleDebugId: null, request: null`.
+parameters. Use a static action name.
+
+When a caller already catches an error, use `reportException` inside
+that catch. It returns the event ID without creating another action or
+rethrowing the original value. Only report the failure once.
+
+```ts
+import { captureException } from 'local/reporter';
+import { reportException } from './report';
+
+export async function restoreCart(): Promise<string> {
+  try {
+    return await loadCart();
+  } catch (error) {
+    try { await reportException({ captureException }, error); } catch {}
+    return 'empty';
+  }
+}
+```
+
+This reports a standard error type and the text `Handled application error`.
+For a custom description or an existing trace, pass a third argument
+with `error` and `details` as in `reportAction`. Both helpers support
+the same [filter](#filter-reports-before-capture). A filtered report
+rejects without an ID.
 
 Use tags to filter events and `contexts` to describe the state at the
 time of the failure. For example, the sample's `coupon` context keeps
