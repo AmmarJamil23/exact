@@ -118,7 +118,7 @@ pub fn usage(message: impl Into<String>) -> exact_op::Envelope {
         exact_op::Outcome::refused(vec![refusal(
             USAGE,
             message,
-            "Use build APP --out NEW_DIRECTORY [--dev] [--fragment ID] [--previous DIRECTORY] [--agent-manifest] [--json]",
+            "Use build APP --out NEW_DIRECTORY [--dev] [--fragment ID] [--previous DIRECTORY] [--agent-manifest] [--json [--map]]",
         )]),
         exact_op::Receipt {
             tool: "exact-static-web".into(),

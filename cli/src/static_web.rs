@@ -29,7 +29,21 @@ pub fn main() {
     let args = given.as_deref().unwrap_or_default();
     let json = args.iter().any(|s| s == "--json");
     let mut envelope = match &given {
-        Ok(args) => build(args, json).unwrap_or_else(web::usage),
+        Ok(args) => build(args, json).unwrap_or_else(|message| {
+            let mut result = web::usage(message);
+            if !json && args.iter().any(|s| s == "--map") {
+                for finding in &mut result.findings {
+                    finding.doc = "web/README.md#private-typescript-source-maps".into();
+                    for fix in &mut finding.fixes {
+                        if let exact_diag::Action::Command { argv } = &mut fix.action {
+                            argv.extend(["--map".into(), "--json".into()]);
+                            fix.title = "Keep the JSON report with source maps outside the published directory".into();
+                        }
+                    }
+                }
+            }
+            result
+        }),
         Err(_) => web::usage("Arguments must be UTF-8"),
     };
     let include_closure = args.iter().any(|s| s == "--closure");

@@ -1,6 +1,23 @@
 use std::process::Command;
 
 #[test]
+fn a_private_map_refusal_keeps_the_requested_map_in_the_suggested_command() {
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path().join("site");
+    let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .args(["--static-web", "build", "app", "--map", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!out.exists());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("outside the published directory"));
+    assert!(text.contains("exact --static-web build APP --out DIRECTORY --map --json"));
+    assert!(text.contains("web/README.md#private-typescript-source-maps"));
+}
+
+#[test]
 fn a_build_without_bun_reports_its_brotli_counts() {
     let temp = tempfile::tempdir().unwrap();
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
