@@ -507,7 +507,7 @@ fn show(
             Default::default(),
             font,
             channels,
-            installed.as_ref(),
+            installed.map(|v| v.facts()),
             Some(service()),
         )
     })

@@ -1147,6 +1147,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
 #[test]
 #[ignore = "requires a Windows desktop, without taking focus"]
 fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> {
+    let _desktop = isolated::enter()?;
     let window = window()?;
     let hwnd = window.0;
     let text = format!("東京{}W", "Latin עברית كتب ".repeat(512));
@@ -1177,6 +1178,21 @@ fn seeded_restore_uses_the_logical_width_even_with_a_fixed_clip() -> Result<()> 
     assert!(wide != narrow);
     assert!(home(153, false)? == wide);
     assert!(home(152, false)? == narrow);
+
+    // A hidden window can have no destination pixels on a private desktop.
+    // Its first visible paint must still copy the fully rendered field.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd).ok()?;
+    }
+    assert_eq!(line.draw(&store, area, 120, 0)?, 0);
+    let first = pixels_across(hwnd, area, 191)?;
+    store.invalidate_layout();
+    Line::new()?.paint(&store, area, 120)?;
+    let fresh = pixels_across(hwnd, area, 191)?;
+    assert!(fresh.windows(2).any(|p| p[0] != p[1]), "blank reference");
+    assert!(first == fresh, "missing ink on the first visible paint");
+
     store.invalidate_layout();
     store.set_wrap_width(153)?;
     assert_eq!(
