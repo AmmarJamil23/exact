@@ -648,6 +648,7 @@ fn build_compiled(
         swift_sources.push(swift_dir.join("DragDrop.swift"));
     }
     if selected.origin {
+        swift_sources.push(ws.join("apple/origin/OriginWake.swift"));
         swift_sources.push(swift_dir.join("OriginStartup.swift"));
     }
     if selected.worker_engine {

@@ -344,6 +344,10 @@ fn compile_simulator_binary(dir: &Path, origin_startup_source: &str) -> PathBuf 
             "-target",
             arch,
             origin_path.to_str().unwrap(),
+            repo_root()
+                .join("apple/origin/OriginWake.swift")
+                .to_str()
+                .unwrap(),
             harness_path.to_str().unwrap(),
             "-o",
             bin_path.to_str().unwrap(),

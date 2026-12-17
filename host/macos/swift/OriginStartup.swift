@@ -1,51 +1,17 @@
 import AppKit
 import Foundation
-import os
 
 /// Session-owned AppKit startup controller for local-first Origin apps (`apps/notes/fixtures/local`,
 /// `LLP 1172.026.006`, `LLP 1252` Slice 2). Keeps origin data under the user's Application
 /// Support directory (`<bundleId>/Origin`), never touches UIKit, and pumps
 /// `exact_origin_begin` / `exact_origin_pump` / `exact_origin_session_pump` cleanly on main.
-private final class MacOriginWake: Sendable {
-  private let state = OSAllocatedUnfairLock(
-    initialState: (current: 0, queued: false, wanted: nil as Int?))
-  private let drain: @MainActor @Sendable (Int) -> Void
-
-  init(_ drain: @escaping @MainActor @Sendable (Int) -> Void) { self.drain = drain }
-
-  func advance() -> Int {
-    state.withLock {
-      $0.current += 1
-      return $0.current
-    }
-  }
-
-  func signal(_ attempt: Int) {
-    let shouldEnqueue = state.withLock { s -> Bool in
-      guard s.current == attempt else { return false }
-      s.wanted = attempt
-      guard !s.queued else { return false }
-      s.queued = true
-      return true
-    }
-    guard shouldEnqueue else { return }
-    DispatchQueue.main.async {
-      let next = self.state.withLock { s -> Int? in
-        s.queued = false
-        return s.wanted == s.current ? s.current : nil
-      }
-      if let next { self.drain(next) }
-    }
-  }
-}
-
 @MainActor
 final class MacOriginStartup {
   private weak var hostView: SessionView?
   private var start: OpaquePointer?
   private var deadline: DispatchWorkItem?
   private var attempt = 0
-  private lazy var wake = MacOriginWake { [weak self] token in
+  private lazy var wake = OriginWake { [weak self] token in
     self?.pump(token)
   }
 
@@ -85,8 +51,8 @@ final class MacOriginStartup {
     let ctx = Unmanaged.passRetained(wake).toOpaque()
     start = exact_origin_begin(
       planPath, dirPath, w, h, font, measureStyledTextMac, attempt, ctx,
-      { Unmanaged<MacOriginWake>.fromOpaque($0!).takeUnretainedValue().signal($1) },
-      { Unmanaged<MacOriginWake>.fromOpaque($0!).release() })
+      { Unmanaged<OriginWake>.fromOpaque($0!).takeUnretainedValue().signal($1) },
+      { Unmanaged<OriginWake>.fromOpaque($0!).release() })
     pump(attempt)
   }
 

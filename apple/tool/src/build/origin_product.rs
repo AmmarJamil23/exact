@@ -359,6 +359,7 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         *header += include_str!("../../tests/origin/Probe.h");
         sources.push(probe.source.to_owned());
     } else {
+        sources.push(root().join("apple/origin/OriginWake.swift"));
         sources.push(root().join("apple/swift/OriginStartup.swift"));
         if simulator {
             *swift += "@inline(__always) func originProbeControl(_ startup: OriginStartup, _ control: OriginProbeControl) {}\n";
