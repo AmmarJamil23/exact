@@ -354,6 +354,88 @@ component App:
         expect(await list.locator(':focus').allTextContents()).toEqual(['Show']);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`the bottom safe area changes at a fixed viewport size (dev=${dev})`, async () => {
+      const source = `type Viewport = { safeAreaBottom: number }
+component App:
+  resource viewport = exactViewport() as shape Viewport
+  view:
+    column viewport-fit="cover":
+      text viewport.safeAreaBottom.toString() testId="reading"
+      box height="env(safe-area-inset-bottom)" testId="band"
+`;
+      const {result,out} = build(`safe-bottom-${dev}`,source,dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+        const cdp = await page.context().newCDPSession(page);
+        const change = bottom => cdp.send('Emulation.setSafeAreaInsetsOverride', {
+          insets:{top:0,right:0,bottom,left:0}
+        });
+        await change(34);
+        await page.goto(url.href);
+        await page.waitForFunction(() => document.querySelector('[data-testid=reading]')?.textContent === '34');
+        await page.evaluate(() => {
+          window.resizes = 0;
+          addEventListener('resize', () => window.resizes++);
+        });
+        for (const bottom of [55,81,34,0,21]) {
+          await change(bottom);
+          await page.evaluate(async () => {
+            for (let i=0; i<4; i++) await new Promise(requestAnimationFrame);
+          });
+          expect(await page.evaluate(() => window.resizes)).toBe(0);
+          expect((await page.getByTestId('band').boundingBox()).height).toBe(bottom);
+          expect(await page.getByTestId('reading').textContent()).toBe(String(bottom));
+        }
+        const probes = page.locator('html > div');
+        expect(await probes.count()).toBe(1);
+        await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true})));
+        expect(await probes.count()).toBe(1);
+        await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true})));
+        await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+        expect(await probes.count()).toBe(0);
+      }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
+    });
+    test(`safe area edges can trade places at a fixed size (dev=${dev})`, async () => {
+      const source = `type Viewport = { safeAreaTop: number, safeAreaRight: number, safeAreaBottom: number, safeAreaLeft: number }
+component App:
+  resource v = exactViewport() as shape Viewport
+  view:
+    column viewport-fit="cover":
+      text \`\${v.safeAreaTop},\${v.safeAreaRight},\${v.safeAreaBottom},\${v.safeAreaLeft}\` testId="reading"
+`;
+      const {result,out} = build(`safe-edges-${dev}`,source,dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+        const cdp = await page.context().newCDPSession(page);
+        const change = (top,right,bottom,left) => cdp.send('Emulation.setSafeAreaInsetsOverride', {
+          insets:{top,right,bottom,left}
+        });
+        await change(11,31,23,17);
+        await page.goto(url.href);
+        await page.waitForFunction(() => document.querySelector('[data-testid=reading]')?.textContent === '11,31,23,17');
+        const probes = page.locator('html > div');
+        expect(await probes.count()).toBe(2);
+        for (const edges of [[11,17,23,31],[23,17,11,31],[0,84,34,0],[20,0,0,0],[0,0,0,0]]) {
+          await change(...edges);
+          await page.evaluate(async () => {
+            for (let i=0; i<4; i++) await new Promise(requestAnimationFrame);
+          });
+          expect(await page.getByTestId('reading').textContent()).toBe(edges.join(','));
+        }
+        // The browser override accepts only integers. Supply a fractional CSS
+        // value at the same boundary as a device with three pixels per point.
+        await probes.evaluateAll(async boxes => {
+          for (const box of boxes) {
+            box.style.cssText = box.style.cssText.replace(/env\(safe-area-inset-top[^)]*\)/g, '2.666667px');
+          }
+          for (let i=0; i<4; i++) await new Promise(requestAnimationFrame);
+        });
+        const [top] = (await page.getByTestId('reading').textContent()).split(',');
+        expect(Number(top)).toBeCloseTo(8 / 3, 5);
+        await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide')));
+        expect(await probes.count()).toBe(0);
+      }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
+    });
     test(`a bound split yields to modal sheets (dev=${dev})`, async () => {
       const source = `routes nav:
   home "/"

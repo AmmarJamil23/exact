@@ -9,7 +9,7 @@ final class MacVectorStore {
   convenience init() {
     let data =
       Bundle.main.url(forResource: "vectors", withExtension: "bin")
-      .flatMap { try? Data(contentsOf: $0) } ?? Data()
+      .flatMap { url in try? Data(contentsOf: url, options: .mappedIfSafe) } ?? Data()
     self.init(data: data)
   }
 
