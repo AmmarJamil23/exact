@@ -1214,6 +1214,21 @@ once. Run `bun apps/sentry/tests/checkout.browser.mjs` with Chromium
 installed to compile both apps, test retries online and offline, and
 check that feedback links to the correct checkout error.
 
+To find the declaration from a native report, use the `kind` and
+`subject` in `contexts.contract`. For the example's `saved` mutation,
+take the private [plan map](#find-the-original-typescript-line-on-native)
+from the same build, plus the installed plan and the source you used.
+
+```sh
+unzip -p "$work/sentry.apk" assets/app.plan > "$work/installed.plan"
+bun apps/sentry/locate.mjs --contract "$work/symbols/app.plan.map.json" "$work/installed.plan" path/to/app.contract mutation saved
+```
+
+Use `hello.plan` in the iOS bundle or `Contents/Resources/plan.bin`
+on macOS. The reader checks both hashes and the declaration before
+printing the file, component, line and column. It handles directly named
+resources and mutations. Collections and writes have no such map entries.
+
 ### Filter reports before capture
 
 Add a `beforeSend` function to the recorder passed to `reportAction`.

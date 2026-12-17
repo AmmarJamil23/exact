@@ -30,6 +30,29 @@ export function nativeSymbols(directory, bytecode, recordedDigest) {
   return { bundle: bundle.toString(), map: JSON.parse(map.toString()) };
 }
 
+// the compiler records both state and mutations as slots. verify the declaration in the
+// supplied source before returning a location. never open a path taken from the map.
+export function contractLocation(mapFile, plan, source, kind, subject) {
+  const map = JSON.parse(readFileSync(mapFile, 'utf8'));
+  verified(plan, map.digest);
+  const group = kind === 'mutation' ? map.slots : kind === 'resource' ? map.resources : null;
+  if (!group || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(subject) || !Object.hasOwn(group, subject)) {
+    throw new Error('Expected the name of a mapped resource or mutation.');
+  }
+  const { file, line, col, component } = group[subject];
+  const record = map.sources.find(entry => entry.file === file);
+  if (!record || ![line, col].every(n => Number.isSafeInteger(n) && n > 0)) {
+    throw new Error('Missing Contract source location.');
+  }
+  const text = verified(source, record.sha256).toString();
+  const declaration = text.split('\n')[line - 1]?.slice(col - 1);
+  const match = /^(resource|mutation)[ \t]+([A-Za-z_]\w*)\b/.exec(declaration ?? '');
+  if (!match || match[1] !== kind || match[2] !== subject) {
+    throw new Error('The source at that location does not declare this request.');
+  }
+  return { filename: basename(source), component, lineno: line, colno: col };
+}
+
 export function createBuildId(file) {
   const id = randomUUID();
   writeFileSync(file, "export const bundleDebugId: string | null = '" + id + "';\n", { flag: 'wx' });

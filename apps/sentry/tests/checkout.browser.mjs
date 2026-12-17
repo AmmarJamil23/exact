@@ -25,7 +25,14 @@ function recipe(root) {
   writeFileSync(join(app, 'app.contract'), contract);
   writeFileSync(join(app, 'app.ts'), ts[0] + '\n' + ts.at(-1));
   execFileSync('exact', ['check', join(app, 'app.contract'), '--strict']);
-  execFileSync('contract', ['build', join(app, 'app.contract'), '--target', 'android', '-o', join(root, 'app.plan')]);
+  const plan = join(root, 'app.plan');
+  const source = join(app, 'app.contract');
+  execFileSync('contract', ['build', source, '--target', 'android', '--map', '-o', plan]);
+  const location = execFileSync('bun', [
+    join(sample, 'locate.mjs'), '--contract', plan + '.map.json', plan, source, 'mutation', 'saved',
+  ]);
+  const lineno = contract.split('\n').findIndex(line => line.includes('mutation saved ')) + 1;
+  assert.deepEqual(JSON.parse(location), { filename: 'app.contract', component: 'App', lineno, colno: 3 });
   return app;
 }
 

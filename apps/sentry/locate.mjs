@@ -1,10 +1,17 @@
 import { SourceMap } from 'node:module';
 import { createInterface } from 'node:readline';
 import { basename } from 'node:path';
-import { nativeSymbols, webSymbols } from './symbols.mjs';
+import { contractLocation, nativeSymbols, webSymbols } from './symbols.mjs';
 
 // enrich sentry local's event summaries without sending the map or source anywhere.
 const args = process.argv.slice(2);
+if (args[0] === '--contract') {
+  if (args.length !== 6) {
+    throw new Error('Usage: bun locate.mjs --contract <plan.map.json> <installed.plan> <source.contract> <kind> <subject>');
+  }
+  console.log(JSON.stringify(contractLocation(...args.slice(1))));
+  process.exit(0);
+}
 const web = args[0] === '--web';
 if (web) args.shift();
 if (args.length !== 2) {

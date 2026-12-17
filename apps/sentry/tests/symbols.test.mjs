@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createBuildId, nativeSymbols, stageNative, stageWeb, webSymbols } from '../symbols.mjs';
+import { contractLocation, createBuildId, nativeSymbols, stageNative, stageWeb, webSymbols } from '../symbols.mjs';
 import { profileEnvelopes } from '../ibex-profile.mjs';
 
 function fixture(run) {
@@ -27,6 +27,35 @@ function fixture(run) {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+test('a contract lookup verifies the plan, the authored file and the kind of declaration', () => {
+  fixture(({ directory }) => {
+    const source = join(directory, 'app.contract');
+    const plan = join(directory, 'installed.plan');
+    const map = join(directory, 'app.plan.map.json');
+    const hash = text => createHash('sha256').update(text).digest('hex');
+    const text = 'component App:\r\n  resource price = fetchPrice() as shape int\r\n  state count = 1\r\n';
+    const file = '/build/private/app.contract';
+    const location = { file, line: 2, col: 3, component: 'App' };
+    writeFileSync(source, text);
+    writeFileSync(plan, 'plan');
+    writeFileSync(map, JSON.stringify({
+      digest: hash('plan'), sources: [{ file, sha256: hash(text) }],
+      slots: { count: { ...location, line: 3 } }, resources: { price: location, other: location },
+    }));
+    const find = (kind, name) => contractLocation(map, plan, source, kind, name);
+    expect(find('resource', 'price')).toEqual({ filename: 'app.contract', component: 'App', lineno: 2, colno: 3 });
+    expect(() => find('resource', 'other')).toThrow(/declare/);
+    expect(() => find('mutation', 'count')).toThrow(/declare/);
+    expect(() => find('mutation', 'constructor')).toThrow(/mapped/);
+    expect(() => find('write', 'price')).toThrow(/mapped/);
+    writeFileSync(source, text + '\n');
+    expect(() => find('resource', 'price')).toThrow(/match/);
+    writeFileSync(source, text);
+    writeFileSync(plan, 'other');
+    expect(() => find('resource', 'price')).toThrow(/match/);
+  });
+});
 
 test('staging keeps line offsets and refuses to reuse an unrelated identifier', () => {
   fixture(({ directory, bytecode, bundle, map, idFile, id }) => {
