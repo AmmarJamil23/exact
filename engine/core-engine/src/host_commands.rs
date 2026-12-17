@@ -306,39 +306,16 @@ where
                         | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
                 )
             });
-        let by_id = if needs_ids {
-            let numbers = &self.view.numbers;
-            let mut map = alloc::collections::BTreeMap::new();
-            if let Some(session) = self.session.as_ref() {
-                let reader = session.reader();
-                let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-                while let Some(slot) = stack.pop() {
-                    if let Some(row) = reader.get(slot) {
-                        if let Ok(Some(id)) = row
-                            .properties
-                            .owned(exact_core::scene_delta::StringProperty::Id)
-                        {
-                            if let Some(node) = numbers.held(slot).or_else(|| reader.number(slot)) {
-                                if pictures && map.contains_key(&id) {
-                                    ambiguous.insert(id);
-                                } else {
-                                    map.entry(id).or_insert((node, slot));
-                                }
-                            }
-                        }
-                    }
-                    let order = reader.child_order(slot);
-                    for i in (0..order.len()).rev() {
-                        if let Some(child) = order.get(i) {
-                            stack.push(child);
-                        }
-                    }
+        let mut by_id = alloc::collections::BTreeMap::new();
+        if let Some(session) = self.session.as_ref().filter(|_| needs_ids) {
+            for (id, row) in session.reader().named_nodes(&self.view.sites.roots) {
+                if pictures && by_id.contains_key(&id) {
+                    ambiguous.insert(id);
+                } else {
+                    by_id.entry(id).or_insert((row.number, row.id));
                 }
             }
-            map
-        } else {
-            alloc::collections::BTreeMap::new()
-        };
+        }
         for cmd in pending {
             let command = match cmd {
                 PendingHostCommand::SetScheme(s) => HostCommand::SetScheme(s),

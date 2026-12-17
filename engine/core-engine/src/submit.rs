@@ -699,6 +699,7 @@ where
                     exact_scene::NativeEvent::Navigate
                         | exact_scene::NativeEvent::Activate
                         | exact_scene::NativeEvent::Close
+                        | exact_scene::NativeEvent::Toggle
                         | exact_scene::NativeEvent::RequestClose
                         | exact_scene::NativeEvent::Focus
                         | exact_scene::NativeEvent::Blur

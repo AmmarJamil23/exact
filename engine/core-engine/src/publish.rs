@@ -138,7 +138,7 @@ where
         #[cfg(not(exact_core_no_std))]
         let next = match next {
             Some(rev) => Some(rev),
-            None if self.has_resolved_dialog_commands() => self.view.scene.effect_revision().ok(),
+            None if self.has_pending_dialog_commands() => self.view.scene.effect_revision().ok(),
             None => None,
         };
         #[cfg(not(exact_core_no_std))]
@@ -447,7 +447,7 @@ where
         #[cfg(not(exact_core_no_std))]
         let next = match next {
             Some(rev) => Some(rev),
-            None if self.has_resolved_dialog_commands() => self.view.scene.effect_revision().ok(),
+            None if self.has_pending_dialog_commands() => self.view.scene.effect_revision().ok(),
             None => None,
         };
         #[cfg(not(exact_core_no_std))]

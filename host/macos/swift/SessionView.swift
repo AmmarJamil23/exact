@@ -119,6 +119,7 @@ final class SessionView: NSView {
   }
 
   private func retirePointerAndSheets() {
+    retireAppPopovers(self)
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
       rootTrackingArea = nil

@@ -40,6 +40,14 @@ use scene_delta::{
 };
 use shared::Pool;
 pub use slot::SlotId;
+
+/// The role a live element must have when a dialog command settles.
+#[derive(Clone, Copy)]
+pub enum DialogTarget {
+    Modal,
+    Popover,
+    Anchor,
+}
 use slot::{PagedColumn, SlotAllocator};
 use vm::{MiniPlan, OpcodeTable, PlanLoader, VmBudget};
 
@@ -958,8 +966,13 @@ impl Turn<'_> {
     pub fn is_live(&self, id: SlotId) -> bool {
         self.session.arena.contains(id) && self.session.staged_text.get(id) != Some(&REMOVED_TEXT)
     }
-    /// Whether any live, staged node carries `id` and is a `<dialog>` or alertdialog popover.
-    pub fn has_dialog_target(&self, target_id: &str, popover_prop: u16) -> bool {
+    /// Resolve against this turn's writes, including removals and changes of role.
+    pub fn has_dialog_target(
+        &self,
+        target_id: &str,
+        popover_prop: u16,
+        kind: DialogTarget,
+    ) -> bool {
         use alloc::collections::{BTreeMap, BTreeSet};
         use scene_delta::{PropertyWrite, StringProperty};
         let mut ids = BTreeMap::<SlotId, alloc::string::String>::new();
@@ -1042,11 +1055,20 @@ impl Turn<'_> {
                 _ => {}
             }
         }
-        ids.iter().any(|(slot, name)| {
-            name == target_id
-                && (dialog_tags.contains(slot)
-                    || (popovers.contains(slot) && alerts.contains(slot)))
-        })
+        let Some((slot, _)) = ids
+            .iter()
+            .filter(|(_, name)| !target_id.is_empty() && *name == target_id)
+            .min_by_key(|(slot, _)| self.document_order(**slot).ok())
+        else {
+            return false;
+        };
+        match kind {
+            DialogTarget::Modal => {
+                dialog_tags.contains(slot) || (popovers.contains(slot) && alerts.contains(slot))
+            }
+            DialogTarget::Popover => popovers.contains(slot) && !alerts.contains(slot),
+            DialogTarget::Anchor => true,
+        }
     }
     /// Inspect staged semantic-tag, datetime, time-format, and removal writes in this turn.
     pub fn for_each_time_write(

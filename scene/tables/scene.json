@@ -5761,6 +5761,10 @@
     [
       "range-replacement",
       43
+    ],
+    [
+      "toggle",
+      44
     ]
   ],
   "native_field_events": [],

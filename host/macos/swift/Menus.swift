@@ -671,7 +671,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 final class MacPopoverHost: NSObject, NSPopoverDelegate {
   private var active: [UInt32: (popover: NSPopover, onClose: (UInt32) -> Void)] = [:]
 
-  func show(_ id: UInt32, content: NSView, anchor: NSView, onClose: @escaping (UInt32) -> Void) {
+  func show(_ id: UInt32, content: NSView, anchor: NSView, onClose: @escaping (UInt32) -> Void)
+    -> Bool
+  {
     close(id)
     content.removeFromSuperview()
     let vc = NSViewController()
@@ -680,8 +682,10 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     pop.behavior = .transient
     pop.delegate = self
     pop.contentViewController = vc
-    active[id] = (pop, onClose)
     pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    guard pop.isShown else { return false }
+    active[id] = (pop, onClose)
+    return true
   }
 
   var popovers: [NSPopover] { active.values.map(\.popover) }

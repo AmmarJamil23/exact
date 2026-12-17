@@ -482,6 +482,38 @@ component App:
             .filter(|k| support::keys().any(|name| name == k.as_str()))
             .cloned(),
     );
+    let popover = contract::compile(
+        r#"component App:
+  state count = 0
+  action show:
+    showPopover("options", source="anchor")
+  action hide:
+    hidePopover("options")
+  action changed:
+    count = count + 1
+  view:
+    column:
+      button id="anchor" press=show:
+        text "Open"
+      column id="options" popover="auto" toggle=changed:
+        button press=hide:
+          text "Close"
+"#,
+    )
+    .unwrap();
+    let popover = DYNAMIC
+        .admit_on(AdmissionHost::AppKit, &popover, |_, _| {})
+        .unwrap();
+    assert!(popover.missing.is_empty(), "{:?}", popover.missing);
+    let popover_keys = [
+        "command.showPopover",
+        "command.hidePopover",
+        "handlers.event.toggle",
+    ];
+    for key in popover_keys {
+        assert_eq!(popover.used.get(key), Some(&1), "{key}");
+        keys.insert(key.into());
+    }
     let mut positive = BTreeSet::new();
     let stale: Vec<_> = support::keys().filter(|key| !keys.contains(*key)).collect();
     assert!(stale.is_empty(), "stale support declarations {stale:?}");
@@ -591,6 +623,10 @@ component App:
         if host != AdmissionHost::AppKit {
             assert!(expected.remove("stdlib.rangeFrame"));
             assert!(lookup("stdlib.rangeFrame").is_none());
+            for key in popover_keys {
+                assert!(expected.remove(key), "{key}");
+                assert!(lookup(key).is_none(), "{key}");
+            }
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {

@@ -490,6 +490,7 @@ where
                 kind:
                     kind @ (exact_scene::NativeEvent::Activate
                     | exact_scene::NativeEvent::Close
+                    | exact_scene::NativeEvent::Toggle
                     | exact_scene::NativeEvent::RequestClose),
                 request,
                 value,
@@ -959,8 +960,23 @@ where
         else {
             return Verdict::Dropped;
         };
+        use exact_plan::EventKind;
+        use exact_scene::NativeEvent;
+        let mut deliver = |event, payload| {
+            if self
+                .session
+                .as_ref()
+                .expect("displayed document")
+                .handler(id, event)
+                .is_some()
+            {
+                self.deliver_action(id, event, payload, writes)
+            } else {
+                Verdict::Accepted
+            }
+        };
         let (verdict, allowed) = match kind {
-            exact_scene::NativeEvent::Activate => {
+            NativeEvent::Activate => {
                 let mouse = if cfg!(exact_host_appkit) && !value.is_empty() {
                     let Some(record) = gesture_commit::mouse(value) else {
                         return Verdict::AppRefused;
@@ -969,35 +985,18 @@ where
                 } else {
                     None
                 };
-                let event = exact_plan::EventKind::Press;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, mouse, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                (verdict, false)
+                (deliver(EventKind::Press, mouse), false)
             }
-            exact_scene::NativeEvent::Close => {
-                let event = exact_plan::EventKind::Close;
-                let has = self
-                    .session
-                    .as_ref()
-                    .expect("displayed document")
-                    .handler(id, event)
-                    .is_some();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
+            NativeEvent::Toggle => {
+                let Some((old @ ("open" | "closed"), new @ ("open" | "closed"))) =
+                    value.split_once(',')
+                else {
+                    return Verdict::AppRefused;
                 };
-                (verdict, false)
+                let record = Value::record(vec![Value::str(old), Value::str(new)]);
+                return deliver(EventKind::Toggle, Some(record));
             }
+            NativeEvent::Close => (deliver(EventKind::Close, None), false),
             exact_scene::NativeEvent::RequestClose => {
                 let session = self.session.as_mut().expect("displayed document");
                 let event = exact_plan::EventKind::Cancel;

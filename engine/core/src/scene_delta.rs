@@ -540,6 +540,16 @@ impl ReaderProjection {
             id = self.get(id)?.layout?.parent?;
         }
     }
+    /// Authored identifiers in tree order, including duplicate carriers.
+    pub fn named_nodes(
+        &self,
+        roots: &[SlotId],
+    ) -> impl Iterator<Item = (alloc::string::String, TextNode)> + '_ {
+        self.preorder(roots).flatten().filter_map(|(row, _)| {
+            let name = row.properties.owned(StringProperty::Id).ok()??;
+            Some((name, row))
+        })
+    }
     /// Read each mounted node once, in displayed preorder.
     pub fn preorder(
         &self,

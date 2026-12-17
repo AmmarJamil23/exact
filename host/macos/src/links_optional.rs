@@ -983,13 +983,19 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
 "#,
         );
     }
+    if selected.dialogs || selected.origin {
+        swift.push_str("struct MacDialogCommand { let target, action, generation, source, sourceGeneration: UInt32 }\n");
+    }
     if selected.dialogs && selected.native_hints {
         swift_link!(swift, selected.material, "GlassPanel", "@inline(__always) func macGlassPanel(_ dialogs: MacDialogHost, _ id: UInt32, _ snapshot: Snapshot, _ frame: NSRect) -> NSPanel? { nil }\n");
         if !selected.page_zoom || selected.origin {
             swift.push_str("@inline(__always) func macPopoverContent(_: SessionView, _ content: NSView, _: NSView) -> NSView { content }\n");
         }
         swift.push_str(
-            r#"func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
+            r#"func retireAppPopovers(_ host: SessionView) {
+  (host.dialogHostStorage as? MacDialogHost)?.retirePopovers()
+}
+func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false
 }
 func macInputWindow(_ host: SessionView) -> NSWindow? {
@@ -1013,7 +1019,7 @@ func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Sn
 func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot) {
   (host.dialogHostStorage as? MacDialogHost)?.syncDialogs(in: snapshot)
 }
-func applyAppDialogCommands(_ host: SessionView, _ commands: [(UInt32, Bool)]) {
+func applyAppDialogCommands(_ host: SessionView, _ commands: [MacDialogCommand]) {
   (host.dialogHostStorage as? MacDialogHost)?.applyDialogCommands(commands)
 }
 func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
@@ -1079,7 +1085,8 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
         }
     } else {
         swift.push_str(
-            r#"@inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
+            r#"@inline(__always) func retireAppPopovers(_ host: SessionView) {}
+@inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
 @inline(__always) func macInputWindow(_ host: SessionView) -> NSWindow? { host.routeSheets.front ?? host.window }
 @inline(__always) func appDialogsPresentedCount(_ host: SessionView) -> Int { 0 }
 @inline(__always) func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
@@ -1087,7 +1094,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
 @inline(__always) func requestCloseTopmostAppDialog(_ host: SessionView) {}
 @inline(__always) func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot) {}
-@inline(__always) func applyAppDialogCommands(_ host: SessionView, _ commands: [(UInt32, Bool)]) {}
+@inline(__always) func applyAppDialogCommands<T>(_ host: SessionView, _ commands: [T]) {}
 @inline(__always) func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func handleAppDialogPress(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ mouseValue: String = "") -> Bool { false }
 @inline(__always) func queryAppNativeDecisionAllowed(_ session: UnsafeMutableRawPointer, _ reqId: UInt64, _ nodeId: UInt32) -> Bool { true }

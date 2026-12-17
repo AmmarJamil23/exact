@@ -83,6 +83,34 @@ pub mod text;
 #[cfg(exact_native)]
 pub mod wheel_payload;
 pub use exact_schema::DialogAction;
+
+/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogCommand {
+    /// The dialog's node, with the same identity as a scene invocation target.
+    pub target: u32,
+    /// The invocation action on this target.
+    pub action: DialogAction,
+    /// Popovers retain the mounts resolved for this command through acknowledgement.
+    pub popover: Option<PopoverTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopoverTarget {
+    pub generation: u32,
+    /// Explicit source node and mount generation. An absent source uses the window.
+    pub source: Option<(u32, u32)>,
+}
+
+#[cfg(exact_native)]
+impl DialogCommand {
+    /// Scene invocation code, target generation, source node and source generation.
+    pub fn native_arguments(self) -> (u32, u32, u32, u32) {
+        let (source, mount) = self.popover.and_then(|p| p.source).unwrap_or_default();
+        let generation = self.popover.map_or(0, |p| p.generation);
+        (dialog_command(self.action), generation, source, mount)
+    }
+}
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};
 
