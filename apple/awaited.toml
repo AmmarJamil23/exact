@@ -63,3 +63,6 @@ hello = "The default release session holds the record with every engine link, so
 images = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
 navigation = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
 notes = "The default release session holds the record with every engine link, so it links the list window whatever its registry selects (LLP 1047.001.002 D2)."
+
+[input_roots]
+image_only = "The image archive holds the engine with every link, so an image-only probe reaches the clock arm and list feedback (LLP 1047.001.002 D2)."

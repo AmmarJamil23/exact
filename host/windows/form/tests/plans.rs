@@ -199,6 +199,23 @@ fn check_label(
 }
 
 #[test]
+fn seeded_spelling_policy_is_fixed_when_the_field_mounts() {
+    for (flag, enabled) in [
+        ("true", true),
+        ("false", false),
+        (r#""true""#, true),
+        (r#""false""#, false),
+    ] {
+        let source = LETTER.replace("spellcheck=true", &format!("spellcheck={flag}"));
+        let page = load(&source).unwrap().stage().unwrap();
+        assert!(!page.fields[0].spellcheck);
+        assert_eq!(page.fields[1].spellcheck, enabled);
+    }
+    let dynamic = LETTER.replace("spellcheck=true", r#"spellcheck=(subject == "")"#);
+    assert!(load(&dynamic).is_err_and(|e| e.contains("spellcheck")));
+}
+
+#[test]
 fn seeded_read_only_fields_keep_their_value_without_an_input_action() {
     let src = LETTER.replace("input=rename", "readonly=true").replace(
         "value=body input=edit",
@@ -212,6 +229,7 @@ fn seeded_read_only_fields_keep_their_value_without_an_input_action() {
     assert_eq!(&*title.initial, "Weekend plans");
     assert_eq!(&*body.initial, "Take 🦊 home");
     assert!(title.read_only && body.read_only);
+    assert!(!body.spellcheck);
     form.present(page.painted).unwrap();
     for face in [title, body] {
         let mut draft = Document::new(face.field, page.revision, &face.initial).unwrap();

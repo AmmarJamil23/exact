@@ -100,7 +100,7 @@ impl Delivery {
         Ok((store, launch))
     }
 
-    fn open_locked(
+    pub(crate) fn open_locked(
         root: &Path,
         envelope: BinaryEnvelope,
         embedded: EmbeddedBundle,
@@ -1104,18 +1104,48 @@ impl Delivery {
             return Err(Error::StaleRelease);
         }
         let release = boot.active.ok_or(Error::StaleRelease)?;
-        let digest = release.id.manifest_sha256;
-        let directory = self.release_directory(digest)?;
-        let pin = pin(&directory)?;
+        let (directory, pin) = self.pin_release(release)?;
         drop(lock);
-        let manifest = Self::manifest_in(&directory, digest, release.manifest_bytes)?;
+        let generation = self.load_pinned(release, directory, pin)?;
         let (_lock, current, binary) = self.lock_selection(None)?;
         if current.activation != boot.activation
             || self.launch_selection(&current, &binary) != selection
         {
             return Err(Error::StaleRelease);
         }
+        Ok(generation)
+    }
+
+    fn pin_release(&self, release: Release) -> Result<(Directory, record::Lock)> {
+        let directory = self.release_directory(release.id.manifest_sha256)?;
+        let pin = pin(&directory)?;
+        Ok((directory, pin))
+    }
+
+    fn load_pinned(
+        &self,
+        release: Release,
+        directory: Directory,
+        pin: record::Lock,
+    ) -> Result<Generation> {
+        let manifest = Self::manifest_in(
+            &directory,
+            release.id.manifest_sha256,
+            release.manifest_bytes,
+        )?;
         Ok(Generation::installed(&self.root, manifest.assets, pin))
+    }
+
+    pub(crate) fn preview(&self, selected: Option<Release>) -> Result<Generation> {
+        if let Some(release) = selected {
+            let (directory, pin) = self.pin_release(release)?;
+            self.load_pinned(release, directory, pin)
+        } else {
+            Ok(Generation::embedded(
+                self.embedded_assets.clone(),
+                self.embedded_directory.clone(),
+            ))
+        }
     }
 
     pub(crate) fn missing_blobs_importing_embedded(&mut self, id: ReleaseId) -> Result<Vec<Blob>> {

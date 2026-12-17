@@ -7,7 +7,7 @@ pub(super) struct PushButton {
     pub hwnd: HWND,
     pub id: ButtonId,
     displayed: Cell<u64>,
-    area: Cell<RECT>,
+    pub(super) area: Cell<RECT>,
     font: Cell<HFONT>,
     typography: Cell<Option<(u32, f32)>>,
 }

@@ -257,6 +257,36 @@ pub(super) fn check_input(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn constant_spellcheck(plan: &Plan, code: &[u8]) -> bool {
+    if let Some(i) = direct(code, Opcode::Str) {
+        return matches!(plan.str(exact_plan::StrId(i)), "true" | "false");
+    }
+    // Contract lowers a boolean spellcheck to flag ? "true" : "false".
+    let id = |word| {
+        plan.strings
+            .iter()
+            .position(|s| s == word)
+            .map(|i| exact_plan::StrId(i as u32))
+    };
+    let (Some(yes), Some(no)) = (id("true"), id("false")) else {
+        return false;
+    };
+    [true, false].into_iter().any(|flag| {
+        let mut literal = Asm::new();
+        let otherwise = literal.label();
+        let end = literal.label();
+        literal
+            .bool(flag)
+            .jump_if_false(otherwise)
+            .str(yes)
+            .jump(end)
+            .place(otherwise)
+            .str(no)
+            .place(end);
+        code == literal.finish()
+    })
+}
+
 fn field_slot(
     plan: &Plan,
     node: NodesRow,
@@ -301,6 +331,11 @@ fn field_slot(
             }
             Some(Placeholder) if field => {
                 direct(code, Opcode::Str).ok_or("use a constant placeholder")?;
+            }
+            Some(Spellcheck) if field => {
+                if !constant_spellcheck(plan, code) {
+                    return Err("use a constant spellcheck flag".into());
+                }
             }
             Some(InputMode) if field => {
                 let id = direct(code, Opcode::Str).ok_or("use a constant inputmode")?;

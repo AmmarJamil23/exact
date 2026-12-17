@@ -29,8 +29,8 @@ use windows::{Foundation::TypedEventHandler, UI::ViewManagement::UISettings};
 use windows_core::{w, Error, Result};
 
 const READY: u32 = WM_APP + 1;
-const DONE: u32 = WM_APP + 2;
 const TEXT_SIZE: u32 = WM_APP + 3;
+const REVEAL_RANGE: u32 = WM_APP + 4;
 
 struct TextSettings {
     source: UISettings,
@@ -262,6 +262,13 @@ struct Children {
     order: Vec<HWND>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Shutdown {
+    Open,
+    Requested,
+    Sent,
+}
+
 struct Window {
     hwnd: HWND,
     settings: Option<TextSettings>,
@@ -275,7 +282,7 @@ struct Window {
     #[cfg(feature = "gpu-fields")]
     device: exact_windows_editor::tsf::FieldDevice,
     last: Cell<HWND>,
-    closing: Cell<bool>,
+    shutdown: Cell<Shutdown>,
     redraw: Cell<Redraw>,
 }
 
@@ -292,8 +299,25 @@ unsafe fn place(hwnd: HWND, r: RECT) -> Result<()> {
 }
 
 impl Window {
+    fn closing(&self) -> bool {
+        self.shutdown.get() != Shutdown::Open
+    }
+
+    // A text service or the menu loop can deliver WM_CLOSE inside a key.
+    // Return to the pump before finishing that field and closing the queue.
+    unsafe fn finish_close(&self) -> Result<()> {
+        if self.shutdown.get() == Shutdown::Requested {
+            if let Some(field) = self.field(GetFocus()) {
+                field.finish_input(self)?;
+            }
+            self.post(Event::Close)?;
+            self.shutdown.set(Shutdown::Sent);
+        }
+        Ok(())
+    }
+
     fn post(&self, event: Event) -> Result<()> {
-        if !self.closing.get() {
+        if self.shutdown.get() != Shutdown::Sent {
             self.outbox
                 .borrow_mut()
                 .post(event)
@@ -394,24 +418,30 @@ impl Window {
     }
 
     unsafe fn reveal(&self) -> Result<()> {
+        let focus = GetFocus();
+        if let Some(field) = self.field(focus) {
+            self.reveal_area(field.area.get(), None)?;
+        } else if let Some(button) = self.children().buttons.iter().find(|b| b.hwnd == focus) {
+            self.reveal_area(button.area.get(), None)?;
+        }
+        Ok(())
+    }
+
+    unsafe fn reveal_area(&self, r: RECT, align_top: Option<bool>) -> Result<()> {
         let Some(view) = self.shown.get() else {
             return Ok(());
         };
-        let focus = GetFocus();
-        if !self.children().order.contains(&focus) || scroll_info(self.hwnd).nPage == 0 {
+        // The child rectangles belong to the installed frame. The thumb
+        // may already point at a page that will hide this control.
+        let bottom = r.bottom - view.pixels.1;
+        let delta = if align_top.unwrap_or(r.top < 0) {
+            (r.top as f32 / view.scale()).floor()
+        } else if align_top.is_some() || bottom > 0 {
+            (bottom as f32 / view.scale()).ceil()
+        } else if matches!(self.redraw.get(), Redraw::Idle) {
             return Ok(());
-        }
-        let mut r = RECT::default();
-        GetWindowRect(focus, &mut r)?;
-        let mut origin = POINT::default();
-        ClientToScreen(self.hwnd, &mut origin).ok()?;
-        // These coordinates belong to the installed frame, even with several tabs in flight.
-        let top = r.top - origin.y;
-        let bottom = r.bottom - origin.y - view.pixels.1;
-        let delta = if top < 0 {
-            (top as f32 / view.scale()).floor()
         } else {
-            (bottom.max(0) as f32 / view.scale()).ceil()
+            0.
         };
         self.move_to(view.offset.saturating_add(delta as i32))
     }
@@ -445,7 +475,7 @@ impl Window {
             .borrow_mut()
             .ready()
             .map_err(|msg| Error::new(E_FAIL, msg))?;
-        if self.closing.get() {
+        if self.closing() {
             return Ok(());
         }
         let again = page.requested && matches!(self.redraw.replace(Redraw::Idle), Redraw::Again);
@@ -527,9 +557,13 @@ impl Window {
             field.fit_text(view.text_scale, view.dpi, r)?;
             field.set_limit(face.max_length);
             field.revision.set(page.revision);
+            let clipped = field.line.set_vertical_clip(r, view.pixels.1);
             if field.area.replace(r) != r {
                 SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, self as *const Self as isize);
                 place(field.hwnd, r)?;
+            } else if clipped {
+                // Resizing the page need not move the field.
+                field.invalidate(WM_SIZE)?;
             }
         }
         for (button, face) in children.buttons.iter().zip(page.buttons) {
@@ -641,13 +675,12 @@ impl Window {
         match msg {
             READY => self.install()?,
             TEXT_SIZE => self.refresh_text_size()?,
-            DONE => PostQuitMessage(0),
             WM_QUERYENDSESSION => return Ok(LRESULT(1)),
             WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || w.0 != 0 => {
-                self.post(Event::Close)?;
-                self.closing.set(true);
-                // Leave the menu loop so the main pump can finish shutdown.
-                let _ = EndMenu();
+                if !self.closing() {
+                    self.shutdown.set(Shutdown::Requested);
+                    let _ = EndMenu();
+                }
             }
             WM_COMMAND => self.command(w, l)?,
             WM_VSCROLL if l.0 == 0 => self.scroll(SCROLLBAR_COMMAND(w.0 as u16 as i32))?,
@@ -797,18 +830,35 @@ unsafe fn mount(window: &Window) -> Result<()> {
     window.refresh_text_size()
 }
 
-unsafe fn pump(window: &Window) -> Result<()> {
+unsafe fn pump<T>(window: &Window, worker: &thread::JoinHandle<T>) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
     use std::time::{Duration, Instant};
 
-    mount(window)?;
-    let _ = ShowWindow(window.hwnd, SW_SHOWNORMAL);
+    let handle = HANDLE(worker.as_raw_handle());
     let mut following = None;
     loop {
+        window.finish_close()?;
         let mut msg = MSG::default();
         if let Some(saved) = following.take() {
             msg = saved;
-        } else if GetMessageW(&mut msg, None, 0, 0).0 == -1 {
-            return Err(Error::from_thread());
+        } else {
+            // A full message queue can refuse the engine's last PostMessage.
+            // Keep processing READY while the worker drains the edit backlog.
+            let ready = MsgWaitForMultipleObjectsEx(
+                Some(&[handle]),
+                u32::MAX,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            if ready == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            if ready == WAIT_FAILED {
+                return Err(Error::from_thread());
+            }
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                continue;
+            }
         }
         if msg.message == WM_QUIT {
             return if msg.wParam.0 == 0 {
@@ -816,6 +866,16 @@ unsafe fn pump(window: &Window) -> Result<()> {
             } else {
                 Err(E_FAIL.into())
             };
+        }
+        // PeekMessage can dispatch a sent close before returning a posted key.
+        if window.closing() && (msg.hwnd == window.hwnd || IsChild(window.hwnd, msg.hwnd).as_bool())
+        {
+            if msg.message == READY && msg.hwnd == window.hwnd {
+                window.install()?;
+            } else if msg.message == WM_PAINT {
+                ValidateRect(Some(msg.hwnd), None).ok()?;
+            }
+            continue;
         }
         if let Some(field) = window.field(msg.hwnd) {
             if field.key(window, &msg)? {
@@ -860,18 +920,16 @@ pub(super) unsafe fn run(hwnd: HWND, plan: FormPlan) -> std::result::Result<(), 
         #[cfg(feature = "gpu-fields")]
         device: Default::default(),
         last: Cell::default(),
-        closing: Cell::new(false),
+        shutdown: Cell::new(Shutdown::Open),
         redraw: Cell::new(Redraw::Idle),
     });
+    mount(&window).map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()
         .stack_size(8 << 20)
-        .spawn(move || {
-            let r = std::panic::catch_unwind(move || engine(plan, handle, view, rx, publish));
-            let _ = PostMessageW(Some(HWND(handle as _)), DONE, WPARAM(0), LPARAM(0));
-            r.map_err(|_| "form engine panicked".to_owned())?
-        })
+        .spawn(move || engine(plan, handle, view, rx, publish))
         .map_err(|e| e.to_string())?;
-    let status = pump(&window);
+    let _ = ShowWindow(window.hwnd, SW_SHOWNORMAL);
+    let status = pump(&window, &worker);
     drop(window);
     worker.join().map_err(|_| "form worker panicked")??;
     status.map_err(|e| e.to_string())

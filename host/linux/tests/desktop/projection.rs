@@ -286,6 +286,7 @@ fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>)
         16.,
         Instant::now(),
         Channels {
+            entry: Default::default(),
             #[cfg(feature = "commands")]
             commands: false,
             #[cfg(feature = "commands")]

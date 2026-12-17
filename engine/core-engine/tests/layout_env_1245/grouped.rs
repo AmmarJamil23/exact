@@ -1,6 +1,24 @@
 use super::*;
 use exact_kernel_style::style::metrics::Column;
 
+fn uikit_links() -> exact_core_plan::Links {
+    use exact_core_plan::{native_tables::NativeTables, AdmissionHost};
+
+    // UIKit uses shared metrics. A portable native test selects UIKit through the iOS column.
+    let column = if cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::Portable {
+        Column::Ios
+    } else {
+        Column::Web
+    };
+    exact_core_plan::Links {
+        #[cfg(exact_native)]
+        native: Some(&const { NativeTables::select::<{ u8::MAX }>() }),
+        #[cfg(not(exact_native))]
+        native: Some(&NativeTables::UIKIT_TEST),
+        ..exact_core_link::DYNAMIC.in_column(column)
+    }
+}
+
 fn press_toggle(engine: &mut CoreEngine) {
     let node = node_id(engine, "toggle");
     assert_eq!(
@@ -452,15 +470,7 @@ component App:
     );
     let mut inputs = host(sample_at(466., 678.).viewport());
     inputs.column = Column::Ios;
-    let links = exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(
-            &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-        ),
-        #[cfg(not(exact_native))]
-        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(Column::Web)
-    };
+    let links = uikit_links();
     let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -1055,16 +1065,7 @@ component App:
         let mut inputs = host(at(17.));
         inputs.column = Column::Ios;
         inputs.platform = Box::new(label.clone());
-        // The device uses shared layout metrics and UIKit typography.
-        let links = exact_core_plan::Links {
-            #[cfg(exact_native)]
-            native: Some(
-                &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-            ),
-            #[cfg(not(exact_native))]
-            native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-            ..exact_core_link::DYNAMIC.in_column(Column::Web)
-        };
+        let links = uikit_links();
         let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
@@ -1107,15 +1108,7 @@ component App:
         font: 17.,
     });
     inputs.column = Column::Ios;
-    let links = exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(
-            &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-        ),
-        #[cfg(not(exact_native))]
-        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(Column::Web)
-    };
+    let links = uikit_links();
     let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
@@ -1424,15 +1417,7 @@ component App:
     );
     let mut inputs = host(sample_at(402., 874.).viewport());
     inputs.column = Column::Ios;
-    let links = exact_core_plan::Links {
-        #[cfg(exact_native)]
-        native: Some(
-            &const { exact_core_plan::native_tables::NativeTables::select::<{ u8::MAX }>() },
-        ),
-        #[cfg(not(exact_native))]
-        native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-        ..exact_core_link::DYNAMIC.in_column(Column::Web)
-    };
+    let links = uikit_links();
     let mut engine = CoreEngine::product(&plan, 1, inputs, links).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();

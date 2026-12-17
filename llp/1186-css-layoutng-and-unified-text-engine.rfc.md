@@ -841,6 +841,24 @@ A paragraph's artifacts are items, bidi levels with their checkpoints, break opp
 
 **Locating a preparation window.** A paragraph can contain the same words at several offsets. A host that stores resolved faces by source position can use [`ParagraphState::apply_located`](../text/engine/src/edit.rs). Before preparing each window, including a wider retry, it reports the UTF-8 byte range in the edited source. Whitespace processing can change offsets within that range. Add the start directly to a fallback target only if the bytes correspond one to one. The host still has to establish that fallback outside the replacement is unchanged before claiming edit locality.
 
+**Break storage.** As the [CSS breaker](../text/engine/src/linebreak/css.rs)
+emits each break, [store its byte offset and kind](../text/engine/src/lines/prepare.rs).
+For an editable paragraph append the restart states before and after
+lookahead at the same index. Where paint positions were removed, restore
+the original offsets first. Scheduled preparation gathers compact points
+in bounded steps. For synchronous preparation with one style and emergency
+wrapping, reserve one entry per grapheme. One more letter can otherwise
+double the space for restart states.
+
+[Measure the peak Rust heap](../text/engine/tests/prepared_footprint.rs)
+during editable preparation with preserved spaces and emergency wrapping.
+Use 256 copies of `Latin עברית كتب ` with and without a final `x`.
+Allow 216 bytes per scalar above the live heap before preparation.
+On arm64 macOS with the deterministic shaper, peaks fell from 982,764
+to 736,496 bytes at 4,096 scalars and from 983,045 to 736,781 at 4,097.
+A second list of full break records would exceed both limits. Compare
+every offset, kind and pair of states with the public CSS break result.
+
 **Bounding retries.** Start with three old lines of lookahead beyond the
 affected range and extend to a certified boundary. If the lines have
 yet to converge, request at least four times as many source bytes in

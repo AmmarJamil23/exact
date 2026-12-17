@@ -204,11 +204,11 @@ impl WindowState {
     }
 
     pub(super) fn split_geometry(&self) -> exact_route::ViewportGeometry {
-        routing::viewport_geometry_from_fold(self.viewport, &self.fold())
+        self.split_geometry_at(self.viewport)
     }
 
     pub(super) fn split_geometry_at(&self, viewport: Constraints) -> exact_route::ViewportGeometry {
-        routing::viewport_geometry_from_fold(viewport, &self.fold())
+        routing::viewport_geometry_from_fold(viewport, &self.fold(), self.preferences())
     }
 }
 

@@ -168,6 +168,7 @@ impl Paragraph {
 pub(super) struct Layout {
     pub revision: u64,
     pub bounds: RECT,
+    pub visible: RECT,
     pub paragraphs: VecDeque<Paragraph>,
     pub shaped: usize,
     line_count: usize,
@@ -346,7 +347,7 @@ impl Layout {
     pub fn build(
         renderer: &Line,
         store: &Store,
-        bounds: RECT,
+        (bounds, visible): (RECT, RECT),
         dpi: u32,
         scroll: i32,
         caret_width: i32,
@@ -482,6 +483,7 @@ impl Layout {
         let mut view = Self {
             revision,
             bounds,
+            visible,
             wrap_width,
             paragraphs: VecDeque::from([focus]),
             shaped: 0,
@@ -588,7 +590,8 @@ impl Layout {
 
     pub fn hit(&self, point: POINT, flags: u32) -> Result<Hit> {
         let r = self.bounds;
-        let inside = (r.left..r.right).contains(&point.x) && (r.top..r.bottom).contains(&point.y);
+        let inside = (r.left..r.right).contains(&point.x)
+            && (self.visible.top..self.visible.bottom).contains(&point.y);
         if !inside && flags & GXFPF_NEAREST == 0 {
             return Err(TS_E_INVALIDPOINT.into());
         }
@@ -791,15 +794,19 @@ impl Layout {
 
     pub(super) fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
         let w = (self.bounds.right - self.bounds.left) as f32;
-        let h = (self.bounds.bottom - self.bounds.top) as f32;
+        if self.visible == RECT::default() {
+            return Ok(std::iter::once(self.active_end..self.active_end).collect());
+        }
+        let top = (self.visible.top - self.bounds.top) as f32;
+        let bottom = (self.visible.bottom - self.bounds.top) as f32;
         let mut spans = Vec::new();
         for p in &self.paragraphs {
-            if p.y >= h || p.y + p.height <= 0. {
+            if p.y >= bottom || p.y + p.height <= top {
                 continue;
             }
             for run in p.runs(&(p.start..p.end()), self)?.0 {
-                if run.top >= h
-                    || run.top + run.height <= 0.
+                if run.top >= bottom
+                    || run.top + run.height <= top
                     || run.left >= w
                     || run.left + run.width <= 0.
                 {
@@ -822,7 +829,7 @@ impl Layout {
                     spans.push(p.start + start as usize..p.start + end as usize);
                 }
             }
-            if p.next > p.end() && p.y + p.height - self.pitch < h && p.y + p.height > 0. {
+            if p.next > p.end() && p.y + p.height - self.pitch < bottom && p.y + p.height > top {
                 spans.push(p.end()..p.next);
             }
         }
@@ -836,7 +843,7 @@ impl Layout {
             }
         }
         if joined.is_empty() {
-            let at = self.row(0.).start;
+            let at = self.row(top).start;
             joined.push(at..at);
         }
         Ok(joined)
@@ -860,7 +867,7 @@ impl Layout {
             let mut visible = RECT::default();
             unsafe {
                 OffsetRect(&mut rect, self.bounds.left, self.bounds.top).ok()?;
-                if !IntersectRect(&mut visible, &rect, &self.bounds).as_bool() {
+                if !IntersectRect(&mut visible, &rect, &self.visible).as_bool() {
                     continue;
                 }
             }
@@ -884,7 +891,7 @@ impl Layout {
             let previous = rect;
             unsafe {
                 OffsetRect(&mut ink, self.bounds.left, self.bounds.top).ok()?;
-                let _ = IntersectRect(&mut visible, &ink, &self.bounds);
+                let _ = IntersectRect(&mut visible, &ink, &self.visible);
                 let _ = UnionRect(&mut rect, &previous, &visible);
             }
             clipped |= ink != visible;
@@ -976,6 +983,7 @@ impl Layout {
     pub fn changed(&self, old: &Self) -> bool {
         self.revision != old.revision
             || self.bounds != old.bounds
+            || self.visible != old.visible
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
             || self.paragraphs[0].origin() != old.paragraphs[0].origin()

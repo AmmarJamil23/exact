@@ -137,7 +137,7 @@ impl Owner {
         } = content;
         let host = Host::start_measured(
             plan,
-            (1, "/", |engine| {
+            (1, install.entry.url(), |engine| {
                 engine.set_delivery(facts.clone());
             }),
             (),
@@ -444,6 +444,7 @@ impl Boundary {
 impl Installation {
     pub(super) fn run_live(self) -> Result<(), String> {
         let name = self.name.clone();
+        let requested = self.entry.explicit().then(|| self.launch()).transpose()?;
         let cancelled = Arc::new(AtomicBool::new(false));
         super::super::window(
             name,
@@ -454,9 +455,17 @@ impl Installation {
             move |font, channels| {
                 let size = match channels.events.recv() {
                     Ok(Action::Size(w, h)) => worker::dimensions(w, h)?,
-                    _ => return Ok(()),
+                    _ => {
+                        if let Some(mut session) = requested {
+                            session.mark_clean_exit().map_err(detail)?;
+                        }
+                        return Ok(());
+                    }
                 };
-                let mut session = self.launch()?;
+                let mut session = match requested {
+                    Some(session) => session,
+                    None => self.launch()?,
+                };
                 let mut content = match self.load(&session) {
                     Ok(content) => content,
                     Err(e) => {

@@ -363,6 +363,7 @@ fn dynamic_recipe_is_isolated_from_per_app_core_products() {
         "exact_canvas_images",
         "exact_bound_path",
         "exact_file_input",
+        "exact_arrangement",
         "exact_date_input",
         "exact_wall_clock",
     ] {
