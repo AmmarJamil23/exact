@@ -31,6 +31,7 @@ routes nav:
   diagnostics "/docs/reference/diagnostics" render=build
   elements "/docs/reference/elements" render=build
   webBuild "/docs/reference/web" render=build
+  components "/dev-components" render=build
   agents "/docs/agents" render=build
   exact2StartHere "/docs/exact2/start" render=build
   exact2StartHereSite "/docs/exact2/start-site" render=build
