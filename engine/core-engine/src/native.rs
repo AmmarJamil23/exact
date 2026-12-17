@@ -581,7 +581,6 @@ pub(super) fn publish_drag_offer(
         ..
     }) = offer(props)?
     {
-        let columns = props.carried().expect("a transfer carries its properties");
         let (mut start, mut end) = (0, 0);
         if site.declaration != exact_core_plan::lists::VIEW {
             let declaration = plan.node(exact_plan::NodesId(site.declaration));
@@ -593,26 +592,8 @@ pub(super) fn publish_drag_offer(
                 }
             }
         }
-        let pixels = |key: PropId| match columns.get(key as u16) {
-            Some(Value::Float(bits)) => Some(f64::from_bits(*bits) as f32),
-            Some(Value::Int(value)) => Some(*value as f32),
-            _ => None,
-        };
-        let (shape, inset, radius) = match (pixels(PropId::LiftInset), pixels(PropId::LiftRadius)) {
-            (Some(i), Some(r)) if i.is_finite() && r.is_finite() && r >= 0. => (1, i, r),
-            _ => (0, 0., 0.),
-        };
-        let ground = match columns.get(PropId::LiftBackground as u16) {
-            Some(Value::Str(text)) => text.with_str(|s| match s {
-                "transparent" => 1,
-                "-exact-background" => 2,
-                "-exact-grouped-background" => 3,
-                "-exact-secondary-grouped-background" => 4,
-                "-exact-tertiary-grouped-background" => 5,
-                _ => 0,
-            }),
-            _ => 0,
-        };
+        let lift = crate::transfer::lift(props).unwrap_or_default();
+        let (inset, radius) = lift.shape.unwrap_or_default();
         insert(
             sides,
             exact_scene::DragOffer::new(
@@ -625,10 +606,10 @@ pub(super) fn publish_drag_offer(
                 u32::from(pictures),
                 start,
                 end,
-                shape,
+                u32::from(lift.shape.is_some()),
                 inset,
                 radius,
-                ground,
+                lift.background as u32,
             ),
             payload,
         );

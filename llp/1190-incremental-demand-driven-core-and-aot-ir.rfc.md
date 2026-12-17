@@ -787,11 +787,18 @@ When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.
 Reuse literals and expressions over its own item and index proved independent
 of the changed cells. Collect the other bindings and their reads in order.
-Only numeric replacements preserve the charge without recomputing it. Decide
-that for the whole group before publishing any field, otherwise render the
-rows in full. Publish through the ordinary style cascade and install changed
-subscriptions with the field cache only on commit. A nested child forces
+Only numeric replacements preserve the charge without recomputing it.
+Check the whole group before publishing any field. A nested child forces
 the ordinary walk (`retained_leaf_keeps_slots_and_updates_the_selected_reader`).
+
+If only host styles depend on changing inputs, refresh just the rows
+that read those inputs. Charge a translation once even when it sets
+several fields. If a row exceeds its budget, render in declaration
+order to identify the binding that failed. Check the group limit after
+accounting for both growth and shrinkage. Publish through the ordinary
+style cascade. Commit the new charges, cached fields and subscriptions
+together. A refused update leaves all three intact
+(`a_refused_translation_keeps_the_old_charge_and_can_retry`).
 
 During one such refresh, the evaluator can use the same operand and
 local buffers for successive expressions. Each expression starts with

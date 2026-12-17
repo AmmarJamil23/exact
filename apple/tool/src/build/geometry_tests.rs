@@ -151,6 +151,26 @@ component App
 }
 
 #[test]
+fn development_scroll_policy_requires_the_viewport_writer() {
+    for (scroll, viewport) in [(true, false), (false, true), (true, true)] {
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            development: true,
+            native_hints: true,
+            scroll,
+            viewport,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(
+            out.contains("func scrollPolicyHook("),
+            scroll && viewport,
+            "scroll={scroll}, viewport={viewport}"
+        );
+    }
+}
+
+#[test]
 fn authored_scroll_policy_selects_the_existing_viewport_writer() {
     for (declaration, selected) in [
         ("", false),

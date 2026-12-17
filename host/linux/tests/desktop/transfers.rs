@@ -182,3 +182,52 @@ component App:
         assert!(decode(&older).is_err());
     }
 }
+
+#[test]
+fn seeded_transfer_accepts_lift_appearance_and_checks_inactive_links_at_load() {
+    use exact_schema::PropId;
+    let root = tempfile::tempdir().unwrap();
+    let mut plan = contract::compile(r#"component App:
+  state show = false
+  state radius = 9
+  view:
+    column:
+      if show:
+        link href="/" draggable=true dataTransfer=DataTransfer(text="Note") -exact-lift-shape=`inset(-8px round ${radius}px)` -exact-lift-background="-exact-grouped-background":
+          text "Note"
+"#).unwrap();
+    let app = describe(root.path(), &plan, false).expect("styled lift");
+    assert_eq!(app.provider(&plan).runner(), "exact-linux-transfer");
+    assert!(decode(&encode(&app, &plan).unwrap()).is_ok());
+    let index = |id: PropId| {
+        plan.bindings
+            .iter()
+            .position(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
+            .unwrap()
+    };
+    let ground = index(PropId::LiftBackground);
+    let radius = index(PropId::LiftRadius);
+    let draggable = index(PropId::Draggable);
+    let rows = plan.bindings.iter().collect::<Vec<_>>();
+    for (at, replacement) in [
+        (ground, rows[radius]),
+        (radius, rows[draggable]),
+        (draggable, rows[radius]),
+    ] {
+        plan.bindings.to_mut()[at] = replacement;
+        if at == ground {
+            plan.bindings.to_mut()[at].id = PropId::LiftBackground as u16;
+        }
+        assert!(describe(root.path(), &plan, false).is_err());
+        assert!(decode(&encode(&app, &plan).unwrap()).is_err());
+        plan.bindings.to_mut()[at] = rows[at];
+    }
+    let role = plan
+        .strings
+        .iter()
+        .position(|word| word == "-exact-grouped-background")
+        .unwrap();
+    plan.strings.set(role, "unknown");
+    assert!(describe(root.path(), &plan, false).is_err());
+    assert!(decode(&encode(&app, &plan).unwrap()).is_err());
+}
