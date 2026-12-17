@@ -317,6 +317,7 @@ pub(crate) struct OwnerPolicy {
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
+    pub chain: bool,
     pub regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
@@ -404,9 +405,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                     b.kind == exact_plan::BindingKind::Style
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
+    let chain = crate::selection::native_chain(plan);
     OwnerPolicy {
+        chain,
         arrangement,
-        enabled: arrangement
+        enabled: chain
+            || arrangement
             || widget.is_some()
             || local
             || owner_keyboard

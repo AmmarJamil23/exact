@@ -1,24 +1,7 @@
-use crate::Plan;
+use crate::{Plan, RUNNER_OWNED_SOURCES};
 
 /// reserved source for the session’s launch time and place.
 pub const TIME_SOURCE: &str = "exactTime";
-
-/// Sources answered by the runner, with a result shape selected by each reader.
-pub const RUNNER_OWNED_SOURCES: &[&str] = &[
-    "exactDelivery",
-    "exactViewport",
-    "exactGeometry",
-    "exactPage",
-    "exactSurface",
-    "exactCanvasPerformance",
-    TIME_SOURCE,
-    "exactTransport",
-    "exactMIDI",
-    "exactActivities",
-    "startActivity",
-    "updateActivity",
-    "endActivity",
-];
 
 /// Whether the source is supplied by the host's account subsystem.
 pub fn is_account_source(name: &str) -> bool {

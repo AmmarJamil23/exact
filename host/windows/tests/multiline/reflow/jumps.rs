@@ -374,6 +374,84 @@ fn history_view(hwnd: HWND, store: &Store, binding: &Binding) -> Result<impl Par
 
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_return_to_an_edited_paragraph_keeps_undo() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4096);
+    let text = format!("{}\r\n{body}Z", body.trim_end());
+    for edit in ["WX", "WXY"] {
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let snapshot = || history_view(hwnd, &store, &binding);
+        let original = snapshot()?;
+        store.insert(edit)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+        let edited = snapshot()?;
+        assert!(edited != original);
+
+        let jump = |motion| -> Result<_> {
+            store.navigate(motion, false)?;
+            draw(hwnd, &line, &store)
+        };
+        assert_eq!(jump(Motion::Home)?, 0);
+        let top = snapshot()?;
+        assert_eq!(jump(Motion::End)?, 1);
+        let bottom = snapshot()?;
+        assert!(top != bottom);
+        // The original and WX total 131,072 units. WXY cannot stay with it.
+        assert_eq!(jump(Motion::Home)?, usize::from(edit == "WXY"));
+        assert!(snapshot()? == top);
+        assert_eq!(jump(Motion::End)?, 0);
+        assert!(snapshot()? == bottom);
+        assert_eq!(jump(Motion::Home)?, usize::from(edit == "WXY"));
+        assert!(snapshot()? == top);
+
+        assert!(store.undo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        assert!(snapshot()? == original);
+        assert!(store.redo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        assert!(snapshot()? == edited);
+    }
+
+    // With one prior view, keep the start of a resize. A second
+    // undo group needs that slot even when both paragraphs fit.
+    let short = "Latin עברית كتب ".repeat(512);
+    let (store, binding, line) = shown(hwnd, &format!("{short}\n{short}Z"))?;
+    let snapshot = || history_view(hwnd, &store, &binding);
+    let original = snapshot()?;
+    store.insert("P")?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    let first = snapshot()?;
+    for width in [328, 270, 406] {
+        store.invalidate_geometry();
+        let area = RECT {
+            right: RECTANGLE.left + width,
+            ..RECTANGLE
+        };
+        assert_eq!(
+            draw_at(hwnd, &line, &store, area, 96)?,
+            usize::from(width != 406)
+        );
+    }
+    assert!(snapshot()? == first);
+    store.insert("W")?;
+    assert_eq!(draw(hwnd, &line, &store)?, 1);
+    for motion in [Motion::End, Motion::Home] {
+        store.navigate(motion, false)?;
+        assert_eq!(draw(hwnd, &line, &store)?, 1);
+    }
+    for expected in [first, original] {
+        assert!(store.undo()?);
+        assert_eq!(draw(hwnd, &line, &store)?, 0);
+        assert!(snapshot()? == expected);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
     let _desktop = isolated::enter()?;
     let window = window()?;

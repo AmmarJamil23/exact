@@ -1298,10 +1298,19 @@ fn reads_layout_region(text: &str) -> bool {
         .any(|region| text.contains(region.prefix()))
 }
 
+pub fn native_chain(plan: &exact_plan::Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| plan.str(row.source) == "exactNativeChain")
+}
+
 /// Select the two optional document measurements independently.
 pub fn appkit_window_insets(plan: &exact_plan::Plan) -> (bool, bool) {
     use exact_kernel_style::style::env::{SCREEN_PREFIX, WINDOW_PREFIX};
     let reads = |prefix: &str| style_reads(plan, |_, _, text| text.contains(prefix));
+    if native_chain(plan) {
+        return (true, true);
+    }
     (reads(WINDOW_PREFIX), reads(SCREEN_PREFIX))
 }
 

@@ -1093,7 +1093,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
                 })
             })
             .flatten();
-        let sampled = source == "exactGeometry"
+        let sampled = matches!(source, "exactGeometry" | "exactNativeChain")
             || sampled_viewport
             || sampled_surface
             || sampled_host

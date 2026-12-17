@@ -197,6 +197,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
+pub use geometry::NativeBand;
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;

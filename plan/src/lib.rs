@@ -49,14 +49,13 @@ mod unsettled;
 pub use entry::entry_identifier;
 pub use sources::{
     account_source, host_owned_source, is_account_source, reads_wall_clock, runner_owned_source,
-    RUNNER_OWNED_SOURCES, TIME_SOURCE,
+    TIME_SOURCE,
 };
 pub use units::Units;
 pub use unsettled::is_literal;
 /// Sentinel stored in `routes.pages` for build-time statically enumerated routes (`LLP 1235` D2).
 ///
-/// The evaluated parameter strings live directly in `routes.pages_args` as a canonical
-/// `Value::List` of strings. `@` cannot appear in an authored source identifier.
+/// `routes.pages_args` holds a `Value::List` of strings. Authored identifiers exclude `@`.
 pub const STATIC_PAGES: &str = "@static";
 
 /// ActivityKit's ordered placement identities (LLP 1126.001 WP8).
@@ -1187,6 +1186,24 @@ impl core::fmt::Display for PlanError {
 }
 
 impl core::error::Error for PlanError {}
+
+/// Sources answered by the runner, with a result shape selected by each reader.
+pub const RUNNER_OWNED_SOURCES: &[&str] = &[
+    "exactDelivery",
+    "exactViewport",
+    "exactGeometry",
+    "exactNativeChain",
+    "exactPage",
+    "exactSurface",
+    "exactCanvasPerformance",
+    TIME_SOURCE,
+    "exactTransport",
+    "exactMIDI",
+    "exactActivities",
+    "startActivity",
+    "updateActivity",
+    "endActivity",
+];
 
 /// An admitted resource's answer boundary.
 #[derive(Clone, Copy, Debug)]

@@ -716,8 +716,14 @@ fn build_at(
             prebuilt::registry(every_row, lists, &bytes)?
         };
         navigation = router || dynamic_core;
+        if owner.chain {
+            sources.push(root().join("apple/swift/SessionChain.swift"));
+        }
         if owner.enabled && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
+            if owner.chain {
+                sources.push(root().join("apple/swift/NativeChain.swift"));
+            }
         }
         own.register(
             &plan,

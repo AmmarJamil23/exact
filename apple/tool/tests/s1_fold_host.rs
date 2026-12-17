@@ -291,6 +291,7 @@ float probe_min_left(void);
 float probe_min_right(void);
 ExactOwnerSample probe_owner(void);
 ExactLayoutRegions probe_regions(void);
+ExactNativeBand probe_band(size_t);
 int probe_insets_calls(void);
 ExactViewportSample probe_last_sample(void);
 "#,
@@ -796,6 +797,8 @@ struct FoldHostProbeMain {
     content.layoutMarginsDidChange()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     check(probe_min_left() == 0 && probe_min_right() == 0, "explicit zero minimums")
+    verifyNativeChain(view, content)
+    verifyDocumentChain()
     let beforeBurst = probe_owner_calls()
     let beforeTakes = view.takes
     for i in 0..<8 {
@@ -1293,6 +1296,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
     let title = include_str!("navigation/TitleMotion.swift");
+    let chain = include_str!("navigation/NativeChain.swift");
     let (geometry, _) = include_str!("../../swift/GestureBridge.swift")
         .split_once("@MainActor\nprivate func resizeHeightDrag")
         .unwrap();
@@ -1315,7 +1319,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let hinge = source.ends_with("FoldHinge.swift");
     fs::write(
         &harness_path,
-        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{strips}\n{sheets}\n{title}\nprivate let hasHingeSDK = {hinge}\n"),
+        format!("{geometry}\n{FOLD_HOST_HARNESS}\n{search}\n{probe}\n{axis}\n{strips}\n{sheets}\n{title}\n{chain}\nprivate let hasHingeSDK = {hinge}\n"),
     )
     .unwrap();
     let compile = |fold: &Path, out: &Path| {
@@ -1328,6 +1332,8 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
                 fold,
                 &vp_path,
                 &owner_path,
+                &root.join("apple/swift/SessionChain.swift"),
+                &root.join("apple/swift/NativeChain.swift"),
                 &harness_path,
             ],
             out,
