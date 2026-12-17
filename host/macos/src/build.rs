@@ -37,6 +37,7 @@ use std::{
 pub const HOST_SOURCES: &[&str] = &[
     "App.swift",
     "Snapshot.swift",
+    "../../../apple/scene/SceneReads.swift",
     "SessionView.swift",
     "Applier.swift",
     "Text.swift",
