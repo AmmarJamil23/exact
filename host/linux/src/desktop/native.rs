@@ -34,7 +34,9 @@ pub(super) fn draw_input(widget: &Widget) {
 
 fn advance_frame(source: &glib::Source, now: i64, interval: i64) {
     let remaining = source.ready_time().saturating_sub(now);
-    if !(1..=interval.saturating_mul(2)).contains(&remaining) {
+    // After an idle paint GTK can add a 60 Hz period on a faster display.
+    let limit = interval.saturating_add(interval.max(16_667));
+    if interval <= 0 || !(1..=limit).contains(&remaining) {
         return;
     }
     // Source names are implementation details. Leave unknown schedulers alone.

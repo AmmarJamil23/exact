@@ -24,7 +24,7 @@ impl Scroll {
             .child(&document)
             .build();
         let window = ScrolledWindow::builder().child(&viewport).build();
-        let wheels: Vec<_> = window
+        let wheels: Rc<[_]> = window
             .observe_controllers()
             .iter::<glib::Object>()
             .flatten()
@@ -57,10 +57,8 @@ impl Scroll {
                     let step = event.downcast_ref::<gdk::ScrollEvent>()?;
                     Some((step.unit(), step.is_stop()))
                 });
-                if native::wheel_step(events) {
-                    if let Some(port) = port.upgrade() {
-                        native::draw_input(port.upcast_ref());
-                    }
+                if let Some(port) = port.upgrade().filter(|_| native::wheel_step(events)) {
+                    native::draw_input(port.upcast_ref());
                 }
                 let offset = axis.value();
                 if let Some(source) = timer.take() {
