@@ -656,6 +656,31 @@ test('feedback references the selected event without copying the user', async ()
   expect(event.user?.id).toBeUndefined();
 });
 
+test('a standalone note can attach files and a reply address without changing later feedback', async () => {
+  const { reporter, items } = receiver();
+  const file = { filename: 'note.txt', contentType: 'text/plain', data: new Uint8Array([65]) };
+  const note = {
+    eventId: null, name: 'Example', email: 'test@example.invalid', message: 'The spinner stopped',
+    attachments: [file],
+  };
+  await expect(reporter.feedback({
+    ...note, attachments: [{ ...file, filename: '../escape' }],
+  })).rejects.toThrow('Invalid attachment');
+  await reporter.feedback(note);
+  file.data.fill(0);
+  await reporter.feedback({ eventId: null, message: 'Resolved', name: null, email: null, attachments: [] });
+  await reporter.destroy();
+  expect(items.map(([h]) => h.type)).toEqual(['feedback', 'attachment', 'feedback']);
+  const first = items[0][1].contexts.feedback;
+  expect(first).toMatchObject({ message: note.message, name: note.name, contact_email: note.email });
+  expect(first.associated_event_id).toBeUndefined();
+  expect(items[1][1]).toEqual(new Uint8Array([65]));
+  const second = items[2][1];
+  expect(second.contexts.feedback.name).toBeUndefined();
+  expect(second.contexts.feedback.contact_email).toBeUndefined();
+  expect(second.user?.id).toBeUndefined();
+});
+
 test('invalid calls fail before queueing telemetry', async () => {
   const { reporter, items } = receiver();
   await expect(reporter.initialize({

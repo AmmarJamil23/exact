@@ -473,14 +473,20 @@ final class ReporterModule: ExactModule {
   }
 
   func feedback(context: CallContext, args: LocalReporter_FeedbackArgs) async throws {
-    let id = SentryId(uuidString: args.eventId)
-    guard id != SentryId.empty, id.sentryIdString == args.eventId,
-      !args.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    guard !args.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { throw ReportError.invalidFeedback }
+    let id = try args.eventId.map { value in
+      let parsed = SentryId(uuidString: value)
+      guard parsed != SentryId.empty, parsed.sentryIdString == value
+      else { throw ReportError.invalidFeedback }
+      return parsed
+    }
+    let files = try checkedFiles(args.attachments)
     start()
     SentrySDK.capture(
       feedback: SentryFeedback(
-        message: args.message, name: nil, email: nil, source: .custom, associatedEventId: id))
+        message: args.message, name: args.name, email: args.email, source: .custom,
+        associatedEventId: id, attachments: files))
   }
 
   private enum ReportError: Error {

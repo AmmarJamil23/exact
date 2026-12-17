@@ -128,7 +128,7 @@ export function createReporter(transport, retryOffline = false, context) {
     }
   }
 
-  function capture(scope, { userId, tags, contexts, featureFlags, attachments, fingerprint, breadcrumbs }, event) {
+  function addAttachments(scope, attachments) {
     if (attachments.length > 4) throw new Error('Too many attachments');
     let remaining = 128 * 1024;
     for (const { filename, contentType, data } of attachments) {
@@ -140,6 +140,10 @@ export function createReporter(transport, retryOffline = false, context) {
       remaining -= data.length;
       scope.addAttachment({ filename, contentType, data: new Uint8Array(data) });
     }
+  }
+
+  function capture(scope, { userId, tags, contexts, featureFlags, attachments, fingerprint, breadcrumbs }, event) {
+    addAttachments(scope, attachments);
     // setting a scope user would also copy its id to the session.
     if (userId) event.user = { id: userId };
     if (fingerprint.length) event.fingerprint = fingerprint;
@@ -281,11 +285,16 @@ export function createReporter(transport, retryOffline = false, context) {
       }
       inTrace(trace, scope => metrics[kind](name, value, { unit: unit ?? undefined, attributes: fields(attributes), scope }));
     },
-    async feedback({ eventId, message }) {
-      if (!/^[0-9a-f]{32}$/.test(eventId) || /^0+$/.test(eventId) || !message.trim()) {
-        throw new Error('Feedback needs an event ID and a message');
+    async feedback({ eventId, message, name, email, attachments = [] }) {
+      if (!message.trim() || (eventId !== null && (!/^[0-9a-f]{32}$/.test(eventId) || /^0+$/.test(eventId)))) {
+        throw new Error('Invalid feedback');
       }
-      captureFeedback({ message, associatedEventId: eventId, source: 'custom' }, {}, newScope());
+      const scope = newScope();
+      addAttachments(scope, attachments);
+      captureFeedback({
+        message, name: name ?? undefined, email: email ?? undefined, associatedEventId: eventId ?? undefined,
+        source: 'custom',
+      }, {}, scope);
     },
     async destroy() {
       replay?.flush();

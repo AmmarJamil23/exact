@@ -399,6 +399,19 @@ the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued
 report can still fail in transit.
 
+For a standalone suggestion, pass `eventId: null`. Only pass contact
+details the user explicitly offered for this note. They appear under
+`contexts.feedback` on that report. Files follow the same limits as
+[error attachments](#attach-a-diagnostic-file).
+
+```ts
+import { feedback } from 'local/reporter';
+
+export async function suggest(message: string, replyTo: string | null): Promise<void> {
+  await feedback({ eventId: null, message, name: null, email: replyTo, attachments: [] });
+}
+```
+
 ### Profile work on a native host
 
 CPU profiling is off by default. In a test build, set

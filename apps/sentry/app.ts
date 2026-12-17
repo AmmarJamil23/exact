@@ -59,7 +59,7 @@ export async function applyCoupon(): Promise<string> {
 }
 
 export async function sendFeedback(eventId: string, message: string): Promise<string> {
-  await feedback({ eventId, message });
+  await feedback({ eventId, message, name: null, email: null, attachments: [] });
   return eventId;
 }
 

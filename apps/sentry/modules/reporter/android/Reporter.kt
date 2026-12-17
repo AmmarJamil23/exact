@@ -8,6 +8,7 @@ import android.os.SystemClock
 import exact.android.ExactModuleContext
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
+import io.sentry.Hint
 import io.sentry.ISpan
 import io.sentry.ITransaction
 import io.sentry.MeasurementUnit
@@ -355,16 +356,20 @@ suspend fun finishTrace(
     span.finish(SpanStatus.fromHttpStatusCode(httpStatus?.toInt(), status))
 }
 
-private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
-    require(details.attachments.size <= 4)
+private fun checkedFiles(files: List<ReportAttachment>): List<Attachment> {
+    require(files.size <= 4)
     var remaining = 128 * 1024
-    val attachments = details.attachments.map { file ->
+    return files.map { file ->
         require(file.filename.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")))
         require(file.contentType in listOf("text/plain", "application/json", "application/octet-stream", "image/png", "image/jpeg"))
         require(file.data.size in 1..remaining)
         remaining -= file.data.size
         Attachment(file.data, file.filename, file.contentType)
     }
+}
+
+private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
+    val attachments = checkedFiles(details.attachments)
     start(context)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
@@ -476,10 +481,20 @@ suspend fun metric(
     }
 }
 
-suspend fun feedback(context: ExactModuleContext, eventId: String, message: String) {
-    val id = SentryId(eventId)
-    require(id != SentryId.EMPTY_ID && id.toString() == eventId && message.isNotBlank())
+suspend fun feedback(
+    context: ExactModuleContext, eventId: String?, message: String, name: String?, email: String?,
+    attachments: List<ReportAttachment>,
+) {
+    require(message.isNotBlank())
+    val feedback = Feedback(message)
+    if (eventId != null) {
+        val id = SentryId(eventId)
+        require(id != SentryId.EMPTY_ID && id.toString() == eventId)
+        feedback.setAssociatedEventId(id)
+    }
+    feedback.setName(name)
+    feedback.setContactEmail(email)
+    val hint = Hint.withAttachments(checkedFiles(attachments))
     start(context)
-    val feedback = Feedback(message).apply { setAssociatedEventId(id) }
-    check(Sentry.feedback().capture(feedback) != SentryId.EMPTY_ID)
+    check(Sentry.feedback().capture(feedback, hint) != SentryId.EMPTY_ID)
 }

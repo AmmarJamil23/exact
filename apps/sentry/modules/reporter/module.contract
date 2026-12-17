@@ -111,4 +111,4 @@ module:
   async captureMessage(message: string, details: ReportContext) -> string
   async log(level: string, message: string, attributes: ReportTag[], trace: ReportTrace?) -> unit
   async metric(kind: string, name: string, value: number, unit: string?, attributes: ReportTag[], trace: ReportTrace?) -> unit
-  async feedback(eventId: string, message: string) -> unit
+  async feedback(eventId: string?, message: string, name: string?, email: string?, attachments: ReportAttachment[]) -> unit
