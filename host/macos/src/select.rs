@@ -6,7 +6,7 @@ use exact_apple_tool::{
     selection,
 };
 use exact_plan::{Opcode, Plan};
-use exact_schema::{NodeType, PropId};
+use exact_schema::{NodeType, PropId, StyleId};
 
 // The flags used to generate Swift links and the template's capability set
 // come from one declaration. Destructure Core exhaustively so new archive
@@ -463,11 +463,10 @@ pub(crate) fn select_with_modules(
     let snap = selection::snap(plan);
     let dialog_commands = exact_core_link::dialog_commands_required(plan);
     let context_popover = plan_uses_prop(plan, PropId::ContextPopover);
-    let context_menus = context_popover
-        || plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Contextmenu);
+    use exact_plan::EventKind::*;
+    let handles =
+        |events: &[exact_plan::EventKind]| plan.handlers.iter().any(|h| events.contains(&h.event));
+    let context_menus = context_popover || handles(&[Contextmenu]);
     let tooltips = plan_uses_prop(plan, PropId::Title);
     let tab_indices = plan_uses_prop(plan, PropId::TabIndex);
     let return_presses = plan_uses_prop(plan, PropId::ReturnPresses);
@@ -508,29 +507,16 @@ pub(crate) fn select_with_modules(
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
     let mouse_press = takes_mouse_record(plan);
-    let pointer = plan.handlers.iter().any(|h| {
-        use exact_plan::EventKind::{Pan, Pointerdown, Pointermove, Pointerup};
-        matches!(h.event, Pan | Pointerdown | Pointermove | Pointerup)
-    }) || plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style && b.id == exact_schema::StyleId::Cursor as u16
-    });
-    let hover = plan
-        .handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Hover);
-    let key_capture = plan
-        .handlers
-        .iter()
-        .any(|h| h.event == exact_plan::EventKind::Keycapture);
-    let field_keys = key_capture
-        || plan.handlers.iter().any(|h| {
-            matches!(
-                h.event,
-                exact_plan::EventKind::Key
-                    | exact_plan::EventKind::Focus
-                    | exact_plan::EventKind::Blur
-            )
-        });
+    let has_style = |id: StyleId| {
+        plan.bindings
+            .iter()
+            .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == id as u16)
+    };
+    let pointer =
+        handles(&[Pan, Pointerdown, Pointermove, Pointerup]) || has_style(StyleId::Cursor);
+    let hover = handles(&[Hover]);
+    let key_capture = handles(&[Keycapture]);
+    let field_keys = key_capture || handles(&[Key, Focus, Blur]);
     let text_input_has = |prop| {
         plan.nodes.iter().any(|n| {
             n.node_type == NodeType::TextInput as u8
@@ -707,18 +693,10 @@ pub(crate) fn select_with_modules(
         typography,
         custom_fonts,
         worker_font_weights: worker_font_weights(plan),
-        font_families: custom_fonts
-            || plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Style
-                    && b.id == exact_schema::StyleId::FontFamily as u16
-            }),
+        font_families: custom_fonts || has_style(StyleId::FontFamily),
         native_hints,
         scene_admission,
-        caret_color: field
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Style
-                    && b.id == exact_schema::StyleId::CaretColor as u16
-            }),
+        caret_color: field && has_style(StyleId::CaretColor),
         appearance,
         visual_effects,
         snap,
@@ -762,10 +740,7 @@ pub(crate) fn select_with_modules(
             .resources
             .iter()
             .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None)),
-        symbol_paint: plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == exact_schema::StyleId::SymbolRendering as u16
-        }),
+        symbol_paint: has_style(StyleId::SymbolRendering),
         image_events,
         image_edges: plan_uses_prop(plan, PropId::SafeAreaExtend),
         field,

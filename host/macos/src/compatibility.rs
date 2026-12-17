@@ -77,13 +77,10 @@ pub(super) fn mismatch<'a>(dir: &Path, executable: &Path, manifest: &'a Value) -
     else {
         return Some("missing or unreadable template record");
     };
-    if let Some(key) = manifest
-        .as_object()
-        .into_iter()
-        .flatten()
-        .find(|(key, value)| record["manifest"][*key] != **value)
-    {
-        return Some(key.0);
+    for (key, value) in manifest.as_object().into_iter().flatten() {
+        if record["manifest"][key] != *value {
+            return Some(key);
+        }
     }
     let Ok(digest) = prebuilt::digest(executable) else {
         return Some("missing template executable");
@@ -118,17 +115,13 @@ fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.metadata().ok()?;
     hash.update(path.as_os_str().as_encoded_bytes());
-    for n in [
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.ctime() as u64,
-        meta.ctime_nsec() as u64,
-        meta.mtime() as u64,
-        meta.mtime_nsec() as u64,
-    ] {
-        hash.update(n.to_le_bytes());
-    }
+    hash.update(meta.dev().to_le_bytes());
+    hash.update(meta.ino().to_le_bytes());
+    hash.update(meta.len().to_le_bytes());
+    hash.update(meta.ctime().to_le_bytes());
+    hash.update(meta.ctime_nsec().to_le_bytes());
+    hash.update(meta.mtime().to_le_bytes());
+    hash.update(meta.mtime_nsec().to_le_bytes());
     Some(meta.ctime())
 }
 
@@ -136,10 +129,8 @@ fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
 pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Option<super::Sha256> {
     let mut hash = super::Sha256::new();
     // A source edited during Cargo validation must not get a fresh stamp.
-    let cutoff = started
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
+    let elapsed = started.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let cutoff = elapsed.as_secs() as i64;
     let mut source = |path: &Path| (stamp(&mut hash, path)? < cutoff).then_some(());
     let data = fs::read_to_string(deps).ok()?;
     let (_, files) = data.trim_end().split_once(": ")?;
@@ -210,12 +201,8 @@ pub(super) fn snapshot(
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(default))
     };
-    let cargo = location("CARGO_HOME", ".cargo");
-    for dir in root
-        .ancestors()
-        .map(|dir| dir.join(".cargo"))
-        .chain([cargo])
-    {
+    let configs = root.ancestors().map(|dir| dir.join(".cargo"));
+    for dir in configs.chain([location("CARGO_HOME", ".cargo")]) {
         for name in ["config.toml", "config"] {
             let path = dir.join(name);
             if path.try_exists().ok()? {
