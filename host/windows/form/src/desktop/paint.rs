@@ -49,7 +49,14 @@ unsafe fn label(
         ..Default::default()
     };
     format.SetTrimming(&trim, &factory.CreateEllipsisTrimmingSign(&format)?)?;
-    let [r, g, b, a] = label.color.to_be_bytes().map(|n| n as f32 / 255.);
+    let rgba = match viewport.contrast {
+        Some(colors) if label.color as u8 != 0 => {
+            let [r, g, b, _] = colors.text.0.to_le_bytes();
+            [r, g, b, 255]
+        }
+        _ => label.color.to_be_bytes(),
+    };
+    let [r, g, b, a] = rgba.map(|n| n as f32 / 255.);
     let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?;
     let rect = D2D_RECT_F {
         left: area.left as f32 - clip.left as f32,
@@ -79,50 +86,66 @@ unsafe fn label(
     target.EndDraw(None, None)
 }
 
-unsafe fn draw(
-    hwnd: HWND,
+unsafe fn compose(
     page: &Page,
     view: Viewport,
     surface: &IDWriteBitmapRenderTarget,
     factory: &IDWriteFactory,
     target: &ID2D1DCRenderTarget,
-) -> Result<bool> {
+) -> Result<HDC> {
     let (w, h) = view.pixels;
     let size = surface.GetSize()?;
     if (size.cx, size.cy) != (w, h) {
         surface.Resize(w as u32, h as u32)?;
     }
     let dc = surface.GetMemoryDC();
-    let frame = &page.painted.frame;
-    let mut data = BITMAPINFO::default();
-    data.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    data.bmiHeader.biWidth = frame.width as i32;
-    data.bmiHeader.biHeight = -(frame.height as i32);
-    data.bmiHeader.biPlanes = 1;
-    data.bmiHeader.biBitCount = 32;
-    SetStretchBltMode(dc, COLORONCOLOR);
-    if StretchDIBits(
-        dc,
-        0,
-        0,
-        w,
-        h,
-        0,
-        0,
-        frame.width as i32,
-        frame.height as i32,
-        Some(frame.pixels.as_ptr().cast()),
-        &data,
-        DIB_RGB_COLORS,
-        SRCCOPY,
-    ) <= 0
-    {
-        return Err(E_FAIL.into());
+    if let Some(colors) = view.contrast {
+        let bounds = RECT {
+            right: w,
+            bottom: h,
+            ..Default::default()
+        };
+        SetDCBrushColor(dc, colors.paper);
+        if FillRect(dc, &bounds, HBRUSH(GetStockObject(DC_BRUSH).0)) == 0 {
+            return Err(E_FAIL.into());
+        }
+    } else {
+        let frame = &page.painted.frame;
+        let mut data = BITMAPINFO::default();
+        data.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        data.bmiHeader.biWidth = frame.width as i32;
+        data.bmiHeader.biHeight = -(frame.height as i32);
+        data.bmiHeader.biPlanes = 1;
+        data.bmiHeader.biBitCount = 32;
+        SetStretchBltMode(dc, COLORONCOLOR);
+        if StretchDIBits(
+            dc,
+            0,
+            0,
+            w,
+            h,
+            0,
+            0,
+            frame.width as i32,
+            frame.height as i32,
+            Some(frame.pixels.as_ptr().cast()),
+            &data,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        ) <= 0
+        {
+            return Err(E_FAIL.into());
+        }
     }
     for item in &page.labels {
         label(dc, item, view, factory, target)?;
     }
-    // A resize can finish while we draw the page offscreen.
+    Ok(dc)
+}
+
+unsafe fn copy(hwnd: HWND, view: Viewport, dc: HDC) -> Result<bool> {
+    let (w, h) = view.pixels;
+    // The window or its contrast theme can change during the offscreen draw.
     if Viewport::read(hwnd)? != view {
         return Ok(false);
     }
@@ -150,7 +173,8 @@ pub(super) fn present(
             .CreateBitmapRenderTarget(None, 1, 1)?;
         let target = Line::software_target()?;
         for (page, view) in pages {
-            let copied = draw(HWND(handle as _), &page, view, &surface, &factory, &target)?;
+            let dc = compose(&page, view, &surface, &factory, &target)?;
+            let copied = copy(HWND(handle as _), view, dc)?;
             if done.send((page, copied.then_some(view))).is_err() {
                 break;
             }

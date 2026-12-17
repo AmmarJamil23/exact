@@ -68,7 +68,19 @@ final class NavigationChecks {
     })
     let header = route.flatMap { host.snapshot?.children($0.node).first }.flatMap { host.views[$0] }
     let top = header.map { $0.convert($0.bounds, to: window) }
-    if stage == 1 { expect(inset.top == 116, "automatic inset of 116 points") }
+    if stage == 1 || stage == 2 {
+      let content = host.snapshot?.children(UInt32(scroll.tag)).first.flatMap { host.views[$0] }
+      let start = content.map { $0.convert($0.bounds, to: scroll).minY }
+      expect(
+        start == safeArea.top,
+        "content clears the transparent bar once: \(String(describing: start)) expected \(safeArea.top)"
+      )
+      expect(
+        scroll.contentInsetAdjustmentBehavior == .automatic && inset.top == 0
+          && safeArea.top > 0 && scroll.contentInset.top == -safeArea.top
+          && scroll.automaticallyAdjustsScrollIndicatorInsets && inset.bottom == safeArea.bottom,
+        "automatic inset under the transparent bar")
+    }
     if stage == 3 && uncovered {
       // The window is uncovered with no bar: the scroll returns to the platform's insets
       // where the document left it, its content still at its origin.
@@ -135,24 +147,24 @@ final class NavigationChecks {
     let scroll = UIScrollView()
     reference.view.addSubview(scroll)
     reference.setContentScrollView(scroll, for: .top)
-    // With no bar the page holds its header. The reference lays that page out by UIKit
-    // alone: the fixture's "Home" in the platform's first title size, bold, from the top of
-    // a covered window, and the scroll after it, moved by no inset.
+    // A heading uses the text style's line pitch, the extra height UIKit
+    // gives a second line. A single line's ink can occupy fewer pixels.
     let heading = UILabel()
     if mode == 2 {
+      heading.numberOfLines = 0
+      heading.font = .preferredFont(forTextStyle: .title1, compatibleWith: h.traitCollection)
+      heading.text = "Home\nHome"
+      let pair = heading.intrinsicContentSize.height
       heading.text = "Home"
-      heading.font = .systemFont(
-        ofSize: UIFontDescriptor.preferredFontDescriptor(
-          withTextStyle: .title1,
-          compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
-        ).pointSize, weight: .bold)
+      let pitch = pair - heading.intrinsicContentSize.height
       reference.view.addSubview(heading)
       scroll.contentInsetAdjustmentBehavior = .never
       heading.translatesAutoresizingMaskIntoConstraints = false
       scroll.translatesAutoresizingMaskIntoConstraints = false
       let page = reference.view!
       NSLayoutConstraint.activate([
-        heading.topAnchor.constraint(equalTo: page.topAnchor),
+        heading.heightAnchor.constraint(equalToConstant: pitch),
+        heading.topAnchor.constraint(equalTo: page.safeAreaLayoutGuide.topAnchor),
         heading.leadingAnchor.constraint(equalTo: page.leadingAnchor),
         heading.trailingAnchor.constraint(equalTo: page.trailingAnchor),
         scroll.topAnchor.constraint(equalTo: heading.bottomAnchor),
@@ -190,8 +202,18 @@ final class NavigationChecks {
     check(
       (c.navigationItem.scrollEdgeAppearance != nil)
         == (reference.navigationItem.scrollEdgeAppearance != nil), "scroll edge appearance")
-    let wanted = covered ? owner.bounds : owner.safeAreaLayoutGuide.layoutFrame
-    check(h.frame == wanted, "viewport frame \(h.frame) expected \(wanted)")
+    let wanted = covered || mode == 1 ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
+    let actual = actualScroll.map { $0.convert($0.bounds, to: c.view) }
+    // The inline header owns the top edge. Compare that edge with the
+    // independent label below, including the scroll origin that follows it.
+    let fillsPage =
+      actual.map {
+        $0.minX == wanted.minX && $0.width == wanted.width && $0.maxY == wanted.maxY
+          && (mode == 2 || $0.minY == wanted.minY)
+      } ?? false
+    check(
+      h.viewportCover == covered && h.frame == owner.bounds && fillsPage,
+      "viewport frame \(h.frame) scroll \(String(describing: actual)) expected \(wanted)")
     if mode == 2 {
       // Both sides are read in their windows' coordinates: the header's frame, and where
       // the scroll's content starts. Project only the independent UIKit measurements onto
@@ -200,22 +222,30 @@ final class NavigationChecks {
       let wanted = heading.convert(heading.bounds, to: window)
       let start = scroll.convert(CGPoint.zero, to: window)
       let route = h.snapshot?.entries.first(where: { h.controllers[$0.visit] === c })
-      let header = route.flatMap { h.snapshot?.children($0.node).first }.flatMap { h.views[$0] }
+      let first = route.flatMap { h.snapshot?.children($0.node).first }
+      let header = first.flatMap { h.views[$0] }
+      // Pixel alignment can hide a one-unit error. Check the siblings'
+      // layout boxes before alignment as well as their mounted views.
+      let box = first.flatMap { h.snapshot?.node($0) }
+      let port = actualScroll.flatMap { h.snapshot?.node($0.tag) }
+      let layout = box.map { [$0.x, $0.y, $0.width, $0.height] } ?? []
+      let position = port.map { [$0.x, $0.y] } ?? []
       let frame = header.map { $0.convert($0.bounds, to: h.window) }
       let origin = actualScroll.map { $0.convert(CGPoint.zero, to: h.window) }
       func rect(_ frame: CGRect?) -> [CGFloat] {
         frame.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
       }
       func point(_ point: CGPoint?) -> [CGFloat] { point.map { [$0.x, $0.y] } ?? [] }
-      func same(_ read: [CGFloat], _ wanted: [CGFloat]) -> Bool {
-        read.map { Float($0) } == wanted.map { (Float($0) * 64).rounded() / 64 }
+      func same(_ read: [CGFloat], _ layout: [Float], _ wanted: [CGFloat]) -> Bool {
+        let expected = wanted.map { (Float($0) * 64).rounded() / 64 }
+        return layout == expected && read.map { Float($0) } == expected
       }
       check(
-        header?.isHidden == false && same(rect(frame), rect(wanted)),
-        "page header frame \(rect(frame)) expected \(rect(wanted))")
+        header?.isHidden == false && same(rect(frame), layout, rect(wanted)),
+        "page header frame \(rect(frame)) layout \(layout) expected \(rect(wanted))")
       check(
-        same(point(origin), point(start)),
-        "scroll content origin \(point(origin)) expected \(point(start))")
+        same(point(origin), position, point(start)),
+        "scroll content origin \(point(origin)) layout \(position) expected \(point(start))")
       geometry.append([
         "stage": stage,
         "reference": ["header": rect(wanted), "origin": point(start)],
@@ -592,8 +622,12 @@ final class NavigationChecks {
       finish()
       return
     }
-    if stage < 6 && stage != 3 {
-      press(stage == 0 ? "Change chrome" : stage == 1 ? "Toggle cover" : "Pad safe area")
+    if stage == 0 {
+      press("Toggle cover")
+    } else if stage == 1 {
+      check(host.viewportCover, "cover did not reach the viewport")
+    } else if stage == 2 || stage == 4 || stage == 5 {
+      press("Pad safe area")
     }
     stage += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
@@ -678,6 +712,47 @@ final class NavigationChecks {
       check(false, "inset work needs a window")
       finish()
       return
+    }
+    if stage == 2 || stage == 3 {
+      // Start one pixel inside the top edge so restoration runs even on
+      // panes where UIKit leaves an exact zero unchanged.
+      for case let route as UIScrollView in host.views.values
+      where route.accessibilityLabel == "Route scroll" {
+        if stage == 2 {
+          route.contentOffset.y =
+            1 / route.traitCollection.displayScale - route.adjustedContentInset.top
+        } else {
+          check(route.contentOffset.y == -route.adjustedContentInset.top, "route lost its top edge")
+        }
+      }
+    }
+    if (6...9).contains(stage) {
+      guard
+        let page = host.views.values.first(where: { $0.accessibilityLabel == "Window scroll" })
+          as? UIScrollView
+      else {
+        check(false, "missing outer scroll")
+        finish()
+        return
+      }
+      if stage == 6 { page.contentOffset.y = 23 - page.adjustedContentInset.top }
+      let tall = stage == 7 || stage == 8
+      check(page.bounds.height == (tall ? 108 : 80), "unexpected page height")
+      check(page.contentSize.height == (tall ? 160 : 112), "unexpected document height")
+      check(
+        page.contentOffset.y + page.adjustedContentInset.top == 23,
+        "resizing the pane lost the visible row")
+    }
+    if stage == 6 || stage == 7,
+      let strip = host.views.values.first(where: { $0.accessibilityLabel == "Contents change" })
+        as? UIScrollView
+    {
+      if stage == 6 { strip.contentOffset.x = 19 - strip.adjustedContentInset.left }
+      check(strip.bounds.width == (stage == 6 ? 52 : 80), "unexpected strip width")
+      check(strip.contentSize.width == (stage == 6 ? 82 : 120), "unexpected card extent")
+      check(
+        strip.contentOffset.x + strip.adjustedContentInset.left == 19,
+        "widening the pane lost the visible card")
     }
     geometry.append(insetWorkReading(host))
     let actions = [

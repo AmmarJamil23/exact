@@ -326,6 +326,21 @@ words with **Ctrl**. In Notes, undo once to restore the deleted text.
 Selected text uses the Windows highlight colors. Color emoji keep their
 original colors inside the selection.
 
+To try larger text, select a few words in **Notes** and change **Text
+size** in Windows accessibility settings. Check that the lines wrap
+earlier and the same words stay selected. Return to the original size
+and undo your edit. The preview scales field text, hints and password
+bullets. Short fields limit growth to keep a line visible. Labels,
+buttons and the page layout still use their original sizing.
+
+The form preview follows [Windows contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes).
+The page, field backgrounds, text, hints and borders use the window
+and window text colors. A double border identifies the focused field.
+To check a live switch, select part of a note, change contrast themes
+and return to the field. Check that the draft and selection survive.
+This support covers forms. The general display still needs separate
+contrast work.
+
 In the name and notes fields, use **Ctrl+Z** to undo and **Ctrl+Y** or
 **Ctrl+Shift+Z** to redo. Consecutive typing and repeated deletions in one
 direction form groups. A committed IME conversion is one change.
@@ -445,15 +460,18 @@ other controls, services and password fields in supplied plans.
 To try hardware Direct2D for ordinary editable fields, run
 `cargo run -p exact-windows-form --features gpu-fields` on Windows.
 The form still copies the pixels to each child window through GDI.
-Password fields use the software painter. Omit the feature for the
-default software build.
+For a focused plain field, both painters can save up to 1 MiB each
+of ordinary and highlighted pixels. Moving a selection within the
+painted area only copies pixels. Password fields use software.
+Omit the feature for the default software build.
 
 Run each comparison alone in a signed-in session. Each uses a separate
 desktop. The first two compare each edit with a fresh paint on the
-same renderer. They cover the last line and a middle line above text
-that crosses the edited columns. They also check each new row of the
-highlight as the selection grows over color emoji and right-to-left
-text, shrinks, crosses the anchor and switches ends of the paragraph.
+same renderer. The tests edit beside emoji in a single line and a short
+paragraph, at the end of a note and above a line that crosses the
+edited columns. The tests also check each row of the highlight as
+the selection grows over color emoji and right-to-left text, shrinks,
+crosses the anchor and switches ends of the paragraph.
 The third compares software and hardware pixels, selection and
 accessibility geometry. The fourth times local editing through the
 window copy in a single line and a five-line note. All except the first
@@ -487,6 +505,14 @@ the same edits on painted lines, then checks Undo, Tab and a length limit.
 
 ```powershell
 cargo test -p exact-windows-form --bin exact-windows-form seeded_edit_keys_wait -- --ignored --nocapture
+```
+
+The contrast test runs on the same kind of isolated desktop. It uses
+two test palettes and restores the live palette through a system color
+notification. It leaves the Windows settings alone.
+
+```powershell
+cargo test -p exact-windows-form --bin exact-windows-form seeded_contrast_change -- --ignored
 ```
 
 On a dedicated, unlocked Windows desktop, leave the keyboard and mouse idle

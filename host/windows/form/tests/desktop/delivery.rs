@@ -22,6 +22,8 @@ fn seeded_held_engine_preserves_the_tail_through_close() {
     let view = Viewport {
         pixels: (777, 512),
         dpi: 144,
+        #[cfg(windows)]
+        contrast: None,
     };
     let total = EVENT_CAPACITY * 5 + 51;
     for i in 0..total {

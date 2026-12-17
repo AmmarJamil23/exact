@@ -1359,6 +1359,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     fs::write(&vp_path, clipped).unwrap();
     let clipped_bin = tmp.path().join("clipped_strip");
     compile(&fold_path, &clipped_bin);
+    let late = vp_src.replace("rememberStripReader(.init(self))", "");
+    assert_ne!(late, vp_src);
+    fs::write(&vp_path, late).unwrap();
+    let late_bin = tmp.path().join("late_strip");
+    compile(&fold_path, &late_bin);
     let lost = vp_src.replace("port.stripPosition(sides, &returning)", "");
     assert_ne!(lost, vp_src);
     fs::write(&vp_path, lost).unwrap();
@@ -1372,6 +1377,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     fs::write(&vp_path, replay).unwrap();
     let replay_bin = tmp.path().join("replayed_strip");
     compile(&fold_path, &replay_bin);
+    let follow = vp_src.replace("position.bottom = false", "position.bottom = true");
+    assert_ne!(follow, vp_src);
+    fs::write(&vp_path, follow).unwrap();
+    let follow_bin = tmp.path().join("follow_rows");
+    compile(&fold_path, &follow_bin);
     let stale = vp_src.replace("shift.y = position.leading.y - before.top", "shift.y = 0");
     assert_ne!(stale, vp_src);
     fs::write(&vp_path, stale).unwrap();
@@ -1452,6 +1462,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
 
     for (seed, expected) in [
         (stale_bin, "trailing clearance undid the native adjustment"),
+        (follow_bin, "clearance followed appended rows"),
         (band_bin, "an interim owner band undid UIKit's move"),
         (paid_bin, "accessibility entered covered space"),
         (clipped_bin, "the safe-width strip clipped the next card"),
@@ -1459,6 +1470,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
             lost_bin,
             "the interim strip width became the reading position",
         ),
+        (late_bin, "a simultaneous width change lost the reader"),
         (replay_bin, "a new scroll lost to an earlier position"),
         (backing_bin, "the wider backing hid horizontal travel"),
         (window_bin, "wrong controller regions"),

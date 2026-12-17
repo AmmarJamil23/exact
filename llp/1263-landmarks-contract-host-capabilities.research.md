@@ -344,6 +344,14 @@ Open Landmarks, tap card 1016 and open Info. The selected stack grew from two vi
 
 On Home, type “e” in Search. Drag up 240 points from (600, 315). Result 1011 ended 105⅓ points above the list top, satisfying the upper bound of 340 points below it. Tap Clear at (227, 621). The list disappeared and the bound value became empty. Type “a”. Result 1015 began 40⅓ points below the list top for both queries, within the specified half point of 40.
 
+### R51. A fractional change after resizing the gallery
+
+Scroll to the end of the gallery at 900 by 420 points. Resize to 1250 by 960 and back. Growing the clip against the old document lost the last two continents. Applying growth first and contraction last (LLP 1252 D3) kept North America and South America visible.
+
+On a display with one pixel per point, the gallery clip began at y = 1108.21875 and returned at 1108. A separate flipped AppKit document with the same 52-point top inset and sizes gave the same three origins. The document grew from 580 by 1528.21875 to 930 by 2162.21875. The clip grew from 580 by 420 to 930 by 960. The reported distance from rest includes the top inset.
+
+In Favorites, begin at 900 by 700, scroll 91 points and repeat the resize. The horizontal offset stayed at 91. The four card images returned to their original 196 by 140 frames. Their layers retained 270 by 193 bitmaps after enlargement, up from 197 by 141. Compare positions separately from exact pixel equality. The instrumented builds produced the same final captures as the release app.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

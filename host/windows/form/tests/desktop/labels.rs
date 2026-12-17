@@ -12,6 +12,7 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
         let view = Viewport {
             pixels: (200, 120),
             dpi: 144,
+            contrast: None,
         };
         let mut item = Label {
             area: Rect {
@@ -78,6 +79,52 @@ fn seeded_color_label_keeps_the_card_and_clips_to_one_line() -> Result<()> {
         let _ = compare(&item)?;
         let size = target.GetPixelSize();
         assert_eq!(size.width, 200);
+        Ok(())
+    }
+}
+
+#[test]
+fn seeded_contrast_replaces_the_page_and_visible_label_colors() -> Result<()> {
+    unsafe {
+        let colors = Contrast {
+            paper: COLORREF(0x231a0e),
+            text: COLORREF(0x51f3ff),
+        };
+        let view = Viewport {
+            pixels: (540, 620),
+            dpi: 96,
+            contrast: Some(colors),
+        };
+        let form = exact_windows_form::Form::open(view.size()).unwrap();
+        let mut page = form.stage().unwrap();
+        page.labels.truncate(1);
+        let first = &mut page.labels[0];
+        first.area = Rect {
+            x: 5,
+            y: 5,
+            w: 80,
+            h: 36,
+        };
+        first.text = "██".into();
+        first.size = 24.;
+        first.color = 0x100200ff;
+
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let surface = factory
+            .GetGdiInterop()?
+            .CreateBitmapRenderTarget(None, 1, 1)?;
+        let target = Line::software_target()?;
+        for visible in [true, false] {
+            if !visible {
+                page.labels[0].color = 0;
+            }
+            let dc = compose(&page, view, &surface, &factory, &target)?;
+            assert_eq!(GetPixel(dc, 0, 0), colors.paper);
+            assert_eq!(
+                GetPixel(dc, 12, 23),
+                if visible { colors.text } else { colors.paper }
+            );
+        }
         Ok(())
     }
 }

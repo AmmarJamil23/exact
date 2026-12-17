@@ -12,6 +12,12 @@ import UIKit
     // document and the reader's position agree with it.
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
+    private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
+      guard !position.left else { return }
+      let x = position.offset.x + position.leading.x
+      stripReader = (contentSize, x, position.right, x)
+    }
+
     fileprivate func stripPosition(
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
@@ -20,9 +26,8 @@ import UIKit
         stripReader = nil
         return
       }
-      if stripInsets != .zero && sides == .zero, let position = previous, !position.left {
-        let x = position.offset.x + position.leading.x
-        stripReader = (contentSize, x, position.right, x)
+      if stripReader == nil, stripInsets != .zero && sides == .zero, let position = previous {
+        rememberStripReader(position)
       } else if var saved = stripReader {
         let inset = adjustedContentInset
         let limit = max(0, contentSize.width + inset.left + inset.right - bounds.width)
@@ -47,6 +52,15 @@ import UIKit
     }
 
     func stripFrame(_ rect: CGRect) -> CGRect {
+      let next = extendedFrame(rect)
+      // The frame can widen before the same pass withdraws the side bands.
+      if stripInsets != .zero && next.width > bounds.width {
+        rememberStripReader(.init(self))
+      }
+      return next
+    }
+
+    private func extendedFrame(_ rect: CGRect) -> CGRect {
       CGRect(
         x: rect.minX - stripInsets.left, y: rect.minY,
         width: rect.width + stripInsets.left + stripInsets.right, height: rect.height)
@@ -55,7 +69,7 @@ import UIKit
     fileprivate func extendStrip(_ sides: UIEdgeInsets) {
       let rect = frame.inset(by: stripInsets)
       stripInsets = sides
-      frame = stripFrame(rect)
+      frame = extendedFrame(rect)
     }
 
     override var accessibilityFrame: CGRect {
@@ -108,15 +122,18 @@ import UIKit
     struct Position {
       var offset: CGPoint
       let leading: CGPoint
-      let top, bottom: Bool
+      let height: CGFloat
+      let top: Bool
+      var bottom: Bool
       var left, right: Bool
       @MainActor init(_ scroll: UIScrollView) {
         offset = scroll.contentOffset
         let inset = scroll.adjustedContentInset
         leading = CGPoint(x: inset.left, y: inset.top)
+        height = scroll.contentSize.height
         top = offset.y <= -inset.top + 0.5
         bottom =
-          !top && offset.y >= scroll.contentSize.height + inset.bottom - scroll.bounds.height - 0.5
+          !top && offset.y >= height + inset.bottom - scroll.bounds.height - 0.5
         left = offset.x <= -inset.left + 0.5
         right =
           !left && offset.x >= scroll.contentSize.width + inset.right - scroll.bounds.width - 0.5
@@ -411,7 +428,7 @@ import UIKit
         defer { setHeaderCredit(scroll, deducted.top) }
         let old = scrollInsets.applied[id] ?? .init()
         guard old != next else { continue }
-        let position =
+        var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
@@ -424,6 +441,12 @@ import UIKit
           terms.keyboard.bottom > 0 && content.bottom > old.content.bottom
           ? takeSearchOrigin(self, id, scroll) ?? floatingY : nil
         var shift = CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top)
+        // Only a list placement request follows new rows. Clearance alone
+        // keeps the last row above the obstruction.
+        let paddingGrowth = shift.y + (padding.bottom - old.padding.bottom)
+        if position.bottom && scroll.contentSize.height > position.height + paddingGrowth {
+          position.bottom = false
+        }
         // UIKit may have moved the reader with a bar since the extent was sampled.
         // An owner's positive remainder can briefly replace the missing native
         // band during a move. Only a padding or bar credit changes which

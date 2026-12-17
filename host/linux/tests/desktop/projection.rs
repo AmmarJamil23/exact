@@ -560,3 +560,23 @@ fn seeded_first_font_is_prepared_only_for_text_and_fields() {
         assert_eq!(font.prepare(&plan).is_some(), expected, "{child}");
     }
 }
+
+#[test]
+fn seeded_parent_disconnect_targets_only_the_current_session() {
+    use std::os::{fd::AsRawFd, unix::net::UnixStream};
+    let context = glib::MainContext::new();
+    let (parent, pipe) = UnixStream::pair().unwrap();
+    let (old, mut retired) = futures_channel::mpsc::unbounded();
+    let (new, mut active) = futures_channel::mpsc::unbounded();
+    let first = watch_parent(pipe.as_raw_fd(), old);
+    first.attach(Some(&context));
+    first.destroy();
+    let second = watch_parent(pipe.as_raw_fd(), new);
+    second.attach(Some(&context));
+    assert!(!context.iteration(false));
+    drop(parent);
+    assert!(context.iteration(false));
+    assert!(retired.try_recv().is_err());
+    assert_eq!(active.try_recv(), Ok(Ok(())));
+    assert!(second.is_destroyed());
+}

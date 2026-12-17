@@ -28,6 +28,12 @@ pub struct Receipt {
     pub(super) page: Option<Box<page::Files>>,
 }
 
+#[cfg(feature = "page-activities")]
+pub fn drawing(app: &App) -> Option<(&activity::Drawing, bool)> {
+    let r = receipt(app)?;
+    Some((r.drawing.as_deref()?, r.page.is_some()))
+}
+
 pub(super) fn provider(_plan: &Plan) -> Provider {
     #[cfg(feature = "query-clock")]
     if services::needs_clock(_plan) {

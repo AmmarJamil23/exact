@@ -4,6 +4,7 @@ use exact_engine_api::WindowIntent;
 use exact_plan::Plan;
 use futures_util::stream::FuturesUnordered;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::Arc;
 
 enum Event {

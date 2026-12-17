@@ -104,7 +104,7 @@ pub(super) struct Control {
     drag_point: Cell<Option<LPARAM>>,
     drag_timer: Cell<usize>,
     word_drag: Cell<Option<([usize; 2], EditTarget)>>,
-    line: Line,
+    pub(super) line: Line,
 }
 
 impl Control {
@@ -198,6 +198,13 @@ impl Control {
         Ok(())
     }
 
+    pub(super) fn fit_text(&self, scale: f32, dpi: u32, area: RECT) -> Result<()> {
+        // A fixed box must still show a full row between its focus borders.
+        let room = (area.bottom - area.top - 4) as f32;
+        let limit = room / (22. * dpi as f32 / 96.);
+        self.store().set_text_scale(scale.min(limit.max(1.)))
+    }
+
     pub(super) fn set_limit(&self, limit: Option<u32>) {
         let units = limit.map_or(i32::MAX as usize, |n| n as usize);
         match &self.private {
@@ -252,6 +259,7 @@ impl Control {
             self.post(window, edit)?;
         }
         let display = private.password.borrow().display(self.hwnd)?;
+        display.set_text_scale(self.store().text_scale())?;
         self.store.replace(display);
         Ok(())
     }
@@ -428,13 +436,16 @@ impl Control {
         let unit = |n: i32| (n * dpi as i32 + 48) / 96;
         let mut content = rect;
         content.left = unit(HORIZONTAL_PADDING);
-        content.top = if self.multiline {
-            unit(8)
-        } else {
-            ((content.bottom - unit(21)) / 2).max(2)
+        let store = self.store();
+        let text = store.text_scale() * dpi as f32 / 96.;
+        let center = |height: f32| ((rect.bottom - (height * text).round() as i32) / 2).max(2);
+        content.top = match (self.multiline, store.text_scale() > 1.) {
+            (true, true) => unit(8).min(center(22.)),
+            (true, false) => unit(8),
+            (false, _) => center(21.),
         };
         content.right -= unit(HORIZONTAL_PADDING);
-        content.bottom -= if self.multiline { unit(8) } else { 2 };
+        content.bottom -= if self.multiline { content.top } else { 2 };
         let visible = content.right > content.left && content.bottom > content.top;
         if matches!(request, Draw::Full) {
             let dc = GetDC(Some(self.hwnd));
@@ -445,17 +456,12 @@ impl Control {
                 ExcludeClipRect(dc, content.left, content.top, content.right, content.bottom);
             }
             let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
-            SetDCBrushColor(dc, COLORREF(0xffffff));
+            let colors = self.line.contrast();
+            SetDCBrushColor(dc, colors.map_or(COLORREF(0xffffff), |c| c.paper));
             FillRect(dc, &rect, brush);
             let focused = GetFocus() == self.hwnd;
-            SetDCBrushColor(
-                dc,
-                if focused {
-                    COLORREF(0x765f16)
-                } else {
-                    COLORREF(0xd6cbc2)
-                },
-            );
+            let border = COLORREF(if focused { 0x765f16 } else { 0xd6cbc2 });
+            SetDCBrushColor(dc, colors.map_or(border, |c| c.text));
             FrameRect(dc, &rect, brush);
             if focused {
                 let _ = InflateRect(&mut rect, -1, -1);
@@ -464,7 +470,6 @@ impl Control {
             ReleaseDC(Some(self.hwnd), dc);
         }
         if visible {
-            let store = self.store();
             let (scroll, key) = match request {
                 Draw::Navigate(motion) => {
                     return self.line.paint_for_navigation(&store, content, dpi, motion)

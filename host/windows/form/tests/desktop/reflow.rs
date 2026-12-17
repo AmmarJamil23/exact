@@ -1,9 +1,12 @@
 //! Compare keys sent during wrapping with the same keys on painted rows.
 #[path = "../../../tests/desktop/isolated.rs"]
 mod isolated;
+#[path = "../../../tests/field/readback.rs"]
+mod readback;
 use super::*;
 use exact_windows_editor::tsf::Motion;
 use std::time::Instant;
+use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Accessibility::*;
 
 #[test]
@@ -17,6 +20,141 @@ fn seeded_edit_keys_wait_for_wrapped_movement() -> Result<()> {
 fn seeded_read_only_permits_only_selection_and_copy() -> Result<()> {
     let source = include_str!("../../letter.contract").replace("input=edit", "readonly=true");
     run(&source, Trial::ReadOnly)
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_contrast_change_keeps_the_selection_and_replaces_saved_ink() -> Result<()> {
+    let source = include_str!("../../letter.contract").replace("Weekend plans", "");
+    run(&source, Trial::Contrast)
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_text_size_keeps_a_live_edit_and_fits_the_field() -> Result<()> {
+    for _ in 0..2 {
+        thread::spawn(|| run(include_str!("../../letter.contract"), Trial::TextSize))
+            .join()
+            .unwrap()?;
+    }
+    Ok(())
+}
+
+pub(super) unsafe fn check_text_size(window: &Window) -> Result<()> {
+    let settings = window.settings.as_ref().unwrap();
+    assert!(settings.token.is_some(), "missing text size subscription");
+    let actual = settings.source.TextScaleFactor()? as f32;
+    assert_eq!(window.text_scale.get(), actual);
+    let fields = &window.children().fields;
+    let (subject, message) = (&fields[0], &fields[1]);
+    window.change_text_size(1.)?;
+    window.activate(1);
+    let store = message.store();
+    let start = store.value()?;
+    store.select_span(0..0)?;
+    store.insert("Hi ")?;
+    store.select_span(0..3)?;
+    UpdateWindow(message.hwnd).ok()?;
+    let original = store.selection_bounds()?;
+    for scale in [2., 2.25, 1.] {
+        window.change_text_size(scale)?;
+        assert!(store.selection_bounds().is_err(), "stale text bounds");
+        UpdateWindow(message.hwnd).ok()?;
+        assert_eq!(GetFocus(), message.hwnd);
+        assert_eq!(store.selection(), 0..3);
+        assert_eq!(store.value()?, format!("Hi {start}"));
+        let bounds = store.selection_bounds()?;
+        let height = bounds.bottom - bounds.top;
+        let expected = ((original.bottom - original.top) as f32 * scale).round();
+        assert!((height as f32 - expected).abs() <= 2.);
+        if scale == 1. {
+            assert_eq!(bounds, original);
+        }
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, start);
+
+    window.activate(0);
+    UpdateWindow(subject.hwnd).ok()?;
+    let before = caret(subject.hwnd)?;
+    window.change_text_size(2.25)?;
+    UpdateWindow(subject.hwnd).ok()?;
+    let after = caret(subject.hwnd)?;
+    let field = subject.area.get();
+    assert!(after.bottom - after.top > before.bottom - before.top);
+    assert!(after.top >= 2 && after.bottom <= field.bottom - field.top - 2);
+    SendMessageW(window.hwnd, TEXT_SIZE, None, None);
+    assert_eq!(window.text_scale.get(), actual);
+    Ok(())
+}
+
+pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
+    let mut stale = Viewport::read(window.hwnd)?;
+    stale.contrast = if stale.contrast.is_some() {
+        None
+    } else {
+        Some(Contrast {
+            paper: COLORREF(0),
+            text: COLORREF(0xffffff),
+        })
+    };
+    let (_, shown) = held::frame(window.hwnd, page, stale, || Ok(()))?;
+    assert!(shown.is_none());
+    let fields = &window.children().fields;
+    let (hint, note) = (&fields[0], &fields[1]);
+    let pixels = |field: &Control| -> Result<(usize, Vec<u32>)> {
+        let mut area = RECT::default();
+        GetClientRect(field.hwnd, &mut area)?;
+        UpdateWindow(field.hwnd).ok()?;
+        Ok((
+            area.right as usize,
+            readback::pixels_across(field.hwnd, area, area.right)?,
+        ))
+    };
+    window.activate(1);
+    let store = note.store();
+    let original = store.value()?;
+    let select = |range| -> Result<_> {
+        store.select_span(range)?;
+        InvalidateRect(Some(note.hwnd), None, false).ok()?;
+        pixels(note)
+    };
+    let original_hint = pixels(hint)?;
+    let before = select(0..6)?;
+    let bounds = store.selection_bounds()?;
+    for (paper, text) in [(0x26170c, 0xaaeaff), (0xb9f4ff, 0x421006)] {
+        let colors = Contrast {
+            paper: COLORREF(paper),
+            text: COLORREF(text),
+        };
+        window.change_colors(Some(colors))?;
+        assert_eq!(store.selection_bounds()?, bounds);
+        let selected = pixels(note)?;
+        assert_eq!(store.selection(), 0..6);
+        assert_eq!(store.selection_bounds()?, bounds);
+        assert_eq!(GetFocus(), note.hwnd);
+        assert!(selected.1.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+        let hint_ink = pixels(hint)?;
+        assert_eq!(hint_ink.1[1 + hint_ink.0], paper, "single border");
+        assert_eq!(selected.1[1 + selected.0], text, "double focus border");
+        for (width, image) in [&hint_ink, &selected, &select(0..2)?, &select(2..2)?] {
+            assert_eq!(image[0], text, "field border");
+            let rows = image.chunks_exact(*width);
+            let inside = rows.len() - 6;
+            let mut content = rows.skip(3).take(inside).flat_map(|row| &row[3..width - 3]);
+            assert!(content.clone().filter(|&&p| p == paper).count() > image.len() / 2);
+            assert!(
+                content.any(|&p| p == text),
+                "missing text inside the border"
+            );
+        }
+        assert!(select(0..6)? == selected);
+    }
+    SendMessageW(window.hwnd, WM_SYSCOLORCHANGE, None, None);
+    assert!(pixels(hint)? == original_hint);
+    assert!(pixels(note)? == before);
+    assert_eq!(store.value()?, original);
+    Ok(())
 }
 
 fn run(source: &str, trial: Trial<'_>) -> Result<()> {

@@ -9,7 +9,7 @@ mod services;
 use crate::delivery::{Event, Queue, Viewport, TURN};
 use button::PushButton;
 use display::Rect;
-use exact_windows_editor::Edit;
+use exact_windows_editor::{tsf::Contrast, Edit};
 use exact_windows_form::{Button, Face, FormPlan, Page};
 use field::Control;
 use std::{
@@ -25,10 +25,66 @@ use windows::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+use windows::{Foundation::TypedEventHandler, UI::ViewManagement::UISettings};
 use windows_core::{w, Error, Result};
 
 const READY: u32 = WM_APP + 1;
 const DONE: u32 = WM_APP + 2;
+const TEXT_SIZE: u32 = WM_APP + 3;
+
+struct TextSettings {
+    source: UISettings,
+    token: Option<i64>,
+}
+
+impl TextSettings {
+    fn watch(hwnd: HWND) -> Result<Self> {
+        use windows::Win32::System::WinRT::IActivationFactory;
+        use windows_core::{factory, Interface};
+
+        // UISettings::new caches the activation factory beyond OLE shutdown.
+        let activation = factory::<UISettings, IActivationFactory>()?;
+        let source: UISettings = unsafe { activation.ActivateInstance()?.cast()? };
+        // Windows can notify on another thread. Read the latest value
+        // on the owner thread even if several changes arrive together.
+        let handle = hwnd.0 as usize;
+        let token = source
+            .TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| unsafe {
+                PostMessageW(Some(HWND(handle as _)), TEXT_SIZE, WPARAM(0), LPARAM(0))
+            }))
+            .ok();
+        Ok(Self { source, token })
+    }
+}
+
+impl Drop for TextSettings {
+    fn drop(&mut self) {
+        if let Some(token) = self.token {
+            let _ = self.source.RemoveTextScaleFactorChanged(token);
+        }
+    }
+}
+
+unsafe fn contrast() -> Result<Option<Contrast>> {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    let mut state = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    SystemParametersInfoW(
+        SPI_GETHIGHCONTRAST,
+        state.cbSize,
+        Some((&raw mut state).cast()),
+        Default::default(),
+    )?;
+    Ok(state
+        .dwFlags
+        .contains(HCF_HIGHCONTRASTON)
+        .then(|| Contrast {
+            paper: COLORREF(GetSysColor(COLOR_WINDOW)),
+            text: COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+        }))
+}
 
 impl Viewport {
     unsafe fn read(hwnd: HWND) -> Result<Self> {
@@ -37,6 +93,7 @@ impl Viewport {
         Ok(Self {
             pixels: (r.right, r.bottom),
             dpi: GetDpiForWindow(hwnd).max(1),
+            contrast: contrast()?,
         })
     }
 
@@ -173,6 +230,8 @@ struct Children {
 
 struct Window {
     hwnd: HWND,
+    settings: Option<TextSettings>,
+    text_scale: Cell<f32>,
     routed: bool,
     outbox: RefCell<Queue>,
     received: Receiver<PaintReply>,
@@ -345,7 +404,9 @@ impl Window {
         let children = self.children();
         for (field, face) in children.fields.iter().zip(page.fields) {
             let r = view.physical(face.area);
+            field.line.set_contrast(view.contrast);
             field.set_width(face.area.w)?;
+            field.fit_text(self.text_scale.get(), view.dpi, r)?;
             field.set_limit(face.max_length);
             field.revision.set(page.revision);
             if field.area.replace(r) != r {
@@ -409,6 +470,33 @@ impl Window {
         Ok(next)
     }
 
+    unsafe fn refresh_text_size(&self) -> Result<()> {
+        if let Some(settings) = &self.settings {
+            if let Ok(scale) = settings.source.TextScaleFactor() {
+                self.change_text_size(scale as f32)?;
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn change_text_size(&self, scale: f32) -> Result<()> {
+        if (1.0..=2.25).contains(&scale) && self.text_scale.replace(scale) != scale {
+            let dpi = GetDpiForWindow(self.hwnd);
+            for field in &self.children().fields {
+                field.fit_text(scale, dpi, field.area.get())?;
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn change_colors(&self, colors: Option<Contrast>) -> Result<()> {
+        for field in &self.children().fields {
+            field.line.set_contrast(colors);
+            InvalidateRect(Some(field.hwnd), None, false).ok()?;
+        }
+        self.request_paint()
+    }
+
     unsafe fn handle(&self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<LRESULT> {
         if let Some(control) = self.field(hwnd) {
             let result = control.handle(self, msg, w, l)?;
@@ -422,6 +510,7 @@ impl Window {
         }
         match msg {
             READY => self.install()?,
+            TEXT_SIZE => self.refresh_text_size()?,
             DONE => PostQuitMessage(0),
             WM_QUERYENDSESSION => return Ok(LRESULT(1)),
             WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || w.0 != 0 => {
@@ -455,7 +544,15 @@ impl Window {
                     y: r.bottom - r.top,
                 };
             }
-            WM_MOVE | WM_FONTCHANGE | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+                if msg == WM_SYSCOLORCHANGE {
+                    for button in &self.children().buttons {
+                        SendMessageW(button.hwnd, msg, Some(w), Some(l));
+                    }
+                }
+                self.change_colors(contrast()?)?;
+            }
+            WM_MOVE | WM_FONTCHANGE | WM_SETTINGCHANGE => {
                 if matches!(msg, WM_FONTCHANGE | WM_SETTINGCHANGE) {
                     for button in &self.children().buttons {
                         button.set_font(GetDpiForWindow(hwnd))?;
@@ -463,6 +560,10 @@ impl Window {
                 }
                 for field in &self.children().fields {
                     field.invalidate(msg)?;
+                }
+                if msg == WM_SETTINGCHANGE {
+                    self.refresh_text_size()?;
+                    self.change_colors(contrast()?)?;
                 }
             }
             WM_DPICHANGED => {
@@ -549,7 +650,7 @@ unsafe fn mount(window: &Window) -> Result<()> {
     }
     SetWindowTextW(window.hwnd, w!("Exact   ·   Form preview"))?;
     SetWindowLongPtrW(window.hwnd, GWLP_USERDATA, window as *const _ as isize);
-    Ok(())
+    window.refresh_text_size()
 }
 
 unsafe fn pump(window: &Window) -> Result<()> {
@@ -605,6 +706,8 @@ pub(super) unsafe fn run(hwnd: HWND, plan: FormPlan) -> std::result::Result<(), 
     let window = Box::new(Window {
         hwnd,
         routed: plan.routed(),
+        settings: TextSettings::watch(hwnd).ok(),
+        text_scale: Cell::new(1.),
         outbox: RefCell::new(queue),
         received,
         children: RefCell::default(),

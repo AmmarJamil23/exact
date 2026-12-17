@@ -231,6 +231,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     };
     roster.truncate(drawers);
     let ready = Ready {
+        dev: false,
         name,
         plan,
         file,
@@ -250,6 +251,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
 }
 
 struct Ready {
+    dev: bool,
     name: String,
     plan: exact_plan::Plan,
     file: PathBuf,
@@ -330,9 +332,10 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     painter: impl Fn() -> Result<Factory, String> + Send + Copy + 'static,
 ) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let verify = match args.as_slice() {
-        [] => false,
-        [arg] if arg == "--verify" => true,
+    let (verify, dev) = match args.as_slice() {
+        [] => (false, false),
+        [arg] if arg == "--verify" => (true, false),
+        [arg] if arg == "--dev" && cfg!(debug_assertions) => (false, true),
         [arg] if arg == "--protocol" => {
             println!("{}", api::Provider::DrawingActivities.protocol());
             return Ok(());
@@ -372,6 +375,7 @@ fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         #[cfg(not(feature = "page-activities"))]
         let pages = Pages::default();
         let ready = Ready {
+            dev,
             commands: Some(commands::Policy::read(&local.plan)),
             name: local.name,
             plan: local.plan,
@@ -400,6 +404,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     projector: Option<Box<dyn Projector<P>>>,
 ) -> Result<Exit, String> {
     let Ready {
+        dev,
         name,
         plan,
         file,
@@ -417,6 +422,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     #[cfg(feature = "activity-queries")]
     let (activities, service) = placements.map(activity::connect).unzip();
     let options = Options {
+        dev,
         canvas_exit: Some(exit.clone()),
         #[cfg(feature = "drawing-activities")]
         commands,

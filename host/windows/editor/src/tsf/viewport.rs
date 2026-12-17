@@ -46,6 +46,14 @@ impl Text {
         }
     }
 
+    // A hint for whether comparing runs can save a color glyph repaint.
+    // Only identical DirectWrite runs can keep their pixels.
+    fn may_have_pictures(&self) -> bool {
+        matches!(self, Self::Local(text) if text.iter().any(|&c| {
+            matches!(c, 0xd83c..=0xd83e | 0xfe0f) || super::fallback::bmp_picture(c)
+        }))
+    }
+
     fn scalar_start(&self, index: usize) -> usize {
         match self {
             Self::Local(units) => index - usize::from((0xdc00..=0xdfff).contains(&units[index])),
@@ -356,7 +364,8 @@ impl Layout {
         let trailing = store.trailing.get();
         let width = (bounds.right - bounds.left) as f32;
         let height = (bounds.bottom - bounds.top) as f32;
-        let scale = dpi as f32 / 96.;
+        let display = dpi as f32 / 96.;
+        let scale = display * store.text_scale.get();
         let pitch = (22. * scale).round();
         let last = source.len_lines() - 1;
         require(store.multiline || last == 0)?;
@@ -386,7 +395,7 @@ impl Layout {
         // two window edges can otherwise move a word to another line.
         let wrap_width = store.multiline.then(|| {
             store.wrap_dips.get().map_or(width, |dips| {
-                (dips as f32 + exact_layout_unit::FIT_ALLOWANCE as f32) * scale
+                (dips as f32 + exact_layout_unit::FIT_ALLOWANCE as f32) * display
             })
         });
         // A leading-aligned, unwrapped line scrolls inside the viewport.
@@ -922,7 +931,6 @@ impl Layout {
         if self.revision == old.revision
             || self.bounds != old.bounds
             || self.dpi != old.dpi
-            || self.wrap_width.is_none()
             || self.wrap_width != old.wrap_width
             || self.target != old.target
             || self.paragraphs.len() != old.paragraphs.len()
@@ -944,12 +952,11 @@ impl Layout {
             }
             return pair;
         }
-        if !colored {
-            return None;
-        }
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
-        (a.x == b.x && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32)
-            .then_some((a, b))
+        let tall = self.wrap_width.is_some()
+            && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
+        let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
+        (colored && a.x == b.x && (tall || fixed())).then_some((a, b))
     }
 
     // Layout identity includes text and all drawing effects. A splice
