@@ -99,25 +99,37 @@ impl Index {
     }
 }
 
-// At a hard break both sides see whitespace. Without other cross-line
-// syntax, a fully paired set of emphasis delimiters leaves nothing that
-// can match across the break. Count both halves of each actual pair.
+// A hard break supplies whitespace, which ends a bare URL. Count both
+// halves of each actual pair. An unused marker or bracket could still
+// match across the break.
 fn independent(source: &str) -> bool {
     let mut markers = 0;
+    let mut brackets = 0;
     for byte in source.bytes() {
         match byte {
-            b'`' | b'[' | b']' | b'\\' | b'<' | b'>' | b'|' => return false,
+            b'[' | b']' => brackets += 1,
+            b'`' | b'\\' | b'<' | b'>' | b'|' => return false,
             b'*' | b'_' | b'~' => markers += 1,
             _ => {}
         }
     }
-    if source.contains("://") || source.contains("~~~") {
+    if source.contains("~~~") {
         return false;
     }
-    if markers == 0 {
+    if markers == 0 && brackets == 0 && !source.contains("://") {
         return true;
     }
-    let paired = style(source)
+    let parsed = style(source);
+    // A URL on a line by itself can become an embed only after a split.
+    if brackets != 2 * parsed.links.len()
+        || parsed
+            .paragraphs
+            .iter()
+            .any(|p| p.kind == md::ParagraphKind::Embed)
+    {
+        return false;
+    }
+    let paired = parsed
         .delimiters
         .iter()
         .map(|(a, b)| (a.end - a.start) + (b.end - b.start))

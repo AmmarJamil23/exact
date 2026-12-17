@@ -40,7 +40,6 @@ fn seeded_transfer_refuses_unsupported_offers_even_with_a_fresh_package_digest()
     for (before, after) in [
         (r#"type="x-exact/card""#, r#"type="text/plain""#),
         (r#"type="x-exact/card""#, "type=item"),
-        ("draggable=true", "draggable=true springload=true"),
     ] {
         let bad = contract::compile(&CARDS.replace(before, after)).unwrap();
         assert!(describe(root.path(), &bad, false).is_err(), "{after}");
@@ -69,7 +68,7 @@ fn seeded_transfer_public_text_keeps_commands_and_rejects_a_swapped_header() {
     let app = describe(root.path(), &plan, false).unwrap();
     assert_eq!(app.provider(&plan).base(), Provider::Commands);
     let mut bytes = encode(&app, &plan).unwrap();
-    let tag = b"transfer-v2";
+    let tag = b"transfer-v3";
     let at = bytes.windows(tag.len()).position(|s| s == tag).unwrap();
     bytes[at..at + tag.len()].copy_from_slice(b"commands-v6");
     let digest = Sha256::digest(&bytes[32..]);
@@ -143,4 +142,43 @@ fn seeded_transfer_rejects_links_outside_the_photo_root() {
     fs::remove_dir(&assets).unwrap();
     symlink(original.parent().unwrap(), &assets).unwrap();
     assert!(describe(root.path(), &plan, true).is_err());
+}
+
+#[test]
+fn seeded_transfer_spring_links_select_the_host_even_for_an_incoming_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"routes nav:
+  home "/":
+    album "/album"
+component App:
+  state enabled = true
+  view:
+    column:
+      link href="/album" springload=enabled:
+        text "Album"
+"#;
+    let unrouted = contract::compile(&body[body.find("component App:").unwrap()..]).unwrap();
+    assert!(describe(dir.path(), &unrouted, true).is_err());
+    let ordinary = contract::compile(&body.replace(" springload=enabled", "")).unwrap();
+    let plain = describe(dir.path(), &ordinary, false).unwrap();
+    for content in [
+        "",
+        r#"
+      link href="/album" draggable=true dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="42"):
+        text "Card""#,
+    ] {
+        let plan = contract::compile(&format!("{body}{content}")).unwrap();
+        let app = describe(dir.path(), &plan, false).expect("routed spring link");
+        assert_eq!(app.provider(&plan).runner(), "exact-linux-transfer");
+        let bytes = encode(&app, &plan).unwrap();
+        assert!(decode(&bytes).is_ok());
+        assert_ne!(plain.provider(&ordinary), app.provider(&plan));
+        let mut older = bytes;
+        let pos = older.windows(11).position(|s| s == b"transfer-v3").unwrap();
+        older[pos + 10] = b'2';
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&older[32..]);
+        older[..32].copy_from_slice(&digest);
+        assert!(decode(&older).is_err());
+    }
 }

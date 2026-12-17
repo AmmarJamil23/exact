@@ -525,8 +525,8 @@ on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
 Links are text and never open a browser. Markdown uses software drawing
 even with `gpu-fields`. In long notes, keep blank lines between
-paragraphs. An unmatched marker, a link or a code fence can make
-the editor recheck a large block as you type.
+paragraphs. An unfinished link, an unmatched marker or a code fence
+can make the editor recheck a large block as you type.
 
 ## Compare hardware and software field painting
 

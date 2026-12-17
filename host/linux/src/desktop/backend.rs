@@ -178,8 +178,11 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     }
     #[cfg(feature = "transfers")]
     fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
-        session.apply(&mut self.engine, event)?;
-        self.settle()
+        if let Some(link) = session.apply(&mut self.engine, event)? {
+            self.finish_link(link.path().split_once('#').map(|(_, part)| part.to_owned()))
+        } else {
+            self.settle()
+        }
     }
     fn advance_height(&mut self, ms: f64) -> Result<(), String> {
         self.advance_height(ms)

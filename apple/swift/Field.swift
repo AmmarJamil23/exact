@@ -518,10 +518,13 @@ extension SessionView: UITextFieldDelegate {
         }
         field.autocapitalizationType = field_capitalization(r.capitalization)
         field.inputView = r.keyboard == 1 ? UIView(frame: .zero) : nil
-        field.keyboardType = field_keyboard(r.keyboard)
+        var keyboard = field_keyboard(r.keyboard)
+        var correction: UITextAutocorrectionType = r.correction_off != 0 ? .no : .default
+        searchKeyboardDefaults(field, &keyboard, &correction)
+        field.keyboardType = keyboard
         field.returnKeyType = field_returnkey(r.returnkey)
         field.textContentType = fieldContent(r.content)
-        field.autocorrectionType = r.correction_off != 0 ? .no : .default
+        field.autocorrectionType = correction
         field.spellCheckingType = r.spelling_off != 0 ? .no : .default
         field.isSecureTextEntry = r.secure != 0
         traitsChanged =

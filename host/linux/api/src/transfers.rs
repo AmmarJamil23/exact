@@ -18,7 +18,8 @@ pub(super) fn property(prop: PropId) -> bool {
     use PropId::*;
     matches!(
         prop,
-        Draggable
+        Springload
+            | Draggable
             | TransferText
             | TransferHtml
             | TransferPictures
@@ -43,6 +44,7 @@ fn local_type(name: &str) -> bool {
 pub(super) fn validate(p: &Plan) -> Result<(), String> {
     use PropId::*;
     let mut offer = false;
+    let mut local = false;
     for node in p.nodes.iter() {
         let kind = NodeType::from_wire(node.node_type);
         let prop = |key: PropId| {
@@ -60,6 +62,11 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
                     return Err("Linux transfers require a literal x-exact/ type".into());
                 }
             }
+        }
+        if prop(Springload).is_some()
+            && (kind != Some(NodeType::Pressable) || prop(Href).is_none() || p.router.is_none())
+        {
+            return Err("Linux spring loading needs a link and an app router".into());
         }
         let draggable = prop(Draggable).is_some();
         let text = prop(TransferText);
@@ -93,6 +100,7 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
             offer = true;
         }
         let accepts = prop(DropAccept).is_some();
+        local |= accepts || handles(Dragenter) || handles(Dragover) || handles(Dragleave);
         if accepts != handles(Drop) || (!accepts && prop(DropReject).is_some()) {
             return Err("Linux drop targets need dropAccept and a drop handler".into());
         }
@@ -105,7 +113,7 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
             return Err("Linux drop listeners need a container, link, scroll view or list".into());
         }
     }
-    if !offer {
+    if local && !offer {
         return Err("Linux local drop targets need a drag source in the same app".into());
     }
     Ok(())

@@ -103,30 +103,36 @@ component App:
       for r in data key=r.id:
         box(position="absolute", left=shift(t, r.size), top=t, width=2, height=2)
 "#;
-    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
-    let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
-    let mut plain = crate::boot(&plan, 1, Default::default()).unwrap();
-    session.project_positions(|id| Some(id.slot)).unwrap();
-    let region = session.state.as_ref().unwrap().region.as_ref().unwrap();
-    let rows = region
-        .rows
-        .as_ref()
-        .unwrap()
-        .1
-        .downcast_ref::<Rows>()
-        .unwrap();
-    assert_eq!(rows.projection.as_ref().unwrap().numbers.len(), 1);
-    for step in 1..=4 {
-        session.action(ActionsId(0), &[]).unwrap();
-        plain.action(ActionsId(0), &[]).unwrap();
-        if step <= 2 {
-            let offsets = session.presentation_offsets().unwrap().1;
-            assert!(offsets.iter().all(|&(_, x, y)| (x, y) == (step * 2, step)));
-        } else {
-            assert!(session.presentation_offsets().is_none());
-            for index in 1..=2 {
-                let id = session.reader().node_at(index).unwrap().id;
-                assert_eq!(session.row_fields(id), plain.row_fields(id));
+    for (top, prepared, dy) in [("t", 1, 1), ("shift(t, r.id)", 2, 2)] {
+        let source = source.replace("top=t", &format!("top={top}"));
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
+        let mut plain = crate::boot(&plan, 1, Default::default()).unwrap();
+        session.project_positions(|id| Some(id.slot)).unwrap();
+        let region = session.state.as_ref().unwrap().region.as_ref().unwrap();
+        let rows = region
+            .rows
+            .as_ref()
+            .unwrap()
+            .1
+            .downcast_ref::<Rows>()
+            .unwrap();
+        assert_eq!(rows.projection.as_ref().unwrap().numbers.len(), prepared);
+        for step in 1..=4 {
+            session.action(ActionsId(0), &[]).unwrap();
+            plain.action(ActionsId(0), &[]).unwrap();
+            if step <= 2 {
+                let offsets = session.presentation_offsets().unwrap().1;
+                assert_eq!(offsets.len(), 2);
+                assert!(offsets
+                    .iter()
+                    .all(|&(_, x, y)| (x, y) == (step * 2, step * dy)));
+            } else {
+                assert!(session.presentation_offsets().is_none());
+                for index in 1..=2 {
+                    let id = session.reader().node_at(index).unwrap().id;
+                    assert_eq!(session.row_fields(id), plain.row_fields(id));
+                }
             }
         }
     }
