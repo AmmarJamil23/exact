@@ -134,6 +134,14 @@ declared resources under `Contents/Resources` before signing. It compares source
 at admission and copy time, rejects links and special files, and reserves host paths
 and case-equivalent destinations. A failed build leaves the last published bundle intact.
 
+For ordinary plans, both builders store `plan.bin` as raw `EXPL` bytes or, when smaller,
+`EXACTZ1\0` followed by the original byte count as a little-endian 64-bit unsigned integer
+and an LZFSE stream. The plan digest identifies the original bytes. The delivery manifest
+identifies the stored bytes. Keep the embedded file mapped when safe. Delivery releases
+its last borrowed launch reply when the primary window reports first pixel. For each session,
+shared app or call worker, expand a framed plan only for the duration of the native call.
+Reject empty output, lengths above 512 MiB and any mismatch with the declared size.
+
 ### D2. `scene/` ABI Fix, Explicit `exact_scene_colours` Control, and Host Admission (`P11`, `P13`, `P15`)
 
 Use the `macos` package target for both checking and building ordinary apps and local collections. For ordinary apps, `exact check macos` uses the AppKit admission rules for the plan, including scroll padding and scroll margins. The package declaration decides whether a keyboard overlay operation is available. A native text field needs no overlay package.

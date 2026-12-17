@@ -283,9 +283,8 @@ final class SessionView: SessionViewBase {
       raw = createAppSessionInApp(
         self, appHandle, sessionId, isPrimaryWindow, rootedWindow, w, h, font, startURL)
     } else {
-      raw = planData.withUnsafeBytes { buf -> UnsafeMutableRawPointer? in
-        let ptr = buf.bindMemory(to: UInt8.self).baseAddress
-        return createAppSession(ptr, buf.count, sessionId, w, h, font, false)
+      raw = withDecodedPlanBytes(planData) { buf in
+        createAppSession(buf.baseAddress, buf.count, sessionId, w, h, font, false)
       }
     }
     guard let raw else {

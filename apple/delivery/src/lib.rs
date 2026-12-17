@@ -270,6 +270,11 @@ pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_m
         return false;
     }
     let holder = &mut *raw.cast::<AppleDeliveryHost>();
+    // AppKit has copied the launch assets and keeps the embedded plan mapped.
+    // The last borrowed reply can otherwise hold the entire plan until an update.
+    if cfg!(target_os = "macos") {
+        holder.reply = Vec::new();
+    }
     let Some(session) = holder.session.as_mut() else {
         return false;
     };
@@ -710,4 +715,17 @@ pub unsafe extern "C" fn exact_delivery_close(raw: *mut c_void) {
     if !raw.is_null() {
         drop(Box::from_raw(raw.cast::<AppleDeliveryHost>()));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn first_pixel_releases_the_launch_reply_even_on_refusal() {
+    let mut host = AppleDeliveryHost {
+        session: None,
+        reply: vec![0; 4096],
+        error: String::new(),
+    };
+    // SAFETY: The host is exclusively borrowed and its reply has no readers.
+    assert!(!unsafe { exact_delivery_mark_first_pixel(std::ptr::from_mut(&mut host).cast(), 0) });
+    assert_eq!(host.reply.capacity(), 0);
 }

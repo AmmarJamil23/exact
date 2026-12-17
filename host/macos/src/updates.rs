@@ -27,11 +27,13 @@ extension ExactMacAppDelegate {
         swift.push_str(if ibex {
             r#"    if let pair = DeliveryHost.loadPlanAndAsset(attachedTo: app, planName: "plan.bin", assetName: "app.ibc") {
       app.pinBytecode(pair.asset)
-      return pair.plan
+      return pair.plan == embedded ? embedded : pair.plan
     }
 "#
         } else {
-            r#"    if let plan = DeliveryHost.loadPlan(attachedTo: app, name: "plan.bin") { return plan }
+            r#"    if let plan = DeliveryHost.loadPlan(attachedTo: app, name: "plan.bin") {
+      return plan == embedded ? embedded : plan
+    }
 "#
         });
         swift.push_str("    DeliveryHost.detach(from: app)\n  }\n");

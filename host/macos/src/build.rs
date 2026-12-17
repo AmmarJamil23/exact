@@ -36,6 +36,7 @@ use std::{
 /// Swift files linked into every app, development host and signed window exercise.
 pub const HOST_SOURCES: &[&str] = &[
     "App.swift",
+    "BundlePlan.swift",
     "Snapshot.swift",
     "SessionView.swift",
     "Applier.swift",
@@ -46,6 +47,76 @@ pub const HOST_SOURCES: &[&str] = &[
     "Input.swift",
     "WindowHit.swift",
 ];
+
+fn host_sources(host: &SelectedPlan, ws: &Path, work: &Path) -> Vec<PathBuf> {
+    let swift = ws.join("host/macos/swift");
+    let mut sources: Vec<_> = HOST_SOURCES.iter().map(|name| swift.join(name)).collect();
+    let chrome =
+        host.nav_chrome || host.material || host.router || host.multi_window || host.workspace;
+    let menus = host.dialogs || host.menus || host.shortcuts || host.context_menus;
+    let rules = chrome || menus || host.field || host.field_keys;
+    let shadows = host.box_shadow && host.native_hints;
+    let controls = host.form_controls && host.native_hints;
+    for (enabled, name) in [
+        (rules, "WorkspaceRules.swift"),
+        (host.workspace, "Workspace.swift"),
+        (host.workspace, "Documents.swift"),
+        (host.scroll, "Scroll.swift"),
+        (host.scroll, "RowRecycle.swift"),
+        (host.router, "Router.swift"),
+        (host.dialogs, "Dialogs.swift"),
+        (menus, "Menus.swift"),
+        (host.segmented_controls(), "TabStrip.swift"),
+        (controls, "FormControls.swift"),
+        (shadows, "BoxShadow.swift"),
+        (chrome, "Chrome.swift"),
+        (host.field, "DragDrop.swift"),
+        (host.origin, "OriginStartup.swift"),
+        (host.video, "VideoView.swift"),
+        (host.worlds, "WorldView.swift"),
+        (host.field, "Field.swift"),
+        (host.field && host.recipient_fields, "Recipients.swift"),
+        (host.tier2, "GlyphText.swift"),
+        (host.archive_plan.images, "Images.swift"),
+        (host.vectors, "Vectors.swift"),
+        (host.transport, "TransportHost.swift"),
+        (host.clock, "Wake.swift"),
+        (host.custom_fonts, "Fonts.swift"),
+        (host.archive_plan.development, "ControlServer.swift"),
+    ] {
+        if enabled {
+            sources.push(swift.join(name));
+        }
+    }
+    if host.native_views {
+        sources.push(ws.join("apple/native-views/NativeViewHost.swift"));
+    }
+    if host.worker_engine {
+        sources.push(ws.join("apple/worker/CoreTextMeasure.swift"));
+    }
+    if host.webview {
+        sources.push(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
+    }
+    if host.worlds {
+        sources.push(ws.join("apple/world/swift/WorldAudio.swift"));
+        sources.push(ws.join("apple/world/swift/WorldGamepads.swift"));
+    }
+    if host.vectors {
+        sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
+    }
+    if host.transport {
+        sources.push(ws.join("apple/transport/Carrier.swift"));
+    }
+    if shadows {
+        sources.push(work.join("ShadowWire.swift"));
+    }
+    if host.tier2 {
+        sources.push(work.join("ExglWire.swift"));
+    }
+    sources.push(work.join("Scene.swift"));
+    sources.push(work.join("Links.swift"));
+    sources
+}
 
 /// Compile `app_dir/app.contract`, returning either an ordinary plan or a local-first Origin
 /// collection envelope (`apps/notes/fixtures/local`, `LLP 1172.026.006`).
@@ -108,6 +179,37 @@ fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
         return Err("choose a build directory with a UTF-8 path".into());
     }
     Ok(path)
+}
+
+fn compile_clock(
+    work_dir: &Path,
+    ws: &Path,
+    triple: &str,
+    sdk: &str,
+    reuse_host: bool,
+) -> Result<PathBuf, String> {
+    let mut clock = strings(&[
+        "--sdk",
+        "macosx",
+        "clang",
+        "-target",
+        triple,
+        "-isysroot",
+        sdk,
+        "-O2",
+        "-I",
+        ws.join("apple/include").to_str().unwrap(),
+        "-c",
+        ws.join("apple/swift/Clock.c").to_str().unwrap(),
+    ]);
+    if reuse_host {
+        reuse::clock_object(work_dir, &clock).map_err(|e| format!("compile macOS Clock.c: {e:?}"))
+    } else {
+        let path = work_dir.join("Clock.o");
+        clock.extend(["-o".into(), path.display().to_string()]);
+        sdk_tool("xcrun", &clock).map_err(|e| format!("compile macOS Clock.c: {e:?}"))?;
+        Ok(path)
+    }
 }
 
 fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
@@ -199,6 +301,7 @@ impl std::fmt::Display for BuildError {
 struct PresentedApp {
     plan: Plan,
     plan_bytes: Vec<u8>,
+    plan_digest: String,
     origin_envelope: Option<Vec<u8>>,
     packages: local::Packages,
     resources: crate::resources::Resources,
@@ -218,10 +321,19 @@ fn compile_presented_app(
             refusals,
         })));
     }
+    let plan_bytes = if envelope.is_none() {
+        plan.encode()
+    } else {
+        Vec::new()
+    };
+    let plan_digest = sha256_hex(envelope.as_deref().unwrap_or(&plan_bytes));
+    #[cfg(target_os = "macos")]
+    let plan_bytes = bundle_plan(plan_bytes);
     Ok(PresentedApp {
         resources: crate::resources::plan(app_dir).map_err(BuildError::Admission)?,
         packages: local::macos(&plan, app_dir).map_err(BuildError::Admission)?,
-        plan_bytes: plan.encode(),
+        plan_bytes,
+        plan_digest,
         plan,
         origin_envelope: envelope,
     })
@@ -293,6 +405,7 @@ fn build_compiled(
     PresentedApp {
         plan,
         plan_bytes,
+        plan_digest,
         origin_envelope,
         packages,
         resources,
@@ -302,7 +415,6 @@ fn build_compiled(
     documents: Vec<(usize, String)>,
 ) -> Result<(MacosProduct, Option<MacosPackage>), String> {
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
-    let plan_digest = sha256_hex(origin_envelope.as_deref().unwrap_or(&plan_bytes));
     config.validate_workspace(&plan)?;
     let launch_sources = crate::launch::sources(app_dir, &config.launch)?;
     let ibc = crate::calls::compile(
@@ -549,36 +661,7 @@ fn build_compiled(
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
         .map_err(|e| format!("locate macOS SDK: {e:?}"))?;
     let swift_triple = swift_target_triple(&config.minimum_os);
-    let clock = strings(&[
-        "--sdk",
-        "macosx",
-        "clang",
-        "-target",
-        &swift_triple,
-        "-isysroot",
-        &sdk,
-        "-O2",
-        "-I",
-        ws.join("apple/include").to_str().unwrap(),
-        "-c",
-        ws.join("apple/swift/Clock.c").to_str().unwrap(),
-    ]);
-    let clock_o = if reuse_host {
-        reuse::clock_object(&work_dir, &clock)
-            .map_err(|e| format!("compile macOS Clock.c: {e:?}"))?
-    } else {
-        let path = work_dir.join("Clock.o");
-        let clang_status = Command::new("xcrun")
-            .args(&clock)
-            .arg("-o")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("invoke xcrun clang: {e}"))?;
-        if !clang_status.success() {
-            return Err(format!("compiling Clock.c failed with {clang_status}"));
-        }
-        path
-    };
+    let clock_o = compile_clock(&work_dir, &ws, &swift_triple, &sdk, reuse_host)?;
 
     let exec_name = config.executable_name();
     let stage_bundle = stage_root.join(format!("{exec_name}.app"));
@@ -589,118 +672,15 @@ fn build_compiled(
     fs::create_dir_all(&resources_dir).map_err(|e| e.to_string())?;
 
     let stage_exec = macos_dir.join(&exec_name);
-    let swift_dir = ws.join("host/macos/swift");
-    let mut swift_sources: Vec<PathBuf> = HOST_SOURCES.iter().map(|f| swift_dir.join(f)).collect();
-    if selected.workspace
-        || selected.field
-        || selected.field_keys
-        || selected.dialogs
-        || selected.menus
-        || selected.shortcuts
-        || selected.context_menus
-        || selected.nav_chrome
-        || selected.material
-        || selected.router
-        || selected.multi_window
-    {
-        swift_sources.push(swift_dir.join("WorkspaceRules.swift"));
-    }
-    if selected.native_views {
-        swift_sources.push(ws.join("apple/native-views/NativeViewHost.swift"));
-    }
+    let mut swift_sources = host_sources(&selected, &ws, &work_dir);
     swift_sources.extend(launch_sources);
     swift_sources.extend(delivery_sources);
-    if selected.workspace {
-        swift_sources.push(swift_dir.join("Workspace.swift"));
-        swift_sources.push(swift_dir.join("Documents.swift"));
-    }
     if ibc.is_some() || config.store {
-        swift_sources.push(swift_dir.join("Calls.swift"));
-    }
-    if selected.scroll {
-        swift_sources.push(swift_dir.join("Scroll.swift"));
-        swift_sources.push(swift_dir.join("RowRecycle.swift"));
-    }
-    if selected.router {
-        swift_sources.push(swift_dir.join("Router.swift"));
-    }
-    if selected.dialogs {
-        swift_sources.push(swift_dir.join("Dialogs.swift"));
-    }
-    if selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus {
-        swift_sources.push(swift_dir.join("Menus.swift"));
-    }
-    if selected.segmented_controls() {
-        swift_sources.push(swift_dir.join("TabStrip.swift"));
-    }
-    if selected.form_controls && selected.native_hints {
-        swift_sources.push(swift_dir.join("FormControls.swift"));
-    }
-    if selected.box_shadow && selected.native_hints {
-        swift_sources.push(swift_dir.join("BoxShadow.swift"));
-        swift_sources.push(work_dir.join("ShadowWire.swift"));
-    }
-    if selected.nav_chrome
-        || selected.material
-        || selected.router
-        || selected.multi_window
-        || selected.workspace
-    {
-        swift_sources.push(swift_dir.join("Chrome.swift"));
-    }
-    if selected.field {
-        swift_sources.push(swift_dir.join("DragDrop.swift"));
-    }
-    if selected.origin {
-        swift_sources.push(swift_dir.join("OriginStartup.swift"));
-    }
-    if selected.worker_engine {
-        swift_sources.push(ws.join("apple/worker/CoreTextMeasure.swift"));
+        swift_sources.push(ws.join("host/macos/swift/Calls.swift"));
     }
     if selected.webview {
         crate::reader::bundle(&documents, &resources_dir)?;
-        swift_sources.push(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
     }
-    if selected.video {
-        swift_sources.push(swift_dir.join("VideoView.swift"));
-    }
-    if selected.worlds {
-        swift_sources.push(ws.join("apple/world/swift/WorldAudio.swift"));
-        swift_sources.push(ws.join("apple/world/swift/WorldGamepads.swift"));
-        swift_sources.push(swift_dir.join("WorldView.swift"));
-    }
-    if selected.field {
-        swift_sources.push(swift_dir.join("Field.swift"));
-        if selected.recipient_fields {
-            swift_sources.push(swift_dir.join("Recipients.swift"));
-        }
-    }
-    if selected.tier2 {
-        swift_sources.push(swift_dir.join("GlyphText.swift"));
-        swift_sources.push(work_dir.join("ExglWire.swift"));
-    }
-    if selected.archive_plan.images {
-        swift_sources.push(swift_dir.join("Images.swift"));
-    }
-    if selected.vectors {
-        swift_sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
-        swift_sources.push(swift_dir.join("Vectors.swift"));
-    }
-    if selected.transport {
-        swift_sources.push(ws.join("apple/transport/Carrier.swift"));
-        swift_sources.push(swift_dir.join("TransportHost.swift"));
-    }
-    if selected.clock {
-        swift_sources.push(swift_dir.join("Wake.swift"));
-    }
-    if selected.custom_fonts {
-        swift_sources.push(swift_dir.join("Fonts.swift"));
-    }
-    if selected.archive_plan.development {
-        swift_sources.push(swift_dir.join("ControlServer.swift"));
-    }
-    swift_sources.push(work_dir.join("Scene.swift"));
-    swift_sources.push(work_dir.join("Links.swift"));
 
     let driver = strings(&[
         "--sdk",
@@ -1163,9 +1143,11 @@ pub fn build_dev_generation_observing(
     }
 
     let PresentedApp {
-        plan, plan_bytes, ..
+        plan,
+        plan_bytes,
+        plan_digest,
+        ..
     } = compiled;
-    let plan_digest = sha256_hex(&plan_bytes);
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let ws = root();
     let swift_dir = ws.join("host/macos/swift");
@@ -1208,29 +1190,7 @@ pub fn build_dev_generation_observing(
         let sdk = sdk_tool("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))
             .map_err(|e| format!("locate macOS SDK: {e:?}"))?;
         let swift_triple = swift_target_triple(&config.minimum_os);
-        let clock_o = work_dir.join("Clock.o");
-        let st = Command::new("xcrun")
-            .args([
-                "--sdk",
-                "macosx",
-                "clang",
-                "-target",
-                &swift_triple,
-                "-isysroot",
-                &sdk,
-                "-O2",
-                "-I",
-                ws.join("apple/include").to_str().unwrap(),
-                "-c",
-                ws.join("apple/swift/Clock.c").to_str().unwrap(),
-                "-o",
-                clock_o.to_str().unwrap(),
-            ])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !st.success() {
-            return Err("compile Clock.c for macOS dev host failed".into());
-        }
+        let clock_o = compile_clock(&work_dir, &ws, &swift_triple, &sdk, false)?;
         let stage = cache_dir.join(format!(".stage-dev-{}", std::process::id()));
         let _ = fs::remove_dir_all(&stage);
         let stage_app = stage.join("ExactDevHost.template.app");
@@ -1239,40 +1199,7 @@ pub fn build_dev_generation_observing(
         fs::create_dir_all(&stage_macos).map_err(|e| e.to_string())?;
         fs::create_dir_all(&stage_res).map_err(|e| e.to_string())?;
         let stage_exec = stage_macos.join("ExactDevHost");
-        let mut sources: Vec<PathBuf> = HOST_SOURCES
-            .iter()
-            .chain(&[
-                "FormControls.swift",
-                "TabStrip.swift",
-                "BoxShadow.swift",
-                "Scroll.swift",
-                "RowRecycle.swift",
-                "Router.swift",
-                "Menus.swift",
-                "Dialogs.swift",
-                "Chrome.swift",
-                "Workspace.swift",
-                "WorkspaceRules.swift",
-                "Documents.swift",
-                "DragDrop.swift",
-                "Field.swift",
-                "Recipients.swift",
-                "Images.swift",
-                "Vectors.swift",
-                "TransportHost.swift",
-                "Wake.swift",
-                "Fonts.swift",
-                "VideoView.swift",
-                "ControlServer.swift",
-            ])
-            .map(|f| swift_dir.join(f))
-            .collect();
-        sources.push(ws.join("apple/vectors/swift/VectorRecord.swift"));
-        sources.push(ws.join("apple/transport/Carrier.swift"));
-        sources.push(work_dir.join("ShadowWire.swift"));
-        sources.push(work_dir.join("Scene.swift"));
-        sources.push(work_dir.join("Links.swift"));
-
+        let sources = host_sources(&dynamic_selected, &ws, &work_dir);
         let mut args = strings(&[
             "--sdk",
             "macosx",
@@ -1491,4 +1418,45 @@ pub fn preview_recipe_args(
     let args = core_archive_recipe("out", &selected.archive_plan, Some("links.rs"))
         .map_err(|e| format!("{e:?}"))?;
     Ok((selected, args))
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_plan(plan: Vec<u8>) -> Vec<u8> {
+    #[link(name = "compression")]
+    unsafe extern "C" {
+        fn compression_encode_buffer(
+            dst: *mut u8,
+            capacity: usize,
+            src: *const u8,
+            size: usize,
+            scratch: *mut std::ffi::c_void,
+            algorithm: u32,
+        ) -> usize;
+    }
+    const COMPRESSION_LZFSE: u32 = 0x801;
+    const HEADER: usize = 16;
+    if plan.len() <= HEADER + 1 || plan.len() > 512 * 1024 * 1024 {
+        return plan;
+    }
+    // The encoder returns zero if the entire payload cannot fit.
+    let mut frame = vec![0; plan.len() - 1];
+    frame[..8].copy_from_slice(b"EXACTZ1\0");
+    frame[8..HEADER].copy_from_slice(&(plan.len() as u64).to_le_bytes());
+    let payload = &mut frame[HEADER..];
+    // SAFETY: Source and destination are disjoint and valid for the specified lengths.
+    let n = unsafe {
+        compression_encode_buffer(
+            payload.as_mut_ptr(),
+            payload.len(),
+            plan.as_ptr(),
+            plan.len(),
+            std::ptr::null_mut(),
+            COMPRESSION_LZFSE,
+        )
+    };
+    if n == 0 {
+        return plan;
+    }
+    frame.truncate(HEADER + n);
+    frame
 }
