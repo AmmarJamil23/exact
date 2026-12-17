@@ -53,6 +53,25 @@ extension ExactMacAppDelegate {
       guard let id = find("toggle"), host.performAccessiblePress(id) else { fatalError("toggle") }
     }
     verify(false)
+    guard let port = find("port").flatMap({ host.views[$0] as? SceneScrollView }),
+      let adjust = find("adjust")
+    else { fatalError("missing scroll settings") }
+    for active in [true, false] {
+      precondition(host.performAccessiblePress(adjust))
+      let inset = active ? NSEdgeInsets(top: 12, left: 6, bottom: 14, right: 4) : NSEdgeInsets()
+      let track = active ? NSEdgeInsets(top: 6, left: 2, bottom: 3, right: 7) : NSEdgeInsets()
+      let deadline = Date().addingTimeInterval(5)
+      while !NSEdgeInsetsEqual(port.contentView.contentInsets, inset)
+        || !NSEdgeInsetsEqual(port.scrollerInsets, track)
+      {
+        if Date() > deadline {
+          fatalError(
+            "scroll settings \(active), clip \(port.contentView.contentInsets), scrollers \(port.scrollerInsets)"
+          )
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
     toggle()
     verify(true)
     let original = host.additionalSafeAreaInsets
