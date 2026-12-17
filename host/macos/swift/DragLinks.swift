@@ -247,9 +247,13 @@ final class LinkDrag: NSPanGestureRecognizer {
       item.setDraggingFrame(frame, contents: index == 0 ? preview : nil)
       return item
     }
-    if #available(macOS 27, *) {
-      _ = control.beginDraggingSession(items: items, gesture: self, source: source)
-    } else if let event = NSApp.currentEvent, event.window === control.window,
+    #if compiler(>=6.4)
+      if #available(macOS 27, *) {
+        _ = control.beginDraggingSession(items: items, gesture: self, source: source)
+        return
+      }
+    #endif
+    if let event = NSApp.currentEvent, event.window === control.window,
       event.type == .leftMouseDragged
     {
       control.beginDraggingSession(with: items, event: event, source: source)

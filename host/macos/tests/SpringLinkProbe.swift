@@ -96,15 +96,17 @@ class SceneControlView: SceneBoxView {
   var lifts: [NSRect] = []
   func setPressed(_ value: Bool) { pressed = value }
 
-  @available(macOS 27, *)
-  override func beginDraggingSession(
-    items: [NSDraggingItem], gesture: NSGestureRecognizer, source: NSDraggingSource
-  ) -> NSDraggingSession? {
-    precondition(!pressed && items.count == 1 && !items[0].draggingFrame.isEmpty)
-    precondition(source is LinkSource)
-    lifts.append(convert(items[0].draggingFrame, to: nil))
-    return nil
-  }
+  #if compiler(>=6.4)
+    @available(macOS 27, *)
+    override func beginDraggingSession(
+      items: [NSDraggingItem], gesture: NSGestureRecognizer, source: NSDraggingSource
+    ) -> NSDraggingSession? {
+      precondition(!pressed && items.count == 1 && !items[0].draggingFrame.isEmpty)
+      precondition(source is LinkSource)
+      lifts.append(convert(items[0].draggingFrame, to: nil))
+      return nil
+    }
+  #endif
   func resetForRecycle(newId: UInt32) { bindDragLink(self, nil, nil) }
 }
 
@@ -329,7 +331,12 @@ MainActor.assumeIsolated {
     link.setPressed(true)
     recognizer.mouseDown(with: down)
   }
-  if #available(macOS 27, *) {
+  #if compiler(>=6.4)
+    let gestureLift = if #available(macOS 27, *) { true } else { false }
+  #else
+    let gestureLift = false
+  #endif
+  if gestureLift {
     press(initial, at: point)
     initial.beginLift()
     initial.beginLift()
@@ -457,7 +464,7 @@ MainActor.assumeIsolated {
   precondition(link.updateSpring(3, at: held) == .enabled)
   precondition(drag().source(at: held) != nil)
   let exposed = link.convert(NSPoint(x: link.bounds.midX, y: link.bounds.midY), to: nil)
-  if #available(macOS 27, *) { press(drag(), at: exposed) }
+  if gestureLift { press(drag(), at: exposed) }
   host.finishEditing = { window.toolbar = NSToolbar(identifier: "navigation") }
   link.activateSpring(3, at: held)
   precondition(host.hitTest(host.superview!.convert(held, from: nil)) === child)
@@ -472,7 +479,7 @@ MainActor.assumeIsolated {
   precondition(!host.safeAreaRect.contains(host.convert(exposed, from: nil)))
   precondition(link.updateSpring(4, at: exposed) == .enabled)
   precondition(drag().source(at: exposed) != nil)
-  if #available(macOS 27, *) {
+  if gestureLift {
     drag().beginLift()
     precondition(link.lifts.count == 2)
     let frame = link.convert(link.bounds, to: nil)

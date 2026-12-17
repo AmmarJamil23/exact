@@ -60,18 +60,15 @@ fn appkit_frame_wakes_follow_the_active_display_link() {
 fn run_appkit(parts: &[&str]) {
     use std::{fs, process::Command};
     let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(&source, parts.join("\n")).unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
+    fs::write(dir.path().join("main.swift"), parts.join("\n")).unwrap();
+    let compile = Command::new("xcrun")
+        .args(["swiftc", "main.swift"])
+        .current_dir(dir.path())
+        .status()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(compile.success(), "swiftc: {compile}");
+    let probe = Command::new(dir.path().join("main")).status().unwrap();
+    assert!(probe.success(), "AppKit probe: {probe}");
 }
 
 #[test]
