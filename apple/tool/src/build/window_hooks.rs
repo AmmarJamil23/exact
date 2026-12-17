@@ -318,6 +318,7 @@ pub(crate) struct OwnerPolicy {
     pub keep_height: bool,
     pub owner_keyboard: bool,
     pub chain: bool,
+    pub vertical_bar: bool,
     pub regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
@@ -409,13 +410,16 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
+    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
     let scroll_policy =
         crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
+        vertical_bar,
         arrangement,
         scroll_policy,
         enabled: chain
+            || vertical_bar
             || scroll_policy
             || arrangement
             || widget.is_some()
@@ -451,6 +455,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
+    if hooks.owner.chain || hooks.owner.vertical_bar {
+        out.push_str(&format!(
+            "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
+            hooks.owner.chain, hooks.owner.vertical_bar
+        ));
+    }
     if !hooks.chrome_badges {
         no_chrome_badges(out);
     }

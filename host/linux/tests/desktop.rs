@@ -14,6 +14,8 @@ mod forms;
 mod height;
 #[path = "desktop/images.rs"]
 mod images;
+#[path = "desktop/interactive_motion.rs"]
+mod interactive_motion;
 #[path = "desktop/live.rs"]
 mod live;
 #[path = "desktop/menus.rs"]

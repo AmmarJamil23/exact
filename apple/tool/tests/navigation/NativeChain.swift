@@ -1,5 +1,18 @@
 import UIKit
 
+let readsNativeHierarchy = true
+let readsVerticalBarEdge = true
+
+@MainActor private func expectedBarEdge(_ view: UIView) -> UInt16 {
+  let traits = view.traitCollection
+  if hasHingeSDK, traits.responds(to: NSSelectorFromString("verticalBarEdge")),
+    let raw = traits.value(forKey: "verticalBarEdge") as? NSNumber
+  {
+    return raw.uint16Value + 1
+  }
+  return 0
+}
+
 extension FoldHostProbeMain {
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
     let owner = probe_band(0)
@@ -27,6 +40,9 @@ extension FoldHostProbeMain {
     _ = reportController(
       host, child, host.session!, ExactContentOwnerId(node: 7, generation: 2),
       &sample, 0, 0, nil, &regions)
+    check(
+      probe_band(0).vertical_bar_edge == expectedBarEdge(child.view)
+        && probe_band(1).vertical_bar_edge == 0, "wrong controller edge")
     let parent = probe_band(1)
     check(
       parent.available == 1 && parent.relation == 0 && parent.kinds == 1
@@ -58,6 +74,9 @@ extension FoldHostProbeMain {
     }
     report()
     let first = probe_band(0)
+    check(
+      first.vertical_bar_edge == expectedBarEdge(host)
+        && probe_band(1).vertical_bar_edge == 0, "wrong session edge")
     let frame = host.convert(host.bounds, to: window)
     check(
       first.available == 1 && first.relation == 0 && first.frame.x == Float(frame.minX)

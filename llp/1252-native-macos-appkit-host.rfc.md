@@ -337,7 +337,7 @@ The scene accepts the field through its own header cover. Keep that exception lo
 
 When one presented stack can go back, its visible header may name the
 Back control in the route’s `Chrome` row (LLP 1172.023.000 R10).
-Use it to validate the existing toolbar item. A disabled control, an
+Mark Back and leading actions as navigational so AppKit can put them before the title. Validate Back against that row. A disabled control, an
 inert header or an open dialog blocks the command. A state change alone
 keeps the same item and scroll position, even when another toolbar
 action appears. Check the state again on input so the keyboard and the
@@ -1486,6 +1486,8 @@ during this run. Closing the window still retires its session.
 menu commands, keys, pane titles, reopening and distinct names at one URL.
 `mail::list_windows_on_appkit` and `mail::list_windows_on_main` check page
 names, navigation of an existing window and sign-out on both engine paths.
+
+Set `host.macos.window.compactToolbar` to true for AppKit’s unified compact toolbar. Document windows use the system style by default. Route sheets keep their own style.
 
 `host.macos.window.keepRunning` is a boolean that defaults to false.
 In a regular app with this setting enabled or a status item placed, Close

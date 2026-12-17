@@ -12,6 +12,7 @@ private final class OwnerReport {
   static func forContent(_ content: SceneContent) -> OwnerReport {
     if let report = objc_getAssociatedObject(content, key) as? OwnerReport { return report }
     let report = OwnerReport()
+    watchOwnerEdge(content)
     objc_setAssociatedObject(content, key, report, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return report
   }
@@ -126,6 +127,8 @@ private func reportController<T: UIView>(
   }
   return exact_session_update_controller(session, id, sample, left, right, keyboard)
 }
+
+@inline(__always) private func watchOwnerEdge<T: UIView>(_: T) {}
 
 @inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func usesOwnerKeyboard<T: UIView>(_: T) -> Bool { false }

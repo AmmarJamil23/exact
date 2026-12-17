@@ -687,7 +687,7 @@ struct FoldHostProbeMain {
 
     // 6. An older SDK builds the continuous fallback even on a newer simulator.
     let divisions = FoldHost.divisions(of: view)
-    let edge = FoldHost.verticalBarEdgeRaw(of: view)
+    let edge = FoldHost.verticalBarEdgeCode(of: view)
     let liveFold = FoldHost.ensure(on: view).sampleFold(of: view)
     if #available(iOS 27.1, *), hasHingeSDK {
       check(divisions != nil, "iOS 27.1 must read live divisions")

@@ -298,6 +298,24 @@ reuse line layouts at the same width and scale. Publish the new TSF
 bounds after painting. The system caret moves independently. A change
 of height can require more paragraphs.
 
+When scrolling or an automation request takes the active end of the
+selection out of view, remember the document revision and the UTF-16
+position of the cluster at the upper left of the field. If wrapping,
+scale or fonts change, put the row containing that position at the
+top when space permits. Keep the original position through successive
+resizes to avoid drifting backward by part of a row each time. Apply
+any wheel movement waiting for reflow to the new rows once. A pointer
+hit needs the displayed passage. A keyboard movement needs the caret's
+rows. Leave the selection unchanged until the user or a service moves it.
+
+[Scroll twelve rows](../host/windows/tests/multiline/reflow/jumps.rs)
+and resize at 96, 144 and 120 DPI. Check the same text service hit
+on the first row. Return to the original dimensions and require the
+same pixels without measuring again. Invalidate fonts, type and check
+the original insertion point. At 150% text size keep an empty row
+after emoji and CRLF. Compare a wheel turn during reflow with one
+afterward, including visible ranges, pixels and a click in mixed text.
+
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
 Draw the existing layouts once more in those colors for a visible
 selection. Copy only the selected rectangles. Bound the temporary
@@ -1239,8 +1257,21 @@ among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
 fields, placeholders and decorated layouts on software. If initialization
-or drawing fails, discard the device resources and repaint in software.
-Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
+or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
+and repaint the whole field in software before publishing geometry.
+A field holds only a weak reference to the target that painted its
+pixels. Reuse neither pixels nor selection layers across targets.
+If the target had completed a draw, allow one fresh attempt on the
+next paint. If creation or the first draw fails, stay on software.
+
+In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
+to connection changes for the window's session and unsubscribe before
+destroying the window. On a [console or remote disconnect](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change),
+release the target and suspend hardware draws. On either connection
+or a [display change](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange)
+while connected, retry hardware on demand. Invalidate screen geometry
+until repaint. Preserve the document, selection, Undo and reading
+position. Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
 still copies the result back to the window.
 
 [Compare](../host/windows/form/tests/desktop/device.rs) caret, selection,

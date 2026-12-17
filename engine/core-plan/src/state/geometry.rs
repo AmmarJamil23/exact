@@ -17,6 +17,7 @@ pub(crate) struct Reading {
     minimum: Option<[i32; 4]>,
     keyboard: Option<Keyboard>,
     adjusted: Option<[f32; 4]>,
+    vertical_bar_edge: u16,
     generation: u64,
 }
 
@@ -24,6 +25,26 @@ pub(crate) struct Reading {
 struct Keyboard {
     occupancy: [i32; 4],
     bottom: i32,
+}
+
+fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
+    plan.str(row.source) == "exactGeometry"
+        && plan.type_(row.ty).fields.iter().any(|id| {
+            let field = plan.field(id);
+            plan.str(field.name) == "chrome"
+                && plan.type_(field.ty).elem.is_some_and(|ty| {
+                    plan.type_(ty)
+                        .fields
+                        .iter()
+                        .any(|i| plan.str(plan.field(i).name) == "verticalBarEdge")
+                })
+        })
+}
+
+pub fn geometry_vertical_bar(plan: &Plan) -> bool {
+    plan.resources
+        .iter()
+        .any(|row| wants_vertical_bar(plan, row))
 }
 
 /// A keyboard read can be the only reason to sample a mounted controller.
@@ -191,11 +212,15 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
                 _ => None,
             })
         }),
-        "chrome" => fields.optional(ty, false, |ty| {
+        "chrome" => fields.optional(ty, reading.vertical_bar_edge != 0, |ty| {
             record(plan, ty, |field, ty| match field {
-                "verticalBarEdge" | "overscan" => {
-                    fields.optional(ty, false, |_| Some(Value::str("")))
-                }
+                "verticalBarEdge" => fields.optional(ty, reading.vertical_bar_edge != 0, |_| {
+                    Some(Value::str(
+                        ["", "unspecified", "leading", "trailing"]
+                            .get(reading.vertical_bar_edge as usize)?,
+                    ))
+                }),
+                "overscan" => fields.optional(ty, false, |_| Some(Value::str(""))),
                 "sidebarAvailable" => fields.optional(ty, false, |_| Some(Value::Bool(false))),
                 _ => None,
             })
@@ -204,18 +229,22 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
     })
 }
 
-pub(crate) fn valid(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -> bool {
-    row.each.is_empty()
-        && !row.keep
-        && row.initial.len == 0
-        && row.placeholder_value.len == 0
-        && exact_core_data::host_facts::literal_target(plan, row).is_some_and(|s| !s.is_empty())
-        && project.and_then(|f| f(plan, row, None)).is_some()
+pub(crate) fn checked(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -> Option<Value> {
+    if !row.each.is_empty()
+        || row.keep
+        || row.initial.len != 0
+        || row.placeholder_value.len != 0
+        || exact_core_data::host_facts::literal_target(plan, row)?.is_empty()
+    {
+        return None;
+    }
+    project?(plan, row, None)
 }
 
 struct Entry {
     target: Option<SlotId>,
     wants_scroll: bool,
+    wants_edge: bool,
     adjustment: Option<(u32, [f32; 4])>,
     reading: Reading,
     answer: Value,
@@ -240,7 +269,8 @@ impl Samples {
         let mut chain = false;
         for (index, row) in plan.resources.iter().enumerate() {
             if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
-                chain |= plan.str(row.source) == "exactNativeChain";
+                let wants_edge = wants_vertical_bar(plan, row);
+                chain |= plan.str(row.source) == "exactNativeChain" || wants_edge;
                 safe |= plan
                     .type_(row.ty)
                     .fields
@@ -252,6 +282,7 @@ impl Samples {
                     index,
                     Entry {
                         target: None,
+                        wants_edge,
                         wants_scroll: plan.str(row.source) == "exactGeometry"
                             && plan
                                 .type_(row.ty)
@@ -354,14 +385,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     /// Walk only requested boxes. A reader may name an unmounted or non-scroll node.
-    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<SlotId> {
+    pub fn next_scroll_target(&self, cursor: &mut usize) -> Option<(SlotId, Option<[f32; 4]>)> {
         let samples = self.state.as_ref()?.geometry.as_ref()?;
         let (&index, entry) = samples
             .entries
             .range(*cursor..)
             .find(|(_, entry)| entry.wants_scroll && entry.target.is_some())?;
         *cursor = index + 1;
-        entry.target
+        Some((entry.target?, entry.reading.adjusted))
     }
 
     pub fn set_scroll_adjustment(
@@ -397,6 +428,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(Reading {
             chain: None,
             adjusted: None,
+            vertical_bar_edge: 0,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
             minimum: frame.owner.and_then(|owner| {
@@ -462,6 +494,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .and_then(|id| self.read_box(id, document))
                         .unwrap_or_default()
                 };
+                if entry.wants_edge && reading.frame.is_some() {
+                    reading.vertical_bar_edge = target
+                        .and_then(|id| self.native_chain(id, bands.as_ref()))
+                        .and_then(|chain| chain.first().map(|e| e.vertical_bar_edge))
+                        .unwrap_or_default();
+                }
                 // A recycled row can retain its slot while changing mount generation.
                 let adjustment = entry.adjustment.filter(|(generation, _)| {
                     let Some(slot) = target else { return false };
@@ -492,6 +530,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Entry {
                         target,
                         wants_scroll: entry.wants_scroll,
+                        wants_edge: entry.wants_edge,
                         adjustment,
                         answer: project(&reading),
                         reading,

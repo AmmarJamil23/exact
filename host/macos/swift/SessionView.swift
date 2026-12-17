@@ -36,6 +36,7 @@ final class SessionView: NSView {
   var glassBackdrops = MacGlassBackdrops()
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
+  let scrollGeometry = MacScrollGeometry()
   let routeSheets = AppRouteSheets()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
@@ -415,7 +416,10 @@ final class SessionView: NSView {
     pumpMacCalls(self)
     defer {
       if macCoreOffMain {
-        if !retired, self.session == session { routeOwners.retry(self) }
+        if !retired, self.session == session {
+          routeOwners.retry(self)
+          scrollGeometry.retry(self)
+        }
         pumpAppTransport(self)
         openingKeys.resume(self)
       }
@@ -469,7 +473,10 @@ final class SessionView: NSView {
         viewport.applied(self, session, revision)
         routeSheets.settle(self)
         pointerInput.revalidate(self)
-        if accepted { acknowledgeAppHostCommands(self, session, &ack) }
+        if accepted {
+          scrollGeometry.schedule(self)
+          acknowledgeAppHostCommands(self, session, &ack)
+        }
       }
       drainClipboardWrites(self)
       drainAppWindowIntents(self)

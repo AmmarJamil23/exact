@@ -205,6 +205,10 @@ component App
         );
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
+        assert_eq!(
+            engine.next_projected_scroll_geometry(&mut 0),
+            Some((port, value))
+        );
         assert_eq!(node_text(&mut engine, &scene, "inside"), "absent");
         let pass = engine.viewport_layout_pass();
         assert_eq!(
@@ -977,4 +981,105 @@ fn native_chain_document_precedes_open_and_yields_to_the_mounted_owner() {
     );
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_text(&mut engine, &scene, "answer"), "false -3");
+}
+
+#[test]
+fn vertical_bar_edge_uses_the_nearest_mounted_trait_even_at_fixed_insets() {
+    use exact_core_plan::NativeBand;
+    let plan = compile(
+        r#"
+type Chrome = { verticalBarEdge: string?, sidebarAvailable: bool? }
+type Box = { chrome: Chrome? }
+fn edge(b: Box) -> string = match b.chrome { case some(c) => match c.verticalBarEdge { case some(e) => e, case none => "unknown" }, case none => "absent" }
+routes nav
+  home "/"
+component App
+  resource box = exactGeometry("target") as shape Box
+  view
+    main width="100%" height="100%"
+      for page in stack(nav) key=page.id
+        column position="absolute" inset=0 testId="owner" navigationKey=`${page.id}`
+          column id="target" height=12 width=20
+          text edge(box) testId="answer"
+"#,
+    );
+    let sample = sample_at(402., 874.);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample.viewport())).unwrap();
+    let band = |vertical_bar_edge| NativeBand {
+        available: 1,
+        vertical_bar_edge,
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[band(2)]),
+        Verdict::Accepted
+    );
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "leading");
+    let owner = mounted(&mut engine, &scene, "owner");
+    let allocation = OwnerSample {
+        width: 402.,
+        height: 874.,
+        cover: 1,
+        safe_area: insets(27.),
+    };
+    for (edge, expected) in [
+        (0, "absent"),
+        (1, "unspecified"),
+        (3, "trailing"),
+        (2, "leading"),
+    ] {
+        let pass = engine.viewport_layout_pass();
+        assert_eq!(
+            engine.update_controller_chain(
+                owner,
+                allocation,
+                None,
+                [0.; 2],
+                Default::default(),
+                &[band(edge)]
+            ),
+            Verdict::Accepted
+        );
+        if edge != 0 {
+            assert_eq!(engine.viewport_layout_pass(), pass);
+        }
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), expected);
+        assert_eq!(
+            engine.update_controller_chain(
+                owner,
+                allocation,
+                None,
+                [0.; 2],
+                Default::default(),
+                &[band(edge)]
+            ),
+            Verdict::Idle
+        );
+    }
+    for invalid in [
+        vec![band(4)],
+        vec![band(0), band(1)],
+        vec![NativeBand {
+            available: 0,
+            ..band(2)
+        }],
+    ] {
+        assert_eq!(
+            engine.resize_placed_chain(sample, 0., &invalid),
+            Verdict::AppRefused
+        );
+    }
+    assert_eq!(
+        engine.resize_placed_chain(sample, 0., &[band(3)]),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "leading");
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "trailing");
 }

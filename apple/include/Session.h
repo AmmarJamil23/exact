@@ -174,7 +174,9 @@ typedef struct {
     float edges[5][4];
 } ExactLayoutRegions;
 typedef struct {
-    uint32_t relation, kinds, available;
+    uint32_t relation;
+    uint16_t kinds, vertical_bar_edge;
+    uint32_t available;
     ExactSegmentRect frame;
     ExactSafeAreaInsets insets;
 } ExactNativeBand;

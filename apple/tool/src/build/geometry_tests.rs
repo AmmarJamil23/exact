@@ -146,3 +146,31 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         assert!(!out.contains("class GeometryScroll:"));
     }
 }
+
+#[test]
+fn vertical_bar_read_selects_a_controller_even_without_a_chain_reader() {
+    for (field, enabled) in [
+        ("verticalBarEdge: string?", true),
+        ("overscan: string?", false),
+    ] {
+        let plan = contract::compile(
+            &r#"
+type Chrome = { FIELD }
+type Box = { available: bool, chrome: Chrome? }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    text `${box.available}` id="probe"
+"#
+            .replace("FIELD", field),
+        )
+        .unwrap();
+        let policy = owner_policy(&plan);
+        assert_eq!(policy.enabled, enabled, "{field}");
+        assert_eq!(policy.vertical_bar, enabled);
+        assert!(!policy.chain);
+        assert!(!policy.owner_keyboard && !policy.regions && !policy.inset_padding);
+        assert!(!selection::native_chain(&plan));
+        assert_eq!(selection::appkit_window_insets(&plan), (false, false));
+    }
+}
