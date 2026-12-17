@@ -219,6 +219,31 @@ fn nonzero_exit_and_tree_write_are_both_reported() {
 }
 
 #[test]
+fn private_index_removals_can_exceed_the_command_line_limit() {
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    let (before, _) = crate::gate::tree_id(root, None).unwrap();
+    let blob =
+        process::capture(root, &["git", "rev-parse", ":leaf/src/lib.rs"], &[], None).unwrap();
+    // stage a large dependency tree absent from disk without creating thousands of files.
+    let entry = format!("100644 {}\t-leaf/{}\n", blob.trim(), "x".repeat(200));
+    let paths: String = (0..12_000).map(|i| format!("{entry}{i}\0")).collect();
+    let file = repo.cache.path().join("index-info");
+    fs::write(&file, paths).unwrap();
+    repo.command(&[
+        "sh",
+        "-c",
+        r#"git update-index -z --index-info < "$1""#,
+        "stage",
+        file.to_str().unwrap(),
+    ]);
+    let (working, staged) = crate::gate::tree_id(root, None).unwrap();
+    assert_eq!(working, before);
+    assert_ne!(working, staged);
+    assert_eq!(process::capture(root, &["git", "write-tree"], &[], None).unwrap().trim(), staged);
+}
+
+#[test]
 fn an_empty_index_detects_same_stat_content_changes_and_tracked_ignored_files() {
     let repo = Repo::new();
     repo.write("target/tracked.txt", "before\n");
