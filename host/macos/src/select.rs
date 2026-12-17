@@ -23,6 +23,7 @@ pub struct SelectedPlan {
     pub visual_effects: bool,
     pub snap: bool,
     pub scroll_indicators: bool,
+    pub scroll_policy: bool,
     pub scroll: bool,
     pub virtual_lists: bool,
     pub pinned_headers: bool,
@@ -459,7 +460,11 @@ pub(crate) fn select_with_modules(
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let geometry_observers = crate::admit::geometry_observers(plan);
     let native_input = hover || pointer || mouse_press || field_keys || geometry_observers;
+    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
+        .iter()
+        .any(|&key| plan_uses_prop(plan, key));
     let native_hints = native_views
+        || scroll_policy
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -614,6 +619,7 @@ pub(crate) fn select_with_modules(
         visual_effects,
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
+        scroll_policy,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
             .bindings
@@ -777,6 +783,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         visual_effects: true,
         snap: true,
         scroll_indicators: true,
+        scroll_policy: true,
         scroll: true,
         virtual_lists: true,
         pinned_headers: true,

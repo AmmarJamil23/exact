@@ -372,6 +372,8 @@ grow = [
   [27, "Check that local turns omit request snapshots and retain slot rollback while delivery turns keep request state (LLP 1172.011 E16)."],
   [11, "Resolve automatic split thresholds consistently in markup, style and navigation (LLP 1212.000 D2)."],
   [2, "Leave window and screen fallback expressions intact in CSS (LLP 1263.000 D2)."],
+  [6, "Leave native scroll policies inert in static and reactive HTML (LLP 1263.000 D5)."],
+  [23, "Project unavailable native readings in documents and omit native scroll edge effects (LLP 1263.000 D5)."],
 ]
 
 [[piece]]
@@ -616,6 +618,7 @@ grow = [
   [7, "Require a per-app archive for measured UIKit buttons (LLP 1258.004)."],
   [9, "Require a linked host for nonroot entries in routed apps. LLP 1242 D3."],
   [16, "Require a linked UIKit controller for system bar declarations (LLP 1105)."],
+  [14, "Require a linked host for authored scroll policies (LLP 1263.000 D5)."],
 ]
 
 [[piece]]
@@ -1321,6 +1324,10 @@ grow = [
   [38, "Deliver the sheet hierarchy and allocation in the same direct or queued call (LLP 1263.000 D6)."],
   [9, "Select docked keyboard and region sampling independently for geometry readers (LLP 1263.000 D5)."],
   [123, "Sample mounted UIKit scroll adjustments after layout and on native changes (LLP 1263.000 D5)."],
+  [97, "Apply authored content and indicator adjustments in the existing UIKit inset writer (LLP 1263.000 D5)."],
+  [10, "Release plain button titles when UIKit takes ownership of the configured caption (LLP 1258.004)."],
+  [41, "Follow UIKit overflow selection and expose one Back control at the active stack depth (LLP 1172.007 E7)."],
+  [16, "Keep the outgoing tab visible during a native crossfade of the shared navigation stack (LLP 1172.007 E7)."],
 ]
 
 [[piece]]
@@ -1379,6 +1386,7 @@ grow = [
   [18, "Carry a context gesture through the authored test and its replay record (LLP 1172.025.000 §1.5)."],
   [17, "Record and replay keyboard height and release in authored tests (LLP 1172.025.000 §1.6)."],
   [130, "Check drag formats and bundled file metadata in authored sessions (LLP 1172.025.000 §1.7)."],
+  [26, "Execute authored Step::TapRefusal and Step::TypeRefusal steps and invert verdict checking in session/src/test_driver.rs."],
   [40, "Distinguish shared nested callers at selection and refuse ambiguous edits after a rebuild (LLP 1172.020 E7)."],
   [27, "Read live field focus when running authored assertions and report an unfocused or missing target (LLP 1172.025.000)."],
   [109, "Check authored state paths on committed turns without advancing the app clock (LLP 1172.025.000)."],
@@ -1393,6 +1401,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [46, "Match stable list windows with two ordered cursors and size placement buffers from the surviving and rendered children (LLP 1190 C3)."],
   [40, "Measure Markdown labels with the displayed text and line breaks when markup changes (LLP 1186.005 D1)."],
   [125, "Carry local color declarations with a revision and resolve neutral drawing inputs at request and reply (LLP 1231.000 D30)."],
   [68, "Publish fixed hit areas and bundled tab icons and read state colours, shadows and screen reader status (LLPs 1172.007, 1245.000 and 1258.003)."],
@@ -2061,6 +2070,8 @@ grow = [
   [55, "Validate the mounted sheet hierarchy and publish it with the live owner (LLP 1263.000 D6)."],
   [130, "Publish measured keyboard occupancy, local overlap and controller minimum margins with the box (LLP 1263.000 D5)."],
   [117, "Project signed scroll adjustments by requested target and mounted generation (LLP 1263.000 D5)."],
+  [47, "Publish the signed scroll policy as a native scene row on reactive changes (LLP 1263.000 D5)."],
+  [15, "Share the validated pre-mount reading across admission, fixed answers and web publication (LLP 1263.000 D5)."],
 ]
 
 [[piece]]
@@ -3038,6 +3049,7 @@ grow = [
   [7, "Revalidate the caller that places an absolute or fixed descendant across static parents (LLP 1186.001 W8D)."],
   [19, "Check that a fixed button supplies the width and local origin of a Tier 2 text caption (LLP 1186)."],
   [111, "Reuse independent block rows on height-only scrollport changes. LLP 1245.000."],
+  [262, "Match small sets of displaced fragments before ordering their parents, account for page changes and check bounded storage and live descendants (LLP 1186 E10)."],
 ]
 
 [[piece]]
@@ -3531,6 +3543,8 @@ grow = [
   [9, "Reuse a long paragraph after a jump or resize while preserving a saved Windows undo view (LLP 1197 D2)."],
   [21, "Recognize a return to the displayed paragraph and stop distant Windows layout work after a jump (LLP 1197 D2)."],
   [17, "Reuse whole Windows font requests for repeated labels beside other scripts or tabs (LLP 1197 D2)."],
+  [26, "Reuse native layouts for moved and copied paragraphs and keep two recent views within the Windows history limits (LLP 1197 D2)."],
+  [41, "Keep the Windows reading position and pending wheel movement through text reflow (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3571,6 +3585,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [343, "Share data across GTK windows and transfer uncertain submission warnings on close (LLP 1231.000 D15 and D16)."],
+  [28, "Serve native commands with the selected GTK transport and finish queued edits on close (LLP 1231.000 D15)."],
   [283, "Share a bounded HTTPS subscription across visible activities and commit updates on GTK receipts (LLP 1231.000 D30)."],
   [99, "Inherit the scheme, accent and caret through GTK controls, text and detached views (LLP 1231.000 D30)."],
   [168, "Watch the desktop and resolve the app palette for paint, controls and drawings (LLP 1231.000 D30)."],
@@ -3734,6 +3750,8 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [40, "Match data window protocols and reserve host facts before binding transport operations (LLP 1231.000 D15)."],
+  [22, "Select distinct command protocols for local data, reads and submissions (LLP 1231.000 D15)."],
   [103, "Bind public activity publishers to signed drawing releases and validate replacement records (LLP 1231.000 D30)."],
   [3, "Admit local schemes, accents and caret colors in GTK packages (LLP 1231.000 D30)."],
   [8, "Allow a one-argument appearance command in drawing and live GTK releases (LLP 1231.000 D30)."],
@@ -4101,6 +4119,7 @@ grow = [
   [113, "Observe AppKit content layout and display changes only for styles that read them (LLP 1263.000 D2)."],
   [42, "Sample window-relative frames and content view insets for hierarchy readers (LLP 1263.000 D6)."],
   [91, "Observe sheet window, presenter and session measurements for hierarchy readers (LLP 1263.000 D6)."],
+  [78, "Apply authored scroll margins and keep AppKit track endpoints independent of document clearance (LLP 1263.000 D5)."],
   [25, "Pace macOS geometry observations so a large mount cannot fill the worker input queue (LLP 1252 D3)."],
 ]
 

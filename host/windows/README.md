@@ -295,14 +295,21 @@ Try Backspace, Ctrl+Delete, Ctrl+Backspace or Enter in place of Delete.
 These keys keep their order while Windows wraps the paragraph. Tab
 finishes the edits before moving focus.
 
-Moving the window keeps a scrolled note in place. In Notes, separate
-two long paragraphs by several screens of short lines. Jump between
-them with **Ctrl+Home** and **Ctrl+End**. Once both have appeared,
-the editor can reuse the paragraph you just left. Type a letter at
-the end, jump to the start and undo. The caret should return to the
-end. Each ordinary field keeps at most one extra view. Undo and redo
-take priority, followed by restoring the window size. A new width,
-scale or font can require a new layout.
+Moving the window keeps a scrolled note in place. Try scrolling far
+enough to hide the caret, then resize the window or change the text
+size in Windows. The passage at the top should stay in view. Type a
+letter to return to the insertion point. Press **Ctrl+Z** to undo.
+
+In Notes, separate two long paragraphs by several screens of short
+lines. Jump between them with **Ctrl+Home** and **Ctrl+End**. Try
+this with two copies of the same paragraph. The editor can reuse
+the layout and place the caret in the right copy. Type a letter at
+the end, jump to the start and undo. The caret should return to the end.
+
+Each ordinary field can keep two extra views within a shared limit
+of 64 paragraphs and 131,072 UTF-16 units. Undo and redo take priority,
+followed by restoring the window size. A new width, scale or font
+can require a new layout.
 
 All three fields use the system caret width and blink settings.
 The field draws the new text before moving the system caret. If the

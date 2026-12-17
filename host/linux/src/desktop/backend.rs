@@ -59,9 +59,6 @@ pub(super) trait Backend {
     fn projections(&self, _: &[Control]) -> Result<Vec<canvas::Layer>, String> {
         Ok(Vec::new())
     }
-    fn durable(&self) -> bool {
-        false
-    }
     fn surface(&self) -> Surface<'_>;
     fn provider(&self) -> &impl Http;
     fn stale(&self) -> bool;
@@ -104,10 +101,6 @@ pub(super) trait Backend {
 }
 
 impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
-    fn durable(&self) -> bool {
-        C::durable()
-    }
-
     fn finish(mut self, events: &std::sync::mpsc::Receiver<Action>) -> Result<(), String> {
         // Deliver outstanding saves and any checkpoints their replies release.
         while C::durable() && self.unanswered() != 0 {
