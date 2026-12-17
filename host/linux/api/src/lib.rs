@@ -1088,6 +1088,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                         | ImageSource
                         | Href
                         | Id
+                        | AccessibilityExpanded
                         | AccessibilitySelected
                         | AccessibilityChecked
                         | AccessibilityPressed

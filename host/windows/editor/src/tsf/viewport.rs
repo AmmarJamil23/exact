@@ -2,11 +2,11 @@
 //! breaker qualifies on Windows. A hard break bounds shaping context.
 use super::{line::Navigation, prepare::Key, require, Decoration, Line, Motion, Reveal, Store};
 use ropey::{Rope, RopeSlice};
-use std::{collections::VecDeque, ops::Range};
+use std::{collections::VecDeque, ops::Range, rc::Rc};
 use windows::Win32::{
     Foundation::*,
     Graphics::{
-        Direct2D::{Common::D2D1_COLOR_F, ID2D1DCRenderTarget},
+        Direct2D::{Common::D2D1_COLOR_F, ID2D1DCRenderTarget, ID2D1SolidColorBrush},
         DirectWrite::*,
         Gdi::*,
     },
@@ -69,12 +69,22 @@ pub(super) struct Hit {
     pub trailing: bool,
 }
 
+impl Decoration {
+    pub(super) fn color(&self) -> D2D1_COLOR_F {
+        let [r, g, b, a] = self.rgba.to_be_bytes().map(|n| n as f32 / 255.);
+        D2D1_COLOR_F { r, g, b, a }
+    }
+}
+
+type Effect = (Decoration, ID2D1SolidColorBrush);
+type Effects = Option<Rc<[Effect]>>;
+
 pub(super) struct Paragraph {
     number: usize,
     start: usize,
     next: usize,
     text: Text,
-    decorations: Vec<Decoration>,
+    effects: Effects,
     pub layout: IDWriteTextLayout,
     pub x: f32,
     pub y: f32,
@@ -82,6 +92,10 @@ pub(super) struct Paragraph {
 }
 
 impl Paragraph {
+    pub(super) fn effects(&self) -> &[Effect] {
+        self.effects.as_deref().unwrap_or_default()
+    }
+
     fn origin(&self) -> (usize, f32, f32) {
         (self.start, self.x, self.y)
     }
@@ -266,27 +280,31 @@ impl Builder<'_> {
             (Text::Local(text), decorations)
         };
         let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
-            p.decorations == decorations && (unchanged || p.text == text)
+            (unchanged || p.text == text)
+                && p.effects().iter().map(|(span, _)| span).eq(&decorations)
         });
-        let (layout, height) = if let Some(p) = cached {
-            (p.layout.clone(), p.height)
+        let (layout, height, effects) = if let Some(p) = cached {
+            (p.layout.clone(), p.height, p.effects.clone())
         } else {
             self.shaped += 1;
             match &text {
-                Text::Deferred(source) => self
-                    .renderer
-                    .prepare
-                    .as_ref()
-                    .ok_or(E_UNEXPECTED)?
-                    .paragraph(
-                        self.key,
-                        number,
-                        source,
-                        &self.renderer.factory,
-                        &self.format,
-                        self.queued_span,
-                    )?,
-                Text::Local(units) => self.local_layout(units, &decorations)?,
+                Text::Deferred(source) => {
+                    let (layout, height) = self
+                        .renderer
+                        .prepare
+                        .as_ref()
+                        .ok_or(E_UNEXPECTED)?
+                        .paragraph(
+                            self.key,
+                            number,
+                            source,
+                            &self.renderer.factory,
+                            &self.format,
+                            self.queued_span,
+                        )?;
+                    (layout, height, None)
+                }
+                Text::Local(units) => self.local_layout(units, decorations)?,
             }
         };
         Ok(Paragraph {
@@ -294,7 +312,7 @@ impl Builder<'_> {
             start,
             next,
             text,
-            decorations,
+            effects,
             layout,
             x: 0.,
             y: 0.,
@@ -305,13 +323,14 @@ impl Builder<'_> {
     fn local_layout(
         &self,
         text: &[u16],
-        decorations: &[Decoration],
-    ) -> Result<(IDWriteTextLayout, f32)> {
+        decorations: Vec<Decoration>,
+    ) -> Result<(IDWriteTextLayout, f32, Effects)> {
         unsafe {
             let layout =
                 self.renderer
                     .factory
                     .CreateTextLayout(text, &self.format, self.width, f32::MAX)?;
+            let mut effects = Vec::with_capacity(decorations.len());
             for span in decorations {
                 let boundary =
                     |i: usize| i <= text.len() && !matches!(text.get(i), Some(0xdc00..=0xdfff));
@@ -324,15 +343,15 @@ impl Builder<'_> {
                     startPosition: span.range.start as u32,
                     length: span.range.len() as u32,
                 };
-                let [r, g, b, a] = span.rgba.to_be_bytes().map(|n| n as f32 / 255.);
                 let brush = self
                     .renderer
                     .target
-                    .CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?;
+                    .CreateSolidColorBrush(&span.color(), None)?;
                 layout.SetDrawingEffect(&brush, range)?;
                 if span.italic {
                     layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
                 }
+                effects.push((span, brush));
             }
             let plain = if self.renderer.prepare.is_some() {
                 text
@@ -341,7 +360,8 @@ impl Builder<'_> {
             };
             let metrics = super::fallback::measure(&self.renderer.factory, &layout, plain, None)?;
             require(metrics.height > 0.)?;
-            Ok((layout, metrics.height))
+            let effects = (!effects.is_empty()).then(|| effects.into());
+            Ok((layout, metrics.height, effects))
         }
     }
 

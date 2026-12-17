@@ -291,6 +291,8 @@ fn exercise_scroll_actions(worker: bool) {
           column width=(stage == 0 ? 180 : 190) height=40
           column width=(stage == 3 ? 370 : 200) height=40 scroll-margin-left=3 scroll-margin-right=(stage == 2 ? 7 : 2) scroll-snap-align="start"
       scroll width=40 height=60 flex-shrink=0 scroll-snap-type=(stage == 3 ? "y proximity" : "y mandatory") scroll-padding-top="10%" scroll-padding-bottom=2 testId="chapters"
+        -exact-scroll-content-inset="-6px 0px -2px"
+        -exact-scroll-indicator-adjustment="none"
         column width=40 height=320 flex-shrink=0
           column height=140
           column height=20 scroll-margin-top=3 scroll-margin-bottom=-1 scroll-snap-align=(stage == 0 ? "start" : stage == 1 ? "center" : "end")

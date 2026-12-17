@@ -85,6 +85,7 @@ pub(super) struct Control {
     pub hidden: bool,
     pub parent: Option<Target>,
     pub group: bool,
+    pub passive: bool,
     pub modal: bool,
     pub font: Option<f32>,
     pub ink: Option<u32>,
@@ -360,6 +361,7 @@ fn project<const MOTION: bool>(
         let mut photo = photos.remove(&node);
         let mut graphic = drawings.remove(&node);
         let mut group = false;
+        let mut passive = false;
         let mut port = None;
         let mut ancestor = scene.parent(node);
         let root = companion.menu_root(node);
@@ -382,7 +384,7 @@ fn project<const MOTION: bool>(
             {
                 in_port = true;
                 if meta.sticky {
-                    if let Some(&(owner, _)) = groups.get(&id) {
+                    if let Some(&(owner, _, _)) = groups.get(&id) {
                         let parent = scene.parent(node).and_then(|p| scene.item(p)).unwrap();
                         let travel = (parent.node.height - item.node.y - item.node.height).max(0.);
                         sticky = Some(scroll::Sticky { owner, top, travel });
@@ -542,7 +544,7 @@ fn project<const MOTION: bool>(
             Kind::Field => paint::field_value(scene, companion, host.view.typed, node).to_owned(),
             _ if symbol.is_some() || photo.is_some() || graphic.is_some() => String::new(),
             Kind::Box if flags & (flag::SCROLLS | flag::EDITABLE | flag::PRESSABLE) == 0 => {
-                if background.is_none()
+                passive = background.is_none()
                     && material(palette, &meta).is_none()
                     && sticky.is_none()
                     && !parts.contains_key(&node)
@@ -551,16 +553,8 @@ fn project<const MOTION: bool>(
                     && !meta.has_hover
                     && !bound
                     && meta.id.is_none()
-                    && meta.live.is_none()
-                    && !matches!(
-                        role,
-                        Role::Tablist
-                            | Role::Tabpanel
-                            | Role::Radiogroup
-                            | Role::Group
-                            | Role::Alertdialog
-                    )
-                {
+                    && meta.live.is_none();
+                if passive && native::structure(role).is_none() {
                     return false;
                 }
                 group = true;
@@ -591,7 +585,8 @@ fn project<const MOTION: bool>(
         }
         let mut offset = dialog.as_ref().filter(|_| !root).map(|d| d.rect);
         while let Some(id) = ancestor {
-            if let Some(&(owner, origin)) = groups.get(&id) {
+            if let Some(&(owner, origin, concealed)) = groups.get(&id) {
+                hidden |= concealed;
                 parent = Some(owner);
                 offset = Some(origin);
                 break;
@@ -602,7 +597,7 @@ fn project<const MOTION: bool>(
             ancestor = scene.parent(id);
         }
         if group {
-            groups.insert(node, (target, rect));
+            groups.insert(node, (target, rect, hidden));
             // Shift the port while keeping children relative to its original origin.
             if let Some((_, amount)) = host.nav.expand.iter().find(|(id, _)| *id == node) {
                 rect.y -= amount;
@@ -690,6 +685,7 @@ fn project<const MOTION: bool>(
                 && flags & flag::DISABLED == 0
                 && (routed || meta.href.as_deref().is_none_or(api::web_link) || meta.has_press),
             group,
+            passive,
             modal: in_dialog,
             font,
             ink,

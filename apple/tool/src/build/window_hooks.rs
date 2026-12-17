@@ -401,7 +401,9 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             }
             clear && scroll
         });
-    let scroll_credit = clear_scroll || safe_padding;
+    let scroll_credit = clear_scroll
+        || safe_padding
+        || crate::selection::native_property(plan, &[exact_schema::PropId::ScrollContentInset]);
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
     let arrangement = routed
