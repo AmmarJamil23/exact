@@ -1,5 +1,10 @@
 use super::*;
 
+#[path = "composition.rs"]
+mod composition;
+#[path = "semantics.rs"]
+mod semantics;
+
 #[test]
 fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {
     let mut visits = Visits::default();
@@ -636,6 +641,9 @@ fn seeded_data_commands_save_before_close_with_a_paint_pending() {
             // The edit staged another frame. Close can cancel its paint forever.
             Action::Command(save, None),
             Action::End,
+            // Releasing native focus can synchronously commit an input method candidate.
+            Action::Edit(field, 2, "After close".into()),
+            Action::Command(save, None),
         ],
         options,
     );
@@ -990,10 +998,21 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
             &mut Receipt::default(),
         )
         .unwrap();
-        let mut rows = controls.iter().filter(|c| c.title.starts_with("Volume "));
-        let top = rows.next().unwrap().rect.y;
-        let last = rows.next_back().unwrap().rect;
-        let bottom = last.y + last.h;
+        let mut rows = controls
+            .iter()
+            .filter(|c| c.title.starts_with("Volume "))
+            .map(|button| {
+                let row = controls
+                    .iter()
+                    .find(|row| Some(row.target) == button.parent)
+                    .unwrap();
+                assert_eq!(row.role, Role::Listitem);
+                assert_eq!(row.parent.unwrap().node, list);
+                let y = row.rect.y + button.rect.y;
+                y..y + button.rect.h
+            });
+        let top = rows.next().unwrap().start;
+        let bottom = rows.next_back().unwrap().end;
         let control = controls
             .into_iter()
             .find(|c| c.target.node == list)

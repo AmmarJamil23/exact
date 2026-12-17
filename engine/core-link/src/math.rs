@@ -167,14 +167,15 @@ fn lower_viewport_unit(
     }
 }
 
+fn push(ops: &mut Vec<MathOp>, op: MathOp) -> Option<u16> {
+    let idx = u16::try_from(ops.len()).ok()?;
+    ops.push(op);
+    Some(idx)
+}
+
 #[allow(dead_code)]
 fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
     use exact_core_layout::math::MathOp as Op;
-    let push = |ops: &mut Vec<Op>, op: Op| -> Option<u16> {
-        let idx = u16::try_from(ops.len()).ok()?;
-        ops.push(op);
-        Some(idx)
-    };
     match node {
         Node::Value(v, Unit::Px) => push(ops, Op::Px(*v)),
         Node::Value(v, Unit::Percent) => push(ops, Op::PercentF64(*v)),
@@ -273,6 +274,10 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
 fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Option<MathOp> {
     use exact_core_layout::math::MathOp as Op;
     let op = *sub_ops.get(usize::from(sub_root))?;
+    let mut append_child = |index| {
+        let child = emit_sub_into(ops, sub_ops, index)?;
+        push(ops, child)
+    };
     match op {
         Op::Auto
         | Op::InputPx
@@ -297,18 +302,8 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
         | Op::Segment(..)
         | Op::SegmentPlus(..)
         | Op::TitleBar(..) => Some(op),
-        Op::Negate(c) => {
-            let child = emit_sub_into(ops, sub_ops, c)?;
-            let idx = u16::try_from(ops.len()).ok()?;
-            ops.push(child);
-            Some(Op::Negate(idx))
-        }
-        Op::Invert(c) => {
-            let child = emit_sub_into(ops, sub_ops, c)?;
-            let idx = u16::try_from(ops.len()).ok()?;
-            ops.push(child);
-            Some(Op::Invert(idx))
-        }
+        Op::Negate(c) => append_child(c).map(Op::Negate),
+        Op::Invert(c) => append_child(c).map(Op::Invert),
         Op::Sum(start, len)
         | Op::Product(start, len)
         | Op::Min(start, len)
@@ -328,26 +323,12 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
             })
         }
         Op::Clamp(lo, val, hi) => {
-            let new_val_op = emit_sub_into(ops, sub_ops, val)?;
-            let new_val = u16::try_from(ops.len()).ok()?;
-            ops.push(new_val_op);
-            let new_lo = if lo == u16::MAX {
-                u16::MAX
-            } else {
-                let lo_op = emit_sub_into(ops, sub_ops, lo)?;
-                let idx = u16::try_from(ops.len()).ok()?;
-                ops.push(lo_op);
-                idx
+            let value = append_child(val)?;
+            let mut bound = |index| match index {
+                u16::MAX => Some(u16::MAX),
+                _ => append_child(index),
             };
-            let new_hi = if hi == u16::MAX {
-                u16::MAX
-            } else {
-                let hi_op = emit_sub_into(ops, sub_ops, hi)?;
-                let idx = u16::try_from(ops.len()).ok()?;
-                ops.push(hi_op);
-                idx
-            };
-            Some(Op::Clamp(new_lo, new_val, new_hi))
+            Some(Op::Clamp(bound(lo)?, value, bound(hi)?))
         }
     }
 }
@@ -356,11 +337,6 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
 #[allow(dead_code)]
 pub fn lower_dimension(dim: &Dimension, ops: &mut Vec<MathOp>) -> Option<u16> {
     use exact_core_layout::math::MathOp as Op;
-    let push = |ops: &mut Vec<Op>, op: Op| -> Option<u16> {
-        let idx = u16::try_from(ops.len()).ok()?;
-        ops.push(op);
-        Some(idx)
-    };
     match dim {
         Dimension::Auto => push(ops, Op::Auto),
         Dimension::Intrinsic(_) => None,
