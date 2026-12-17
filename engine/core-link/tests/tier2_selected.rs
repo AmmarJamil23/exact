@@ -344,6 +344,7 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             keyboard_gap: 0.0,
             window_content: None,
             screen: None,
+            titlebar_area: None,
         },
         // 2x1 folded duo with fractional segments and explicit regions.
         LayoutEnv {
@@ -355,6 +356,7 @@ fn generated_math_table_matches_dynamic_resolve_for_regions_segments_and_arms_in
             keyboard_gap: 0.0,
             window_content: None,
             screen: None,
+            titlebar_area: None,
         },
     ];
 
@@ -853,4 +855,89 @@ component App:
         }
         assert!(!links.contains("clamp(12px, calc(100vh - 16rem - 160px), 48px)"));
     }
+}
+
+#[test]
+fn title_bar_area_lengths_keep_their_style_unit() {
+    let plan = contract::compile(
+        r#"
+component App
+  view
+    column
+      view width="10px" height="env(titlebar-area-height, 0px)"
+      view height="calc(env(titlebar-area-height, 0px) + 8px)"
+      view width="env(titlebar-area-width, 100%)"
+"#,
+    )
+    .unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    assert!(!emitted.contains("styles: None"));
+    assert!(emitted.contains("Some(&exact_core_plan::StyleUnit {"));
+    for var in [2, 3] {
+        assert!(emitted.contains(&format!("Op::TitleBar({var}, ")));
+    }
+    assert!(emitted.contains("enable_insets"));
+}
+
+#[test]
+fn title_bar_area_reads_the_reported_area_or_the_authored_fallback() {
+    use exact_core::layout_seam::LayoutEnv;
+    use exact_core_layout::math::LengthValue;
+    use exact_core_plan::{Declaration, StyleValue};
+
+    let resolve = |width: &str, env: &LayoutEnv| {
+        let source = format!("component App\n  view\n    view width=\"{width}\"\n");
+        let plan = contract::compile(&source).unwrap();
+        let id = plan
+            .bindings
+            .iter()
+            .find_map(|b| {
+                let value = exact_core_plan::literal_value(&plan, &b)?;
+                match exact_core_link::parse_style(&plan, &b, &value)? {
+                    Declaration::Set(StyleValue::Math(id)) => Some(id),
+                    _ => None,
+                }
+            })
+            .unwrap();
+        let mut interned = None;
+        let length = exact_core_link::resolve_math(id, env, false, &mut |calc| {
+            interned = Some(calc);
+            exact_core_layout::math::CalcId(0)
+        });
+        (length, interned)
+    };
+    let px = |v: f32| (Some(LengthValue::Px(v)), None);
+
+    let none = LayoutEnv::default();
+    assert_eq!(resolve("env(titlebar-area-height, 0px)", &none), px(0.));
+    assert_eq!(resolve("env(titlebar-area-x, 12px)", &none), px(12.));
+    assert_eq!(resolve("env(titlebar-area-y)", &none), px(0.));
+    assert_eq!(
+        resolve("calc(env(titlebar-area-height, 0px) + 8px)", &none),
+        px(8.)
+    );
+    let (length, calc) = resolve("env(titlebar-area-width, 100%)", &none);
+    assert!(matches!(length, Some(LengthValue::Calc(_))));
+    // The percentage stays relative to the box's basis: all of it, no px
+    assert!(format!("{calc:?}").contains("fraction: 1.0"), "{calc:?}");
+
+    let area = LayoutEnv {
+        titlebar_area: Some([78., 0., 822., 32.]),
+        ..LayoutEnv::default()
+    };
+    assert_eq!(resolve("env(titlebar-area-x, 12px)", &area), px(78.));
+    assert_eq!(resolve("env(titlebar-area-y)", &area), px(0.));
+    assert_eq!(resolve("env(titlebar-area-width, 100%)", &area), px(822.));
+    assert_eq!(resolve("env(titlebar-area-height, 0px)", &area), px(32.));
+    assert_eq!(
+        resolve("calc(env(titlebar-area-height, 0px) + 8px)", &area),
+        px(40.)
+    );
+    assert_eq!(
+        resolve(
+            "calc(env(titlebar-area-x) + env(titlebar-area-width))",
+            &area
+        ),
+        px(900.)
+    );
 }

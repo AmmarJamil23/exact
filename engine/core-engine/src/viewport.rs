@@ -76,6 +76,7 @@ pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::L
         keyboard_gap: 0.,
         window_content: None,
         screen: None,
+        titlebar_area: None,
     }
 }
 
