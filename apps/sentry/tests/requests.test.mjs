@@ -73,6 +73,7 @@ test('failed requests report only opted-in targets, route templates and selected
     expect(span.attributes['http.response.status_code'].value).toBe(response.status_code);
     expect(event.fingerprint).toEqual(['http.client', 'GET', request.route, String(response.status_code)]);
     expect(event.request).toEqual({ method: 'GET', url: request.route });
+    expect(event.exception.values[0].stacktrace.frames.at(-1).filename).toBe('requests.test.mjs');
     expect(event.exception.values[0]).toMatchObject({
       type: 'HttpClientError', mechanism: { type: 'auto.http.client.exact', handled: true, synthetic: true },
     });
@@ -124,6 +125,7 @@ test('network failures are opt-in and share a group without the raw error or a f
   for (const event of events) {
     expect(event.contexts.response).toBeUndefined();
     expect(event.exception.values[0].value).toBe('Network failure for POST /orders/:id');
+    expect(event.exception.values[0].stacktrace.frames.at(-1).filename).toBe('requests.test.mjs');
     expect(event.fingerprint).toEqual(['http.client', 'POST', '/orders/:id', 'network']);
     const span = spans.find(s => s.span_id === event.contexts.trace.span_id);
     expect(span.status).toBe('error');

@@ -281,7 +281,7 @@ export function traceModule<T>(
         try {
           await captureFailure(captureFailures, {
             name: 'ModuleError', message: name + ' failed', code: 0,
-            request: null, frames: framesOf(source).slice(0, -1), causes: [], bundleDebugId,
+            request: null, frames: callerFrames(source), causes: [], bundleDebugId,
             details: context(captureFailures, {
               trace, fingerprint: ['exact.module', module, method],
               contexts: [{ name: 'exact_module', ...fields }],
@@ -388,7 +388,7 @@ export function traceRequest<T extends { status: number }>(
         await captureFailure(captureFailures, {
           name: 'HttpClientError', code: code ?? 0,
           message: (code === null ? 'Network failure' : 'HTTP ' + code) + ' for ' + name,
-          request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
+          request: { method, route }, frames: callerFrames(source), causes: [], bundleDebugId,
           details: context(captureFailures, {
             trace,
             fingerprint: ['http.client', method, route, ...(graph ? [graph.operation] : []), code === null ? 'network' : String(code)],
@@ -414,6 +414,11 @@ export function traceRequest<T extends { status: number }>(
     if (observe && (code !== null || status === 0)) await report(code);
     return response;
   });
+}
+
+// synthetic errors point at the synchronous helper. keep the app caller at the top instead.
+function callerFrames(source: Error) {
+  return framesOf(source).slice(0, -1);
 }
 
 // keep only code locations. stack headers, directories, origins and query strings can contain data.
@@ -844,7 +849,7 @@ async function captureNote(recorder: Messages, event: MessageReport): Promise<st
 
 export function reportMessage(recorder: Messages, message: string, details?: ReportDetails): Promise<string> {
   // keep this synchronous so ibex and the browser both add just this one frame.
-  const frames = recorder.attachStacktrace ? framesOf(new Error()).slice(0, -1) : [];
+  const frames = recorder.attachStacktrace ? callerFrames(new Error()) : [];
   return captureNote(recorder, {
     message, details: context(recorder, details), frames, bundleDebugId: frames.length ? bundleDebugId : null,
   });
