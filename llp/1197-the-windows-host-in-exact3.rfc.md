@@ -1130,6 +1130,46 @@ Compare the final caret and pixels after insertion. At 96 DPI try
 moving down into a missing paragraph. Retry at 192 DPI and compare
 with a fresh movement there.
 
+An arrow can also move through a letter when the caret is on its
+[leading or trailing edge](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)
+while its paragraph is still wrapping. From its leading edge, move
+forward over the letter. From its trailing edge, move backward.
+Both edges belong to the same letter even where its neighbor wraps.
+Moving away from the letter can enter a different row or run.
+
+Apply this rule in wrapped and single-line fields. Check the shared
+grapheme boundaries on both sides and require one scalar. For Latin,
+Greek, Cyrillic, Han and kana letters of class L, Right enters from
+the leading edge. For Hebrew and Arabic letters of class R or AL,
+Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
+and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
+opposite directions in a field with implicit direction changes.
+Preserve the new edge and the selection anchor. Keep screen geometry
+unavailable until paint.
+
+[Compare both steps](../host/windows/tests/multiline/bidi.rs) with
+painted text at four scales, with and without Shift. Check that a
+step away from an interior edge still waits when the row is unknown.
+In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
+press Ctrl+Left after a paste to reach the last word. Move into the
+first letter, select it with Shift and the opposite arrow, then type
+X. Undo and repeat on painted rows. Require the same edit and caret
+in English, Hebrew and Arabic.
+
+On Windows 11 x64, paste a number and 4,096 copies of
+`Latin עברית كتب ` followed by a word. Press Ctrl+Left. For
+`draft`, press Right. For `كتب`, press Shift+Left. For `שלום`,
+press Left then Shift+Right. Type X and time from paste through
+GDI flush. Use four optimized build pairs, reversing the middle
+two. Discard two of seven cycles per case and build.
+
+The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
+reached the form before a layout reply. With a combining accent on
+the first letter or a directional isolate around the number, all 40
+edits waited. Their median went from 181.3 to 179.1 ms. Every caret
+matched. The interval excludes physical input and display refresh.
+The final layout still exceeds the 16 ms echo target.
+
 During unwrapped layout an arrow can use the shared grapheme stops
 between simple letters of the same strong direction. Follow the
 direction of the run. At a field edge allow movement into a
@@ -1252,8 +1292,8 @@ Every final caret matched. The 16 ms echo target remains open.
 For an arrow moving by one grapheme before layout, exclude U+2028,
 U+2029 and explicit embeddings, overrides and isolates.
 Remember a successful check only for that text revision. Wait on a
-direction change, uncertain selection order, possible soft wrap
-during a step, open composition or uncertain cluster. Withhold geometry until paint.
+step into an unknown run or row, uncertain selection order,
+open composition or uncertain cluster. Withhold geometry until paint.
 [Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
 with a painted reference.
 

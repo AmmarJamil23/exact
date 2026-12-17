@@ -275,6 +275,12 @@ spaces and punctuation within left-to-right text. Try pasting a long
 line ending in “Hello!”, then press Left and type immediately. The new
 text goes before the exclamation point.
 
+In Notes, paste a long paragraph ending in “draft”. Press Ctrl+Left
+and then Right. Hold Shift and press Left to select the d. Type X and
+check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
+Left and Shift+Right to select the first letter. Undo after typing
+should restore the word in either case.
+
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
 the paragraph is still wrapping. Undo and try Left instead. X should
