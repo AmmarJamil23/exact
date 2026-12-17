@@ -450,6 +450,14 @@ In the Duo simulator, withdraw the side clearance from a strip with 40 points of
 
 Use the adjusted native range on each resize. Keep the original distance or trailing attachment separate from the last reachable position. Check that position against UIKit before restoring again so a new scroll wins (LLP 1245.000 S3).
 
+### R67. The pane can gain clearance without a new padding value
+
+An 868 by 278 document starts in a 580 by 140 pane. Expand the pane to 830 by 240 under controls that occupy the last 84 points on the right and bottom. AppKit can limit both offsets to 38 before the clip receives those insets. The final limit on each axis is 122.
+
+With the navigation refresh first, a reader at (91, 91) jumped to (122, 122). With native layout first, the reader stayed at (91, 91). The earlier refresh discarded the saved position because the document's safe area credit had stayed at zero. The temporary limit then looked like a choice to read the end.
+
+Use the mounted view's safe area while the original position is still available. Keep an attached end through a clearance change. Growing the document by another 90 points on each axis without changing clearance must leave that reader at (122, 122). Check the native clip and the report delivered to the app (LLP 1252 D3).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

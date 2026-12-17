@@ -524,8 +524,9 @@ In **Message**, type `*future*` on the third line. Enter three backticks
 on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
 Links are text and never open a browser. Markdown uses software drawing
-even with `gpu-fields`. Try short notes first. A long block without
-blank lines or an open code fence can delay typing.
+even with `gpu-fields`. In long notes, keep blank lines between
+paragraphs. An unmatched marker, a link or a code fence can make
+the editor recheck a large block as you type.
 
 ## Compare hardware and software field painting
 

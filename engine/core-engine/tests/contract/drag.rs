@@ -312,3 +312,66 @@ fn seeded_drag_public_text_has_no_local_item() {
     engine.end_drag(drag).unwrap();
     assert!(engine.begin_drag(&original).unwrap().is_none());
 }
+
+#[test]
+fn seeded_drag_freezes_the_whole_card_and_ordered_collection_at_lift() {
+    let plan = contract::compile(
+        r#"component App:
+  state files = ["assets/山.jpg", "assets/blue #1.png"]
+  state names = ["山", "Blue"]
+  action empty:
+    files = []
+    names = []
+  view:
+    column:
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Café", html="<b>Café</b>", pictures=files, type="x-exact/id", data="private"):
+        text "Card"
+      link href="/" draggable=true dataTransfer=DataTransfer(files=files, names=names) dragstart=empty:
+        text "Photos"
+"#,
+    ).unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 7, host(VIEWPORT)).unwrap();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    let shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    let row = scene.item(scene.tables().roots[0]).unwrap();
+    let (card, files) = (row.children[0], row.children[1]);
+    let original = engine.drag_source(card).unwrap();
+    let album = engine.drag_source(files).unwrap();
+    let drag = engine.begin_drag(&album).unwrap().unwrap();
+    if let Some(revision) = engine.take_revision().unwrap() {
+        scene.apply(&revision).unwrap();
+        assert_eq!(
+            engine.acknowledge(receipt(revision.header)),
+            Verdict::Accepted
+        );
+    }
+    assert!(engine.drag_source(files).is_none());
+    use exact_core_engine::drag::PublicOffer;
+    let paths = "assets%2F%E5%B1%B1.jpg\nassets%2Fblue%20%231.png\n";
+    assert_eq!(
+        original.public(),
+        PublicOffer::Card {
+            text: "Café",
+            html: "<b>Café</b>",
+            pictures: Some(paths)
+        }
+    );
+    assert_eq!(
+        album.public(),
+        PublicOffer::Files {
+            paths,
+            names: "%E5%B1%B1\nBlue\n"
+        }
+    );
+    assert!(matches!(
+        engine.drag_source(card).unwrap().public(),
+        PublicOffer::Card {
+            pictures: Some(""),
+            ..
+        }
+    ));
+    assert!(engine.begin_drag(&original).unwrap().is_none());
+    engine.end_drag(drag).unwrap();
+}

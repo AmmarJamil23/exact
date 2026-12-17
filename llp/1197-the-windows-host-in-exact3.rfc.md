@@ -1967,11 +1967,16 @@ dismissal against the picker window itself.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each empty line outside fenced code. On a splice, start at the
-    preceding restart. Extend through later groups until a restart agrees
-    with the old suffix or the document ends. A fence can affect every
-    following paragraph. A single unbroken group can still take time
-    proportional to the file on the window thread.
+    after each empty line outside fenced code. Between restarts, try
+    32-line groups when the block exceeds 64 lines. Split only if every
+    group rules out links, code, escapes, quotes and tables and the parser
+    pairs every emphasis and strikethrough marker within its group.
+    A line ending supplies whitespace on both sides of a cut.
+  - Recheck a single edited group and shift the remaining breaks if its
+    boundaries still hold and it has at most 64 lines. Otherwise start at
+    the preceding empty-line restart and continue until the new breaks
+    agree with the old suffix or the file ends. An unmatched marker can
+    require parsing a whole block. A fence can affect the rest of the file.
   - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
     with a full parse at every character boundary of a mixed sample.
     In 16,384 lines, join and split two paragraphs and check the exact
@@ -1979,6 +1984,11 @@ dismissal against the picker window itself.
     open a fence above an unchanged word. Verify its pixels change and
     Undo and Redo recover each rendering. Read the full source through
     UI Automation at each step.
+  - On the same desktop, [replace one letter](../host/windows/form/tests/desktop/device.rs)
+    in the middle of 1 MiB of emphasized lines with no blank separators.
+    Check the parse covers at most 64 lines and DirectWrite rebuilds one.
+    Compare restored pixels with a fresh layout. Time 200 edits through
+    the GDI flush after 20 warmups. This excludes display latency.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.

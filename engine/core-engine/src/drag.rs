@@ -1,4 +1,4 @@
-//! In-process local text transfers (LLP 1263.003 and LLP 1231.000 D21).
+//! In-process link transfers (LLP 1263.003 and LLP 1231.000 D21).
 use super::{transfer, CoreEngine};
 use exact_core::SlotId;
 use exact_plan::EventKind;
@@ -24,16 +24,47 @@ struct Mount {
     slot: SlotId,
 }
 
-/// A frozen link offer. Only the text has a public representation.
+/// Public fields of a frozen link. Lists use the scene's URI component
+/// encoding, one newline per entry. The private item stays in the engine.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PublicOffer<'a> {
+    Card {
+        text: &'a str,
+        html: &'a str,
+        pictures: Option<&'a str>,
+    },
+    Files {
+        paths: &'a str,
+        names: &'a str,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct DragSource {
     mount: Mount,
-    offer: transfer::Offer,
+    offer: std::sync::Arc<transfer::Offer>,
 }
 
 impl DragSource {
     pub fn text(&self) -> &str {
         &self.offer.payload[..self.offer.plain_end as usize]
+    }
+
+    pub fn public(&self) -> PublicOffer<'_> {
+        let o = &self.offer;
+        let assets = &o.payload[o.data_end as usize..o.assets_end as usize];
+        if o.files {
+            PublicOffer::Files {
+                paths: assets,
+                names: &o.payload[o.assets_end as usize..],
+            }
+        } else {
+            PublicOffer::Card {
+                text: self.text(),
+                html: &o.payload[o.plain_end as usize..o.html_end as usize],
+                pictures: o.pictures.then_some(assets),
+            }
+        }
     }
 
     fn item(&self) -> (&str, &str) {
@@ -65,6 +96,7 @@ impl DropReceiver {
     pub fn accepts(&self, source: &DragSource) -> bool {
         let (kind, data) = source.item();
         self.enabled
+            && !kind.is_empty()
             && self.mount.session == source.mount.session
             && self.policy.as_ref().is_some_and(|(accepted, rejected)| {
                 transfer::accepts(accepted, rejected, kind, data)
@@ -97,14 +129,18 @@ impl CoreEngine {
         let mount = self.drag_mount(node)?;
         let reader = self.session.as_ref()?.reader();
         let offer = transfer::offer(&reader.get(mount.slot)?.properties).ok()??;
-        if offer.files || offer.pictures || offer.html_end != offer.plain_end {
+        if offer.files && (offer.pictures || offer.data_end != 0) {
             return None;
         }
-        let source = DragSource { mount, offer };
+        if offer.payload[..offer.html_end as usize].contains('\0') {
+            return None;
+        }
+        let source = DragSource {
+            mount,
+            offer: offer.into(),
+        };
         let (kind, _) = source.item();
-        if (!kind.is_empty() && (!kind.starts_with("x-exact/") || kind.len() == 8))
-            || source.text().contains('\0')
-        {
+        if !kind.is_empty() && (!kind.starts_with("x-exact/") || kind.len() == 8) {
             return None;
         }
         Some(source)

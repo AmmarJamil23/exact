@@ -1,4 +1,5 @@
 //! Session-local GTK drag and drop (LLP 1231.000 D21).
+mod provider;
 use super::*;
 use exact_core_engine::{
     drag::{DragSource, DropReceiver, LocalDrag},
@@ -144,6 +145,7 @@ struct Held {
     source: DragSource,
 }
 struct Display {
+    photos: api::photos::Photos,
     frame: Cell<u64>,
     serial: Cell<u64>,
     sites: RefCell<Vec<Hit>>,
@@ -294,7 +296,7 @@ impl Display {
                 return None;
             }
             let source = hit.site.source.clone()?;
-            let public = gdk::ContentProvider::for_value(&source.text().to_value());
+            let public = provider::prepare(source.public(), &ui.photos)?;
             preparing.replace(Some((ui.frame.get(), hit.target, source)));
             Some(public)
         });
@@ -434,8 +436,9 @@ impl Display {
 }
 
 impl Controller {
-    pub fn new(root: &gtk4::Overlay, tx: Sender<Action>) -> Self {
+    pub fn new(root: &gtk4::Overlay, tx: Sender<Action>, photos: api::photos::Photos) -> Self {
         let ui = Rc::new(Display {
+            photos,
             frame: Cell::new(0),
             serial: Cell::new(0),
             sites: RefCell::default(),

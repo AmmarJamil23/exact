@@ -18,7 +18,16 @@ pub(super) fn property(prop: PropId) -> bool {
     use PropId::*;
     matches!(
         prop,
-        Draggable | TransferText | TransferType | TransferData | DropAccept | DropReject
+        Draggable
+            | TransferText
+            | TransferHtml
+            | TransferPictures
+            | TransferFiles
+            | TransferNames
+            | TransferType
+            | TransferData
+            | DropAccept
+            | DropReject
     )
 }
 
@@ -54,24 +63,32 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
         }
         let draggable = prop(Draggable).is_some();
         let text = prop(TransferText);
+        let html = prop(TransferHtml);
+        let pictures = prop(TransferPictures).is_some();
+        let files = prop(TransferFiles).is_some();
+        let names = prop(TransferNames).is_some();
         let typed = prop(TransferType).is_some();
         let data = prop(TransferData).is_some();
-        if draggable || text.is_some() || typed || data || handles(Dragstart) || handles(Dragend) {
-            if kind != Some(NodeType::Pressable)
-                || prop(Href).is_none()
-                || !draggable
-                || text.is_none()
-            {
-                return Err("Linux drag sources need a draggable link with public text".into());
+        let card = text.is_some() || html.is_some() || pictures || typed || data;
+        if draggable || card || files || names || handles(Dragstart) || handles(Dragend) {
+            if kind != Some(NodeType::Pressable) || prop(Href).is_none() || !draggable {
+                return Err("Linux drag sources need a draggable link".into());
             }
-            if typed != data {
-                return Err("Linux local offers must pair a type with data".into());
-            }
-            if text
-                .and_then(|b| exact_core_plan::literal_value(p, &b))
-                .is_some_and(|v| v.as_str().is_none_or(|s| s.contains('\0')))
-            {
-                return Err("Linux drag text must be a string without NUL".into());
+            if files || names {
+                if card || !(files && names) {
+                    return Err("Linux photo collections require only files and names".into());
+                }
+            } else {
+                if text.is_none() || (pictures && html.is_none()) || typed != data {
+                    return Err("Linux cards require text, HTML for pictures and paired local type and data".into());
+                }
+                for b in [text, html].into_iter().flatten() {
+                    if exact_core_plan::literal_value(p, &b)
+                        .is_some_and(|v| v.as_str().is_none_or(|s| s.contains('\0')))
+                    {
+                        return Err("Linux drag text and HTML must be strings without NUL".into());
+                    }
+                }
             }
             offer = true;
         }
