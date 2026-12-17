@@ -236,6 +236,59 @@ review the staged JavaScript and source paths before using
 [Sentry's upload command](https://docs.sentry.io/platforms/javascript/sourcemaps/uploading/cli/)
 in CI. Keep credentials and the upload directory outside the app.
 
+## Match native crashes to release symbols
+
+Keep the private symbols from the **same build** as the executable. A
+TypeScript update needs its own map and keeps the installed binary's
+symbols. The [local checks](native-symbols.mjs) below compare the
+architecture and debug IDs and require debug information. Nothing is
+uploaded. Keep these files outside the public app and web directory.
+
+### Apple
+
+Build an unsigned release of the temporary Mac app and extract its
+private dSYM. Use a fresh output directory.
+
+```sh
+(cd "$work/sentry" && exact build macos --release --unsigned --out "$work/release")
+unzip -q "$work/release/"*.dSYM.zip -d "$work/private"
+binary="$work/release/SentrySample.app/Contents/MacOS/SentrySample"
+bun apps/sentry/native-symbols.mjs check "$binary" "$work/private/"*.dSYM/Contents/Resources/DWARF/SentrySample
+bunx sentry@4.8.0 debug-files upload --no-upload --no-sources "$work/release/"*.dSYM.zip
+```
+
+For a device build, use the `ios-arm64` framework under
+`ios/Frameworks/iphoneos`. Match the executable in the archive's
+`Products/Applications` to its `dSYMs` entry. Exact's mobile release
+tool packages the dSYMs in `symbols.zip`. Collect matching symbols for
+embedded frameworks separately. See [Apple debug files](https://docs.sentry.io/platforms/apple/guides/ios/dsym/).
+
+### Android
+
+Prepare a fresh copy with a new mapping UUID for **each** R8 build.
+This stamps the identifier into the Kotlin provider. Use the Android
+builder with R8 installed. The example stops at the Play inputs before
+signing. The Rust profile setting keeps line tables in the private copy.
+
+```sh
+uv run --no-project python apps/sentry/prepare_android.py "$work/release-android" --mapping-id "$work/mapping.uuid"
+play="$work/play"
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only android/hybrid/build.sh "$work/release-android" --core --profile release --play-input "$play"
+symbols="$play/unstripped/libexact_android.so"
+bun apps/sentry/native-symbols.mjs check "$play/lib/arm64-v8a/libexact_android.so" "$symbols"
+bunx sentry@4.8.0 debug-files upload --no-upload --no-sources "$symbols"
+mapping="$play/unstripped/mapping.txt"
+uuid=$(bun apps/sentry/native-symbols.mjs r8 "$work/mapping.uuid" "$mapping" "$play/dex/classes.dex") || exit 1
+bunx sentry@4.8.0 debug-files proguard upload --no-upload --require-one --uuid "$uuid" "$mapping"
+```
+
+The sample uses a single DEX. Check that the `proguard` image in
+`debug_meta.images` has the same UUID. The helper checks the UUID and
+R8 build marker in the DEX and recomputes the mapping checksum.
+Preserve `mapping.uuid` with `mapping.txt` and the native symbols.
+Use the same explicit UUID for the [mapping upload](https://docs.sentry.io/platforms/android/enhance-errors/proguard/)
+in CI. Letting the CLI derive one from the file would select another ID.
+
 ## Check the related reports
 
 The test error also records a warning log and increments

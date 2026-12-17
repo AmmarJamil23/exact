@@ -74,6 +74,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
             SentryAndroid.init(app) { options ->
                 options.dsn = "http://public@127.0.0.1:48761/1"
                 options.environment = deployment?.environment ?: "development"
+                if (MAPPING_ID.isNotEmpty()) options.proguardUuid = MAPPING_ID
                 deployment?.release?.let { options.release = it }
                 deployment?.dist?.let { options.dist = it }
                 deployment?.tags?.forEach { options.setTag(it.key, it.value) }

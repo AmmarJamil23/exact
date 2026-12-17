@@ -6,6 +6,7 @@ from io import BytesIO
 from pathlib import Path
 import shutil
 from urllib.request import urlopen
+from uuid import uuid4
 from xml.etree import ElementTree
 from zipfile import ZipFile, ZipInfo
 
@@ -79,7 +80,16 @@ def stage_library(data, *, replay=False):
     return result.getvalue()
 
 
-def prepare(destination, *, replay=False):
+def stage_mapping(folder, id_file):
+    mapping_id = str(uuid4())
+    with id_file.open("x") as out:
+        out.write(mapping_id + "\n")
+    (folder / "Mapping.kt").write_text(
+        f'package exact.local.reporter\n\ninternal const val MAPPING_ID = "{mapping_id}"\n'
+    )
+
+
+def prepare(destination, *, replay=False, mapping_id=None):
     source = Path(__file__).parent
     files = {Path(url).name: download(url, sha) for url, sha in LIBRARIES.items()}
     files[CORE] = stage_library(files[CORE])
@@ -94,6 +104,8 @@ def prepare(destination, *, replay=False):
         shutil.copyfile(source / name, destination / name)
     shutil.copytree(source / "modules", destination / "modules")
     folder = destination / "modules/reporter/android"
+    if mapping_id is not None:
+        stage_mapping(folder, mapping_id)
     for name, data in files.items():
         with (folder / name).open("xb") as library:
             library.write(data)
@@ -103,5 +115,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--replay", action="store_true", help="include the optional replay recorder")
+    parser.add_argument("--mapping-id", type=Path, help="write a fresh R8 mapping UUID to this new file")
     args = parser.parse_args()
-    prepare(args.destination, replay=args.replay)
+    prepare(args.destination, replay=args.replay, mapping_id=args.mapping_id)
