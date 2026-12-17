@@ -77,25 +77,52 @@ function matchesStatus(config: FailedRequests, status: number): boolean {
     ? status === code : status >= code[0] && status <= code[1]);
 }
 
+type GraphQL =
+  | { type: 'query' | 'mutation' | 'subscription'; name?: string }
+  | { type: 'persisted'; name: string; sha256: string; version: number };
+
+// use the operation chosen by the app. never inspect a request body or variables.
+function graphQLFields(input?: GraphQL) {
+  if (!input) return null;
+  const { type, name } = input;
+  if (name !== undefined && (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]{0,127}$/.test(name))) return null;
+  const attributes: Record<string, string | number> = {};
+  if (name) attributes['graphql.operation.name'] = name;
+  if (type === 'persisted') {
+    const { sha256, version } = input;
+    if (!name || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(version) || version < 1) {
+      return null;
+    }
+    attributes['graphql.persisted_query.hash.sha256'] = sha256;
+    attributes['graphql.persisted_query.version'] = version;
+  } else {
+    if (!['query', 'mutation', 'subscription'].includes(type)) return null;
+    attributes['graphql.operation.type'] = type;
+  }
+  return { operation: name ? type + ' ' + name : type, attributes };
+}
+
 export function traceRequest<T extends { status: number }>(
   recorder: Tracing & Steps & { traceHeaders(input: { trace: ReportTrace }): Promise<ReportHeaders> },
   request: ReportRequest & {
     url: string; trustedOrigins: string[]; parent?: ReportTrace | null; captureFailures?: FailedRequests;
+    graphql?: GraphQL;
   },
   send: (url: string, headers: ReportHeaders | null) => Promise<T>,
 ): Promise<T> {
   const { method, route, url, trustedOrigins, captureFailures } = request;
   const valid = /^[A-Z]{1,16}$/.test(method) && /^\/[a-zA-Z0-9_./:-]{0,199}$/.test(route) && !route.startsWith('//');
-  const name = valid ? method + ' ' + route : 'HTTP request';
-  const span = { name, operation: 'http.client', parent: request.parent };
   // match a complete authority. the transport must refuse redirects to another origin.
   const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
   const trusted = origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1]);
+  const graph = trusted && valid ? graphQLFields(request.graphql) : null;
+  const name = valid ? method + ' ' + route + (graph ? ' (' + graph.operation + ')' : '') : 'HTTP request';
+  const span = { name, operation: 'http.client', parent: request.parent };
   const observe = trusted && valid && (captureFailures || recorder.addBreadcrumb);
   // capture the caller while it is still on the ibex stack.
   const source = observe && captureFailures ? new Error() : null;
   return withTrace(recorder, span, async (trace, result) => {
-    if (valid) result.attributes = reportFields({ 'http.request.method': method });
+    if (valid) result.attributes = reportFields({ 'http.request.method': method, ...graph?.attributes });
     let headers: ReportHeaders | null = null;
     if (trace && trusted) {
       try { headers = await recorder.traceHeaders({ trace }); } catch {}
@@ -103,10 +130,13 @@ export function traceRequest<T extends { status: number }>(
     async function report(code: number | null, original?: unknown) {
       if (code !== null && (!Number.isInteger(code) || code < 100 || code > 599)) return;
       if (recorder.addBreadcrumb) {
+        const data: Record<string, string | number> = { method, url: route, ...graph?.attributes };
+        if (code !== null) data.status_code = code;
+        if (graph) data['graphql.operation'] = graph.operation;
         await remember(recorder, {
           category: 'http', kind: 'http', message: name,
           level: code === null || code >= 500 ? 'error' : code >= 400 ? 'warning' : 'info',
-          data: reportFields(code === null ? { method, url: route } : { method, url: route, status_code: code }),
+          data: reportFields(data),
         });
       }
       if (!source || !captureFailures) return;
@@ -118,7 +148,7 @@ export function traceRequest<T extends { status: number }>(
           request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
           details: context({
             trace,
-            fingerprint: ['http.client', method, route, code === null ? 'network' : String(code)],
+            fingerprint: ['http.client', method, route, ...(graph ? [graph.operation] : []), code === null ? 'network' : String(code)],
             contexts: code === null ? [] : [{ name: 'response', ...reportFields({ status_code: code }) }],
           }),
         }, original);

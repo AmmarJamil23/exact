@@ -435,6 +435,17 @@ completion order. Each step has a method, route template and the status
 when available. Pass `getBreadcrumbs` in `captureFailures` to include
 those steps in the HTTP error itself. The two choices are independent.
 
+### Identify GraphQL operations
+
+On a trusted endpoint, add `graphql: { type: 'mutation', name: 'PlaceOrder' }`
+to the request. Use `query`, `mutation` or `subscription` and a stable
+operation name. For a persisted query use `{ type: 'persisted', name:
+'GetCart', sha256, version: 1 }` with the document's 64-character lowercase
+hash. The span and any HTTP breadcrumbs identify the operation. Errors
+group separately for each operation on the same route. Invalid metadata
+falls back to ordinary HTTP reporting. Query text and variables stay in
+the transport. HTTP 200 with GraphQL errors still needs app handling.
+
 ### Continue a trusted upstream trace
 
 If an authenticated host or queue supplies a `sentry-trace` or version

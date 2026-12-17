@@ -179,3 +179,42 @@ test('request history only includes safe templates from trusted origins and expl
   }
   expect(JSON.stringify(items)).not.toMatch(/private|api\.example|cart\/218/);
 });
+
+test('GraphQL spans and steps take only approved operation metadata from trusted requests', async () => {
+  const { reporter, items } = await readyReceiver();
+  const origin = 'https://api.example.test';
+  const request = { method: 'POST', route: '/graphql', url: origin + '/graphql?private', trustedOrigins: [origin] };
+  const run = (graphql, status, changes = {}) => traceRequest(reporter, {
+    ...request, graphql, captureFailures: reporter, ...changes,
+  }, async () => {
+    graphql.name = 'private';
+    graphql.sha256 = 'private';
+    return { status };
+  });
+  const sha256 = 'f'.repeat(64);
+  await run({ type: 'query', name: 'GetCart', query: 'private', variables: { id: 'private' } }, 200);
+  await run({ type: 'subscription' }, 200);
+  await run({ type: 'persisted', name: 'Totals', sha256, version: 1 }, 200);
+  await run({ type: 'mutation', name: 'PlaceOrder' }, 503);
+  await run({ type: 'query', name: 'private' }, 200, { trustedOrigins: [] });
+  for (const invalid of [
+    { type: 'private' }, { type: 'query', name: 'private input' },
+    { type: 'persisted', name: 'private', sha256: 'private', version: 1 },
+    { type: 'persisted', name: 'private', sha256, version: -1 },
+  ]) await run(invalid, 200);
+  await reporter.destroy();
+  const event = items.find(([h]) => h.type === 'event')[1];
+  const steps = ['query GetCart', 'subscription', 'persisted Totals', 'mutation PlaceOrder'];
+  expect(event.breadcrumbs.map(b => b.data['graphql.operation'])).toEqual(steps);
+  expect(event.fingerprint).toEqual(['http.client', 'POST', '/graphql', 'mutation PlaceOrder', '503']);
+  const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
+  expect(spans.slice(0, 4).map(s => s.name)).toEqual(steps.map(step => 'POST /graphql (' + step + ')'));
+  expect(spans[0].attributes['graphql.operation.type'].value).toBe('query');
+  expect(spans[0].attributes['graphql.operation.name'].value).toBe('GetCart');
+  expect(spans[1].attributes['graphql.operation.name']).toBeUndefined();
+  expect(spans[2].attributes['graphql.operation.type']).toBeUndefined();
+  expect(spans[2].attributes['graphql.persisted_query.hash.sha256'].value).toBe(sha256);
+  expect(spans[2].attributes['graphql.persisted_query.version'].value).toBe(1);
+  for (const span of spans.slice(4)) expect(span.name).toBe('POST /graphql');
+  expect(JSON.stringify(items)).not.toMatch(/private|graphql\.document/);
+});
