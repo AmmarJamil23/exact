@@ -153,6 +153,7 @@ type ReportContext = {
 module:
   async initialize(deployment: ReportDeployment) -> unit
   async isEnabled() -> bool
+  async lastEventId() -> string?
   async shutdown() -> unit
   async crashedLastRun() -> bool?
   async flush(timeoutMs: int) -> unit

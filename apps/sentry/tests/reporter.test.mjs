@@ -34,6 +34,30 @@ test('a minimal deployment records errors with fresh metadata and no optional te
   expect(items[0][1]).toMatchObject({ event_id: id, environment: 'test' });
 });
 
+test('lastEventId only tracks this mount\'s returned error and message IDs until shutdown', async () => {
+  const { reporter } = receiver();
+  const other = await readyReceiver();
+  expect(await reporter.lastEventId()).toBeNull();
+  await reporter.initialize({ deployment: defaults });
+  const id = await reportException(reporter, new Error());
+  await reporter.feedback({ eventId: id, message: 'Follow up' });
+  await withTrace(reporter, { name: 'Save', operation: 'task' }, () => 7);
+  const filtered = { ...reporter, beforeSend: () => null };
+  await expect(reportMessage(filtered, 'skip')).rejects.toThrow('filtered');
+  expect(await reporter.lastEventId()).toBe(id);
+  expect(await other.reporter.lastEventId()).toBeNull();
+  const next = await reportMessage(reporter, 'Next');
+  expect(next).not.toBe(id);
+  expect(await reporter.lastEventId()).toBe(next);
+  await reporter.shutdown();
+  expect(await reporter.lastEventId()).toBeNull();
+  await reporter.initialize({ deployment: { ...defaults, errorSampleRate: 0 } });
+  await expect(reportMessage(reporter, 'skip')).rejects.toThrow('sampled');
+  expect(await reporter.lastEventId()).toBeNull();
+  await reporter.destroy();
+  await other.reporter.destroy();
+});
+
 test('a caught error keeps safe frames, causes and an event ID without starting a trace', async () => {
   const { reporter, items } = await readyReceiver();
   const cause = new RangeError('private cause');

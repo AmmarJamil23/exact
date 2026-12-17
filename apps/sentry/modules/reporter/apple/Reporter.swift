@@ -59,6 +59,7 @@ final class ReporterModule: ExactModule {
   private weak var boundScope: Scope?
   private var requestedProfile = false
   private var history: [ReportBreadcrumb] = []
+  private var lastId: String?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     let dsn = args.deployment.dsn
@@ -91,6 +92,7 @@ final class ReporterModule: ExactModule {
     }
     active.removeAll()
     history.removeAll()
+    lastId = nil
     // the process sdk can outlive a window. identify the destination without tagging its url.
     let owner = "local/reporter/" + Data(SHA256.hash(data: Data(dsn.utf8))).base64EncodedString()
     if !SentrySDK.isEnabled { start(args.deployment, owner: owner) }
@@ -120,6 +122,12 @@ final class ReporterModule: ExactModule {
 
   func isEnabled(context: CallContext, args: LocalReporter_IsEnabledArgs) async throws -> Bool {
     enabled
+  }
+
+  func lastEventId(context: CallContext, args: LocalReporter_LastEventIdArgs) async throws
+    -> String?
+  {
+    enabled ? lastId : nil
   }
 
   func shutdown(context: CallContext, args: LocalReporter_ShutdownArgs) async throws {
@@ -458,6 +466,7 @@ final class ReporterModule: ExactModule {
 
   private func detach() {
     history.removeAll()
+    lastId = nil
     if requestedProfile && enabled { SentrySDK.stopProfiler() }
     requestedProfile = false
     if !enabled { active.removeAll() }
@@ -552,6 +561,7 @@ final class ReporterModule: ExactModule {
 
   private func eventId(_ id: SentryId) throws -> String {
     guard id != SentryId.empty else { throw NSError(domain: "SentryCapture", code: 1) }
+    lastId = id.sentryIdString
     return id.sentryIdString
   }
 

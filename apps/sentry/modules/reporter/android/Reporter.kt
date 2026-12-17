@@ -73,6 +73,8 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
 
 suspend fun isEnabled(context: ExactModuleContext): Boolean = context.reporter().enabled
 
+suspend fun lastEventId(context: ExactModuleContext): String? = context.reporter().lastEventId()
+
 suspend fun shutdown(context: ExactModuleContext) {
     synchronized(Sentry::class.java) {
         val reporter = context.reporter()
@@ -321,6 +323,7 @@ private class ReporterSession : AutoCloseable {
     private var manualProfiling = false
     private var requested = false
     private val breadcrumbs = ArrayDeque<ReportBreadcrumb>()
+    private var lastId: String? = null
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
@@ -334,7 +337,15 @@ private class ReporterSession : AutoCloseable {
             scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
         requested = false
         breadcrumbs.clear()
+        lastId = null
         owner = WeakReference(scope)
+    }
+
+    @Synchronized fun lastEventId(): String? = if (enabled) lastId else null
+
+    @Synchronized fun receipt(id: SentryId): String {
+        check(id != SentryId.EMPTY_ID)
+        return id.toString().also { if (enabled) lastId = it }
     }
 
     @Synchronized fun remember(item: ReportBreadcrumb) {
@@ -407,6 +418,7 @@ private class ReporterSession : AutoCloseable {
     fun detach() {
         val pending = synchronized(this) {
             breadcrumbs.clear()
+            lastId = null
             if (requested) controlProfiler(false)
             if (!enabled) active.clear()
             owner = null
@@ -562,8 +574,7 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
         }
         for (tag in details.tags) event.setTag(tag.key, tag.value)
     }
-    check(id != SentryId.EMPTY_ID)
-    return id.toString()
+    return reporter.receipt(id)
 }
 
 private fun exception(name: String, message: String, frames: List<ReportFrame>, image: DebugImage?) = SentryException().apply {

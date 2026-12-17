@@ -510,6 +510,12 @@ the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued
 report can still fail in transit.
 
+Use `await lastEventId()` from `local/reporter` to read the latest ID
+returned for an error or message in this window. It starts at `null`
+and clears on shutdown. Feedback and traces leave the ID unchanged.
+When reports can overlap or users can switch accounts, keep the ID
+returned by the original call, as the sample does.
+
 For a standalone suggestion, pass `eventId: null`. Only pass contact
 details the user explicitly offered for this note. They appear under
 `contexts.feedback` on that report. Files follow the same limits as

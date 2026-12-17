@@ -101,6 +101,7 @@ export function createReporter(transport, retryOffline = false, context) {
   let tags;
   let contexts;
   let session;
+  let lastId = null;
   let profiler;
   let replay;
   let interactions;
@@ -222,12 +223,14 @@ export function createReporter(transport, retryOffline = false, context) {
     const id = scope.captureEvent(event);
     // the browser creates an id even when sampling discards every event. let it update release health.
     if (client.getOptions().sampleRate === 0) throw new Error('Event sampled out');
+    lastId = id;
     return id;
   }
 
   async function drain() {
     const previous = client;
     client = undefined;
+    lastId = null;
     history.length = 0;
     interactions?.stop();
     interactions = undefined;
@@ -259,6 +262,9 @@ export function createReporter(transport, retryOffline = false, context) {
     },
     async isEnabled() {
       return !!client;
+    },
+    async lastEventId() {
+      return lastId;
     },
     async shutdown() {
       await close();
