@@ -639,6 +639,9 @@ fn seeded_data_commands_save_before_close_with_a_paint_pending() {
             // The edit staged another frame. Close can cancel its paint forever.
             Action::Command(save, None),
             Action::End,
+            // Releasing native focus can synchronously commit an input method candidate.
+            Action::Edit(field, 2, "After close".into()),
+            Action::Command(save, None),
         ],
         options,
     );
