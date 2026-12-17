@@ -44,12 +44,7 @@ final class SessionView: UIView {
     func observation() -> [String: Any] {
       [
         "session": identity, "revision": 1, "viewport": rect(frame),
-        "nodes": [
-          [
-            "class": "UILabel", "frame": rect(label.frame), "text": label.text ?? "",
-            "fontSize": label.font.pointSize,
-          ]
-        ],
+        "nodes": [observedNode(label)],
       ]
     }
   #endif

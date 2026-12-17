@@ -657,7 +657,7 @@ pub(super) fn compile_and_link(
     if ctx.observed {
         sources.push(root().join("apple/development/FrameObserver.swift"));
         if !reference {
-            sources.push(root().join("apple/swift/AppliedTree.swift"));
+            sources.push(root().join("apple/development/AppliedTree.swift"));
         }
         args.extend(strings(SWIFT_OBSERVATION));
     }

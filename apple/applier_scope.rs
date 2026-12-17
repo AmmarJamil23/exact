@@ -1,11 +1,9 @@
 // Launch, scheduling and observation are Swift host source, but are not revision application.
 const NON_APPLIER: &[&str] = &[
     "App.swift",
-    "AppliedTree.swift",
     "Observation.swift",
     "LaunchMark.swift",
     "OriginStartup.swift",
-    "Reference.swift",
     "ImageView.swift",
     "ImageLoader.swift",
     // ImageLoad schedules events against the applied snapshot. ImageHost applies the image revision.

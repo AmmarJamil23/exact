@@ -217,3 +217,14 @@ final class FrameObserver: NSObject {
     }
   }
 #endif
+
+@MainActor
+func observedNode(_ view: UIView?, _ layer: CALayer? = nil) -> [String: Any] {
+  let object: AnyObject? = view ?? layer
+  let label = view as? UILabel
+  return [
+    "class": object.map { String(describing: type(of: $0)) } ?? "nothing",
+    "frame": rect(view?.frame ?? layer?.frame ?? .zero),
+    "text": label?.text ?? "", "fontSize": label?.font.pointSize ?? 0,
+  ]
+}

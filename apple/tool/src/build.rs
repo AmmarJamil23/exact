@@ -1368,7 +1368,7 @@ fn build_at(
             &mut sources,
         );
     } else {
-        sources.push(root().join("apple/swift/Reference.swift"));
+        sources.push(root().join("apple/tests/swift/Reference.swift"));
     }
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
     swift_link::compile_and_link(
