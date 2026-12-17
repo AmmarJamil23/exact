@@ -386,6 +386,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [3, "Distinguish public activity feeds from local windows in check and build output (LLP 1231.000 D30)."],
   [19, "Package the live drawing presenter and publish its evolution contract (LLP 1231.000 D30)."],
   [10, "Check the same fixed iOS queries as the build and report stale answers before admission (LLP 1245.000 S4)."],
   [81, "Expose signed set comparison and local publication on push (LLP 1265.006 D4)."],
@@ -624,6 +625,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [7, "Select paragraph styles for Markdown labels even without font declarations (LLP 1186.005 D1)."],
   [133, "Keep tab taps and stacking in sync, render optional image effects, report VoiceOver changes and link app SDKs (LLPs 1172.007, 1172.008.003, 1240.003 and 1245.000)."],
   [31, "Keep the UIKit reader across simultaneous top padding and bar changes and a temporary clamp when the bar returns (LLP 1245.000 S3)."],
   [7, "Hide UIKit bars before dropping the large title so the safe top returns at the scroll origin (LLP 1172.007 E7)."],
@@ -1316,6 +1318,8 @@ grow = [
   [25, "Select viewport and controller observations from geometry fields (LLP 1263.000 D5)."],
   [158, "Read loaded controller parents and related views with the mounted allocation (LLP 1263.000 D6)."],
   [112, "Observe session, root and window changes together with the UIKit viewport (LLP 1263.000 D6)."],
+  [38, "Deliver the sheet hierarchy and allocation in the same direct or queued call (LLP 1263.000 D6)."],
+  [9, "Select docked keyboard and region sampling independently for geometry readers (LLP 1263.000 D5)."],
 ]
 
 [[piece]]
@@ -1388,6 +1392,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [40, "Measure Markdown labels with the displayed text and line breaks when markup changes (LLP 1186.005 D1)."],
   [125, "Carry local color declarations with a revision and resolve neutral drawing inputs at request and reply (LLP 1231.000 D30)."],
   [68, "Publish fixed hit areas and bundled tab icons and read state colours, shadows and screen reader status (LLPs 1172.007, 1245.000 and 1258.003)."],
   [18, "Apply natural image sizes against the acknowledged drawing revision (LLP 1231.000 D30)."],
@@ -2052,6 +2057,8 @@ grow = [
   [10, "Compile the neutral color resolver only with the scene color table (LLP 1231.000 D30)."],
   [324, "Project raw owner and document reports with their committed geometry (LLP 1263.000 D6)."],
   [35, "Retain the native document hierarchy across viewport changes and owner withdrawal (LLP 1263.000 D6)."],
+  [55, "Validate the mounted sheet hierarchy and publish it with the live owner (LLP 1263.000 D6)."],
+  [130, "Publish measured keyboard occupancy, local overlap and controller minimum margins with the box (LLP 1263.000 D5)."],
 ]
 
 [[piece]]
@@ -3124,6 +3131,7 @@ grow = [
   [3, "Expose pending and in-flight scene changes for update waits (LLP 1258.003 D3)."],
   [-2, "Keep the resolved label colour and stop inheritance at the native control in one step (LLP 1190 C10)."],
   [12, "Validate the two optional window and screen edge reports in the layout environment (LLP 1263.000 D2)."],
+  [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
 ]
 
 [[piece]]
@@ -3477,6 +3485,7 @@ grow = [
   [116, "Offer Windows spelling suggestions for one selected word in an editable field (LLP 1197 D2)."],
   [47, "Finish pending Windows edits before close and wait on the engine thread while draining frame replies (LLP 1197 D2)."],
   [2, "Pass the full Windows UI Automation word count to the editor (LLP 1197 D2)."],
+  [2, "Redraw the Windows field when a key changes the destination during layout (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3518,6 +3527,7 @@ grow = [
   [59, "Reuse Japanese segmentation within a Windows word request and reject edits during lookup or release (LLP 1197 D2)."],
   [1, "Keep a Windows keystroke for Backspace when typing starts before the paste is drawn (LLP 1197 D2)."],
   [9, "Reuse a long paragraph after a jump or resize while preserving a saved Windows undo view (LLP 1197 D2)."],
+  [21, "Recognize a return to the displayed paragraph and stop distant Windows layout work after a jump (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3558,6 +3568,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [283, "Share a bounded HTTPS subscription across visible activities and commit updates on GTK receipts (LLP 1231.000 D30)."],
   [99, "Inherit the scheme, accent and caret through GTK controls, text and detached views (LLP 1231.000 D30)."],
   [168, "Watch the desktop and resolve the app palette for paint, controls and drawings (LLP 1231.000 D30)."],
   [39, "Start appearance notifications after the first viewport and retire query health reports before reload (LLP 1231.000 D30)."],
@@ -3709,6 +3720,8 @@ grow = [
   [62, "Draw plain GTK pressable fills in the button snapshot and retire cleared backgrounds (LLP 1231.000 D27)."],
   [58, "Shape matching single-line captions when GTK draws the button and restore child labels on reuse (LLP 1231.000 D27)."],
   [18, "Compare GTK sibling order after removing departed controls in each container (LLP 1231.000 D3)."],
+  [26, "Recognize a discrete wheel step on its GTK scroll view before advancing a covered frame (LLP 1231.000 D3)."],
+  [66, "Reuse intrinsic label measurements on the worker across virtual list rows (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3718,6 +3731,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [103, "Bind public activity publishers to signed drawing releases and validate replacement records (LLP 1231.000 D30)."],
   [3, "Admit local schemes, accents and caret colors in GTK packages (LLP 1231.000 D30)."],
   [8, "Allow a one-argument appearance command in drawing and live GTK releases (LLP 1231.000 D30)."],
   [9, "Carry the validated image catalogue through activity package decoding (LLP 1231.000 D30)."],
@@ -4083,6 +4097,7 @@ grow = [
   [26, "Apply ordered relative motion to the live AppKit clip with its remaining safe insets (LLP 1258.001 D3)."],
   [113, "Observe AppKit content layout and display changes only for styles that read them (LLP 1263.000 D2)."],
   [42, "Sample window-relative frames and content view insets for hierarchy readers (LLP 1263.000 D6)."],
+  [91, "Observe sheet window, presenter and session measurements for hierarchy readers (LLP 1263.000 D6)."],
 ]
 
 [[piece]]

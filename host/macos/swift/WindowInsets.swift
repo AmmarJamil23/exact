@@ -12,24 +12,26 @@ private struct WindowSample: Equatable {
     let safe: SIMD4<Float>
   }
 
+  func edges(_ value: SIMD4<Float>?) -> ExactSafeAreaInsets {
+    let v = value ?? .zero
+    return ExactSafeAreaInsets(top: v.x, right: v.y, bottom: v.z, left: v.w)
+  }
+
+  func rect(_ r: CGRect) -> ExactWindowRect {
+    ExactWindowRect(
+      x: Float(r.minX), y: Float(r.minY), width: Float(r.width), height: Float(r.height))
+  }
+
   func report(
     _ session: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
     _ insets: ExactSafeAreaInsets
   ) -> Int32 {
-    func edges(_ value: SIMD4<Float>?) -> ExactSafeAreaInsets {
-      let v = value ?? .zero
-      return ExactSafeAreaInsets(top: v.x, right: v.y, bottom: v.z, left: v.w)
-    }
     func submit(_ frames: UnsafePointer<ExactWindowFrames>?) -> Int32 {
       reportWindowInsets(
         session, width, height, font, insets, content != nil, edges(content), screen != nil,
         edges(screen), frames)
     }
     guard let frames else { return submit(nil) }
-    func rect(_ r: CGRect) -> ExactWindowRect {
-      ExactWindowRect(
-        x: Float(r.minX), y: Float(r.minY), width: Float(r.width), height: Float(r.height))
-    }
     var sample = ExactWindowFrames(
       session: rect(frames.session), content: rect(frames.content),
       display: rect(frames.display), content_safe: edges(frames.safe))
@@ -40,14 +42,14 @@ private struct WindowSample: Equatable {
 @MainActor
 private final class WindowSource: NSObject {
   private weak var window: NSWindow?
-  private weak var view: SessionView?
+  private weak var view: NSView?
   private var observation: NSKeyValueObservation?
 
   @objc private func changed(_ notification: Notification) {
     view?.needsLayout = true
   }
 
-  private func observe(_ host: SessionView) {
+  private func observe(_ host: NSView) {
     view = host
     window = host.window
     observation = nil
@@ -73,7 +75,13 @@ private final class WindowSource: NSObject {
     }
   }
 
-  func sample(_ host: SessionView) -> WindowSample {
+  func topDown(_ rect: CGRect, in window: NSWindow) -> CGRect {
+    CGRect(
+      x: rect.minX, y: window.frame.height - rect.maxY, width: rect.width,
+      height: rect.height)
+  }
+
+  func sample(_ host: NSView) -> WindowSample {
     if window !== host.window { observe(host) }
     var result = WindowSample()
     guard let window else { return result }
@@ -87,15 +95,12 @@ private final class WindowSource: NSObject {
         Float(content.isFlipped ? high : low), Float(max(0, rect.minX - bounds.minX)))
     }
     if readsNativeChain, let content = window.contentView {
-      func topDown(_ rect: CGRect) -> CGRect {
-        CGRect(
-          x: rect.minX, y: window.frame.height - rect.maxY, width: rect.width, height: rect.height)
-      }
       let safe = content.safeAreaInsets
       result.frames = WindowSample.Frames(
-        session: topDown(host.convert(host.bounds, to: nil)),
-        content: topDown(content.convert(content.bounds, to: nil)),
-        display: window.screen.map { topDown(window.convertFromScreen($0.frame)) } ?? .zero,
+        session: topDown(host.convert(host.bounds, to: nil), in: window),
+        content: topDown(content.convert(content.bounds, to: nil), in: window),
+        display: window.screen.map { topDown(window.convertFromScreen($0.frame), in: window) }
+          ?? .zero,
         safe: SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left)))
     }
     if readsScreen, let display = window.screen {

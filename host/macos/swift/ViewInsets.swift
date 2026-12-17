@@ -1,3 +1,4 @@
+private let readsNativeChain = false
 private struct WindowSample: Equatable {
   @MainActor func report(
     _ session: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,

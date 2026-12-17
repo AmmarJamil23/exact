@@ -38,7 +38,7 @@ where
         let Some(session) = self.session.as_ref() else {
             return Ok(());
         };
-        if !self.view.status.ready(session.core()) {
+        if !self.view.status.has_scene(session.core()) {
             return Ok(());
         }
         for id in session.virtualized_list_slots() {

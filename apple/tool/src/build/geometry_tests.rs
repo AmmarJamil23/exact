@@ -50,3 +50,31 @@ component App
     assert!(!owner_policy(&plain).chain);
     assert_eq!(selection::appkit_window_insets(&plain), (false, false));
 }
+
+#[test]
+fn geometry_resource_selects_only_the_requested_owner_measurements() {
+    for (field, keyboard) in [
+        ("keyboard: Keys?", true),
+        ("observations: Observed?", true),
+        ("observations: Minimum?", false),
+    ] {
+        let source = r#"
+type Keys = { docked: bool? }
+type Insets = { bottom: number }
+type Observed = { keyboard: Insets? }
+type Minimum = { systemMinimumLayoutMargins: Insets? }
+type Box = { available: bool, FIELD }
+component App
+  resource box = exactGeometry("probe") as shape Box
+  view
+    main
+      text `${box.available}` id="probe"
+"#
+        .replace("FIELD", field);
+        let plan = contract::compile(&source).unwrap();
+        let policy = owner_policy(&plan);
+        assert!(policy.enabled, "{field}");
+        assert_eq!(policy.owner_keyboard, keyboard, "{field}");
+        assert!(!policy.regions && !policy.chain && !policy.inset_padding);
+    }
+}

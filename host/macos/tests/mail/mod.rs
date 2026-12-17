@@ -429,6 +429,19 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "compares nested sheets with the immediate presenter and document"]
+fn nested_sheet_chain() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SheetChain",
+            include_str!("sheet-chain.contract"),
+            include_str!("SheetChain.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares view, window and screen edges with AppKit"]
 fn window_content_and_screen_insets() {
     let source = r#"
