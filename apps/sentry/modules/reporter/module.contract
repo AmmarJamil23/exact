@@ -92,6 +92,8 @@ type ReportDeployment = {
   enableMetrics: bool,
   errorSampleRate: number,
   tracesSampleRate: number,
+  enableAppStartTracking: bool,
+  enablePreWarmedAppStartTracing: bool,
   nativeProfileSampleRate: number,
   manualProfiling: bool,
   mobileViewHierarchy: bool,

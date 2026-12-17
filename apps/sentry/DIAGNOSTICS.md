@@ -32,6 +32,35 @@ the user needs. Incomplete or out-of-order frames and loads over 30
 seconds are skipped. Use live traces for profiling and for nesting
 network requests.
 
+### Identify a cold or warm launch
+
+For a mobile build, set `enableAppStartTracking: true` alongside a
+positive `tracesSampleRate` in [app.ts](app.ts). Pass `startedAt: null`
+for the first screen only. In a sampled launch, look for `ui.load` on
+the screen transaction, a child named `Cold Start` or `Warm Start` and
+the [app start measurement](https://docs.sentry.io/platforms/react-native/tracing/instrumentation/automatic-instrumentation/)
+`app_start_cold` or `app_start_warm` in milliseconds.
+
+On iOS, Sentry Cocoa supplies the launch type and start time. The
+measurement ends at Exact's first frame callback. The SDK can detect a
+prewarmed app that waited in memory before opening. To measure those
+launches too, set `enablePreWarmedAppStartTracing: true`. Their start
+time is module initialization, which excludes the earlier wait.
+
+On Android 15 and later, the provider checks the system's
+[startup record](https://developer.android.com/reference/android/app/ApplicationStartInfo)
+for the app process. The launch runs from the system launch timestamp
+to the first drawn frame. Initial and full display times cannot precede
+that draw. Compare the original frame callbacks in `exact.initial_frame_ms`
+and `exact.ready_frame_ms` on the transaction. To check the duration
+locally, run `adb shell dumpsys activity start-info dev.exact.sentrysample`
+after a cold launch. Subtract timestamp 0 from timestamp 4 and divide
+the difference by one million to get milliseconds.
+
+Only the first eligible screen can carry the launch. A missing,
+unmatched or unfinished record leaves the ordinary screen trace in
+place. The web, macOS and older Android versions use that same fallback.
+
 ## Trace a press or gesture
 
 Wrap the work triggered by a control. Use a stable screen name and a
@@ -790,8 +819,8 @@ Pass this recorder to `reportAction`. The hook receives the event and
 the original thrown value, if any, before `beforeSend`. It can return a
 promise. Only `true` allows the configured screen files. A refusal or
 an exception leaves the report intact. A later filter cannot restore
-those files. Screen checks
-apply to reports through these helpers. They leave replay, files you
+those files. Screen checks apply to reports through these helpers.
+They leave replay, files you
 supply yourself and the SDK's own crash reports alone. If a screen must
 never be captured, leave automatic capture disabled and provide only
 reviewed [diagrams](#include-a-diagram-of-selected-controls).

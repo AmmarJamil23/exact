@@ -24,7 +24,6 @@ import io.sentry.SentryAttributes
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
-import io.sentry.SentryLongDate
 import io.sentry.SentryOptions
 import io.sentry.SentryReplayOptions.SentryReplayQuality
 import io.sentry.SpanContext
@@ -109,8 +108,10 @@ suspend fun flush(context: ExactModuleContext, timeoutMs: Long) {
 }
 
 suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean {
-    if (!context.reporter().replayConfigured || !context.reporter().enabled) return false
-    val replay = Sentry.replay()
+    val reporter = context.reporter()
+    val owner = reporter.scope ?: return false
+    if (!reporter.replayConfigured) return false
+    val replay = owner.options.replayController
     when (action) {
         "start" -> replay.start()
         "startBuffering" -> replay.startBuffering()
@@ -124,7 +125,7 @@ suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean 
     }
     // wait behind the sdk's main queue command before a subsequent capture or screen change.
     return suspendCoroutine { continuation ->
-        val posted = Handler(Looper.getMainLooper()).post { continuation.resume(true) }
+        val posted = Handler(Looper.getMainLooper()).post { continuation.resume(reporter.scope === owner) }
         if (!posted) continuation.resume(false)
     }
 }
@@ -191,6 +192,14 @@ private fun restoreUpdate(event: SentryEvent) {
 
 // the callback belongs to the process sdk and survives recreation of an activity.
 private class ReporterFilter(val deployment: ReportDeployment, val lifecycle: ActivityState?) : SentryOptions.BeforeSendCallback {
+    private var launchPending = deployment.enableAppStartTracking && deployment.tracesSampleRate > 0
+
+    @Synchronized fun claimLaunch(): Boolean {
+        val pending = launchPending
+        launchPending = false
+        return pending
+    }
+
     override fun execute(event: SentryEvent, hint: Hint): SentryEvent {
         restoreUpdate(event)
         if (hint.get("report.handled") == true) {
@@ -345,23 +354,21 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     metric
                 }
             }
-            check(Sentry.isEnabled())
+            val scope = checkNotNull(deploymentScope())
+            for (section in deployment.contexts) scope.setContexts(section.name, section.values())
             if (host is Activity && deployment.mobileViewHierarchy) {
                 // manual startup can miss the first onresume. the sdk clears its weak reference on pause.
                 Handler(Looper.getMainLooper()).post {
                     val holder = CurrentActivityHolder.getInstance()
                     if (!host.isDestroyed && !host.isFinishing && ContextUtils.isForegroundImportance() &&
-                        holder.activity == null && Sentry.isEnabled()
+                        holder.activity == null && deploymentScope() === scope
                     ) {
                         holder.setActivity(host)
                     }
                 }
             }
-            Sentry.configureScope(ScopeType.GLOBAL) { scope ->
-                for (section in deployment.contexts) scope.setContexts(section.name, section.values())
-            }
         }
-        val scope = checkNotNull(globalScope())
+        val scope = checkNotNull(deploymentScope())
         val filter = scope.options.beforeSend as? ReporterFilter
         check(filter != null && filter.deployment == deployment) {
             "Different reporting settings are already active"
@@ -370,10 +377,12 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
     }
 }
 
-private fun globalScope(): IScope? {
+// sentry android shares its isolation scope across threads and replaces it on init.
+// the global scope survives close, including any contexts stored on it.
+private fun deploymentScope(): IScope? {
     if (!Sentry.isEnabled()) return null
     var current: IScope? = null
-    Sentry.configureScope(ScopeType.GLOBAL) { current = it }
+    Sentry.configureScope(ScopeType.ISOLATION) { current = it }
     return current
 }
 
@@ -381,10 +390,8 @@ private class RunningSpan(val span: ISpan, val transaction: ITransaction)
 
 private class ReporterSession : AutoCloseable {
     @Volatile private var owner: WeakReference<IScope>? = null
-    val enabled: Boolean get() {
-        val bound = owner?.get() ?: return false
-        return globalScope() === bound
-    }
+    val scope: IScope? get() = owner?.get()?.takeIf { deploymentScope() === it }
+    val enabled: Boolean get() = scope != null
     @Volatile private var deployment: ReportDeployment? = null
     val replayConfigured get() = deployment?.mobileReplay != null && Build.VERSION.SDK_INT >= 26
     val nativeTree get() = deployment?.mobileViewHierarchy == true
@@ -579,31 +586,19 @@ suspend fun reportDisplay(
     context: ExactModuleContext, name: String, epochAtZero: Double, startedAt: Double?,
     initialAt: Double, fullAt: Double
 ) {
-    val now = System.currentTimeMillis().toDouble()
-    val startedAtMs = when {
-        startedAt != null -> startedAt
-        Build.VERSION.SDK_INT >= 24 -> now - (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
-        else -> return
+    if (!(epochAtZero > 0 && initialAt > 0 && initialAt <= fullAt && fullAt <= System.currentTimeMillis() + 1000)) return
+    val reporter = context.reporter()
+    val owner = checkNotNull(reporter.scope)
+    var launch: Launch? = null
+    if (startedAt == null && Build.VERSION.SDK_INT >= 35 &&
+        (owner.options.beforeSend as? ReporterFilter)?.claimLaunch() == true
+    ) {
+        launch = launchInfo(context)?.takeIf { initialAt >= it.startedAt && fullAt - it.startedAt <= 30_000 }
     }
-    val initialMs = initialAt - startedAtMs
-    val fullMs = fullAt - startedAtMs
-    if (!(epochAtZero > 0 && startedAtMs > 0 && fullAt <= now + 1000 &&
-            initialMs >= 0 && initialMs <= fullMs && fullMs <= 30_000)) return
-    check(context.reporter().enabled)
-    val begin = (startedAtMs * 1_000_000).toLong()
-    fun at(ms: Double) = SentryLongDate(begin + (ms * 1_000_000).toLong())
-    val root = Sentry.startTransaction(name, "navigation", TransactionOptions().apply {
-        startTimestamp = at(0.0)
-        scopeBindingMode = ScopeBindingMode.OFF
-    })
-    fun mark(stage: String, label: String, elapsed: Double) {
-        val child = root.startChild("ui.load.${stage}_display", label, at(0.0))
-        root.setMeasurement("time_to_${stage}_display", elapsed, MeasurementUnit.Duration.MILLISECOND)
-        child.finish(SpanStatus.OK, at(elapsed))
+    synchronized(Sentry::class.java) {
+        // the window or the sdk may have been replaced while waiting for the first draw.
+        if (reporter.scope === owner) sendDisplay(name, startedAt, initialAt, fullAt, launch)
     }
-    mark("initial", "Time To Initial Display", initialMs)
-    mark("full", "Time To Full Display", fullMs)
-    root.finish(SpanStatus.OK, at(fullMs))
 }
 
 private fun checkValue(value: Double, unit: String?) {

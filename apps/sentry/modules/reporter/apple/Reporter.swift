@@ -124,6 +124,7 @@ final class ReporterModule: ExactModule {
   private var taps: [ContinuousClock.Instant] = []
   private var tapTarget: String?
   private var lastId: String?
+  private var timing = ScreenTiming()
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     let dsn = args.deployment.dsn
@@ -189,7 +190,10 @@ final class ReporterModule: ExactModule {
     active.removeAll()
     clearHistory()
     lastId = nil
-    if !SentrySDK.isEnabled { start(args.deployment) }
+    timing = ScreenTiming()
+    if !SentrySDK.isEnabled {
+      timing.observeLaunch(args.deployment) { start(args.deployment) }
+    }
     guard let scope = currentScope else { throw ReportError.inactive }
     guard (scope as? ReporterScope)?.deployment == args.deployment else {
       throw ReportError.sdkInUse
@@ -457,6 +461,10 @@ final class ReporterModule: ExactModule {
       options.tracePropagationTargets = []
       #if os(iOS)
         options.attachViewHierarchy = deployment.mobileViewHierarchy
+        if deployment.enableAppStartTracking {
+          options.enableStandaloneAppStartTracing = false
+          options.enablePreWarmedAppStartTracing = deployment.enablePreWarmedAppStartTracing
+        }
         options.beforeCaptureViewHierarchy = { ($0 as? ScriptEvent)?.excludeScreen != true }
         options.reportAccessibilityIdentifier =
           deployment.mobileViewHierarchy && deployment.reportAccessibilityIdentifier
@@ -596,44 +604,9 @@ final class ReporterModule: ExactModule {
     }
   }
 
-  // use the same process birth time as the host's launch observation.
-  private func processStart() -> Double? {
-    var info = kinfo_proc()
-    var size = MemoryLayout<kinfo_proc>.size
-    var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
-    guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.size else {
-      return nil
-    }
-    let time = info.kp_proc.p_starttime
-    return Double(time.tv_sec) * 1000 + Double(time.tv_usec) / 1000
-  }
-
   func reportDisplay(context: CallContext, args: LocalReporter_ReportDisplayArgs) async throws {
-    let now = Date().timeIntervalSince1970 * 1000
-    guard let startedAt = args.startedAt ?? processStart() else { return }
-    let initialMs = args.initialAt - startedAt
-    let fullMs = args.fullAt - startedAt
-    guard args.epochAtZero > 0, startedAt > 0, args.fullAt <= now + 1000,
-      initialMs >= 0, initialMs <= fullMs, fullMs <= 30_000
-    else { return }
     try requireEnabled()
-    let begin = Date(timeIntervalSince1970: startedAt / 1000)
-    let root = SentrySDK.startTransaction(
-      name: args.name, operation: "navigation", bindToScope: false)
-    root.startTimestamp = begin
-    func mark(_ stage: String, _ label: String, _ elapsed: Double) {
-      let child = root.startChild(operation: "ui.load.\(stage)_display", description: label)
-      child.startTimestamp = begin
-      child.timestamp = begin.addingTimeInterval(elapsed / 1000)
-      root.setMeasurement(
-        name: "time_to_\(stage)_display", value: NSNumber(value: elapsed),
-        unit: MeasurementUnitDuration.millisecond)
-      child.finish(status: .ok)
-    }
-    mark("initial", "Time To Initial Display", initialMs)
-    mark("full", "Time To Full Display", fullMs)
-    root.timestamp = begin.addingTimeInterval(fullMs / 1000)
-    root.finish(status: .ok)
+    timing.report(args)
   }
 
   private func checkValue(_ value: Double, _ unit: String?) throws {
@@ -688,6 +661,7 @@ final class ReporterModule: ExactModule {
   }
 
   private func detach() {
+    timing = ScreenTiming()
     stopObservingLifecycle()
     if enabled { (boundScope as? ReporterScope)?.setPaused(false, for: self) }
     clearHistory()

@@ -25,6 +25,7 @@ test('a minimal deployment records errors with fresh metadata and no optional te
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
+    enableAppStartTracking: false, enablePreWarmedAppStartTracing: false,
     mobileViewHierarchy: false, reportAccessibilityIdentifier: false, iosScreenshots: false,
     appleMetricKit: false, enableMetricKitRawPayload: false, metricKitHangReportingMode: null,
     enableMemoryIntrospection: false, androidAnr: null,
@@ -629,7 +630,10 @@ test('sampling out a trace keeps the error and forwards the sampling decision', 
 });
 
 test('screen timing uses the recorded frames and stays independent of an overlapping action', async () => {
-  const { reporter, items } = await readyReceiver();
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: reportingOptions({
+    ...defaults, enableAppStartTracking: true, enablePreWarmedAppStartTracing: true,
+  }) });
   const epochAtZero = Date.now() - 1000;
   const trace = await reporter.beginTrace({ name: 'Action', operation: 'task' });
   const launch = {
@@ -646,6 +650,7 @@ test('screen timing uses the recorded frames and stays independent of an overlap
   expect(spans).toHaveLength(7);
   for (const [name, start, initial, full] of [['Checkout', 0, 35, 230], ['Detail', 250, 61, 337]]) {
     const root = spans.find(item => item.name === name);
+    expect(Object.keys(root.attributes).some(key => key.startsWith('app_start_'))).toBe(false);
     expect(root.trace_id).not.toBe(trace.traceId);
     expect(root.attributes['sentry.op'].value).toBe('navigation');
     expect(root.start_timestamp).toBeCloseTo((epochAtZero + start) / 1000, 5);

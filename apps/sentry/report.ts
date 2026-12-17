@@ -18,6 +18,7 @@ export function reportingOptions(
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
+    enableAppStartTracking: false, enablePreWarmedAppStartTracing: false,
     mobileViewHierarchy: false, reportAccessibilityIdentifier: false, iosScreenshots: false,
     appleMetricKit: false, enableMetricKitRawPayload: false, metricKitHangReportingMode: null,
     enableMemoryIntrospection: false,
