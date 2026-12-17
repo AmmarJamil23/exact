@@ -468,6 +468,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str("@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
     if hooks.owner.arrangement && hooks.window_host && hooks.scroll {
+        out.push_str(include_str!("../../../swift/ArrangementBar.swift"));
         out.push_str(include_str!("../../../swift/ArrangementHost.swift"));
     }
     let owner = hooks.owner.enabled;

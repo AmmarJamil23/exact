@@ -51,9 +51,6 @@ type FeedRow = {
 type KeyboardRow = {
   id: number,
 }
-type ArrangementSupport = {
-  available: bool,
-}
 
 style Screen:
   position="absolute"
@@ -109,7 +106,6 @@ style Card:
 fn sheetStop(projected: number) -> number = projected < 300 ? 200 : 400
 
 component DuoLab:
-  resource paneSupport = arrangementSupport() as shape ArrangementSupport
   resource viewport = exactViewport() as shape Viewport
   resource items = items() as shape Item[]
   resource rows = imageRows() as shape ImageRow[]
@@ -403,7 +399,7 @@ component DuoLab:
                 ArrangementView(
                   routeKey=`${entry.id}`,
                   depth=(match parseNumber(entry.params.depth) { case some(n) => n, case none => i + 1 }),
-                  native=paneSupport.available,
+                  native=viewport.arrangementAvailable,
                   seed=arrangementSeed,
                   openNext=openArrangement
                 )
