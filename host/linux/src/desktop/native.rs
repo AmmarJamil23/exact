@@ -572,6 +572,17 @@ impl Native {
         })
     }
 
+    pub fn mount(&mut self, parent: &Fixed, c: &Control, ack: u64) {
+        // Parenting publishes the button to GTK, including accessibility.
+        if self.widget.is::<Button>() {
+            self.apply(c, ack);
+            parent.put(&self.widget, c.rect.x.into(), c.rect.y.into());
+        } else {
+            parent.put(&self.widget, 0., 0.);
+            self.apply(c, ack);
+        }
+    }
+
     #[allow(deprecated)]
     pub fn apply(&mut self, c: &Control, ack: u64) {
         let w = &self.widget;

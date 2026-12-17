@@ -456,12 +456,14 @@ impl WindowState {
                 }
                 if popup {
                     self.layers.root.add_overlay(&new.widget);
-                } else {
-                    self.container(c.parent, c.modal).put(&new.widget, 0., 0.);
                 }
                 new
             };
-            native.apply(&c, frame.edit);
+            if popup || reuse {
+                native.apply(&c, frame.edit);
+            } else {
+                native.mount(self.container(c.parent, c.modal), &c, frame.edit);
+            }
             #[cfg(feature = "providers")]
             if let Some(child) = &mut native.child {
                 child.apply(c.child_data()?.1)?;
