@@ -190,6 +190,24 @@ test('only explicit user fields travel with an event and never with release heal
   }
 });
 
+test('only successful calls add steps and a failed recorder preserves the original result', async () => {
+  const { reporter, items } = await readyReceiver();
+  const action = { name: 'viewCart', operation: 'app.source' };
+  const result = { order: 'private' };
+  expect(await reportAction({ ...reporter, addBreadcrumb: undefined }, action, () => result)).toBe(result);
+  expect(await reportAction({ ...reporter, addBreadcrumb() { throw new Error(); } }, action, () => result)).toBe(result);
+  expect(await reportAction(reporter, action, async () => result)).toBe(result);
+  const error = new Error('private');
+  await expect(reportAction(reporter, { ...action, name: 'submit' }, async () => { throw error; })).rejects.toBe(error);
+  expect((await reporter.getBreadcrumbs()).map(b => b.message)).toEqual(['viewCart']);
+  await reporter.destroy();
+  const event = items.find(([h]) => h.type === 'event')[1];
+  expect(event.breadcrumbs.map(b => [b.category, b.message])).toEqual([
+    ['app.source', 'viewCart'], ['ui.action', 'submit'],
+  ]);
+  expect(JSON.stringify(items)).not.toContain('private');
+});
+
 test('breadcrumb history is bounded, isolated and visible to the filter before capture', async () => {
   const { reporter, items } = await readyReceiver();
   const other = await readyReceiver();

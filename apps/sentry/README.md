@@ -1164,6 +1164,13 @@ failure for the resource or mutation. Use stable public function names.
 These appear in traces, errors and breadcrumbs. Arguments and exception
 text stay out of these reports.
 
+Add `--breadcrumbs` to remember the names of successful operations in
+completion order. The next error includes those steps and the failing
+action. Skip sensitive operations and account changes with `--skip`.
+Clear the history on sign-out. For individual actions, pass
+`addBreadcrumb` to `reportAction` to save successful steps and
+`getBreadcrumbs` to include them when reporting a failure.
+
 Run the helper on a fresh copy for each build. Use `reportAction`
 directly if you declare entry grants, export values other than functions,
 need custom filters or must preserve synchronous calls. This covers

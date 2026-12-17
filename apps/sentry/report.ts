@@ -314,16 +314,21 @@ export async function reportMessage(
 }
 
 export function reportAction<T>(
-  recorder: Tracing & Exceptions,
+  recorder: Tracing & Exceptions & { addBreadcrumb?(input: { item: ReportBreadcrumb }): Promise<void> },
   action: Span & { error?: Description; details?: ReportDetails; attributes?: ReportFields },
   run: (trace: ReportTrace | null) => T | Promise<T>,
   recover?: (eventId: string, trace: ReportTrace | null) => T | Promise<T>,
 ): Promise<T> {
   const { name, operation, details } = action;
   return withTrace(recorder, action, (trace, result) => withErrorReporting<T>(
-    () => {
+    async () => {
       result.attributes = action.attributes ?? null;
-      return run(trace);
+      const value = await run(trace);
+      if (recorder.addBreadcrumb) {
+        try { await recorder.addBreadcrumb({ item: reportBreadcrumb({ category: operation, message: name }) }); }
+        catch {}
+      }
+      return value;
     },
     (locations, causes, original) => {
       result.failed = true;

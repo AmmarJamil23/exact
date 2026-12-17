@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
 // only inspect the public names. app code runs inside exact, never in the build process.
-export function entryPoint(operations, skip = []) {
+export function entryPoint(operations, skip = [], breadcrumbs = false) {
   const ts = new Bun.Transpiler({ loader: 'ts' });
   const names = ts.scan(operations).exports.sort();
   if (!names.length) throw new Error('Export named source functions from operations.ts');
@@ -26,15 +26,21 @@ export function entryPoint(operations, skip = []) {
   return ${body};
 }`;
   });
+  const methods = ['beginTrace', 'captureException', 'finishTrace'];
+  if (breadcrumbs) methods.push('addBreadcrumb', 'getBreadcrumbs');
   const output = `// generated from operations.ts. edit the operations and regenerate for export changes.
-import { beginTrace as $begin, captureException as $capture, finishTrace as $finish } from 'local/reporter';
+import {
+${methods.map(name => '  ' + name + ' as $' + name + ',').join('\n')}
+} from 'local/reporter';
 import { reportAction as $report } from './report';
 import {
 ${imports}
 } from './operations';
 
 function $record<T>(name: string, run: () => T | Promise<T>): Promise<T> {
-  const recorder = { beginTrace: $begin, captureException: $capture, finishTrace: $finish };
+  const recorder = {
+${methods.map(name => '    ' + name + ': $' + name + ',').join('\n')}
+  };
   return $report(recorder, { name, operation: 'app.source' }, run);
 }
 
@@ -44,18 +50,20 @@ ${functions.join('\n\n')}
   return output;
 }
 
-export function instrument(app, skip) {
+export function instrument(app, skip, breadcrumbs) {
   const input = join(app, 'operations.ts');
   if (!lstatSync(input).isFile()) throw new Error('Expected a regular operations.ts file');
-  const output = entryPoint(readFileSync(input, 'utf8'), skip);
+  const output = entryPoint(readFileSync(input, 'utf8'), skip, breadcrumbs);
   writeFileSync(join(app, 'app.ts'), output, { flag: 'wx' });
 }
 
 if (import.meta.main) {
   const { positionals, values } = parseArgs({
     args: process.argv.slice(2), allowPositionals: true,
-    options: { skip: { type: 'string', multiple: true } },
+    options: { skip: { type: 'string', multiple: true }, breadcrumbs: { type: 'boolean' } },
   });
-  if (positionals.length !== 1) throw new Error('Usage: bun instrument.mjs <app-directory> [--skip <name>]...');
-  instrument(positionals[0], values.skip);
+  if (positionals.length !== 1) {
+    throw new Error('Usage: bun instrument.mjs <app-directory> [--breadcrumbs] [--skip <name>]...');
+  }
+  instrument(positionals[0], values.skip, values.breadcrumbs);
 }

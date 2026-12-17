@@ -15,6 +15,7 @@ test('instrumentation only reads public names and leaves skipped calls synchrono
   const output = entryPoint(source, ['read']);
   expect(output).toContain("return $record('save', () => $op_save(...args));");
   expect(output).toContain('return $op_read(...args);');
+  expect(output).not.toContain('Breadcrumb');
   expect(output).not.toMatch(/must never execute|private|Detail/);
   expect(() => entryPoint(source, ['other'])).toThrow('Unknown operation');
   expect(() => entryPoint(source, ['read', 'save'])).toThrow('No operations');
@@ -35,8 +36,13 @@ test('the same generated app entry builds for web and ibex without modifying the
     }
     const original = readFileSync(join(import.meta.dir, '..', 'app.ts'), 'utf8');
     writeFileSync(operations, original);
-    instrument(app, ['startReporting', 'applyCoupon']);
+    execFileSync('bun', [join(import.meta.dir, '../instrument.mjs'), app,
+      '--breadcrumbs', '--skip', 'startReporting', '--skip', 'applyCoupon']);
     const output = readFileSync(file, 'utf8');
+    expect(output).toContain('addBreadcrumb: $addBreadcrumb');
+    expect(output).toContain('getBreadcrumbs: $getBreadcrumbs');
+    expect(output).toContain('return $op_startReporting(...args);');
+    expect(output).toContain('return $op_applyCoupon(...args);');
     expect(() => instrument(app, [])).toThrow(/exist/i);
     expect(readFileSync(file, 'utf8')).toBe(output);
     expect(readFileSync(operations, 'utf8')).toBe(original);
