@@ -47,6 +47,11 @@ export function createReporter(transport, retryOffline = false) {
     if (deployment?.trackSessions && !deployment.release) {
       throw new Error('Release health requires a release');
     }
+    if (deployment) {
+      for (const rate of [deployment.tracesSampleRate, deployment.nativeProfileSampleRate]) {
+        if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error('Invalid sample rate');
+      }
+    }
     const next = new BrowserClient({
       dsn,
       environment: deployment?.environment ?? 'development',
@@ -58,7 +63,7 @@ export function createReporter(transport, retryOffline = false) {
       dataCollection: {
         userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
       },
-      tracesSampleRate: 1,
+      tracesSampleRate: deployment?.tracesSampleRate ?? 1,
     });
     next.init();
     tags = fields(deployment?.tags ?? []);
@@ -105,13 +110,12 @@ export function createReporter(transport, retryOffline = false) {
     async beginTrace({ name, operation }) {
       if (active.size >= 64) throw new Error('Too many active traces');
       const scope = newScope();
-      const startedAt = Date.now();
       const span = withScope(scope, () => startInactiveSpan({
         name, op: operation, scope, forceTransaction: true, parentSpan: null,
       }));
       const { traceId, spanId } = span.spanContext();
       active.set(spanId, { span, scope, traceId });
-      return { name, operation, traceId, spanId, startedAt };
+      return { traceId, spanId };
     },
     async traceHeaders({ trace }) {
       return inTrace(trace, () => {

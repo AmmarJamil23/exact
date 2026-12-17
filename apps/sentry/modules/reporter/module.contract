@@ -30,6 +30,8 @@ type ReportDeployment = {
   release: string?,
   dist: string?,
   trackSessions: bool,
+  tracesSampleRate: number,
+  nativeProfileSampleRate: number,
   tags: ReportTag[],
   contexts: ReportSection[],
 }
@@ -49,9 +51,6 @@ type ReportCause = {
 type ReportTrace = {
   traceId: string,
   spanId: string,
-  name: string,
-  operation: string,
-  startedAt: number,
 }
 
 type ReportHeaders = {

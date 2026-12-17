@@ -180,8 +180,9 @@ Use [`withTrace`](report.ts) around the work you want to measure.
 Pass the supplied trace as `details.trace` on errors or messages, or
 `trace` on logs and metrics. The helper calls `finishTrace` on success
 and failure. If recording fails, the operation still runs. Use `null`
-for an unrelated report. The sample records every manual trace.
-Choose a sampling policy before enabling tracing in a hosted project.
+for an unrelated report. Set `tracesSampleRate` between 0 and 1 at
+startup. The sample records every trace. A value of 0 skips trace
+storage while keeping errors and the sampling decision on requests.
 
 ### Trace navigation and HTTP requests
 
@@ -228,6 +229,28 @@ Feedback includes `contexts.feedback.associated_event_id`. Compare it with
 the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued
 report can still fail in transit.
+
+### Profile work on a native host
+
+CPU profiling is off by default. In a test build, set
+`nativeProfileSampleRate` to 1 in [app.ts](app.ts) and keep
+`tracesSampleRate` at 1. The SDK samples sessions and starts the
+profiler for a recorded root transaction. It samples the process,
+including other threads. The last recording interval can extend
+beyond the transaction.
+
+Press **Send test error**. Leave the app in the foreground for over a
+minute to let the SDK finish a chunk. Match `contexts.profile.profiler_id`
+on the transaction to `profiler_id` in the `profile_chunk` metadata.
+Use a receiver that accepts binary envelopes. Android 15 and later
+use Perfetto and the OS can rate limit recordings. See the SDK guides
+for [Android](https://docs.sentry.io/platforms/android/profiling/),
+[iOS](https://docs.sentry.io/platforms/apple/guides/ios/profiling/)
+and [macOS](https://docs.sentry.io/platforms/apple/guides/macos/profiling/).
+
+These profiles show native stacks. They do not attribute samples to
+individual TypeScript functions running in Ibex. Use action traces
+for time spent inside a specific application operation.
 
 ### Retry an offline report
 

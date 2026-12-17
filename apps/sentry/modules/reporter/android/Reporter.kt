@@ -1,9 +1,9 @@
 package exact.local.reporter
 
-import android.os.SystemClock
 import exact.android.ExactModuleContext
-import io.sentry.Baggage
 import io.sentry.Breadcrumb
+import io.sentry.ITransaction
+import io.sentry.ProfileLifecycle
 import io.sentry.PropagationContext
 import io.sentry.ScopeType
 import io.sentry.Sentry
@@ -11,14 +11,9 @@ import io.sentry.SentryAttributes
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
-import io.sentry.SentryLongDate
-import io.sentry.SentryTraceHeader
 import io.sentry.SpanContext
 import io.sentry.SpanId
 import io.sentry.SpanStatus
-import io.sentry.TracesSamplingDecision
-import io.sentry.TransactionContext
-import io.sentry.TransactionOptions
 import io.sentry.android.core.SentryAndroid
 import io.sentry.cache.EnvelopeCache
 import io.sentry.logger.SentryLogParameters
@@ -29,10 +24,10 @@ import io.sentry.protocol.SentryException
 import io.sentry.protocol.SentryId
 import io.sentry.protocol.SentryStackFrame
 import io.sentry.protocol.SentryStackTrace
-import io.sentry.protocol.TransactionNameSource
 import io.sentry.protocol.User
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
+    require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
     start(context, deployment)
 }
 
@@ -96,7 +91,12 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isEnableNetworkEventBreadcrumbs = false
                 options.logs.isEnabled = true
                 options.metrics.isEnabled = true
-                options.tracesSampleRate = 1.0
+                options.tracesSampleRate = deployment?.tracesSampleRate ?: 1.0
+                val profileRate = deployment?.nativeProfileSampleRate ?: 0.0
+                if (profileRate > 0 && deployment?.tracesSampleRate != 0.0) {
+                    options.profileSessionSampleRate = profileRate
+                    options.profileLifecycle = ProfileLifecycle.TRACE
+                }
                 // the android event processor adds an installation id to events without a user.
                 options.setBeforeSend { event, _ ->
                     restoreUpdate(event)
@@ -146,43 +146,57 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
     }
 }
 
-// android operations can arrive on different threads. carry the sdk ids and monotonic
-// start in the call instead of holding the current transaction in a process-wide scope.
+private class ActiveTraces : AutoCloseable {
+    private val active = mutableMapOf<String, ITransaction>()
+    private var closed = false
+
+    @Synchronized fun begin(name: String, operation: String): ReportTrace {
+        check(!closed && active.size < 64)
+        val span = Sentry.startTransaction(name, operation)
+        val trace = span.spanContext
+        val id = trace.spanId.toString()
+        active[id] = span
+        return ReportTrace(traceId = trace.traceId.toString(), spanId = id)
+    }
+
+    @Synchronized fun running(trace: ReportTrace): ITransaction {
+        val span = checkNotNull(active[trace.spanId])
+        check(span.spanContext.traceId.toString() == trace.traceId)
+        return span
+    }
+
+    @Synchronized fun take(trace: ReportTrace): ITransaction =
+        running(trace).also { active.remove(trace.spanId) }
+
+    override fun close() {
+        val pending = synchronized(this) {
+            closed = true
+            active.values.toList().also { active.clear() }
+        }
+        for (span in pending) span.finish(SpanStatus.CANCELLED)
+    }
+}
+
+private fun ExactModuleContext.traces() = sessionResource(ActiveTraces::class.java, ::ActiveTraces)
+
 suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String): ReportTrace {
     start(context)
-    return ReportTrace(
-        name = name, operation = operation, traceId = SentryId().toString(),
-        spanId = SpanId().toString(), startedAt = SystemClock.elapsedRealtime().toDouble()
-    )
+    return context.traces().begin(name, operation)
 }
 
 suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): ReportHeaders {
-    start(context)
-    val options = Sentry.getCurrentScopes().options
-    val traceId = SentryId(trace.traceId)
-    val header = SentryTraceHeader(traceId, SpanId(trace.spanId), true)
-    val baggage = Baggage(options.logger)
-    baggage.setValuesFromTransaction(
-        traceId, null, options, null, TracesSamplingDecision(true, options.tracesSampleRate),
-        trace.name, TransactionNameSource.CUSTOM
+    val span = context.traces().running(trace)
+    return ReportHeaders(
+        sentryTrace = span.toSentryTrace().value,
+        baggage = span.toBaggageHeader(null)?.value
     )
-    return ReportHeaders(sentryTrace = header.value, baggage = baggage.toHeaderString(null))
 }
 
 suspend fun finishTrace(
     context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: List<ReportTag>,
     httpStatus: Long?
 ) {
-    start(context)
-    val elapsed = SystemClock.elapsedRealtime() - trace.startedAt.toLong()
-    require(elapsed >= 0 && trace.startedAt >= 0)
-    val transaction = TransactionContext(SentryId(trace.traceId), SpanId(trace.spanId), null, null, null)
-    transaction.name = trace.name
-    transaction.operation = trace.operation
-    val options = TransactionOptions().apply {
-        startTimestamp = SentryLongDate((System.currentTimeMillis() - elapsed) * 1_000_000)
-    }
-    val span = Sentry.startTransaction(transaction, options)
+    val span = context.traces().take(trace)
     for (field in attributes) span.setData(field.key, field.value)
     val status = if (failed) SpanStatus.INTERNAL_ERROR else SpanStatus.OK
     if (httpStatus != null) span.setData("http.response.status_code", httpStatus)
@@ -194,14 +208,15 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()
+    val span = details.trace?.let { context.traces().running(it) }
     val id = Sentry.captureEvent(event) { scope ->
-        val trace = details.trace
-        if (trace != null) {
-            val traceId = SentryId(trace.traceId)
-            val spanId = SpanId(trace.spanId)
-            event.transaction = trace.name
-            event.contexts.setTrace(SpanContext(traceId, spanId, trace.operation, null, null))
-            scope.setPropagationContext(PropagationContext(traceId, spanId, null, null, true))
+        if (span != null) {
+            val trace = span.spanContext
+            event.transaction = span.name
+            event.contexts.setTrace(SpanContext(trace))
+            scope.setPropagationContext(
+                PropagationContext(trace.traceId, trace.spanId, trace.parentSpanId, null, span.isSampled)
+            )
         } else {
             scope.setPropagationContext(PropagationContext())
         }
@@ -249,11 +264,12 @@ suspend fun captureMessage(
     it.message = Message().apply { formatted = message }
 })
 
-private fun fields(attributes: List<ReportTag>, trace: ReportTrace?): SentryAttributes {
+private fun ExactModuleContext.fields(attributes: List<ReportTag>, trace: ReportTrace?): SentryAttributes {
     val fields = attributes.associateTo(mutableMapOf<String, Any>()) { it.key to it.value }
     if (trace != null) {
-        fields["report.trace"] = trace.traceId
-        fields["report.span"] = trace.spanId
+        val live = traces().running(trace).spanContext
+        fields["report.trace"] = live.traceId.toString()
+        fields["report.span"] = live.spanId.toString()
     }
     return SentryAttributes.fromMap(fields)
 }
@@ -264,7 +280,7 @@ suspend fun log(
 ) {
     val severity = SentryLogLevel.values().first { it.name.lowercase() == level }
     start(context)
-    val params = SentryLogParameters.create(fields(attributes, trace))
+    val params = SentryLogParameters.create(context.fields(attributes, trace))
     params.isMessageAlreadyFormatted = true
     Sentry.logger().log(severity, params, message)
 }
@@ -275,7 +291,7 @@ suspend fun metric(
 ) {
     require(value.isFinite())
     start(context)
-    val params = SentryMetricsParameters.create(fields(attributes, trace))
+    val params = SentryMetricsParameters.create(context.fields(attributes, trace))
     when (kind) {
         "count" -> {
             require(value in 0.0..9_007_199_254_740_991.0 && value % 1.0 == 0.0)

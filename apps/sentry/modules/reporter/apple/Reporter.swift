@@ -19,6 +19,9 @@ final class ReporterModule: ExactModule {
   private var deployment: ReportDeployment?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
+    guard (0...1).contains(args.deployment.tracesSampleRate),
+      (0...1).contains(args.deployment.nativeProfileSampleRate)
+    else { throw ReportError.invalidSampleRate }
     start(args.deployment)
   }
 
@@ -37,7 +40,14 @@ final class ReporterModule: ExactModule {
       options.enableNetworkBreadcrumbs = false
       options.enableCaptureFailedRequests = false
       options.tracePropagationTargets = []
-      options.tracesSampleRate = 1
+      let rate = deployment?.tracesSampleRate ?? 1
+      options.tracesSampleRate = NSNumber(value: rate)
+      if let profileRate = deployment?.nativeProfileSampleRate, profileRate > 0, rate > 0 {
+        options.configureProfiling = { profiler in
+          profiler.sessionSampleRate = Float(profileRate)
+          profiler.lifecycle = .trace
+        }
+      }
       options.sendDefaultPii = false
       // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
       options.initialScope = { scope in
@@ -79,9 +89,7 @@ final class ReporterModule: ExactModule {
       name: args.name, operation: args.operation, bindToScope: false)
     let id = span.spanId.sentrySpanIdString
     active[id] = span
-    return ReportTrace(
-      traceId: span.traceId.sentryIdString, spanId: id, name: args.name, operation: args.operation,
-      startedAt: Date().timeIntervalSince1970 * 1000)
+    return ReportTrace(traceId: span.traceId.sentryIdString, spanId: id)
   }
 
   private func running(_ trace: ReportTrace) throws -> any Span {
@@ -256,6 +264,6 @@ final class ReporterModule: ExactModule {
   }
 
   private enum ReportError: Error {
-    case invalidLevel, invalidMetric, invalidFeedback, invalidTrace
+    case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate
   }
 }

@@ -22,6 +22,7 @@ const anonymous = { tags: [], contexts: [], fingerprint: [], breadcrumbs: [], us
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
   const deployment = {
+    tracesSampleRate: 1, nativeProfileSampleRate: 0,
     environment: 'staging', release: 'shop@1.0', dist: '12', trackSessions: false, contexts: [],
     tags: [{ key: 'expo-update-id', value: 'checkout-test' }],
   };
@@ -40,8 +41,33 @@ test('startup sets release metadata once per app without sending anything', asyn
   }
 });
 
+test('sampling out a trace keeps the error and forwards the sampling decision', async () => {
+  const { reporter, items } = receiver();
+  const deployment = {
+    environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: false,
+    tracesSampleRate: 0, nativeProfileSampleRate: 0,
+  };
+  for (const field of ['tracesSampleRate', 'nativeProfileSampleRate']) {
+    for (const value of [-0.1, 1.1, NaN]) {
+      await expect(reporter.initialize({ deployment: { ...deployment, [field]: value } })).rejects.toThrow();
+    }
+  }
+  await reporter.initialize({ deployment });
+  const failure = new Error('expired');
+  let header;
+  await expect(reportAction(reporter, { name: 'Pay', operation: 'task' }, async trace => {
+    header = await reporter.traceHeaders({ trace });
+    throw failure;
+  })).rejects.toBe(failure);
+  await reporter.destroy();
+  const event = items.find(([header]) => header.type === 'event')[1];
+  expect(header.sentryTrace).toBe(event.contexts.trace.trace_id + '-' + event.contexts.trace.span_id + '-0');
+  expect(items.filter(([header]) => header.type === 'span')).toHaveLength(0);
+});
+
 test('update context describes the loaded code without changing the binary release', async () => {
   const base = {
+    tracesSampleRate: 1, nativeProfileSampleRate: 0,
     environment: 'test', release: 'shop@1', dist: '42', tags: [], contexts: [], trackSessions: false,
   };
   const update = {
@@ -83,6 +109,7 @@ test('release health counts a handled error only in the session that captured it
   const left = receiver();
   const right = receiver();
   const deployment = {
+    tracesSampleRate: 1, nativeProfileSampleRate: 0,
     environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: true,
   };
   await left.reporter.initialize({ deployment });

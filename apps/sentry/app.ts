@@ -8,6 +8,8 @@ export async function startReporting(): Promise<boolean> {
     deployment: {
       environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
       trackSessions: false,
+      tracesSampleRate: 1,
+      nativeProfileSampleRate: 0,
       tags: [{ key: 'example', value: 'checkout' }],
       contexts: [],
     },
