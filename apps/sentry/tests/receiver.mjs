@@ -1,6 +1,6 @@
 import { createReporter } from '../modules/reporter/web/index.mjs';
 
-export function receiver() {
+export function receiver(context) {
   const items = [];
   const reporter = createReporter(() => ({
     async send([, envelope]) {
@@ -10,7 +10,7 @@ export function receiver() {
     async flush() {
       return true;
     },
-  }));
+  }), false, context);
   return { reporter, items };
 }
 

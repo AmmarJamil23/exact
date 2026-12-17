@@ -70,6 +70,11 @@ final class ReporterModule: ExactModule {
         options: .regularExpression) != nil,
       let url = URLComponents(string: dsn), (url.port ?? 0) <= 65535
     else { throw ReportError.invalidDestination }
+    if let interval = args.deployment.sessionTrackingIntervalMillis,
+      !(0...9_007_199_254_740_991).contains(interval)
+    {
+      throw ReportError.invalidTimeout
+    }
     guard (0...1).contains(args.deployment.errorSampleRate),
       (0...1).contains(args.deployment.tracesSampleRate),
       (0...1).contains(args.deployment.nativeProfileSampleRate),
@@ -233,6 +238,9 @@ final class ReporterModule: ExactModule {
       if let release = deployment.release { options.releaseName = release }
       if let dist = deployment.dist { options.dist = dist }
       options.enableAutoSessionTracking = deployment.trackSessions
+      if let interval = deployment.sessionTrackingIntervalMillis {
+        options.sessionTrackingIntervalMillis = UInt(interval)
+      }
       if deployment.appleMetricKit {
         // avoid a second hang or crash from the same incident.
         options.enableAppHangTracking = false

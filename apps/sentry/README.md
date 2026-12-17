@@ -1357,6 +1357,14 @@ rebuild. Set a release explicitly for web. The browser starts a session
 for each mounted app and closes it on unmount. Native sessions follow
 the app's foreground lifecycle.
 
+To change the background timeout, set `sessionTrackingIntervalMillis`
+in `reportingOptions`. Use a whole number of milliseconds, or zero to
+start a new session on every return. Native defaults to 30 seconds.
+On web, setting this option starts a new session when the app's
+document becomes visible after the timeout. Leave it unset for one
+session per mount. A session change does not sign out a user or
+clear the app's breadcrumb history.
+
 Open the app, press **Send test error** and look for a `session` item
 with one error. The session stays open. Repeat the simulator crash test
 to see a session with status `crashed` after relaunch.

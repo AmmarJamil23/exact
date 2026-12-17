@@ -22,7 +22,7 @@ const bundle = await build({
       } from '@sentry/browser';
       export {
         closeSession, createEnvelope, getRootSpan, makeOfflineTransport, makeSession,
-        parseEnvelope, serializeEnvelope, uuid4,
+        parseEnvelope, serializeEnvelope, updateSession, uuid4,
       } from '@sentry/core';
       export { NodeType } from '@sentry/rrweb-snapshot';
       export { EventType, IncrementalSource, MouseInteractions } from '@sentry/rrweb-types';

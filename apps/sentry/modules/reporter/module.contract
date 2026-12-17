@@ -79,6 +79,7 @@ type ReportDeployment = {
   release: string?,
   dist: string?,
   trackSessions: bool,
+  sessionTrackingIntervalMillis: int?,
   errorSampleRate: number,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,

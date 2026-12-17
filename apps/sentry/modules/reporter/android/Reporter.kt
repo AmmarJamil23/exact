@@ -57,6 +57,7 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     val dsn = deployment.dsn
     require(dsn.length <= 512 && destination.matches(dsn) && java.net.URI(dsn).port <= 65535)
     require(deployment.errorSampleRate in 0.0..1.0)
+    deployment.sessionTrackingIntervalMillis?.let { require(it in 0..9_007_199_254_740_991L) }
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
     deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
     deployment.androidAnr?.let {
@@ -197,6 +198,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.anrProfilingSampleRate = anr.profileSampleRate
                 }
                 options.isEnableAutoSessionTracking = deployment.trackSessions
+                deployment.sessionTrackingIntervalMillis?.let { options.sessionTrackingIntervalMillis = it }
                 if (options.isEnableAutoSessionTracking) {
                     // the sdk moves the old session on its executor. wait on the module worker
                     // before foreground tracking writes a new session to the same file.

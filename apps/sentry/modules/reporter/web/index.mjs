@@ -1,7 +1,7 @@
 import {
   BrowserClient, Scope, captureFeedback, closeSession, defaultStackParser, featureFlagsIntegration,
   getRootSpan, logger, makeFetchTransport, makeSession, metrics, setHttpStatus, spanToBaggageHeader,
-  spanToTraceHeader, startInactiveSpan, withActiveSpan, withScope,
+  spanToTraceHeader, startInactiveSpan, updateSession, withActiveSpan, withScope,
 } from './sdk.generated.mjs';
 import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
@@ -74,6 +74,10 @@ function validate(deployment) {
   if (deployment.trackSessions && !deployment.release) {
     throw new Error('Release health requires a release');
   }
+  const interval = deployment.sessionTrackingIntervalMillis;
+  if (interval != null && (!Number.isSafeInteger(interval) || interval < 0)) {
+    throw new Error('Invalid session interval');
+  }
   const rates = [deployment.errorSampleRate ?? 1, deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
   if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
   if (deployment.androidAnr) {
@@ -141,8 +145,30 @@ export function createReporter(transport, retryOffline = false, context) {
       if (deployment.webInteractions && deployment.tracesSampleRate) interactions = webInteractions(surface, newScope);
     }
     if (deployment.trackSessions) {
-      session = makeSession({ release: deployment.release, environment: deployment.environment });
-      client.captureSession(session);
+      const { release, environment, sessionTrackingIntervalMillis: interval } = deployment;
+      const page = context?.root?.ownerDocument;
+      function begin() {
+        session = makeSession({ release, environment });
+        next.captureSession(session);
+      }
+      begin();
+      if (interval != null && page) {
+        let hiddenAt = page.hidden ? Date.now() : null;
+        page.addEventListener('visibilitychange', () => {
+          if (page.hidden) {
+            hiddenAt ??= Date.now();
+            return;
+          }
+          if (hiddenAt != null && Date.now() - hiddenAt >= interval) {
+            const timestamp = Math.max(session.timestamp, hiddenAt / 1000);
+            closeSession(session);
+            updateSession(session, { timestamp });
+            next.captureSession(session);
+            begin();
+          }
+          hiddenAt = null;
+        }, { signal: lifetime.signal });
+      }
     }
   }
 
@@ -152,7 +178,6 @@ export function createReporter(transport, retryOffline = false, context) {
     scope.setClient(client);
     scope.setTags(tags);
     applyContexts(scope, contexts);
-    if (session) scope.setSession(session);
     return scope;
   }
 
@@ -196,6 +221,8 @@ export function createReporter(transport, retryOffline = false, context) {
   }
 
   function capture(scope, details, event) {
+    // a trace may span a background interval. count the event in the current session.
+    if (session) scope.setSession(session);
     const { level, user, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs } = details;
     if (level != null) event.level = severity(level);
     addAttachments(scope, attachments);

@@ -20,7 +20,7 @@ test('a minimal deployment records errors with fresh metadata and no optional te
   previous.contexts.push({ name: 'private' });
   const deployment = reportingOptions(options);
   expect(deployment).toEqual({
-    ...options, release: null, dist: null, trackSessions: false,
+    ...options, release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
     webProfile: null, webInteractions: false, mobileReplay: null, webReplay: null, tags: [], contexts: [],
@@ -689,6 +689,51 @@ test('release health counts a handled error only in the session that captured it
     expect(s.did).toBeUndefined();
     expect(s.attrs.ip_address).toBeUndefined();
   }
+});
+
+test('only an opted-in mount rotates health sessions and an open trace uses the new one', async () => {
+  const doc = new EventTarget();
+  const mount = { root: { ownerDocument: doc } };
+  const app = receiver(mount);
+  const other = receiver(mount);
+  const deployment = { ...defaults, release: 'shop@1', trackSessions: true };
+  const sessions = target => target.items.filter(([h]) => h.type === 'session').map(([, s]) => s);
+  function visible(value) {
+    doc.hidden = !value;
+    doc.dispatchEvent(new Event('visibilitychange'));
+  }
+  const start = sessionTrackingIntervalMillis => app.reporter.initialize({
+    deployment: { ...deployment, sessionTrackingIntervalMillis },
+  });
+  for (const bad of [-1, 0.5, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+    await expect(start(bad)).rejects.toThrow('interval');
+  }
+  await start(0);
+  await other.reporter.initialize({ deployment });
+  const trace = await app.reporter.beginTrace({ name: 'Upload', operation: 'upload' });
+  visible(true);
+  visible(false);
+  visible(false);
+  visible(true);
+  visible(true);
+  await reportException(app.reporter, new Error(), { details: { trace } });
+  await app.reporter.finishTrace({ trace, failed: true });
+  await app.reporter.shutdown();
+  visible(false);
+  visible(true);
+  expect(sessions(app).map(s => [s.status, s.errors])).toEqual([
+    ['ok', 0], ['exited', 0], ['ok', 0], ['ok', 1], ['exited', 1],
+  ]);
+  expect(sessions(app)[2].sid).not.toBe(sessions(app)[0].sid);
+  expect(sessions(app)[3].sid).toBe(sessions(app)[2].sid);
+  expect(sessions(other)).toHaveLength(1);
+  await start(120_000);
+  visible(false);
+  visible(true);
+  await app.reporter.destroy();
+  await other.reporter.destroy();
+  expect(sessions(app)).toHaveLength(7);
+  expect(sessions(other)).toHaveLength(2);
 });
 
 test('concurrent reports keep their own identity, breadcrumbs and deployment tags', async () => {
