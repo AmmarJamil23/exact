@@ -472,6 +472,20 @@ baggage from the local transaction.
 
 ### Measure work inside a trace
 
+Inside `withTrace`, check `trace?.sampled` before doing expensive work
+for a span. The SDK makes the sampling decision. To annotate just this
+span as work progresses, import `setSpanAttributes` from `local/reporter`.
+
+```ts
+if (trace?.sampled) {
+  await setSpanAttributes({ trace, attributes: reportFields({ cache_hit: true }) });
+}
+```
+
+Later writes, including `outcome.attributes`, replace matching keys.
+Declare a new span for a child operation. Avoid the reserved `sentry.`
+and `thread.` prefixes. Keep app logic independent of recording.
+
 Use `setMeasurement` from `local/reporter` before finishing a trace.
 For example, pass the size of the response body after a request.
 

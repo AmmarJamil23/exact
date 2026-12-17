@@ -7,7 +7,8 @@
       "operation": "local/reporter#beginTrace",
       "result": {
         "traceId": "abcdef0012345678abcdef0012345678",
-        "spanId": "12345678abcdef00"
+        "spanId": "12345678abcdef00",
+        "sampled": true
       }
     },
     { "operation": "local/reporter#captureException", "reject": true },

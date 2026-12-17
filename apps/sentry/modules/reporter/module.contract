@@ -114,6 +114,7 @@ type ReportCause = {
 type ReportTrace = {
   traceId: string,
   spanId: string,
+  sampled: bool,
 }
 
 type ReportParent = {
@@ -169,6 +170,7 @@ module:
   async replayId() -> string?
   async reportDisplay(name: string, epochAtZero: number, startedAt: number?, initialAt: number, fullAt: number) -> unit
   async beginTrace(name: string, operation: string, parent: ReportTrace?, remote: ReportParent?) -> ReportTrace
+  async setSpanAttributes(trace: ReportTrace, attributes: ReportFields) -> unit
   async setMeasurement(trace: ReportTrace, name: string, value: number, unit: string?) -> unit
   async traceHeaders(trace: ReportTrace) -> ReportHeaders
   async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportFields?, httpStatus: int?) -> unit

@@ -19,9 +19,14 @@ function values({ strings, flags, numbers }) {
   return fields([...strings, ...flags, ...numbers]);
 }
 
+function reserved(key) {
+  return key.startsWith('sentry.') || key.startsWith('thread.') ||
+    key === 'user.id' || key === 'report.trace' || key === 'report.span';
+}
+
 function telemetryFields(attributes) {
   const result = attributes ? values(attributes) : {};
-  for (const key of ['user.id', 'report.trace', 'report.span']) delete result[key];
+  for (const key of Object.keys(result)) if (reserved(key)) delete result[key];
   return result;
 }
 
@@ -386,7 +391,7 @@ export function createReporter(transport, retryOffline = false, context) {
       const span = withScope(scope, () => startInactiveSpan({
         name, op: operation, scope, forceTransaction: !parentSpan, parentSpan,
       }));
-      const { traceId, spanId } = span.spanContext();
+      const { traceId, spanId, traceFlags } = span.spanContext();
       if (!owner && span.isRecording()) interactions?.link(span.spanContext());
       const profileId = owner ? owner.profileId : profiler?.begin(spanId, span.isRecording());
       if (profileId) {
@@ -394,11 +399,14 @@ export function createReporter(transport, retryOffline = false, context) {
         span.setAttributes({ 'thread.id': '0', 'thread.name': 'main', 'sentry.profiler_id': profileId });
       }
       active.set(spanId, { span, scope, traceId, parentId: parent?.spanId, profileId });
-      return { traceId, spanId };
+      return { traceId, spanId, sampled: traceFlags === 1 };
+    },
+    async setSpanAttributes({ trace, attributes }) {
+      running(trace).span.setAttributes(telemetryFields(attributes));
     },
     async setMeasurement({ trace, name, value, unit }) {
       checkValue(value, unit);
-      if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(name) || name.startsWith('sentry.')) {
+      if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(name) || reserved(name)) {
         throw new Error('Invalid measurement name');
       }
       // streamed spans use numeric attributes for custom measurements.

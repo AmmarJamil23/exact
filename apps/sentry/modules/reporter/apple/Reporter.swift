@@ -36,13 +36,16 @@ private func values(_ strings: [ReportTag], _ flags: [ReportFlag], _ numbers: [R
   return result
 }
 
+private func reserved(_ key: String) -> Bool {
+  key.hasPrefix("sentry.") || key.hasPrefix("thread.") || key == "user.id" || key == "report.trace"
+    || key == "report.span"
+}
+
 extension ReportFields {
   fileprivate var fields: [String: any SentryAttributeValue] { values(strings, flags, numbers) }
 
   fileprivate var telemetry: [String: any SentryAttributeValue] {
-    var result = fields
-    for key in ["user.id", "report.trace", "report.span"] { result[key] = nil }
-    return result
+    fields.filter { !reserved($0.key) }
   }
 }
 
@@ -363,7 +366,8 @@ final class ReporterModule: ExactModule {
     let id = span.spanId.sentrySpanIdString
     guard !span.isFinished, active[id] == nil else { throw ReportError.invalidTrace }
     active[id] = span
-    return ReportTrace(traceId: span.traceId.sentryIdString, spanId: id)
+    return ReportTrace(
+      traceId: span.traceId.sentryIdString, spanId: id, sampled: span.sampled == .yes)
   }
 
   private func running(_ trace: ReportTrace) throws -> any Span {
@@ -430,9 +434,16 @@ final class ReporterModule: ExactModule {
     }
   }
 
+  func setSpanAttributes(context: CallContext, args: LocalReporter_SetSpanAttributesArgs)
+    async throws
+  {
+    let span = try running(args.trace)
+    for (key, value) in args.attributes.telemetry { span.setData(value: value, key: key) }
+  }
+
   func setMeasurement(context: CallContext, args: LocalReporter_SetMeasurementArgs) async throws {
     try checkValue(args.value, args.unit)
-    guard !args.name.hasPrefix("sentry."),
+    guard !reserved(args.name),
       args.name.range(of: #"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}\z"#, options: .regularExpression) != nil
     else { throw ReportError.invalidMetric }
     let span = try running(args.trace)

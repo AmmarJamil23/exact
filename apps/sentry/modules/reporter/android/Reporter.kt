@@ -146,10 +146,11 @@ private fun values(strings: List<ReportTag>, flags: List<ReportFlag>, numbers: L
 
 private fun ReportFields.values() = values(strings, flags, numbers)
 private fun ReportSection.values() = values(strings, flags, numbers)
+private fun reserved(key: String) = key.startsWith("sentry.") || key.startsWith("thread.") ||
+    key == "user.id" || key == "report.trace" || key == "report.span"
+
 private fun ReportFields?.telemetry() = this?.values()?.toMutableMap()?.apply {
-    remove("user.id")
-    remove("report.trace")
-    remove("report.span")
+    keys.removeAll(::reserved)
 } ?: mutableMapOf()
 
 // recovered crashes have the previous deployment's tags but no persisted scope.
@@ -400,7 +401,7 @@ private class ReporterSession : AutoCloseable {
         val id = trace.spanId.toString()
         check(!span.isNoOp && !span.isFinished && id !in active)
         active[id] = RunningSpan(span, transaction)
-        return ReportTrace(traceId = trace.traceId.toString(), spanId = id)
+        return ReportTrace(traceId = trace.traceId.toString(), spanId = id, sampled = span.isSampled == true)
     }
 
     @Synchronized fun running(trace: ReportTrace): RunningSpan {
@@ -487,11 +488,16 @@ private fun checkValue(value: Double, unit: String?) {
     require(value.isFinite() && (unit == null || unit.matches(Regex("[a-z][a-z0-9_]{0,14}"))))
 }
 
+suspend fun setSpanAttributes(context: ExactModuleContext, trace: ReportTrace, attributes: ReportFields) {
+    val span = context.reporter().running(trace).span
+    for ((key, value) in attributes.telemetry()) span.setData(key, value)
+}
+
 suspend fun setMeasurement(
     context: ExactModuleContext, trace: ReportTrace, name: String, value: Double, unit: String?
 ) {
     checkValue(value, unit)
-    require(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")) && !name.startsWith("sentry."))
+    require(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")) && !reserved(name))
     val root = context.reporter().running(trace).transaction
     if (unit == null) root.setMeasurement(name, value)
     else root.setMeasurement(name, value, MeasurementUnit.Custom(unit))
