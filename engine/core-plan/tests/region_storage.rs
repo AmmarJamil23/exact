@@ -96,7 +96,7 @@ fn cold_rows() {
             assert_eq!(reader.node_at(1).unwrap().text, "closed");
         }
     }
-    assert!(n < 2100 && bytes < 360_000, "{n} {bytes}");
+    assert!(n < 30 && bytes < 200_000, "{n} {bytes}");
     assert!(pn < 500 && pb < 160_000, "{pn} {pb}");
 }
 

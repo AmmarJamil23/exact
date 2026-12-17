@@ -10,7 +10,7 @@ use crate::scene_delta::Field;
 struct Declaration {
     id: u32,
     kind: LayoutKind,
-    fields: core::ops::Range<usize>,
+    start: usize,
     stored: usize,
 }
 pub struct Declarations<T> {
@@ -43,7 +43,7 @@ impl<T> Declarations<T> {
             nodes.push(Declaration {
                 id,
                 kind,
-                fields: start..fields.len(),
+                start,
                 stored,
             });
         }
@@ -62,14 +62,14 @@ impl<T> Declarations<T> {
             fields,
         })
     }
-    fn node(&self, id: u32) -> Option<&Declaration> {
-        self.nodes
-            .binary_search_by_key(&id, |n| n.id)
-            .ok()
-            .map(|i| &self.nodes[i])
+    fn node(&self, id: u32) -> Option<(&Declaration, &[(Field, T)])> {
+        let i = self.nodes.binary_search_by_key(&id, |n| n.id).ok()?;
+        let node = &self.nodes[i];
+        let end = self.nodes.get(i + 1).map_or(self.fields.len(), |n| n.start);
+        Some((node, &self.fields[node.start..end]))
     }
     pub fn fields(&self, id: u32) -> Option<&[(Field, T)]> {
-        Some(&self.fields[self.node(id)?.fields.clone()])
+        self.node(id).map(|(_, fields)| fields)
     }
     pub fn evaluate<V, E>(
         &self,
@@ -77,14 +77,14 @@ impl<T> Declarations<T> {
         key: String,
         mut evaluate: impl FnMut(Field, &T) -> Result<Option<V>, E>,
     ) -> Result<Node<V>, E> {
-        let n = self.node(id).expect("declared node");
+        let (n, bindings) = self.node(id).expect("declared node");
         let mut row = Row {
             key,
             text: None,
             test_id: None,
         };
         let mut fields = Vec::with_capacity(n.stored);
-        for (f, body) in &self.fields[n.fields.clone()] {
+        for (f, body) in bindings {
             let value = evaluate(*f, body)?;
             match f {
                 Field::Text => row.text = value,

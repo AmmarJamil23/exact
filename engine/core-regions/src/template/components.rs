@@ -113,28 +113,27 @@ pub fn component_fills(
 pub struct Call {
     scope: ComponentScope,
     start: u32,
-    args: Box<[Body]>,
+    programs: Rc<Programs>,
+    args: Box<[ProgramId]>,
 }
 
 pub(super) fn lower_calls(
     p: &Plan,
-    checked: &mut impl FnMut(exact_plan::Code) -> Result<Body, String>,
+    args: Vec<Box<[ProgramId]>>,
     scopes: &[ComponentScope],
-) -> Result<Vec<Rc<Call>>, String> {
+    programs: &Rc<Programs>,
+) -> Vec<Rc<Call>> {
     p.component_uses
         .iter()
         .zip(scopes)
-        .map(|(u, &scope)| {
-            let args = u
-                .args
-                .iter()
-                .map(|id| checked(p.arg(id).expr))
-                .collect::<Result<_, _>>()?;
-            Ok(Rc::new(Call {
+        .zip(args)
+        .map(|((u, &scope), args)| {
+            Rc::new(Call {
                 scope,
                 start: p.component_def(u.def).props.start,
+                programs: programs.clone(),
                 args,
-            }))
+            })
         })
         .collect()
 }
@@ -155,6 +154,7 @@ impl Call {
                 Some(values) => crate::Props::Captured(values),
                 None => crate::Props::Lazy {
                     args: &self.args,
+                    programs: &self.programs,
                     cache: vec![None; self.args.len()],
                 },
             },
@@ -188,7 +188,7 @@ impl Forest {
             .then(|| {
                 call.args
                     .iter()
-                    .map(|body| run(body.steps(p)?, p, caller.base))
+                    .map(|body| run(self.programs.steps(*body, p)?, p, caller.base))
                     .collect::<Result<Rc<[Value]>, _>>()
             })
             .transpose()?;
@@ -210,15 +210,8 @@ impl Forest {
                 def.props.start,
                 props,
                 || {
-                    for (slot, body) in &self.initializers[def.arm.0 as usize] {
-                        let value = run(body.steps(p)?, p, &mut frame)?;
-                        let ty = p.slot(*slot).ty;
-                        if !value.conforms(p, ty) {
-                            return Err(Trap::SlotValue {
-                                slot: slot.0 as usize,
-                                typed: value.typed(p, ty),
-                            });
-                        }
+                    for &(slot, body) in &self.initializers[def.arm.0 as usize] {
+                        let value = self.programs.initial(slot, body, p, &mut frame)?;
                         frame.initializing.insert(slot.0, value);
                     }
                     Ok(core::mem::take(&mut frame.initializing))
