@@ -1,4 +1,6 @@
-use exact_js_ts_build::{build_with_default_tools, compile_to_ibc, BuildMode, BuildRequest};
+use exact_js_ts_build::{
+    build_with_default_tools, build_with_source_map, compile_to_ibc, BuildMode, BuildRequest,
+};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -11,6 +13,8 @@ struct Request {
     dep_root: Option<PathBuf>,
     dev: bool,
     skip_typecheck: bool,
+    #[serde(default)]
+    source_map: bool,
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
@@ -35,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         BuildMode::Release
     };
-    let result = build_with_default_tools(&BuildRequest {
+    let build = BuildRequest {
         app_dir: &request.app_dir,
         entry_file: "app.ts",
         contract_dts: &request.contract_dts,
@@ -43,14 +47,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dep_root: request.dep_root.as_deref(),
         grants: Default::default(),
         mode,
-    })
-    .and_then(|built| {
+    };
+    let result = if request.source_map {
+        build_with_source_map(&build)
+    } else {
+        build_with_default_tools(&build).map(|built| (built, None))
+    }
+    .and_then(|(built, source_map)| {
         let ibc = compile_to_ibc(&built)?;
-        Ok([
+        let mut parts = vec![
             built.bundle_mjs.to_string(),
             built.manifest_json,
             encode_hex(&ibc),
-        ])
+        ];
+        parts.extend(source_map);
+        Ok(parts)
     });
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())

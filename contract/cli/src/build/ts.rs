@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const BUNDLE: &str = "app.bundle.mjs";
+const SOURCE_MAP: &str = "app.bundle.mjs.map";
 const MANIFEST: &str = "app.bundle.json";
 const BYTECODE: &str = "app.ibc";
 const IBC_MAGIC: [u8; 4] = *b"IBC0";
@@ -28,6 +29,7 @@ pub(super) struct BuiltTs {
     bundle: String,
     manifest: String,
     bytecode: Option<Vec<u8>>,
+    source_map: Option<String>,
 }
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
@@ -92,6 +94,7 @@ pub(super) fn build(
         "dep_root": options.dep_root,
         "dev": options.dev,
         "skip_typecheck": options.skip_typecheck,
+        "source_map": options.map,
     });
     let io_error = |message| error("contract-ts-driver", message, module.to_str());
     let request = serde_json::to_vec(&request).map_err(|e| io_error(e.to_string()))?;
@@ -139,23 +142,25 @@ pub(super) fn build(
             "invalid TypeScript driver result: expected bundle and manifest".into(),
         ));
     };
-    let bytecode = match (parts.next(), parts.next()) {
-        (None, _) => None,
-        (Some(hex), None) => {
+    let bytecode = match parts.next() {
+        None => None,
+        Some(hex) => {
             let bytes = decode_hex(&hex).map_err(io_error)?;
             verify_ibc_header(&bytes).map_err(io_error)?;
             Some(bytes)
         }
-        (Some(_), Some(_)) => {
-            return Err(io_error(
-                "invalid TypeScript driver result: unexpected extra payload".into(),
-            ));
-        }
     };
+    let source_map = if options.map { parts.next() } else { None };
+    if parts.next().is_some() {
+        return Err(io_error(
+            "invalid TypeScript driver result: unexpected extra payload".into(),
+        ));
+    }
     Ok(BuiltTs {
         bundle,
         manifest,
         bytecode,
+        source_map,
     })
 }
 
@@ -168,6 +173,7 @@ pub(super) fn publish_ts(
 ) -> Result<(), CompileError> {
     let dir = parent(output);
     let bytecode = dir.join(BYTECODE);
+    let source_map = dir.join(SOURCE_MAP);
     contract::publish_plan(
         output,
         plan,
@@ -179,6 +185,12 @@ pub(super) fn publish_ts(
             ),
         ]
         .into_iter()
+        .chain(
+            (built.source_map.is_some() || source_map.exists()).then_some((
+                source_map.as_path(),
+                built.source_map.as_deref().map(str::as_bytes),
+            )),
+        )
         .chain(
             built
                 .bytecode

@@ -1,4 +1,19 @@
 #[test]
+fn private_map_omits_rewritten_code_and_preserves_the_next_location() {
+    let source = "const dep = bad;\nfunction run() { return dep; }\nexport {\n  run\n};\n";
+    let bundle = super::format_exports(source.replace("bad", "someOtherExpression()")).unwrap();
+    let map = r#"{"version":3,"sources":["app.ts","dep.js"],"sourcesContent":["private","private"],"names":["run","bad"],"mappings":"ACAAC;ADECD,EAAC,A;AAAA"}"#;
+    let output = super::source_map(source, &bundle, map).unwrap().unwrap();
+    let map: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(map["mappings"], ";AAECA,EAAC,A");
+    assert!(map.get("sourcesContent").is_none());
+    let moved = super::format_exports(source.replace("bad", "(\nreplaced)")).unwrap();
+    assert!(super::source_map(source, &moved, &output)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn seeded_intl_static_global_member_is_a_reference() {
     assert!(super::detect_uses_intl(
         "globalThis.Intl.DateTimeFormat().format(1)"

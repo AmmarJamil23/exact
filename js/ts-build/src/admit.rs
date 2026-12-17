@@ -18,8 +18,9 @@ fn malformed_map() -> BuildError {
     crate::bundle_error("invalid source map for the immediate bundler inputs")
 }
 
+const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 fn decode_segment(segment: &str, offsets: &mut [i64; 5]) -> Option<usize> {
-    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let (mut value, mut shift, mut field) = (0i64, 0, 0);
     for byte in segment.bytes() {
         let digit = B64.iter().position(|&b| b == byte)? as i64;
@@ -44,13 +45,78 @@ fn decode_segment(segment: &str, offsets: &mut [i64; 5]) -> Option<usize> {
     (shift == 0 && matches!(field, 1 | 4 | 5)).then_some(field)
 }
 
-#[derive(Deserialize)]
+fn push_delta(output: &mut String, delta: i64) {
+    let mut value = (delta.unsigned_abs() << 1) | u64::from(delta < 0);
+    while value >= 32 {
+        output.push(B64[(value as usize & 31) | 32] as char);
+        value >>= 5;
+    }
+    output.push(B64[value as usize] as char);
+}
+
+#[derive(Deserialize, serde::Serialize)]
 struct SourceMap {
     version: u8,
     sources: Vec<String>,
     #[serde(default)]
     names: Vec<String>,
     mappings: String,
+}
+
+// the final export clause is reformatted after admission. skip its generated
+// positions and any line on which admission rewrote a dependency.
+pub(crate) fn source_map(
+    raw: &str,
+    bundle: &BundleSource,
+    map: &str,
+) -> Result<Option<String>, BuildError> {
+    let end = bundle
+        .export()
+        .map_or(bundle.len(), |clause| clause.range.start);
+    let body = &bundle[..end];
+    let original = if raw.starts_with(body) {
+        body
+    } else {
+        &raw[..read_export(raw)?.map_or(raw.len(), |clause| clause.range.start)]
+    };
+    if original.lines().count() != body.lines().count() {
+        return Ok(None);
+    }
+    let mut map: SourceMap = serde_json::from_str(map).map_err(|_| malformed_map())?;
+    let mut mappings = String::with_capacity(map.mappings.len());
+    let mut input = [0; 5];
+    let mut emitted = [0; 5];
+    for (line, ((before, after), segments)) in original
+        .lines()
+        .zip(body.lines())
+        .zip(map.mappings.split(';'))
+        .enumerate()
+    {
+        if line > 0 {
+            mappings.push(';');
+        }
+        // only the generated column resets per line. rebase the remaining
+        // deltas against the last retained segment after a skipped line.
+        input[0] = 0;
+        emitted[0] = 0;
+        for (i, segment) in segments.split(',').filter(|s| !s.is_empty()).enumerate() {
+            let n = decode_segment(segment, &mut input).ok_or_else(malformed_map)?;
+            if before != after {
+                continue;
+            }
+            if i > 0 {
+                mappings.push(',');
+            }
+            for field in 0..n {
+                push_delta(&mut mappings, input[field] - emitted[field]);
+                emitted[field] = input[field];
+            }
+        }
+    }
+    map.mappings = mappings;
+    serde_json::to_string(&map)
+        .map(Some)
+        .map_err(|_| malformed_map())
 }
 
 fn decode_line_origins(

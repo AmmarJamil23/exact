@@ -6,6 +6,7 @@ const BUNDLE: &str = "app.bundle.mjs";
 const MANIFEST: &str = "app.bundle.json";
 const BUILD: &[&str] = &["app.contract", "--json", "-o", "out.plan", "--map"];
 const MAP: &str = "out.plan.map.json";
+const TS_MAP: &str = "app.bundle.mjs.map";
 
 #[test]
 fn typescript_requires_tools_and_widget_entries_refuse_the_module() {
@@ -83,8 +84,13 @@ fn typescript_declared_grant_and_publication_are_checked_through_the_cli() {
     );
     assert!(diagnostics(&app.run(BUILD), 0).is_empty());
     let read = |file| fs::read(app.0.join(file)).unwrap();
-    let files = ["out.plan", BUNDLE, MANIFEST];
+    let files = ["out.plan", BUNDLE, MANIFEST, TS_MAP, "app.ibc"];
     let before = files.map(read);
+    let map: serde_json::Value = serde_json::from_slice(&before[3]).unwrap();
+    assert_eq!(map["version"], 3);
+    assert_eq!(map["sources"], serde_json::json!(["app.ts"]));
+    assert!(map.get("sourcesContent").is_none());
+    assert!(!map["mappings"].as_str().unwrap().is_empty());
 
     app.write(
         "app.ts",
@@ -114,6 +120,10 @@ fn typescript_declared_grant_and_publication_are_checked_through_the_cli() {
     assert!(diagnostics(&app.run(BUILD), 0).is_empty());
     assert_ne!(read(BUNDLE), before[1]);
     assert!(map.is_file());
+    let bytecode = read("app.ibc");
+    assert!(diagnostics(&app.run(&["app.contract", "--json", "-o", "out.plan"]), 0).is_empty());
+    assert!(!app.0.join(TS_MAP).exists());
+    assert_eq!(read("app.ibc"), bytecode);
 }
 
 #[test]

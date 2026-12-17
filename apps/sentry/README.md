@@ -21,7 +21,7 @@ In one terminal, run [Sentry Local](https://cli.sentry.dev/commands/local/)
 and leave it open.
 
 ```sh
-bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json
+bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json --attributes
 ```
 
 In a second terminal, start at the root of an Exact 3 checkout with
@@ -31,7 +31,7 @@ once, then choose a platform below.
 ```sh
 bun install --frozen-lockfile
 (cd apps/sentry && bun install --frozen-lockfile)
-cargo build --locked -p exact-cli -p exact-js-ts-build --bin exact --bin exact-ts-build
+cargo build --locked -p exact-cli -p exact-js-ts-build -p contract --bin exact --bin exact-ts-build --bin contract
 export PATH="$PWD/target/debug:$PATH"
 work=$(mktemp -d)
 ln -s "$PWD/apps/sentry/node_modules" "$work/node_modules"
@@ -132,6 +132,42 @@ open "$work/mac/SentrySample.app"
 Press **Send test error** and match the ID as on the web. Look for
 `CheckoutError` and the `rejectCoupon` function in the exception frames.
 
+## Find the original TypeScript line on native
+
+The native stack names positions in `app.bundle.mjs`. Build a private map
+from the same revision, dependencies, tools and build mode as the app.
+Use an output directory outside the app. Keep the bundle, map and
+bytecode together and out of the published package.
+
+```sh
+mkdir "$work/symbols"
+contract build apps/sentry/app.contract --map -o "$work/symbols/app.plan"
+```
+
+Set `bytecode` to the file from the app you launched. On iOS use
+`bytecode="$bundle/app.ibc"`. On macOS use
+`bytecode="$work/mac/SentrySample.app/Contents/Resources/app.ibc"`.
+For Android, extract it from the APK.
+
+```sh
+bytecode="$work/android.ibc"
+unzip -p "$work/sentry.apk" assets/app.ibc > "$bytecode"
+```
+
+While the receiver is running, attach a second terminal to the same
+port. Press **Send test error** again. The [local reader](locate.mjs)
+adds an `original` field with the file, line and column in `app.ts`.
+It refuses a different bytecode build. Run only the matching app
+against this receiver.
+
+```sh
+bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json | bun apps/sentry/locate.mjs "$work/symbols" "$bytecode"
+```
+
+The map omits source text and generated lines changed by dependency
+rewrites. If admission changes the line count, the builder withholds the
+map. This procedure leaves the original event in Sentry unchanged.
+
 ## Check the related reports
 
 The test error also records a warning log and increments
@@ -147,8 +183,8 @@ in a `finally` block. Use `null` when a report is unrelated to a trace.
 The development sample records every manual trace. Choose a sampling
 policy before enabling tracing in a hosted project.
 
-The module accepts counters,
-gauges and distributions. Use a nonnegative whole number for a count.
+The module accepts counters, gauges and distributions.
+Use a nonnegative whole number for a count.
 Keep customer IDs, free text and other high-cardinality values out of
 metric attributes.
 
@@ -232,5 +268,5 @@ application data. An ID can appear even if the receiver is offline.
 This example initializes the SDK on demand. It misses errors before the
 first call. The browser example disables automatic integrations. For
 startup coverage, initialize the SDK earlier in the host's lifecycle.
-Source maps, native debug symbols and linking a project to the Expo
+Uploading source maps, native debug symbols and linking a project to the Expo
 dashboard are separate setup steps.
