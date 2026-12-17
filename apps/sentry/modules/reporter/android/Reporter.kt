@@ -140,11 +140,6 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 deployment?.androidAnr?.let { anr ->
                     options.nonFatalAnrSampleRate = anr.nonFatalSampleRate
                     options.anrProfilingSampleRate = anr.profileSampleRate
-                    if (host is Activity && Build.VERSION.SDK_INT >= 30 &&
-                        (anr.nonFatalSampleRate > 0 || anr.profileSampleRate > 0)
-                    ) {
-                        options.integrations.add(0, HangTracking(host))
-                    }
                 }
                 options.isEnableAutoSessionTracking = deployment?.trackSessions == true
                 if (options.isEnableAutoSessionTracking) {
@@ -165,6 +160,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isEnableAppLifecycleBreadcrumbs = false
                 options.isEnableAppComponentBreadcrumbs = false
                 options.isEnableNetworkEventBreadcrumbs = false
+                if (host is Activity && deployment != null) observeActivity(host, options, deployment)
                 deployment?.mobileReplay?.let { replay ->
                     // exact draws text on a canvas. a view-only mask cannot see those glyphs.
                     options.sessionReplay.screenshotStrategy = ScreenshotStrategyType.CANVAS

@@ -113,8 +113,9 @@ Use HTTPS for a hosted project.
 The [setup script](prepare_android.py) verifies the libraries by SHA-256
 and prepares Sentry Android 8.69.0 for manual startup. It omits the two
 automatic startup providers and moves the SDK's shrinker rules into its
-JAR for R8. The sample leaves out the optional process lifecycle, frame
-metrics and gesture integrations. It declares Internet access in
+JAR for R8. The sample uses activity callbacks in place of the AndroidX
+process lifecycle provider. It omits the optional frame metrics and
+gesture integrations. It declares Internet access in
 `app.json`. No SDK binaries go in the checkout.
 
 ## Prepare the Apple SDK
@@ -829,6 +830,13 @@ the app's foreground lifecycle.
 Open the app, press **Send test error** and look for a `session` item
 with one error. The session stays open. Repeat the simulator crash test
 to see a session with status `crashed` after relaunch.
+
+On Android, switch to another app and return immediately. A second
+error should update the same session ID. Leave the app in the background
+past the SDK's session timeout and return. If the process stays alive,
+look for an `exited` session followed by a new ID. With replay enabled,
+the same boundary starts a new sampling decision. Pausing replay manually
+keeps it paused across a foreground change.
 
 ## Before using a hosted project
 

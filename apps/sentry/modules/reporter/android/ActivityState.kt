@@ -2,10 +2,13 @@ package exact.local.reporter
 
 import android.app.Activity
 import android.app.Application
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import io.sentry.IScopes
+import io.sentry.Integration
 import io.sentry.SentryOptions
 import io.sentry.android.core.AndroidDebugManager
 import io.sentry.android.core.AppState
@@ -21,7 +24,20 @@ import io.sentry.android.core.hang.ThreadSampleCollector
 import io.sentry.internal.InternalIntegration
 import io.sentry.internal.InternalServices
 import io.sentry.time.JavaMonotonicTicker
+import java.io.Closeable
 import java.lang.ref.WeakReference
+
+internal fun observeActivity(activity: Activity, options: SentryAndroidOptions, deployment: ReportDeployment) {
+    val anr = deployment.androidAnr
+    val hangs = Build.VERSION.SDK_INT >= 30 && anr != null &&
+        (anr.nonFatalSampleRate > 0 || anr.profileSampleRate > 0)
+    val profiles = deployment.nativeProfileSampleRate > 0 && deployment.tracesSampleRate > 0
+    val sessions = deployment.trackSessions || deployment.mobileReplay != null || profiles
+    if (!hangs && !sessions) return
+    val state = ActivityState(activity)
+    if (hangs) options.integrations.add(0, HangTracking(state))
+    if (sessions) options.addIntegration(SessionTracking(state, options))
+}
 
 // the sdk normally gets this signal from an androidx startup provider.
 // keep all activity observations on the main thread and retain no closed window.
@@ -75,9 +91,7 @@ private class ActivityState(activity: Activity) : AppStateProvider, Application.
 
 // sentry android 8.69.0 takes an app state provider when the hang manager is created.
 // install it before either subscriber, using the sdk's own executor, clocks and sample store.
-internal class HangTracking(activity: Activity) : InternalIntegration {
-    private val state = ActivityState(activity)
-
+private class HangTracking(private val state: ActivityState) : InternalIntegration {
     override fun register(scopes: IScopes, options: SentryOptions) = Unit
 
     override fun register(scopes: IScopes, options: SentryOptions, services: InternalServices) {
@@ -95,5 +109,54 @@ internal class HangTracking(activity: Activity) : InternalIntegration {
             HangManager.DEFAULT_POLLING_INTERVAL_MS, HangManager.DEFAULT_MAX_RECORDING_TIME_MS,
             HangManager.DEFAULT_EXECUTOR_FACTORY, signal, listOf(stacks),
         )
+    }
+}
+
+// sdk startup handles the first foreground launch. continue the same session across
+// short interruptions and use elapsed time if the device sleeps through the timer.
+private class SessionTracking(private val state: ActivityState, private val options: SentryAndroidOptions) :
+    Integration, AppState.AppStateListener, Closeable {
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var scopes: IScopes? = null
+    private var backgroundAt: Long? = null
+    private var expired = !ContextUtils.isForegroundImportance()
+    private val expire = Runnable {
+        val active = scopes ?: return@Runnable
+        if (backgroundAt != null && !expired) {
+            expired = true
+            if (options.isEnableAutoSessionTracking) active.endSession()
+            options.replayController.onAppSessionEnded()
+            options.continuousProfiler.close(false)
+        }
+    }
+
+    override fun register(scopes: IScopes, options: SentryOptions) {
+        this.scopes = scopes
+        state.addAppStateListener(this)
+    }
+
+    override fun onBackground() {
+        if (scopes == null) return
+        backgroundAt = SystemClock.elapsedRealtime()
+        options.replayController.onAppBackgrounded()
+        main.postDelayed(expire, options.sessionTrackingIntervalMillis)
+    }
+
+    override fun onForeground() {
+        val active = scopes ?: return
+        val start = backgroundAt
+        if (start == null && !expired) return
+        main.removeCallbacks(expire)
+        if (start != null && SystemClock.elapsedRealtime() - start >= options.sessionTrackingIntervalMillis) expire.run()
+        backgroundAt = null
+        if (expired && options.isEnableAutoSessionTracking) active.startSession()
+        options.replayController.onAppForegrounded(expired)
+        expired = false
+    }
+
+    override fun close() {
+        scopes = null
+        main.removeCallbacks(expire)
+        state.removeAppStateListener(this)
     }
 }
