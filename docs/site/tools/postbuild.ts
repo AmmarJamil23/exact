@@ -336,14 +336,16 @@ writeFileSync(
   ].join('\n'),
 );
 
-const TYPES: Record<string, string> = { Home: 'Overview', 'Get started': 'Tutorial', Learn: 'Guide', Recipes: 'How-to', Reference: 'Reference', 'For AI agents': 'Reference' };
+const TYPES: Record<string, string> = { Home: 'Overview', 'Get started': 'Tutorial', Learn: 'Guide', Games: 'Guide', Examples: 'Example', Delivery: 'Guide', Recipes: 'How-to', Reference: 'Reference', 'For AI agents': 'Reference' };
 const parentOf = (p: Page) => latestPages.filter(q => q.path !== '/' && q.path !== '/docs' && p.path.startsWith(`${q.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
 const start = latestPages.find(p => p.path === '/docs/start');
 const startSite = latestPages.find(p => p.path === '/docs/start-site');
+const game = latestPages.find(p => p.path === '/docs/learn/games');
 function prerequisites(p: Page): string {
   const parent = parentOf(p);
   if (parent) return `[${parent.title}](${mdUrl(parent)})`;
-  if (startSite && (p.path === '/docs/recipes/website' || p.path === '/docs/recipes/website-hosting')) return `[${startSite.title}](${mdUrl(startSite)})`;
+  if (game && p.section === 'Games' && p.path !== game.path) return `[${game.title}](${mdUrl(game)})`;
+  if (startSite && (p.path === '/docs/reference/game-input' || p.path === '/docs/recipes/website' || p.path === '/docs/recipes/website-hosting')) return `[${startSite.title}](${mdUrl(startSite)})`;
   if (!start || ['Home', 'Get started', 'For AI agents'].includes(p.section)) return 'None';
   return `[${start.title}](${mdUrl(start)})`;
 }

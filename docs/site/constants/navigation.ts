@@ -92,6 +92,18 @@ export const sections: NavSection[] = [
         description: 'Define an interface in Contract and implement it on each host.',
       },
       {
+        route: 'typescript',
+        path: '/docs/learn/typescript',
+        source: 'site/pages/typescript.md',
+        description: 'Call a TypeScript function from a Contract resource and display the result on a web page.',
+      },
+    ],
+  },
+  {
+    title: 'Games',
+    tab: 'learn',
+    pages: [
+      {
         route: 'game',
         path: '/docs/learn/games',
         source: '@main/game/GUIDE.md',
@@ -114,12 +126,6 @@ export const sections: NavSection[] = [
         path: '/docs/learn/playtest',
         source: '@main/game/playtest/README.md',
         description: 'Record playtest capsules, replay them and compare two runs to find where they first diverge.',
-      },
-      {
-        route: 'typescript',
-        path: '/docs/learn/typescript',
-        source: 'site/pages/typescript.md',
-        description: 'Call a TypeScript function from a Contract resource and display the result on a web page.',
       },
     ],
   },
