@@ -70,6 +70,12 @@ impl<B: AsRef<[u8]>> Package<B> {
 pub(super) fn package(
     provider: api::Provider,
 ) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
+    package_for::<false>(provider)
+}
+
+pub(super) fn package_for<const MOTION: bool>(
+    provider: api::Provider,
+) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (entry, args) = LaunchUrl::split(&args)?;
     if args.len() == 1 && args[0] == "--protocol" {
@@ -109,11 +115,13 @@ pub(super) fn package(
         return Ok(None);
     }
     #[cfg(feature = "script")]
-    if matches!(provider, api::Provider::Script | api::Provider::Documents)
-        && args.len() == 1
+    if matches!(
+        provider.base(),
+        api::Provider::Script | api::Provider::Documents
+    ) && args.len() == 1
         && args[0] == "--verify"
     {
-        api::script::decode_for(&bytes, provider)?;
+        api::script::decode_window::<MOTION>(&bytes, provider)?;
         return Ok(None);
     }
     #[cfg(feature = "providers")]

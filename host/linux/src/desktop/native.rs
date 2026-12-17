@@ -758,7 +758,7 @@ impl Native {
     pub fn apply(&mut self, c: &Control, ack: u64) {
         let w = &self.widget;
         if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
-            mount.displayed.set(handle.height);
+            mount.displayed.set((handle.height, handle.deliveries));
         }
         if c.meta.height_owner {
             w.set_overflow(gtk4::Overflow::Hidden);
