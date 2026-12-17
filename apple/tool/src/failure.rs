@@ -35,7 +35,7 @@ pub enum Failure {
     /// A defect in the tool or in the sources it builds.
     Internal(String),
     /// The compiler refused the app source for a resident product.
-    Compile(Box<contract::CompileError>),
+    Compile(Vec<contract::CompileError>),
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -66,8 +66,8 @@ impl Failure {
         match self {
             Failure::Usage(..) => Class::Usage,
             Failure::Environment(_) => Class::Environment,
-            Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
-            Failure::Internal(_) | Failure::Compile(_) => Class::Internal,
+            Failure::Findings(_) | Failure::Admission(_) | Failure::Compile(_) => Class::Finding,
+            Failure::Internal(_) => Class::Internal,
         }
     }
 
@@ -99,14 +99,22 @@ impl Failure {
                 "Install what the message names and run the operation again",
             ),
             Failure::Findings(findings) | Failure::Admission(findings) => findings,
-            failure @ (Failure::Internal(_) | Failure::Compile(_)) => record(
+            Failure::Compile(errors) => resident_findings(errors),
+            Failure::Internal(message) => record(
                 ids::CLI_INTERNAL,
-                failure.to_string(),
+                message,
                 "The operation stopped on a defect in the tool or its sources.",
                 "Report the defect with this command and its envelope",
             ),
         })
     }
+}
+
+pub(crate) fn resident_findings(errors: Vec<contract::CompileError>) -> Vec<Diagnostic> {
+    errors
+        .into_iter()
+        .map(|error| check_failed(error.to_string(), &["exact", "build", "ios"]))
+        .collect()
 }
 
 /// A finding for a check that ran and failed.
@@ -124,7 +132,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::Usage(_, m) | Failure::Environment(m) | Failure::Internal(m) => f.write_str(m),
-            Failure::Compile(error) => write!(f, "app compilation refused: {error:?}"),
+            Failure::Compile(errors) => f.write_str(&contract::format_compile_errors(errors)),
             Failure::Findings(findings) | Failure::Admission(findings) => {
                 let separator = if matches!(self, Failure::Admission(_)) {
                     "\n"

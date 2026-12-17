@@ -19,6 +19,11 @@ fn exit(failure: Failure) -> (i32, String) {
 
 #[test]
 fn each_class_reaches_the_envelope_with_its_exit_code() {
+    let error = contract::compile("component ?").unwrap_err();
+    assert_eq!(
+        exit(Failure::Compile(vec![error])),
+        (1, "apple.check-failed".into())
+    );
     assert_eq!(
         exit(Failure::finding("label has no ink", &["cargo", "test"])),
         (1, "apple.check-failed".into())

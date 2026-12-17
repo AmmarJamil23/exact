@@ -665,6 +665,7 @@ fn style_preparation_accepts_held_design_and_the_import_spelling_it_reads() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires Xcode")]
 fn replacement_compile_refusal_leaves_no_output() {
     let scratch = caltrain::Scratch::at(
         std::env::temp_dir().join(format!("ex-ios-compile-replace-{}", std::process::id())),
@@ -705,20 +706,35 @@ fn replacement_compile_refusal_leaves_no_output() {
         None,
     )
     .unwrap();
-    let candidate = || {
+    let candidate = |text: &str| {
         edit::replace_publication(
             &active,
             "edit-a",
             &replacement,
             &source,
-            Some(&prepared.after),
+            Some(text),
             None,
             None,
         )
     };
+    let invalid = r#"component App
+  view
+    column
+      text "One" color="light-dark(fixture.ink, missing.one)"
+      text "Two" color="light-dark(fixture.ink, missing.two)"
+"#;
+    let errors = candidate(invalid).err().expect("missing design tokens");
+    assert!(
+        errors.contains("missing.one") && errors.contains("missing.two"),
+        "{errors}"
+    );
+    assert!(
+        !errors.contains(scratch.0.to_str().unwrap()) && !replacement.exists(),
+        "{errors}"
+    );
     let original = fs::read(&design).unwrap();
     fs::remove_file(&design).unwrap();
-    let result = candidate().err().expect("missing design");
+    let result = candidate(&prepared.after).err().expect("missing design");
     assert!(!replacement.exists(), "a refused compile left its output");
     assert!(
         result.contains("captured compiler input design/ink.forma:"),
@@ -740,7 +756,7 @@ fn replacement_compile_refusal_leaves_no_output() {
     ));
     fs::write(&design, original).unwrap();
     fs::remove_file(capture.join("app.json")).unwrap();
-    let result = candidate().err().expect("missing manifest");
+    let result = candidate(&prepared.after).err().expect("missing manifest");
     assert!(!replacement.exists(), "a refused replay left its output");
     assert!(result.contains("app.json"), "{result}");
     assert_eq!(

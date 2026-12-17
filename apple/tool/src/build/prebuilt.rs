@@ -749,15 +749,10 @@ pub(super) fn stamp_with_session<'a>(
         compile_session,
         source,
         origin::Target::Resident,
-        |errors| {
-            Failure::Admission(
-                errors
-                    .into_iter()
-                    .map(|error| {
-                        crate::failure::check_failed(error.to_string(), &["exact", "build", "ios"])
-                    })
-                    .collect(),
-            )
+        // An edited publication needs the input paths and IDs to report recovery steps.
+        |errors| match previous {
+            Some(_) => Failure::Compile(errors),
+            None => Failure::Admission(crate::failure::resident_findings(errors)),
         },
     )?;
     if previous.is_some() {

@@ -119,9 +119,11 @@ pub(super) fn replace_publication(
     active
         .replace_in(Some(&mut compile_session), session, out, source, change)
         .map_err(|error| match error {
-            exact_apple_tool::Failure::Compile(error) => compile_refusal(*error, app, Some("iOS"))
-                .message()
-                .to_owned(),
+            exact_apple_tool::Failure::Compile(errors) => errors
+                .into_iter()
+                .map(|e| String::from(compile_refusal(e, app, Some("iOS")).message()))
+                .collect::<Vec<_>>()
+                .join("\n"),
             other => other.to_string(),
         })
 }
