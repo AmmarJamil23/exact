@@ -194,7 +194,6 @@ extension SessionView {
       addGlyphTextTouched(&set, revision)
       addVectorTouched(&set, revision, snapshot)
       includeMacOwners(&set, &placementSet, parent: snapshot.parent, node: snapshot.node)
-      // `O(changed)` incremental touched list — never scan `snapshot.all` (`LLP 1253.000` D1).
       // Inert is published on the ancestor, even when only its children have native views.
       if !inertRoots.isEmpty {
         set.formUnion(snapshot.subtree(inertRoots))
@@ -325,8 +324,9 @@ extension SessionView {
     }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
+    // Reparented subtrees can inherit new command eligibility without changing their own rows.
     syncAppMenuCommands(
-      self, snapshot, revision, whole: whole, changed: touched, removed: removed,
+      self, snapshot, revision, whole: whole, changed: touched.union(resnapRoots), removed: removed,
       reordered: !reorderedParents.isEmpty)
     if macosHasNavChrome {
       syncAppToolbarChrome(
