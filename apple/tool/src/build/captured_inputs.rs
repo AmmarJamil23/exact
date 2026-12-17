@@ -178,6 +178,12 @@ impl CapturedInputs {
         );
         emit(
             navigation && native,
+            "update_controller_chain",
+            "int32_t",
+            "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t",
+        );
+        emit(
+            navigation && native,
             "update_controller_regions",
             "int32_t",
             "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *",
@@ -1454,6 +1460,7 @@ mod turn_record_selection {
             "exact_session_update_owner_with_keyboard",
             "exact_session_update_controller",
             "exact_session_update_controller_regions",
+            "exact_session_update_controller_chain",
             "exact_session_scroll_terms",
             "exact_session_scroll_padding",
             "exact_session_scroll_clearance",

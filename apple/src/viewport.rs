@@ -247,11 +247,13 @@ macro_rules! appkit_inset_entry {
             content: SafeAreaInsets,
             has_screen: bool,
             screen: SafeAreaInsets,
+            frames: *const exact_engine_api::WindowFrames,
         ) -> i32 {
             let s = &mut *raw.cast::<$session>();
             let window = exact_engine_api::WindowInsets {
                 content: has_content.then_some(content),
                 screen: has_screen.then_some(screen),
+                frames: frames.as_ref().copied(),
             };
             let result = s.engine().map(|e| {
                 e.engine.resize_with_window_insets(

@@ -1253,6 +1253,7 @@ pub unsafe extern "C" fn exact_worker_resize_with_window_insets(
     content: SafeAreaInsets,
     has_screen: bool,
     screen: SafeAreaInsets,
+    frames: *const exact_engine_api::WindowFrames,
 ) -> i32 {
     post_viewport(
         raw,
@@ -1263,6 +1264,7 @@ pub unsafe extern "C" fn exact_worker_resize_with_window_insets(
         Some(exact_engine_api::WindowInsets {
             content: has_content.then_some(content),
             screen: has_screen.then_some(screen),
+            frames: frames.as_ref().copied(),
         }),
     )
 }

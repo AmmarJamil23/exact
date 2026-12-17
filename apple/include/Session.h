@@ -170,6 +170,12 @@ typedef struct {
     bool present;
     float edges[5][4];
 } ExactLayoutRegions;
+typedef struct {
+    uint32_t relation, kinds, available;
+    ExactSegmentRect frame;
+    ExactSafeAreaInsets insets;
+} ExactNativeBand;
+int32_t exact_session_update_controller_chain(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t);
 // Submit a controller's regions in the same placement report as its safe area.
 int32_t exact_session_update_controller_regions(void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *);
 typedef struct {
