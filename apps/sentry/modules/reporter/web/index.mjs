@@ -165,6 +165,29 @@ export function createReporter(transport, retryOffline = false, context) {
     async replayId() {
       return replay?.id() ?? null;
     },
+    async reportDisplay({ name, epochAtZero, startedAt, initialAt, fullAt }) {
+      const startedAtMs = startedAt ?? epochAtZero;
+      const initialMs = initialAt - startedAtMs;
+      const fullMs = fullAt - startedAtMs;
+      if (!(epochAtZero > 0 && startedAtMs > 0 && fullAt <= Date.now() + 1000 &&
+          initialMs >= 0 && initialMs <= fullMs && fullMs <= 30_000)) return;
+      const scope = newScope();
+      withScope(scope, () => {
+        const startTime = startedAtMs / 1000;
+        const root = startInactiveSpan({ name, op: 'navigation', startTime, scope, forceTransaction: true });
+        function mark(stage, label, elapsed) {
+          const child = startInactiveSpan({
+            name: label, op: 'ui.load.' + stage + '_display', parentSpan: root, startTime, scope,
+          });
+          const key = 'time_to_' + stage + '_display';
+          root.setAttributes({ [key]: elapsed, [key + '.unit']: 'millisecond' });
+          child.end(startTime + elapsed / 1000);
+        }
+        mark('initial', 'Time To Initial Display', initialMs);
+        mark('full', 'Time To Full Display', fullMs);
+        root.end(startTime + fullMs / 1000);
+      });
+    },
     async flush({ timeoutMs }) {
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10_000) {
         throw new Error('Invalid flush timeout');

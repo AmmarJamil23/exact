@@ -122,6 +122,57 @@ test('sampling out a trace keeps the error and forwards the sampling decision', 
   expect(items.filter(([header]) => header.type === 'span')).toHaveLength(0);
 });
 
+test('screen timing uses the recorded frames and stays independent of an overlapping action', async () => {
+  const { reporter, items } = receiver();
+  const epochAtZero = Date.now() - 1000;
+  const trace = await reporter.beginTrace({ name: 'Action', operation: 'task' });
+  const launch = {
+    name: 'Checkout', epochAtZero, startedAt: null, initialAt: epochAtZero + 35, fullAt: epochAtZero + 230,
+  };
+  await reporter.reportDisplay(launch);
+  await reporter.reportDisplay({
+    ...launch, name: 'Detail', startedAt: epochAtZero + 250,
+    initialAt: epochAtZero + 311, fullAt: epochAtZero + 587,
+  });
+  await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await reporter.destroy();
+  const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
+  expect(spans).toHaveLength(7);
+  for (const [name, start, initial, full] of [['Checkout', 0, 35, 230], ['Detail', 250, 61, 337]]) {
+    const root = spans.find(item => item.name === name);
+    expect(root.trace_id).not.toBe(trace.traceId);
+    expect(root.attributes['sentry.op'].value).toBe('navigation');
+    expect(root.start_timestamp).toBeCloseTo((epochAtZero + start) / 1000, 5);
+    expect(root.end_timestamp - root.start_timestamp).toBeCloseTo(full / 1000, 5);
+    for (const [stage, duration] of [['initial', initial], ['full', full]]) {
+      const key = 'time_to_' + stage + '_display';
+      const child = spans.find(item => item.parent_span_id === root.span_id &&
+        item.attributes['sentry.op'].value === 'ui.load.' + stage + '_display');
+      expect(child.start_timestamp).toBe(root.start_timestamp);
+      expect(child.end_timestamp - child.start_timestamp).toBeCloseTo(duration / 1000, 5);
+      expect(root.attributes[key].value).toBe(duration);
+      expect(root.attributes[key + '.unit'].value).toBe('millisecond');
+    }
+  }
+});
+
+test('incomplete, reversed, late and unsampled screen timings are skipped', async () => {
+  const epochAtZero = Date.now() - 60_000;
+  const timing = {
+    name: 'Checkout', epochAtZero, startedAt: null, initialAt: epochAtZero + 100, fullAt: epochAtZero + 250,
+  };
+  const { reporter, items } = receiver();
+  for (const invalid of [{ fullAt: NaN }, { fullAt: epochAtZero }, { initialAt: epochAtZero - 1 },
+    { fullAt: epochAtZero + 30_001 }, { startedAt: 0 }]) {
+    await reporter.reportDisplay({ ...timing, ...invalid });
+  }
+  await reporter.initialize({ deployment: { tracesSampleRate: 0, nativeProfileSampleRate: 0 } });
+  await reporter.reportDisplay(timing);
+  await reporter.destroy();
+  expect(items.map(([header]) => header.type)).toEqual(['client_report']);
+  expect(items[0][1].discarded_events).toEqual([{ reason: 'sample_rate', category: 'span', quantity: 3 }]);
+});
+
 test('measurements belong to the root of the supplied span and metrics retain units', async () => {
   const { reporter, items } = receiver();
   const start = (name, parent = null) => reporter.beginTrace({ name, operation: 'task', parent });

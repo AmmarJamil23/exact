@@ -3,6 +3,7 @@ package exact.local.reporter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import exact.android.ExactModuleContext
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
@@ -11,6 +12,7 @@ import io.sentry.ITransaction
 import io.sentry.MeasurementUnit
 import io.sentry.ProfileLifecycle
 import io.sentry.PropagationContext
+import io.sentry.ScopeBindingMode
 import io.sentry.ScopeType
 import io.sentry.ScreenshotStrategyType
 import io.sentry.Sentry
@@ -18,9 +20,11 @@ import io.sentry.SentryAttributes
 import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
+import io.sentry.SentryLongDate
 import io.sentry.SpanContext
 import io.sentry.SpanId
 import io.sentry.SpanStatus
+import io.sentry.TransactionOptions
 import io.sentry.android.core.SentryAndroid
 import io.sentry.cache.EnvelopeCache
 import io.sentry.logger.SentryLogParameters
@@ -270,6 +274,37 @@ private fun ExactModuleContext.reporter() = sessionResource(ReporterSession::cla
 suspend fun beginTrace(context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?): ReportTrace {
     start(context)
     return context.reporter().begin(name, operation, parent)
+}
+
+suspend fun reportDisplay(
+    context: ExactModuleContext, name: String, epochAtZero: Double, startedAt: Double?,
+    initialAt: Double, fullAt: Double
+) {
+    val now = System.currentTimeMillis().toDouble()
+    val startedAtMs = when {
+        startedAt != null -> startedAt
+        Build.VERSION.SDK_INT >= 24 -> now - (SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+        else -> return
+    }
+    val initialMs = initialAt - startedAtMs
+    val fullMs = fullAt - startedAtMs
+    if (!(epochAtZero > 0 && startedAtMs > 0 && fullAt <= now + 1000 &&
+            initialMs >= 0 && initialMs <= fullMs && fullMs <= 30_000)) return
+    start(context)
+    val begin = (startedAtMs * 1_000_000).toLong()
+    fun at(ms: Double) = SentryLongDate(begin + (ms * 1_000_000).toLong())
+    val root = Sentry.startTransaction(name, "navigation", TransactionOptions().apply {
+        startTimestamp = at(0.0)
+        scopeBindingMode = ScopeBindingMode.OFF
+    })
+    fun mark(stage: String, label: String, elapsed: Double) {
+        val child = root.startChild("ui.load.${stage}_display", label, at(0.0))
+        root.setMeasurement("time_to_${stage}_display", elapsed, MeasurementUnit.Duration.MILLISECOND)
+        child.finish(SpanStatus.OK, at(elapsed))
+    }
+    mark("initial", "Time To Initial Display", initialMs)
+    mark("full", "Time To Full Display", fullMs)
+    root.finish(SpanStatus.OK, at(fullMs))
 }
 
 private fun checkValue(value: Double, unit: String?) {

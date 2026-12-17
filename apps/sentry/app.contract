@@ -9,8 +9,26 @@ style Send:
   border-width=0
   border-radius=10
 
+type Clock = {
+  epochAtZero: number,
+}
+
 component App:
+  resource clock = exactTime() as shape Clock
   resource reporting = startReporting() as shape bool
+  mutation display as shape bool
+  state firstFrame = 0
+  state displayed = false
+  task initial when firstFrame == 0:
+    every(frame, markInitial)
+  task ready when !displayed && !pending(reporting) && !failed(reporting):
+    every(frame, markFull)
+  action markInitial:
+    firstFrame = clock.epochAtZero + performanceNow()
+  action markFull:
+    let now = clock.epochAtZero + performanceNow()
+    displayed = true
+    send display = checkoutDisplayed(clock.epochAtZero, firstFrame > 0 ? firstFrame : now, now)
   mutation receipt as shape string
   mutation reply as shape string then clear
   state note = ""

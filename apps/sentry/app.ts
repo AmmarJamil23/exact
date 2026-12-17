@@ -1,5 +1,6 @@
 import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
+  reportDisplay,
 } from 'local/reporter';
 import { reportAction, webProfile } from './report';
 
@@ -17,6 +18,11 @@ export async function startReporting(): Promise<boolean> {
       contexts: [],
     },
   });
+  return true;
+}
+
+export async function checkoutDisplayed(epochAtZero: number, initialAt: number, fullAt: number): Promise<boolean> {
+  await reportDisplay({ name: 'Checkout', epochAtZero, startedAt: null, initialAt, fullAt });
   return true;
 }
 

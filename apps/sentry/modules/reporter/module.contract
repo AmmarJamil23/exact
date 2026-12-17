@@ -95,6 +95,7 @@ module:
   async flush(timeoutMs: int) -> unit
   async controlReplay(action: string) -> bool
   async replayId() -> string?
+  async reportDisplay(name: string, epochAtZero: number, startedAt: number?, initialAt: number, fullAt: number) -> unit
   async beginTrace(name: string, operation: string, parent: ReportTrace?) -> ReportTrace
   async setMeasurement(trace: ReportTrace, name: string, value: number, unit: string?) -> unit
   async traceHeaders(trace: ReportTrace) -> ReportHeaders

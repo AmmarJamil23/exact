@@ -306,6 +306,30 @@ for an unrelated report. Set `tracesSampleRate` between 0 and 1 at
 startup. The sample records every trace. A value of 0 skips trace
 storage while keeping errors and the sampling decision on requests.
 
+### Time the first screen
+
+Open the sample and look for the `Checkout` navigation trace. It has
+two children. `ui.load.initial_display` ends at the first frame callback.
+`ui.load.full_display` ends at the first frame with the buttons ready.
+The two times can be equal. Look for `time_to_initial_display` and
+`time_to_full_display` in milliseconds on the root. They measure frame
+callbacks. Only an outside observer can verify presentation on screen.
+
+The [Contract](app.contract) takes one timestamp for each milestone.
+Each task stops as soon as it records that frame. The [app](app.ts)
+passes these times to `reportDisplay` after the content is ready.
+On a fresh native launch the starting point is process creation.
+On the web it is the app's clock origin, so embedding the app late
+doesn't charge the surrounding page's load time to the screen.
+
+For subsequent screens, pass a stable screen name and set `startedAt`
+to `clock.epochAtZero + performanceNow()` in the action that opens
+the screen. Use the same clock for `initialAt` and `fullAt`. Keep
+`epochAtZero` from `exactTime()` and gate the second task on the content
+the user needs. Incomplete or out-of-order frames and loads over 30
+seconds are skipped. Use live traces for profiling and for nesting
+network requests.
+
 ### Trace navigation and HTTP requests
 
 Give each screen a stable name. Pass its trace as `parent` to
