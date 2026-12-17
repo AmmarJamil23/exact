@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
 import {
-  remoteParent, reportAction, reportMessage, traceparent, traceRequest, withErrorReporting, withExpoUpdate, withTrace,
+  remoteParent, reportAction, reportMessage, reportingOptions, traceparent, traceRequest, withErrorReporting,
+  withExpoUpdate, withTrace,
 } from '../report.ts';
 
 function receiver() {
@@ -31,6 +32,29 @@ async function readyReceiver() {
 const anonymous = {
   tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null,
 };
+
+test('a minimal deployment records errors with fresh metadata and no optional telemetry', async () => {
+  const { reporter, items } = receiver();
+  const options = { dsn: clientOptions.dsn, environment: 'test' };
+  const previous = reportingOptions({ ...options, tracesSampleRate: 1 });
+  expect(previous.tracesSampleRate).toBe(1);
+  previous.tags.push({ key: 'private', value: 'data' });
+  previous.contexts.push({ name: 'private' });
+  const deployment = reportingOptions(options);
+  expect(deployment).toEqual({
+    ...options, release: null, dist: null, trackSessions: false,
+    errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0,
+    mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
+    webProfile: null, webInteractions: false, mobileReplay: null, webReplay: null, tags: [], contexts: [],
+  });
+  await reporter.initialize({ deployment });
+  const action = { name: 'Sync', operation: 'sync' };
+  const id = await reportAction(reporter, action, () => { throw new Error(); }, id => id);
+  await reporter.destroy();
+  expect(items.map(([header]) => header.type)).toEqual(['event', 'client_report']);
+  expect(items[1][1].discarded_events).toEqual([{ reason: 'sample_rate', category: 'span', quantity: 1 }]);
+  expect(items[0][1]).toMatchObject({ event_id: id, environment: 'test' });
+});
 
 test('beforeSend can redact the final report without transmitting the original error', async () => {
   const { reporter, items } = await readyReceiver();

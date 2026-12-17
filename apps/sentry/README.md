@@ -310,8 +310,9 @@ Pass the supplied trace as `details.trace` on errors or messages, or
 `trace` on logs and metrics. The helper calls `finishTrace` on success
 and failure. If recording fails, the operation still runs. Use `null`
 for an unrelated report. Set `tracesSampleRate` between 0 and 1 at
-startup. The sample records every trace. A value of 0 skips trace
-storage while keeping errors and the sampling decision on requests.
+startup. The sample records every trace. A value of 0 skips local root
+traces while keeping errors and the sampling decision on requests.
+The browser SDK can still report a count of discarded spans.
 
 `errorSampleRate` controls the fraction of errors and messages the SDK
 keeps, independently of traces. Leave it at 1 to verify event IDs. At
@@ -682,8 +683,8 @@ consent and storage policy before enabling either one.
 ### Record a masked mobile replay
 
 The sample leaves recording off. To try it with synthetic data, set
-`trackSessions: true` in [app.ts](app.ts) and replace `mobileReplay: null`
-with the following setting.
+`trackSessions: true` in [app.ts](app.ts) and add the following setting
+in the same call to `reportingOptions`.
 
 ```ts
 mobileReplay: { sessionSampleRate: 0, onErrorSampleRate: 1 },
@@ -899,7 +900,27 @@ On web, install the browser dependencies and esbuild versions from
 Run `bun apps/sentry/tests/replay.browser.mjs` when upgrading the SDK to
 check isolation with a second SDK on the page.
 The [module declaration](modules/reporter/module.contract) supplies the
-TypeScript argument types. Each call gets a fresh scope. Use a short,
+TypeScript argument types. Use [`reportingOptions`](report.ts) to set
+the public DSN and environment. The defaults keep all reported errors
+and messages. Tracing, release health, profiling, screenshots, view
+hierarchies, replay and interaction monitoring are opt-in. The sample
+also enables tracing. Call `initialize` once you have permission to report.
+
+```ts
+import { initialize } from 'local/reporter';
+import { reportingOptions } from './report';
+
+export async function startReporting(): Promise<boolean> {
+  const deployment = reportingOptions({
+    dsn: 'http://public@127.0.0.1:48761/1',
+    environment: 'development',
+  });
+  await initialize({ deployment });
+  return true;
+}
+```
+
+Each call gets a fresh scope. Use a short,
 non-sensitive description and omit user IDs unless you intend to send them.
 
 ```ts

@@ -2,28 +2,18 @@ import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
   reportDisplay,
 } from 'local/reporter';
-import { reportAction, reportMessage, webProfile } from './report';
+import { reportAction, reportMessage, reportingOptions, webProfile } from './report';
 
 export async function startReporting(): Promise<boolean> {
   await initialize({
-    deployment: {
+    deployment: reportingOptions({
       dsn: 'http://public@127.0.0.1:48761/1',
-      environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
-      trackSessions: false,
-      errorSampleRate: 1,
+      environment: 'development',
+      release: 'dev.exact.sentrysample@local',
       tracesSampleRate: 1,
-      nativeProfileSampleRate: 0,
-      mobileViewHierarchy: false,
-      iosScreenshots: false,
-      appleMetricKit: false,
-      androidAnr: null,
       webProfile: webProfile(0),
-      webInteractions: false,
-      mobileReplay: null,
-      webReplay: null,
       tags: [{ key: 'example', value: 'checkout' }],
-      contexts: [],
-    },
+    }),
   });
   return true;
 }

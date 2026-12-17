@@ -4,6 +4,18 @@ import type {
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
+export function reportingOptions(
+  options: Pick<ReportDeployment, 'dsn' | 'environment'> & Partial<ReportDeployment>,
+): ReportDeployment {
+  return {
+    release: null, dist: null, trackSessions: false,
+    errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0,
+    mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
+    webProfile: null, webInteractions: false, mobileReplay: null, webReplay: null,
+    tags: [], contexts: [], ...options,
+  };
+}
+
 type Span = { name: string; operation: string; parent?: ReportTrace | null; remote?: ReportParent | null };
 type Outcome = { failed: boolean; attributes: ReportTag[]; httpStatus: number | null };
 type Tracing = {
