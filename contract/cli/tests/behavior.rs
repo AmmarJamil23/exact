@@ -54,3 +54,105 @@ fn conditional_description_uses_the_runner_region_links() {
     let row = scene.nodes.iter().find(|n| n.node == detail).unwrap();
     assert_eq!((list.y, row.x, row.width), (24., 40., 160.));
 }
+
+#[test]
+fn lifted_actions_capture_only_the_inputs_their_calls_read() {
+    use exact_plan::{Plan, Value};
+    use exact_runner::{Event, Kernel, Runner};
+
+    let source = r#"component App:
+  state result = ""
+  action record(tag: string, value: number):
+    result = `${tag}=${value}`
+  provide:
+    scale = 3
+    unused = 99
+  view:
+    column:
+      Panel(step=2, base=5, save=record("save"), reset=record("reset"))
+      text result
+
+component Panel:
+  props:
+    step: number
+    base: number
+    save: action
+    reset: action
+  inject:
+    scale: number
+    unused: number
+  state count = 0
+  derive scaled = base * scale
+  derive total = scaled + 1
+  action bump:
+    count = count + step
+  action submit:
+    if total > 0:
+      commit(total)
+  action commit(base: number):
+    bump()
+    save(base)
+  action clear:
+    reset(0)
+  view:
+    column:
+      button press=bump testId="bump":
+        text `${count}` testId="count"
+      Leaf(run=submit)
+      button "Clear" press=clear testId="clear"
+
+component Leaf:
+  props:
+    run: action
+  action go:
+    run()
+  view:
+    button "Go" press=go testId="go"
+"#;
+    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let params = |name: &str| {
+        let action = plan
+            .actions
+            .iter()
+            .find(|a| plan.str(a.name) == name)
+            .unwrap();
+        let range = action.params;
+        plan.params[range.start as usize..(range.start + range.len) as usize]
+            .iter()
+            .map(|p| plan.str(p.name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(params("bump#1"), ["@capture:1:0"]);
+    assert_eq!(
+        params("submit#1"),
+        [
+            "@capture:1:0",
+            "@capture:1:1",
+            "@capture:1:2",
+            "@capture:1:a2:0"
+        ]
+    );
+    assert_eq!(
+        &params("commit#1")[..2],
+        ["@capture:1:0", "@capture:1:a2:0"]
+    );
+    assert_eq!(params("commit#1").len(), 3);
+    assert_eq!(params("clear#1"), ["@capture:1:a3:0"]);
+    assert_eq!(params("go#2").len(), 4);
+    assert_eq!(
+        plan.handlers.iter().map(|h| h.args.len).collect::<Vec<_>>(),
+        [1, 4, 1]
+    );
+    let mut runner =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    for (id, result) in [("bump", ""), ("go", "save=16"), ("clear", "reset=0")] {
+        let kernel = runner.kernel();
+        let view = kernel
+            .node_by_key(kernel.find_by_test_id(id)[0])
+            .unwrap()
+            .id;
+        runner.dispatch(view, Event::Press).unwrap();
+        assert_eq!(runner.slot("result"), Some(&Value::str(result)));
+    }
+    assert_eq!(runner.slot("count#1"), Some(&Value::Number(4.0)));
+}
