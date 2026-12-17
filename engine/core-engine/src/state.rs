@@ -11,6 +11,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
     pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
     pub(super) env: exact_core::layout_seam::LayoutEnv,
@@ -150,6 +151,7 @@ impl WindowState {
             env: self.env.as_deref().map(|env| {
                 Box::new(BoxedEnv {
                     chain: None,
+                    keyboard_reported: false,
                     ..*env
                 })
             }),

@@ -779,6 +779,8 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         let activities = if let Some(make) = service {
             let mut service = make();
             service.origin = origin;
+            #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+            service.subscribe(channels.input.clone());
             if core.set_activities(true, None) != Verdict::Accepted {
                 return Err("cannot link the activity display".into());
             }

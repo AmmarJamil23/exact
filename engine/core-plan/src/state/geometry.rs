@@ -6,7 +6,7 @@ use exact_plan::{ResourcesRow, TypeKind, TypesId};
 mod chain;
 pub use chain::NativeBand;
 
-pub(crate) type Project = fn(&Plan, &ResourcesRow, &Reading) -> Option<Value>;
+pub(crate) type Project = fn(&Plan, &ResourcesRow, Option<&Reading>) -> Option<Value>;
 
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct Reading {
@@ -14,7 +14,35 @@ pub(crate) struct Reading {
     frame: Option<[f64; 4]>,
     safe: Option<[i32; 4]>,
     regions: Option<[[i32; 4]; 5]>,
+    minimum: Option<[i32; 4]>,
+    keyboard: Option<Keyboard>,
     generation: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Keyboard {
+    occupancy: [i32; 4],
+    bottom: i32,
+}
+
+/// A keyboard read can be the only reason to sample a mounted controller.
+pub fn geometry_keyboard(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactGeometry"
+            && plan.type_(row.ty).fields.iter().any(|id| {
+                let f = plan.field(id);
+                match plan.str(f.name) {
+                    "keyboard" => true,
+                    "observations" => plan.type_(f.ty).elem.is_some_and(|ty| {
+                        plan.type_(ty)
+                            .fields
+                            .iter()
+                            .any(|i| plan.str(plan.field(i).name) == "keyboard")
+                    }),
+                    _ => false,
+                }
+            })
+    })
 }
 
 fn record(
@@ -38,35 +66,87 @@ fn record(
     Some(Value::record(fields))
 }
 
-fn optional(
-    plan: &Plan,
-    ty: TypesId,
-    available: bool,
-    read: impl FnOnce(TypesId) -> Option<Value>,
-) -> Option<Value> {
-    let row = plan.type_(ty);
-    if row.kind != TypeKind::Option {
-        return None;
+// Admission checks all nested types once. During publication an unavailable
+// family needs no temporary record, even for a large requested shape.
+#[derive(Clone, Copy)]
+struct Projection<'a> {
+    plan: &'a Plan,
+    checking: bool,
+}
+
+impl Projection<'_> {
+    fn optional(
+        self,
+        ty: TypesId,
+        available: bool,
+        read: impl FnOnce(TypesId) -> Option<Value>,
+    ) -> Option<Value> {
+        if !available && !self.checking {
+            return Some(Value::NONE);
+        }
+        let plan = self.plan;
+        let row = plan.type_(ty);
+        if row.kind != TypeKind::Option {
+            return None;
+        }
+        let inner = row.elem?;
+        let value = read(inner)?;
+        if !available && !value.conforms(plan, inner) {
+            return None;
+        }
+        Some(if available {
+            Value::some(value)
+        } else {
+            Value::NONE
+        })
     }
-    let value = read(row.elem?)?;
-    Some(if available {
-        Value::some(value)
-    } else {
-        Value::NONE
+}
+
+fn lengths(plan: &Plan, ty: TypesId, names: [&str; 4], units: [i32; 4]) -> Option<Value> {
+    record(plan, ty, |name, _| {
+        let i = names.iter().position(|key| *key == name)?;
+        Some(Value::Number(f64::from(units[i]) / 64.))
     })
 }
 
-pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: &Reading) -> Option<Value> {
+const EDGES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+fn keyboard(fields: Projection<'_>, ty: TypesId, keys: Option<Keyboard>) -> Option<Value> {
+    let plan = fields.plan;
+    fields.optional(ty, keys.is_some(), |inner| {
+        let rect = keys.map_or([0; 4], |k| k.occupancy);
+        record(plan, inner, |name, field| match name {
+            "docked" => fields.optional(field, true, |_| Some(Value::Bool(rect[3] > 0))),
+            "occupancy" | "guide" => fields.optional(field, name == "occupancy", |ty| {
+                lengths(plan, ty, ["x", "y", "width", "height"], rect)
+            }),
+            "near" | "away" => fields.optional(field, false, |ty| {
+                record(plan, ty, |edge, _| {
+                    EDGES.contains(&edge).then_some(Value::Bool(false))
+                })
+            }),
+            _ => None,
+        })
+    })
+}
+
+pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>) -> Option<Value> {
+    let fields = Projection {
+        plan,
+        checking: reading.is_none(),
+    };
+    let empty = Reading::default();
+    let reading = reading.unwrap_or(&empty);
     let ty = row.ty;
     if plan.str(row.source) == "exactNativeChain" {
-        return chain::project(plan, ty, reading);
+        return chain::project(fields, ty, reading);
     }
     let available = reading.frame.is_some();
     let [x, y, width, height] = reading.frame.unwrap_or_default();
     record(plan, ty, |name, ty| match name {
         "available" => Some(Value::Bool(available)),
         "generation" => Some(Value::Number(reading.generation as f64)),
-        "frame" | "size" => optional(plan, ty, available, |inner| {
+        "frame" | "size" => fields.optional(ty, available, |inner| {
             record(plan, inner, |axis, _| {
                 Some(Value::Number(match axis {
                     "x" if name == "frame" => x,
@@ -77,7 +157,7 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: &Reading) -> Opt
                 }))
             })
         }),
-        "observations" => optional(plan, ty, available, |inner| {
+        "observations" => fields.optional(ty, available, |inner| {
             record(plan, inner, |family, edges| {
                 let band = match family {
                     "safeArea" => reading.safe,
@@ -86,22 +166,32 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: &Reading) -> Opt
                     "layoutMarginsCorners" => reading.regions.map(|r| r[2]),
                     "readableContent" => reading.regions.map(|r| r[3]),
                     "readableContentCorners" => reading.regions.map(|r| r[4]),
+                    "systemMinimumLayoutMargins" => reading.minimum,
+                    "keyboard" => reading.keyboard.map(|k| [0, 0, k.bottom, 0]),
+                    "readableContentGuide" | "keyboardUndocked" | "bar" => None,
                     _ => return None,
                 };
-                optional(plan, edges, band.is_some(), |insets| {
-                    let [top, right, bottom, left] = band.unwrap_or_default();
-                    record(plan, insets, |edge, _| {
-                        Some(Value::Number(
-                            f64::from(match edge {
-                                "top" => top,
-                                "right" => right,
-                                "bottom" => bottom,
-                                "left" => left,
-                                _ => return None,
-                            }) / 64.,
-                        ))
-                    })
+                fields.optional(edges, band.is_some(), |ty| {
+                    lengths(plan, ty, EDGES, band.unwrap_or_default())
                 })
+            })
+        }),
+        "keyboard" => keyboard(fields, ty, reading.keyboard),
+        // Validate the requested schema even for capabilities without a report.
+        // An absent native adjustment is distinct from a measured zero.
+        "scroll" => fields.optional(ty, false, |ty| {
+            record(plan, ty, |field, ty| match field {
+                "adjustedContentInset" => lengths(plan, ty, EDGES, [0; 4]),
+                _ => None,
+            })
+        }),
+        "chrome" => fields.optional(ty, false, |ty| {
+            record(plan, ty, |field, ty| match field {
+                "verticalBarEdge" | "overscan" => {
+                    fields.optional(ty, false, |_| Some(Value::str("")))
+                }
+                "sidebarAvailable" => fields.optional(ty, false, |_| Some(Value::Bool(false))),
+                _ => None,
             })
         }),
         _ => None,
@@ -114,9 +204,7 @@ pub(crate) fn valid(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -
         && row.initial.len == 0
         && row.placeholder_value.len == 0
         && exact_core_data::host_facts::literal_target(plan, row).is_some_and(|s| !s.is_empty())
-        && project
-            .and_then(|f| f(plan, row, &Reading::default()))
-            .is_some()
+        && project.and_then(|f| f(plan, row, None)).is_some()
 }
 
 struct Entry {
@@ -128,6 +216,7 @@ struct Entry {
 pub(super) struct Samples {
     project: Project,
     safe: bool,
+    keyboard: bool,
     chain: bool,
     entries: BTreeMap<usize, Entry>,
     generation: u64,
@@ -149,8 +238,8 @@ impl Samples {
                     .fields
                     .iter()
                     .any(|i| plan.str(plan.field(i).name) == "observations");
-                let answer =
-                    project(plan, row, &Reading::default()).ok_or("invalid geometry shape")?;
+                let answer = project(plan, row, Some(&Reading::default()))
+                    .ok_or("invalid geometry shape")?;
                 entries.insert(
                     index,
                     Entry {
@@ -166,6 +255,7 @@ impl Samples {
                 project,
                 entries,
                 safe,
+                keyboard: geometry_keyboard(plan),
                 chain,
                 generation: 0,
             })
@@ -232,6 +322,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|g| g.chain)
     }
 
+    pub fn reads_keyboard_geometry(&self) -> bool {
+        DATA && self
+            .state
+            .as_ref()
+            .and_then(|s| s.geometry.as_ref())
+            .is_some_and(|g| g.keyboard)
+    }
+
     pub fn reads_safe_geometry(&self) -> bool {
         DATA && self
             .state
@@ -254,6 +352,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             chain: None,
             frame: Some(frame.rect.map(|v| v as f64 / 64.)),
             safe: frame.owner.map(|owner| clip(owner, owner.band)),
+            minimum: frame.owner.and_then(|owner| {
+                let [left, right] = owner.minimum_margins?;
+                Some(clip(owner, [0, right, 0, left]))
+            }),
+            keyboard: frame.owner.and_then(|owner| {
+                let depth = owner.keyboard?;
+                Some(Keyboard {
+                    occupancy: [0, owner.size.height - depth, owner.size.width, depth],
+                    bottom: clip(owner, [0, 0, depth, 0])[2],
+                })
+            }),
             regions: frame
                 .owner
                 .and_then(|owner| owner.regions.map(|bands| bands.map(|b| clip(owner, b)))),
@@ -269,16 +378,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         environment: impl FnOnce() -> (
             exact_core::layout_seam::LayoutEnv,
             Option<alloc::rc::Rc<[NativeBand]>>,
+            bool,
         ),
     ) -> Result<(), String> {
         if !DATA || !host.dirty() || host.in_flight() || !self.reads_geometry() {
             return Ok(());
         }
-        let (env, bands) = environment();
+        let (env, bands, measured_keyboard) = environment();
         let mut document =
             OwnerBlock::from_points(env.viewport[0], env.viewport[1], env.safe_area, true);
         if let Some(owner) = &mut document {
             owner.regions = env.regions.units();
+            if measured_keyboard {
+                let depth = f64::from(env.keyboard_height - env.keyboard_gap) * 64.;
+                owner.keyboard = Some(((depth + 0.5) as i32).clamp(0, owner.size.height));
+            }
         }
         for turn in 0..=8 {
             let state = self.state.as_ref().unwrap();
@@ -303,7 +417,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 };
                 reading.generation = entry.reading.generation;
                 let project = |reading: &Reading| {
-                    (samples.project)(&self.plan, row, reading).expect("admitted geometry")
+                    (samples.project)(&self.plan, row, Some(reading)).expect("admitted geometry")
                 };
                 if entry.target == target
                     && (reading == entry.reading || project(&reading) == entry.answer)

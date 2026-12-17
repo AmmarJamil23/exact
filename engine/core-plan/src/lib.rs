@@ -87,9 +87,9 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, is_carryable_root_slot, mouse_record,
-    needs_session, types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock,
-    Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, is_carryable_root_slot,
+    mouse_record, needs_session, types_compatible, ActionError, Admitted, CarryReport, NativeBand,
+    OwnerBlock, Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;

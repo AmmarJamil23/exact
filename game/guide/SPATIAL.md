@@ -391,6 +391,50 @@ EXACT_MODEL_CORPUS=/path/to/assets cargo test --locked --manifest-path game/Carg
 
 `CORPUS_PACKING` counts each distinct baked model once and reports raw and packed bytes before compression. The test checks every restored record against its bake after timing the import. Pictures and the archive index are outside both totals.
 
+## Layer a gesture over a run
+
+To reach over one shoulder without breaking stride, export only root and leg curves in `run` and only upper-body curves in `reach`. Keep the distance into the current stride and the number of ticks since the reach began in the game’s own state. In this example a stride covers two metres, so the distance wraps at two. In `present`, emit the returned `Animate` beside `ModelLook`.
+
+`seek` sets the position in units of `ONE` per clip tick. `set_rate` tells the renderer how far to advance the run between game ticks. The reach keeps the default rate of one clip tick per game tick.
+
+```rust
+use exact_game_3d::Animate;
+use exact_game_clips::{Clip, Fading, FrameClips, Library, Mode, Playback, Playing, ONE};
+use exact_game_core::Curve;
+
+fn gesture(lib: &Library, metres: f32, metres_per_tick: f32, age: u32) -> Animate {
+    let mut run = Playing::new(lib.id("run").unwrap(), Mode::Loop);
+    let units_per_metre = lib.clip(run.clip()).length() as f32 * ONE as f32 / 2.0;
+    run.seek((metres * units_per_metre) as u32);
+    run.set_rate((metres_per_tick * units_per_metre) as i32);
+
+    let mut reach = Playing::new(lib.id("reach").unwrap(), Mode::Once);
+    reach.seek(age.min(lib.clip(reach.clip()).length()) * ONE as u32);
+    let mix = Fading { from: run, elapsed: 32_768, ticks: 65_536, ease: Curve::Linear };
+    Animate(FrameClips::read(lib, Playback::Fading(&reach, &mix)))
+}
+
+let run = Clip::build("run", 32).finish().unwrap();
+let reach = Clip::build("reach", 12).finish().unwrap();
+let lib = Library::new(vec![run, reach], vec![]).unwrap();
+let Animate(clips) = gesture(&lib, 0.5, 0.125, 3);
+let tick = ONE as u64;
+for part in [0, tick - 1] {
+    let mut pair = clips.at(part as f32 / tick as f32);
+    let legs = pair.next().unwrap();
+    let arms = pair.next().unwrap();
+    assert_eq!(legs.position, 8 * tick + 2 * part);
+    assert_eq!(arms.position, 3 * tick + part);
+    for weight in [legs.weight, arms.weight] {
+        assert!((weight - 0.5).abs() <= 1.0 / 65_536.0);
+    }
+}
+```
+
+The example uses a fade so the clips can run at different speeds. Each tick starts halfway through a long fade. The weights move by at most 1/65,536 between ticks and reset to 0.5 at the next tick. Keep the curves separate so this small change cannot move a joint.
+
+`Animate` samples each node’s translation, rotation and scale separately. If only one clip with positive weight supplies a curve, it has full influence. If none does, that channel keeps its rest value. For a transition where both clips should affect the same joint, let the fade advance normally. For example, to fade from a run to a stop, key the legs at rest in `idle`. If you omit those curves, the legs keep running until the run weight reaches zero.
+
 ## Make a 3D scene look great
 
 Every lit-3D feature is opt-in so a game pays only for what it enables:
@@ -532,6 +576,50 @@ To replay the same input at every shot, append the script path to each name and 
 Each script path gets its own host. Shots without a script share another. Each `--playtest` save always opens separately. If the host keeps a persistent save, omit `--grouped`.
 
 For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws.
+
+## Check a boot between ticks
+
+After `renderer.advance`, sample a point on the sole at the start, middle and end of a tick. This test follows one world instance with a `Place` that moves continuously and keeps a positive scale. Pass the loaded catalogue and records, the character’s `Model`, a node name such as `"Boot.R"` and the sole’s offset in that node’s local coordinates.
+
+```rust
+use exact_game_3d::{AnimationState, ModelLook};
+use exact_game_asset::{animation::AnimatedModel, Catalogue, Model};
+use exact_game_core::{math::{Lerp, Vec3}, Sim};
+use exact_game_render_core::Place;
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn sample_boot(
+    sim: &Sim, animation: &AnimationState, catalogue: &Catalogue<'_>,
+    records: &[(u64, &[u8])], model: Model, name: &str, offset: Vec3,
+) -> [Vec3; 3] {
+    let looks = sim.looks();
+    let (owner, _) = unique(looks.instances::<ModelLook>().filter(|(_, l)| l.model == model))
+        .expect("expected one instance of the character model");
+    let digest = catalogue.find(model.0).unwrap().digest;
+    let (_, bytes) = records.iter().find(|(d, _)| *d == digest).unwrap();
+    let rig = AnimatedModel::read(bytes).unwrap();
+    let node = unique((0..rig.node_count()).filter(|&i| rig.node(i).unwrap().name == name))
+        .expect("expected one node with that name on the character");
+
+    let (now, before) = looks.row::<Place>(owner).unwrap();
+    let start = before.unwrap_or(now).0.admitted();
+    [0.0, 0.5, 1.0].map(|phase| {
+        let boot = animation.node(None, owner, (sim.tick(), phase), node).unwrap();
+        start.lerp(now.0.admitted(), phase).transform(boot.point(offset))
+    })
+}
+
+assert_eq!(unique([3].into_iter()), Some(3));
+assert_eq!(unique([3, 5].into_iter()), None);
+```
+
+`AnimationState::node` takes the baked node index. A skin’s joint index, the source glTF index or a different model’s node of the same name can all point elsewhere. If several characters share a model, use a game-specific look to select the character before calling `unique`. For a view instance, pair `view.looks()` with `Some(view.id())`.
+
+Check the sole’s height above ground midway through a swing. Seeking each tick with `Playing::set_rate(0)` holds the previous animation pose until phase one even as the owner moves. Keep gameplay contact checks in the simulation.
 
 ## Check the delivered pixels
 

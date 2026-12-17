@@ -7,12 +7,20 @@ use gtk4::{
 };
 use std::fmt::Write;
 
-// An empty GTK cycle can finish between native activation and the reply.
+pub(super) fn wheel_step(
+    shift: i32,
+    mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
+) -> bool {
+    // A shifted document still needs its rows from the worker.
+    shift == 0 && events.any(|(unit, stop)| unit == gdk::ScrollUnit::Wheel && !stop)
+}
+
+// An input arriving just after paint can miss the next refresh.
 // Advance only the pending clock source. GTK still runs layout and paint.
-pub(super) fn draw_activation(window: &Window) {
+pub(super) fn draw_input(widget: &Widget) {
     use glib::translate::{from_glib_none, ToGlibPtr};
     let context = glib::MainContext::default();
-    let Some(clock) = window.frame_clock().filter(|_| context.is_owner()) else {
+    let Some(clock) = widget.frame_clock().filter(|_| context.is_owner()) else {
         return;
     };
     // SAFETY: GTK owns the clock and its sources on this thread. Keep the

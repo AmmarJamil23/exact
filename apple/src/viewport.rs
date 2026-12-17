@@ -236,6 +236,27 @@ macro_rules! appkit_inset_entry {
     ($prefix:literal, $session:ty) => {
         /// # Safety
         /// The session is live and exclusive.
+        /// Both reports are readable for this call.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "update_sheet")]
+        pub unsafe extern "C" fn exact_session_update_sheet(
+            raw: *mut c_void,
+            owner: $crate::ContentOwnerId,
+            report: *const $crate::OwnerSample,
+            geometry: *const exact_engine_api::SheetGeometry,
+        ) -> i32 {
+            let (Some(&report), Some(&geometry)) = (report.as_ref(), geometry.as_ref()) else {
+                return -1;
+            };
+            let s = &mut *raw.cast::<$session>();
+            let result = s
+                .engine()
+                .map(|e| e.engine.update_sheet(owner, report, geometry));
+            s.record_resize_with_insets(result)
+        }
+
+        /// # Safety
+        /// The session is live and exclusive.
         #[export_name = concat!($prefix, "resize_with_window_insets")]
         pub unsafe extern "C" fn exact_session_resize_with_window_insets(
             raw: *mut c_void,
