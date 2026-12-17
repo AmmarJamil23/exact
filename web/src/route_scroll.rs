@@ -385,6 +385,8 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
         include_str!("route-receipt.js"),
     ]
     .concat();
+    let plain = kinds.is_empty() && !private && !shell_travel && plan.route_guards.is_empty();
+    let source = select_template(&source, "focus-only", plain && back_or_select(plan));
     let source = select_template(&source, "private-rows", paths.is_some());
     let source = select_template(&source, "shell-travel", shell_travel);
     let source = select_template(&source, "route-scroll", !kinds.is_empty());

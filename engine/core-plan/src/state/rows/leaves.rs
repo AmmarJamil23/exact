@@ -34,38 +34,39 @@ impl Rows {
             .projection
             .as_ref()
             .map_or(&[][..], |x| x.numbers.as_slice());
+        // Each prepared binding reads the one subscribed slot before any branch.
+        let fixed = !numbers.is_empty() && numbers.len() == updates.bindings.len();
         let mut empty = BTreeSet::new();
         for (index, kept) in self.kept.iter().enumerate() {
-            let [slot] = kept.slots.as_slice() else {
+            let ([slot], []) = (kept.slots.as_slice(), kept.nested.as_slice()) else {
                 return Ok(None);
             };
-            if !kept.nested.is_empty() {
-                return Ok(None);
-            }
-            let (ready, mut reads) = reading_with(scope, empty, |scope| {
+            let mut refresh = |scope: &mut dyn Scope| {
                 plan.refresh(
                     p,
                     scope,
                     &kept.item,
                     index,
-                    previous.fields(*slot),
+                    (!fixed).then(|| previous.fields(*slot)),
                     &mut updates.values,
                     numbers,
                 )
-            })
+            };
+            let (ready, mut reads) = if fixed {
+                refresh(scope).map(|ready| (ready, BTreeSet::new()))
+            } else {
+                reading_with(scope, core::mem::take(&mut empty), refresh)
+            }
             .map_err(|e| e.at(exact_core_eval::ReadSite::Region(self.region)))?;
             if !ready {
                 return Ok(None);
             }
-            if reads != kept.reads {
+            if !fixed && reads != kept.reads {
                 updates.changed_reads.push((index, reads));
-                empty = BTreeSet::new();
             } else if reads.len() <= 1 {
                 // Removing the single shared input keeps the root allocation.
                 reads.pop_first();
                 empty = reads;
-            } else {
-                empty = BTreeSet::new();
             }
         }
         turn.table_work().count(|c| {

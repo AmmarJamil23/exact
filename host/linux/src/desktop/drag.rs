@@ -1,8 +1,9 @@
 //! Session-local GTK drag and drop (LLP 1231.000 D21).
 mod provider;
+mod spring;
 use super::*;
 use exact_core_engine::{
-    drag::{DragSource, DropReceiver, LocalDrag},
+    drag::{DragSource, DropReceiver, LocalDrag, SpringLink},
     CoreEngine,
 };
 use futures_channel::oneshot;
@@ -16,6 +17,7 @@ use std::sync::{
 pub(super) struct Site {
     pub(super) source: Option<DragSource>,
     receiver: Option<DropReceiver>,
+    spring: Option<SpringLink>,
 }
 impl Site {
     pub fn read(engine: &CoreEngine, node: u32, kind: Kind) -> Option<Box<Self>> {
@@ -27,7 +29,14 @@ impl Site {
         }
         let source = engine.drag_source(node);
         let receiver = engine.drop_receiver(node);
-        (source.is_some() || receiver.is_some()).then(|| Box::new(Self { source, receiver }))
+        let spring = engine.spring_link(node);
+        (source.is_some() || receiver.is_some() || spring.is_some()).then(|| {
+            Box::new(Self {
+                source,
+                receiver,
+                spring,
+            })
+        })
     }
 }
 
@@ -54,6 +63,14 @@ pub(super) enum Event {
         target: Target,
         path: Vec<(DropReceiver, [f64; 4])>,
     },
+    Spring {
+        id: Option<u64>,
+        frame: u64,
+        target: Target,
+        link: SpringLink,
+        open: Arc<Permission>,
+    },
+    Revoke,
     Exit(u64),
     End(u64),
     Close,
@@ -63,27 +80,60 @@ impl Event {
     pub fn current(&self, receipt: u64, live: impl Fn(Target) -> bool) -> bool {
         match self {
             Self::Begin { frame, target, .. }
+            | Self::Spring { frame, target, .. }
             | Self::Preview { frame, target, .. }
             | Self::Release { frame, target, .. } => *frame == receipt && live(*target),
-            Self::Exit(_) | Self::End(_) | Self::Close => true,
+            Self::Exit(_) | Self::End(_) | Self::Close | Self::Revoke => true,
         }
     }
 }
 
 #[derive(Default)]
-pub(super) struct Session(Option<(u64, LocalDrag)>);
+pub(super) struct Session {
+    held: Option<(u64, LocalDrag)>,
+    opened: Option<u64>,
+    revoked: bool,
+}
 impl Session {
     pub fn active(&self) -> bool {
-        self.0.is_some()
+        self.held.is_some()
     }
-    pub fn apply(&mut self, engine: &mut CoreEngine, event: Event) -> Result<(), String> {
+    // Consume the result of the opening on the first scope change.
+    pub fn leaves(&mut self, visit: u64, modal: bool) -> bool {
+        let opened = self.opened.take();
+        self.active() && !self.revoked && (modal || opened != Some(visit))
+    }
+
+    pub fn apply(
+        &mut self,
+        engine: &mut CoreEngine,
+        event: Event,
+    ) -> Result<Option<SpringLink>, String> {
+        if self.revoked && !matches!(event, Event::Close | Event::End(_)) {
+            return Ok(None);
+        }
         match event {
             Event::Begin {
                 id, source, answer, ..
             } => {
                 if !self.active() {
-                    self.0 = engine.begin_drag(&source)?.map(|drag| (id, drag));
+                    self.held = engine.begin_drag(&source)?.map(|drag| (id, drag));
                     let _ = answer.send(self.active());
+                }
+            }
+            Event::Spring { id, link, open, .. } => {
+                if id == self.held.as_ref().map(|(key, _)| *key) {
+                    let drag = self.held.as_mut().map(|(_, drag)| drag);
+                    if let Some(visit) = engine.open_spring(&link, drag, || open.claim())? {
+                        self.opened = id.map(|_| visit);
+                        return Ok(Some(link));
+                    }
+                }
+            }
+            Event::Revoke => {
+                self.revoked = true;
+                if let Some((_, drag)) = &mut self.held {
+                    engine.preview_drag(drag, &[])?;
                 }
             }
             Event::Release {
@@ -94,7 +144,7 @@ impl Session {
                 answer,
                 ..
             } => {
-                if let Some((_, drag)) = self.0.as_mut().filter(|(key, _)| *key == id) {
+                if let Some((_, drag)) = self.held.as_mut().filter(|(key, _)| *key == id) {
                     let accepted = engine.drop_item_if(drag, &receiver, point, || {
                         !answer.is_canceled() && open.claim()
                     })?;
@@ -102,23 +152,25 @@ impl Session {
                 }
             }
             Event::Preview { id, path, .. } => {
-                if let Some((_, drag)) = self.0.as_mut().filter(|(key, _)| *key == id) {
+                if let Some((_, drag)) = self.held.as_mut().filter(|(key, _)| *key == id) {
                     engine.preview_drag(drag, &path)?;
                 }
             }
             Event::Exit(id) => {
-                if let Some((_, drag)) = self.0.as_mut().filter(|(key, _)| *key == id) {
+                if let Some((_, drag)) = self.held.as_mut().filter(|(key, _)| *key == id) {
                     engine.preview_drag(drag, &[])?;
                 }
             }
-            Event::End(id) if self.0.as_ref().is_none_or(|(key, _)| *key != id) => {}
+            Event::End(id) if self.held.as_ref().is_none_or(|(key, _)| *key != id) => {}
             Event::Close | Event::End(_) => {
-                if let Some((_, drag)) = self.0.take() {
+                self.revoked = false;
+                self.opened = None;
+                if let Some((_, drag)) = self.held.take() {
                     engine.end_drag(drag)?;
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -138,7 +190,7 @@ struct Aim {
 
 struct Held {
     pending: Option<Arc<Permission>>,
-    hover: Option<(gdk::Drop, f64, f64)>,
+    hover: Option<(gdk::Drop, f64, f64, DragAction)>,
     preview: Option<(u64, Vec<(DropReceiver, [f64; 4])>)>,
     id: u64,
     drag: gdk::Drag,
@@ -151,6 +203,7 @@ struct Display {
     sites: RefCell<Vec<Hit>>,
     held: RefCell<Option<Held>>,
     tx: Sender<Action>,
+    spring: RefCell<spring::Hover>,
 }
 pub(super) struct Controller(Rc<Display>);
 
@@ -224,12 +277,12 @@ impl Display {
         else {
             return DragAction::empty();
         };
-        h.hover = Some((drop.clone(), x, y));
         let action = if aim.is_some() {
             DragAction::COPY
         } else {
             DragAction::empty()
         };
+        h.hover = Some((drop.clone(), x, y, action));
         if let Some(aim) = aim.filter(|a| a.path.iter().any(|(site, _)| site.observes())) {
             let frame = self.frame.get();
             if h.preview
@@ -262,13 +315,11 @@ impl Display {
                 };
                 h.hover.clone()
             };
-            if let Some((drop, x, y)) = hover {
+            if let Some((drop, x, y, last)) = hover {
                 let action = ui.status(root, &drop, x, y);
-                if action
-                    != drop
-                        .drag()
-                        .map_or(DragAction::empty(), |d| d.selected_action())
-                {
+                // The source's selected action can remain COPY while the
+                // Wayland destination has withdrawn its offer.
+                if action != last {
                     drop.status(action, action);
                 }
             }
@@ -342,6 +393,7 @@ impl Display {
         });
         let ui = self.clone();
         controller.connect_drag_end(move |_, drag, _| {
+            ui.stop_spring(drag);
             if let Some(held) = ui.held.borrow_mut().take_if(|held| &held.drag == drag) {
                 if let Some(open) = held.pending {
                     open.cancel();
@@ -380,6 +432,7 @@ impl Display {
         });
         let ui = self.clone();
         target.connect_drop(move |controller, drop, x, y| {
+            ui.spring.borrow_mut().leave(drop);
             let Some(Aim {
                 id,
                 target,
@@ -388,6 +441,12 @@ impl Display {
                 ..
             }) = controller.widget().and_then(|w| ui.aim(&w, drop, x, y))
             else {
+                // A stationary receiver can withdraw after X11 has already
+                // selected COPY. Finish our own outstanding drop as refused.
+                if ui.owns(drop) {
+                    drop.finish(DragAction::empty());
+                    return true;
+                }
                 return false;
             };
             let (answer, result) = oneshot::channel();
@@ -444,7 +503,9 @@ impl Controller {
             sites: RefCell::default(),
             held: RefCell::default(),
             tx,
+            spring: RefCell::default(),
         });
+        ui.observe(root);
         ui.lift(root);
         ui.destination(root);
         Self(ui)

@@ -174,7 +174,23 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
     let at = 32 * row.len();
     let before = source[..at].encode_utf16().count();
     let mut prev: &str = "";
-    for add in ["word\n", "_", "😸\r\n", "\r\n", "line\n**more**\n", ""] {
+    for (add, local) in [
+        ("word\n", true),
+        ("_", false),
+        ("😸\r\n", true),
+        ("\r\n", true),
+        ("line\n**more**\n", true),
+        ("[文🦊 *word*](https://example.org/a(b))", true),
+        ("https://example.org ", true),
+        ("[text](url) ![pic](img)", true),
+        ("[see\nthis](ref)", true),
+        ("[unfinished", false),
+        ("[one [two](b)](a)", true),
+        ("[text](url", false),
+        // As a standalone paragraph the URL would include the comma.
+        ("https://youtu.be/demo,\n---\n", false),
+        ("", true),
+    ] {
         doc.replace(before..before + prev.encode_utf16().count(), add)
             .unwrap();
         source.replace_range(at..at + prev.len(), add);
@@ -182,10 +198,14 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         let parsed = md::style(&source, Some(md::Range::new(0, doc.units() as u32)));
         let mut expected = vec![0; doc.units()];
         for span in parsed.spans {
-            let style = span.style & (md::BOLD | md::ITALIC | md::STRIKE);
+            let mut style = span.style & (md::BOLD | md::ITALIC | md::STRIKE);
+            if span.style & (md::LINK | md::IMAGE) != 0 && span.style & md::MARKER == 0 {
+                style |= md::LINK;
+            }
             expected[span.range.start as usize..span.range.end as usize].fill(style);
         }
         let mut view = doc.markdown().unwrap();
+        assert_eq!(view.context(97).len() <= 64, local, "{add:?}");
         if add == "word\n" {
             assert_eq!(view.context(97), prior.start + 1..prior.end + 1);
         }
@@ -196,7 +216,8 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
             for run in view.line(n) {
                 let flags = (u8::from(run.italic) * md::ITALIC)
                     | (u8::from(run.bold) * md::BOLD)
-                    | (u8::from(run.strike) * md::STRIKE);
+                    | (u8::from(run.strike) * md::STRIKE)
+                    | (u8::from(run.rgba == 0x1558b2ff) * md::LINK);
                 actual[run.range].fill(flags);
             }
             assert_eq!(

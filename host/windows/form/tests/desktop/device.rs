@@ -130,6 +130,18 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<()> {
+    markdown_edit("*Report* on visits to the museum")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_link_keeps_distant_markdown_edits_local() -> Result<()> {
+    markdown_edit("*Report* on visits to the [museum](https://example.org)")
+}
+
+#[cfg(feature = "markdown")]
+fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
 
@@ -160,7 +172,8 @@ fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<(
         node: 2,
     };
     let mut source = String::with_capacity(1 << 20);
-    for i in 0..16384 {
+    writeln!(source, "{first_row:<58}00000").unwrap();
+    for i in 1..16384 {
         writeln!(source, "{:<58}{i:05}", "*Report* on visits to the museum").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);

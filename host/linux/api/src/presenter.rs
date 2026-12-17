@@ -141,7 +141,7 @@ impl Provider {
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
             #[cfg(feature = "transfers")]
-            Self::Transfer => "transfer-v2",
+            Self::Transfer => "transfer-v3",
             Self::Plain => "plain-v2",
             Self::Commands => "commands-v6",
             Self::Local => "local-v1",
