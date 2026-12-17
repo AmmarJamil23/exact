@@ -1268,10 +1268,16 @@ pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool)
                 plan.str(field.name) == "observations"
                     && (!regions_only
                         || plan.type_(field.ty).elem.is_some_and(|ty| {
-                            plan.type_(ty)
-                                .fields
-                                .iter()
-                                .any(|id| plan.str(plan.field(id).name) != "safeArea")
+                            plan.type_(ty).fields.iter().any(|id| {
+                                matches!(
+                                    plan.str(plan.field(id).name),
+                                    "safeAreaCorners"
+                                        | "layoutMargins"
+                                        | "layoutMarginsCorners"
+                                        | "readableContent"
+                                        | "readableContentCorners"
+                                )
+                            })
                         }))
             })
     })

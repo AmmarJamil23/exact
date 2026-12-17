@@ -398,6 +398,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                 && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
         });
     let inspector = !plan.route_inspectors.is_empty();
+    let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
         || routed
             && (crate::selection::header_search(plan)
@@ -414,11 +415,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             || widget.is_some()
             || local
             || owner_keyboard
+            || keyboard_reader
             || clear_scroll
             || crate::selection::geometry_observations(plan, false),
         regions,
         routed,
-        owner_keyboard,
+        owner_keyboard: owner_keyboard || keyboard_reader,
         inspector,
         search_detail: owner_keyboard
             && plan.bindings.iter().any(|b| {
@@ -436,6 +438,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         reorder_credit,
         element_scroll: exact_core_link::plan_uses_element_scroll(plan),
         keep_height: owner_keyboard
+            || (routed && keyboard_reader)
             || matches!(widget, Some("overlays-content" | "resizes-visual")),
     }
 }
