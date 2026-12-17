@@ -683,13 +683,16 @@ On Android 11 or later, set the following in `startReporting` for a local
 test. Both rates are independent of transaction sampling.
 
 ```ts
-androidAnr: { nonFatalSampleRate: 1, profileSampleRate: 1 },
+androidAnr: { nonFatalSampleRate: 1, profileSampleRate: 1, nonFatalThresholdMs: 1500 },
 ```
 
 The first rate reports [hangs that recover](https://docs.sentry.io/platforms/android/responsiveness/non-fatal-anrs/).
 Look for a warning with mechanism `NonFatalAnr`, the main thread's stack
-and `contexts.non_fatal_anr.duration_ms`. The SDK's default threshold is
-700 ms. The second rate records main-thread samples for a foreground
+and `contexts.non_fatal_anr.duration_ms`. Omit `nonFatalThresholdMs` to
+use the SDK's 700 ms default. The minimum is 300 ms. To group Android
+ANRs with only system frames by their individual stacks, set
+`enableAnrFingerprinting: false` at the top level of `reportingOptions`.
+The second rate records main-thread samples for a foreground
 ANR. After relaunch, compare `contexts.profile.profiler_id` on the
 fatal event with the profile chunk. If Android terminates the app long
 after sampling stops, the SDK can report the ANR without a profile.
@@ -707,6 +710,11 @@ the screen unfreezes. Remove the line after testing.
 ```kt
 Handler(Looper.getMainLooper()).postDelayed({ SystemClock.sleep(3200) }, 2000)
 ```
+
+On Apple hosts, `appHangTimeoutInterval` is in seconds. The default
+is 2 and the minimum here is 0.1. Use `enableAppHangTracking: false`
+to turn off the SDK detector. `enableWatchdogTerminationTracking: false`
+separately disables watchdog reports on supported devices.
 
 On iOS and macOS, `appleMetricKit: true` switches from the SDK's older
 hang detector to [Apple's hang reports](https://docs.sentry.io/platforms/apple/guides/ios/responsiveness/).

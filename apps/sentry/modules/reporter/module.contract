@@ -65,6 +65,7 @@ type ReportReplay = {
 type ReportAnr = {
   nonFatalSampleRate: number,
   profileSampleRate: number,
+  nonFatalThresholdMs: int?,
 }
 
 type ReportWebProfile = {
@@ -90,6 +91,10 @@ type ReportDeployment = {
   mobileViewHierarchy: bool,
   iosScreenshots: bool,
   appleMetricKit: bool,
+  enableAppHangTracking: bool,
+  appHangTimeoutInterval: number?,
+  enableWatchdogTerminationTracking: bool,
+  enableAnrFingerprinting: bool,
   androidAnr: ReportAnr?,
   webProfile: ReportWebProfile?,
   webInteractions: bool,

@@ -24,6 +24,8 @@ test('a minimal deployment records errors with fresh metadata and no optional te
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
+    enableAppHangTracking: true, appHangTimeoutInterval: null, enableWatchdogTerminationTracking: true,
+    enableAnrFingerprinting: true,
     webProfile: null, webInteractions: false, mobileReplay: null, replaysSessionQuality: null, webReplay: null,
     tags: [], contexts: [],
   });
@@ -509,6 +511,30 @@ test('rejects invalid hang sampling rates before starting the client', async () 
   await reporter.initialize({ deployment: { ...deployment, androidAnr: rates, appleMetricKit: true } });
   await reporter.destroy();
   expect(items).toHaveLength(0);
+});
+
+test('hang settings keep platform units explicit and preserve the SDK thresholds when omitted', async () => {
+  const { reporter } = receiver();
+  const rates = { nonFatalSampleRate: 1, profileSampleRate: 0 };
+  const options = { ...defaults, androidAnr: rates };
+  expect(reportingOptions(options).androidAnr).toEqual({ ...rates, nonFatalThresholdMs: null });
+  for (const seconds of [0, -1, 0.099, NaN, Infinity, 2 ** 31]) {
+    const deployment = reportingOptions({ ...options, appHangTimeoutInterval: seconds });
+    await expect(reporter.initialize({ deployment })).rejects.toThrow('Invalid hang timeout');
+  }
+  for (const ms of [0, 299, 333.3, NaN, Infinity, 2 ** 53]) {
+    const deployment = reportingOptions({ ...defaults, androidAnr: { ...rates, nonFatalThresholdMs: ms } });
+    await expect(reporter.initialize({ deployment })).rejects.toThrow('Invalid ANR threshold');
+  }
+  expect(await reporter.isEnabled()).toBe(false);
+  const deployment = reportingOptions({
+    ...defaults, androidAnr: { ...rates, nonFatalThresholdMs: 300 },
+    appHangTimeoutInterval: 0.1, enableWatchdogTerminationTracking: false,
+    enableAppHangTracking: false, enableAnrFingerprinting: false,
+  });
+  expect(deployment.androidAnr.nonFatalThresholdMs).toBe(300);
+  await reporter.initialize({ deployment });
+  await reporter.destroy();
 });
 
 test('all three providers check the same public DSN syntax', async () => {

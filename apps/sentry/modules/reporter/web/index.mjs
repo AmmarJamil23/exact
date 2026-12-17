@@ -106,6 +106,14 @@ function validate(deployment) {
       throw new Error('Invalid envelope limit');
     }
   }
+  const seconds = deployment.appHangTimeoutInterval;
+  if (seconds != null && (!Number.isFinite(seconds) || seconds < 0.1 || seconds > 2_147_483_647)) {
+    throw new Error('Invalid hang timeout');
+  }
+  const threshold = deployment.androidAnr?.nonFatalThresholdMs;
+  if (threshold != null && (!Number.isSafeInteger(threshold) || threshold < 300)) {
+    throw new Error('Invalid ANR threshold');
+  }
   const rates = [deployment.errorSampleRate ?? 1, deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
   if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
   if (deployment.androidAnr) {

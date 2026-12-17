@@ -78,6 +78,16 @@ final class ReporterModule: ExactModule {
     {
       throw ReportError.invalidTimeout
     }
+    if let threshold = args.deployment.androidAnr?.nonFatalThresholdMs,
+      !(300...9_007_199_254_740_991).contains(threshold)
+    {
+      throw ReportError.invalidTimeout
+    }
+    if let seconds = args.deployment.appHangTimeoutInterval,
+      !(0.1...Double(Int32.max)).contains(seconds)
+    {
+      throw ReportError.invalidTimeout
+    }
     for limit in [args.deployment.maxCacheItems, args.deployment.maxQueueSize].compactMap({ $0 }) {
       guard (1...100).contains(limit) else { throw ReportError.invalidLimit }
     }
@@ -253,9 +263,13 @@ final class ReporterModule: ExactModule {
       if let interval = deployment.sessionTrackingIntervalMillis {
         options.sessionTrackingIntervalMillis = UInt(interval)
       }
+      options.enableWatchdogTerminationTracking = deployment.enableWatchdogTerminationTracking
+      options.enableAppHangTracking = deployment.enableAppHangTracking && !deployment.appleMetricKit
+      if let seconds = deployment.appHangTimeoutInterval {
+        options.appHangTimeoutInterval = seconds
+      }
       if deployment.appleMetricKit {
         // avoid a second hang or crash from the same incident.
-        options.enableAppHangTracking = false
         options.enableMetricKitRawPayload = false
         let reports = options.experimental.metrickit
         reports.enabledDiagnosticReports = [

@@ -66,7 +66,9 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
     deployment.androidAnr?.let {
         require(it.nonFatalSampleRate in 0.0..1.0 && it.profileSampleRate in 0.0..1.0)
+        it.nonFatalThresholdMs?.let { ms -> require(ms in 300..9_007_199_254_740_991L) }
     }
+    deployment.appHangTimeoutInterval?.let { require(it in 0.1..Int.MAX_VALUE.toDouble()) }
     deployment.replaysSessionQuality?.let { require(it in listOf("low", "medium", "high")) }
     for (replay in listOfNotNull(deployment.mobileReplay, deployment.webReplay)) {
         require(replay.sessionSampleRate in 0.0..1.0 && replay.onErrorSampleRate in 0.0..1.0)
@@ -201,7 +203,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 // the sdk's screenshot masks do not cover text drawn on the exact canvas.
                 options.isAttachScreenshot = false
                 options.isAttachViewHierarchy = deployment.mobileViewHierarchy
+                options.isEnableAnrFingerprinting = deployment.enableAnrFingerprinting
                 deployment.androidAnr?.let { anr ->
+                    anr.nonFatalThresholdMs?.let { options.nonFatalAnrThresholdMs = it }
                     options.nonFatalAnrSampleRate = anr.nonFatalSampleRate
                     options.anrProfilingSampleRate = anr.profileSampleRate
                 }

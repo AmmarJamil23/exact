@@ -1,21 +1,25 @@
 import type {
-  ReportBreadcrumb, ReportCause, ReportContext, ReportDeployment, ReportFields, ReportFrame, ReportHeaders, ReportNumber,
+  ReportAnr, ReportBreadcrumb, ReportCause, ReportContext, ReportDeployment, ReportFields, ReportFrame, ReportHeaders, ReportNumber,
   ReportBox, ReportLayout, ReportParent, ReportRequest, ReportTag, ReportTrace, ReportUser, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
 export function reportingOptions(
-  options: Pick<ReportDeployment, 'dsn' | 'environment'> & Partial<ReportDeployment> & {
+  options: Pick<ReportDeployment, 'dsn' | 'environment'> & Omit<Partial<ReportDeployment>, 'androidAnr'> & {
     replaysSessionQuality?: 'low' | 'medium' | 'high' | null;
+    androidAnr?: Omit<ReportAnr, 'nonFatalThresholdMs'> & { nonFatalThresholdMs?: number | null } | null;
   },
 ): ReportDeployment {
+  const { androidAnr, ...settings } = options;
   return {
     release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null,
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
-    mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
+    mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false,
+    enableAppHangTracking: true, appHangTimeoutInterval: null, enableWatchdogTerminationTracking: true,
+    enableAnrFingerprinting: true, androidAnr: androidAnr ? { nonFatalThresholdMs: null, ...androidAnr } : null,
     webProfile: null, webInteractions: false, mobileReplay: null, replaysSessionQuality: null, webReplay: null,
-    tags: [], contexts: [], ...options,
+    tags: [], contexts: [], ...settings,
   };
 }
 
