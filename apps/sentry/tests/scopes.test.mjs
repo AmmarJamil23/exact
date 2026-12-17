@@ -105,3 +105,46 @@ test('event overrides and filters receive a fresh copy of the scope on all captu
   expect(other[1].contexts.contract.subject).toBe('orders');
   expect(other[2].contexts.response.status_code).toBe(503);
 });
+
+test('edits to an event and its attachments leave reusable input and active spans intact', async () => {
+  const { reporter, items } = await readyReceiver();
+  const trace = await reporter.beginTrace({ name: 'Cart', operation: 'ui.action', parent: null, remote: null });
+  const details = {
+    user: { id: 'customer', data: [{ key: 'plan', value: 'paid' }] },
+    tags: [{ key: 'screen', value: 'cart' }], featureFlags: [{ key: 'coupon', value: true }],
+    contexts: [{ name: 'cart', ...reportFields({ total: 35 }) }],
+    breadcrumbs: [{ category: 'ui', message: 'Open', data: reportFields({ attempt: 1 }) }],
+    extra: reportFields({ shipping: true }), fingerprint: ['cart'], trace,
+    attachments: [{ filename: 'report.txt', contentType: 'text/plain', data: new Uint8Array([65]) }],
+    layout: { width: 10, height: 10, boxes: [{ x: 0 }], hierarchy: new Uint8Array([123, 125]) },
+  };
+  const original = structuredClone(details);
+  await reportMessage({
+    ...reporter,
+    beforeBreadcrumb(step) {
+      step.data.numbers[0].value = 2;
+      return step;
+    },
+    beforeSend({ details: event, ...rest }) {
+      event.user.data[0].value = 'filtered';
+      event.tags[0].value = 'checkout';
+      event.featureFlags[0].value = false;
+      event.contexts[0].numbers[0].value = 0;
+      event.extra.flags[0].value = false;
+      event.fingerprint[0] = 'checkout';
+      event.trace.spanId = '0'.repeat(16);
+      event.attachments[0].data.fill(66);
+      event.layout.boxes[0].x = 2;
+      event.layout.hierarchy.fill(0);
+      return { ...rest, details: { ...event, layout: null, trace: null } };
+    },
+  }, 'Filtered', details);
+  expect(details).toEqual(original);
+  await reportMessage(reporter, 'Unrelated', { ...details, layout: null });
+  await reporter.finishTrace({ trace, status: 'ok', attributes: null });
+  await reporter.destroy();
+  const [filtered, unrelated] = events(items);
+  expect(filtered).toMatchObject({ user: { data: { plan: 'filtered' } }, contexts: { cart: { total: 0 } } });
+  expect(unrelated).toMatchObject({ user: { data: { plan: 'paid' } }, contexts: { cart: { total: 35 } } });
+  expect(items.filter(([header]) => header.type === 'attachment').map(([, bytes]) => bytes[0])).toEqual([66, 65]);
+});

@@ -368,8 +368,17 @@ export function reportFields(values: Record<string, string | boolean | number>):
 }
 
 type Breadcrumb = Pick<ReportBreadcrumb, 'category' | 'message'> & Partial<ReportBreadcrumb>;
+
+function copyFields(fields: ReportFields) {
+  return {
+    strings: fields.strings.map(pair => ({ ...pair })),
+    flags: fields.flags.map(pair => ({ ...pair })),
+    numbers: fields.numbers.map(pair => ({ ...pair })),
+  };
+}
+
 export function reportBreadcrumb(item: Breadcrumb): ReportBreadcrumb {
-  return { kind: null, level: null, timestampMs: null, data: null, ...item };
+  return { kind: null, level: null, timestampMs: null, ...item, data: item.data ? copyFields(item.data) : null };
 }
 
 export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs' | 'user'> & {
@@ -522,14 +531,30 @@ function applyScope(scope: ScopeData, event: ReportDetails): ReportDetails {
   };
 }
 
-function context(recorder: Scoped, supplied: ReportDetails = {}): ReportContext {
+function context(recorder: Scoped & { beforeSend?: unknown }, supplied: ReportDetails = {}): ReportContext {
   const details = recorder.scope ? applyScope(recorder.scope.snapshot(), supplied) : supplied;
-  const user = details?.user;
-  const breadcrumbs = (details?.breadcrumbs ?? []).slice(-100).map(reportBreadcrumb);
-  return {
+  const user = copyUser(details.user ?? null);
+  const breadcrumbs = (details.breadcrumbs ?? []).slice(-100).map(reportBreadcrumb);
+  const result: ReportContext = {
     level: null, extra: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
     fingerprint: [], trace: null, ...details, breadcrumbs,
-    user: user ? { id: null, username: null, email: null, ipAddress: null, data: [], ...user } : null,
+    user: user ? { id: null, username: null, email: null, ipAddress: null, ...user } : null,
+  };
+  if (!recorder.beforeSend) return result;
+  // a filter can edit nested fields in place. never hand it the caller's buffers or a live trace.
+  const { layout } = result;
+  return {
+    ...result,
+    extra: result.extra ? copyFields(result.extra) : null,
+    contexts: result.contexts.map(section => ({ name: section.name, ...copyFields(section) })),
+    tags: result.tags.map(pair => ({ ...pair })),
+    featureFlags: result.featureFlags.map(pair => ({ ...pair })),
+    fingerprint: [...result.fingerprint],
+    trace: result.trace ? { ...result.trace } : null,
+    attachments: result.attachments.map(file => ({ ...file, data: new Uint8Array(file.data) })),
+    layout: layout ? {
+      ...layout, boxes: layout.boxes.map(box => ({ ...box })), hierarchy: new Uint8Array(layout.hierarchy),
+    } : null,
   };
 }
 
