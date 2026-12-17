@@ -462,30 +462,28 @@ pub(crate) fn select_with_modules(
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
     let range_frame = exact_core_plan::uses_range_frame(plan);
-    let listens_selection = |node: &exact_plan::NodesRow| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
+    let listens_selection = |node_type: NodeType| {
+        plan.nodes.iter().any(|n| {
+            n.node_type == node_type as u8
+                && n.handlers
+                    .iter()
+                    .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
+        })
     };
     let field_selection = selection::native(plan, "Field")
         && (range_frame
             || exact_core_plan::any_command(plan, |name, _| {
                 matches!(name, "setSelectionRange" | "setRangeText")
             })
-            || plan
-                .nodes
-                .iter()
-                .any(|n| n.node_type == NodeType::TextInput as u8 && listens_selection(&n)));
+            || listens_selection(NodeType::TextInput));
     let document_selection = exact_core_plan::uses_text_selection(plan)
         && (range_frame
             || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
-            || plan
-                .nodes
-                .iter()
-                .any(|n| n.node_type == NodeType::Text as u8 && listens_selection(&n)));
+            || listens_selection(NodeType::Text));
     let selection_input = field_selection || document_selection;
-    let native_hints = selection_input
-        || native_views
+    // These inputs need both native hints and captured input.
+    let shown_input = selection_input || native_views || dialogs || form_controls || context_menus;
+    let native_hints = shown_input
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -498,10 +496,7 @@ pub(crate) fn select_with_modules(
         || return_presses
         || retain_focus
         || scene_admission
-        || dialogs
-        || form_controls
         || shortcuts
-        || context_menus
         || host_commands
         || visual_effects
         || snap
@@ -529,13 +524,7 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        selection_input
-            || native_views
-            || dialogs
-            || form_controls
-            || context_menus
-            || pointer_or_field_keys
-            || hrefs,
+        shown_input || pointer_or_field_keys || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
