@@ -132,7 +132,7 @@ export function createReporter(transport, retryOffline = false, context) {
     tags = fields(deployment.tags ?? []);
     contexts = deployment.contexts ?? [];
     client = next;
-    profiler = webProfiler(client, deployment.webProfile);
+    profiler = webProfiler(client, { ...deployment.webProfile, manual: deployment.manualProfiling });
     if (deployment.webReplay || deployment.webInteractions) {
       const surface = appSurface(context?.root);
       replay = webReplay(client, deployment.webReplay, surface);
@@ -264,6 +264,9 @@ export function createReporter(transport, retryOffline = false, context) {
     async crashedLastRun() {
       return null;
     },
+    async controlProfiler({ running }) {
+      return client && profiler ? profiler.control(running) : false;
+    },
     async controlReplay({ action }) {
       return replay?.control(action) ?? false;
     },
@@ -320,7 +323,7 @@ export function createReporter(transport, retryOffline = false, context) {
       }));
       const { traceId, spanId } = span.spanContext();
       if (!owner && span.isRecording()) interactions?.link(span.spanContext());
-      const profileId = owner ? owner.profileId : span.isRecording() && profiler?.begin(spanId);
+      const profileId = owner ? owner.profileId : profiler?.begin(spanId, span.isRecording());
       if (profileId) {
         scope.setContext('profile', { profiler_id: profileId });
         span.setAttributes({ 'thread.id': '0', 'thread.name': 'main', 'sentry.profiler_id': profileId });

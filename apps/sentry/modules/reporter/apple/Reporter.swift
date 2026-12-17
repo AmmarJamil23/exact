@@ -57,6 +57,7 @@ final class ReporterModule: ExactModule {
   private var active: [String: any Span] = [:]
   private var deployment: ReportDeployment?
   private weak var boundScope: Scope?
+  private var requestedProfile = false
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
     let dsn = args.deployment.dsn
@@ -95,6 +96,7 @@ final class ReporterModule: ExactModule {
     guard scope.tags["exact.module"] == owner else { throw ReportError.sdkInUse }
     boundScope = scope
     deployment = args.deployment
+    requestedProfile = false
   }
 
   private var currentScope: Scope? {
@@ -140,6 +142,18 @@ final class ReporterModule: ExactModule {
     guard enabled else { return }
     let seconds = Double(args.timeoutMs) / 1000
     await Task.detached { SentrySDK.flush(timeout: seconds) }.value
+  }
+
+  func controlProfiler(context: CallContext, args: LocalReporter_ControlProfilerArgs) async throws
+    -> Bool
+  {
+    guard enabled, let deployment, deployment.manualProfiling,
+      deployment.nativeProfileSampleRate > 0,
+      args.running || requestedProfile
+    else { return false }
+    if args.running { SentrySDK.startProfiler() } else { SentrySDK.stopProfiler() }
+    requestedProfile = args.running
+    return true
   }
 
   func controlReplay(context: CallContext, args: LocalReporter_ControlReplayArgs) async throws
@@ -227,10 +241,10 @@ final class ReporterModule: ExactModule {
       options.sampleRate = NSNumber(value: deployment.errorSampleRate)
       let rate = deployment.tracesSampleRate
       options.tracesSampleRate = NSNumber(value: rate)
-      if deployment.nativeProfileSampleRate > 0, rate > 0 {
+      if deployment.nativeProfileSampleRate > 0, deployment.manualProfiling || rate > 0 {
         options.configureProfiling = { profiler in
           profiler.sessionSampleRate = Float(deployment.nativeProfileSampleRate)
-          profiler.lifecycle = .trace
+          profiler.lifecycle = deployment.manualProfiling ? .manual : .trace
         }
       }
       options.sendDefaultPii = false
@@ -418,6 +432,8 @@ final class ReporterModule: ExactModule {
   }
 
   private func detach() {
+    if requestedProfile && enabled { SentrySDK.stopProfiler() }
+    requestedProfile = false
     if !enabled { active.removeAll() }
     boundScope = nil
     deployment = nil

@@ -82,6 +82,7 @@ type ReportDeployment = {
   errorSampleRate: number,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,
+  manualProfiling: bool,
   mobileViewHierarchy: bool,
   iosScreenshots: bool,
   appleMetricKit: bool,
@@ -155,6 +156,7 @@ module:
   async shutdown() -> unit
   async crashedLastRun() -> bool?
   async flush(timeoutMs: int) -> unit
+  async controlProfiler(running: bool) -> bool
   async controlReplay(action: string) -> bool
   async replayId() -> string?
   async reportDisplay(name: string, epochAtZero: number, startedAt: number?, initialAt: number, fullAt: number) -> unit

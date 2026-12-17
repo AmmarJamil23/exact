@@ -32,7 +32,7 @@ export function appSamples(raw, resource, file, timeOrigin) {
 // the default browser integration sets the global profile context. one reporter owns this recording.
 export function webProfiler(client, options, platform = globalThis) {
   if (!options || !options.sampleRate || typeof platform.Profiler !== 'function' || Math.random() >= options.sampleRate) return;
-  const { asset, bundleDebugId } = options;
+  const { asset, bundleDebugId, manual } = options;
   if (!/^app\.[0-9a-f]{12}\.mjs$/.test(asset)) return;
   const resource = platform.location.origin + '/assets/' + asset;
   const file = 'app:///' + asset;
@@ -69,7 +69,7 @@ export function webProfiler(client, options, platform = globalThis) {
       recorder = new platform.Profiler({ sampleInterval: 10, maxBufferSize: 3000 });
       timer = setTimeout(() => {
         void collect();
-        if (roots.size) start();
+        if (manual || roots.size) start();
       }, 30_000);
     } catch {
       disabled = true;
@@ -84,8 +84,20 @@ export function webProfiler(client, options, platform = globalThis) {
   }
 
   return {
-    begin(spanId) {
+    async control(running) {
+      if (!manual || disabled) return false;
+      if (running) {
+        if (!recorder) start();
+        return !!recorder;
+      }
+      if (!recorder) return false;
+      await collect();
+      return true;
+    },
+    begin(spanId, sampled = true) {
       if (disabled) return;
+      if (manual) return recorder ? id : undefined;
+      if (!sampled) return;
       if (!recorder) start();
       if (!recorder) return;
       roots.set(spanId, setTimeout(() => end(spanId), 300_000));
@@ -93,6 +105,7 @@ export function webProfiler(client, options, platform = globalThis) {
     },
     end,
     close() {
+      disabled = true;
       for (const timeout of roots.values()) clearTimeout(timeout);
       roots.clear();
       return collect();

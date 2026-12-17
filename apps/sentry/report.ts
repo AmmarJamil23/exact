@@ -9,7 +9,7 @@ export function reportingOptions(
 ): ReportDeployment {
   return {
     release: null, dist: null, trackSessions: false,
-    errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0,
+    errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
     webProfile: null, webInteractions: false, mobileReplay: null, webReplay: null,
     tags: [], contexts: [], ...options,

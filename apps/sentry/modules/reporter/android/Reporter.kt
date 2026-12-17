@@ -111,6 +111,9 @@ suspend fun controlReplay(context: ExactModuleContext, action: String): Boolean 
     }
 }
 
+suspend fun controlProfiler(context: ExactModuleContext, running: Boolean): Boolean =
+    context.reporter().controlProfiler(running)
+
 suspend fun replayId(context: ExactModuleContext): String? {
     if (!context.reporter().replayConfigured || !context.reporter().enabled) return null
     // the android hybrid sdk scope only exposes an id once the replay can be linked.
@@ -220,9 +223,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.tracesSampleRate = deployment.tracesSampleRate
                 if (host is Activity && deployment.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
                 val profileRate = deployment.nativeProfileSampleRate
-                if (profileRate > 0 && deployment.tracesSampleRate != 0.0) {
+                if (profileRate > 0 && (deployment.manualProfiling || deployment.tracesSampleRate != 0.0)) {
                     options.profileSessionSampleRate = profileRate
-                    options.profileLifecycle = ProfileLifecycle.TRACE
+                    options.profileLifecycle = if (deployment.manualProfiling) ProfileLifecycle.MANUAL else ProfileLifecycle.TRACE
                 }
                 // the android event processor adds an installation id to events without a user.
                 options.setBeforeSend { event, hint ->
@@ -305,6 +308,8 @@ private class ReporterSession : AutoCloseable {
     @Volatile var nativeTree = false
         private set
     private var tracing = false
+    private var manualProfiling = false
+    private var requested = false
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
@@ -314,7 +319,17 @@ private class ReporterSession : AutoCloseable {
         replayConfigured = deployment.mobileReplay != null && Build.VERSION.SDK_INT >= 26
         nativeTree = deployment.mobileViewHierarchy
         tracing = deployment.tracesSampleRate > 0.0
+        manualProfiling = deployment.manualProfiling && deployment.nativeProfileSampleRate > 0 &&
+            scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
+        requested = false
         owner = WeakReference(scope)
+    }
+
+    @Synchronized fun controlProfiler(running: Boolean): Boolean {
+        if (!manualProfiling || !enabled || (!running && !requested)) return false
+        if (running) Sentry.startProfiler() else Sentry.stopProfiler()
+        requested = running
+        return true
     }
 
     @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?, remote: ReportParent?): ReportTrace {
@@ -368,6 +383,7 @@ private class ReporterSession : AutoCloseable {
 
     fun detach() {
         val pending = synchronized(this) {
+            if (requested) controlProfiler(false)
             if (!enabled) active.clear()
             owner = null
             replayConfigured = false

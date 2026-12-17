@@ -52,6 +52,8 @@ test('overlapping root spans share one recording until the last span ends', asyn
     },
   });
   try {
+    expect(await profiler.control(true)).toBe(false);
+    expect(profiler.begin('unsampled', false)).toBeUndefined();
     const id = profiler.begin('first');
     expect(profiler.begin('second')).toBe(id);
     await profiler.end('first');
@@ -70,6 +72,44 @@ test('overlapping root spans share one recording until the last span ends', asyn
     await profiler.close();
   }
   expect(chunks).toHaveLength(2);
+});
+
+test('manual profiling can cover multiple actions with no sampled spans', async () => {
+  const chunks = [];
+  let started = 0;
+  const profiler = webProfiler({
+    getOptions: () => ({ environment: 'test' }),
+    getSdkMetadata: () => ({ sdk: { name: 'browser', version: '11' } }),
+    async sendEnvelope([, items]) { chunks.push(...items); },
+  }, { ...options, manual: true }, {
+    location: { origin },
+    Profiler: class {
+      constructor() { started++; }
+      async stop() { return raw; }
+    },
+  });
+  try {
+    expect(profiler.begin('sampled')).toBeUndefined();
+    expect(await profiler.control(false)).toBe(false);
+    expect(await profiler.control(true)).toBe(true);
+    expect(await profiler.control(true)).toBe(true);
+    const id = profiler.begin('first', false);
+    expect(id).toBeTruthy();
+    await profiler.end('first');
+    expect(profiler.begin('second', false)).toBe(id);
+    await profiler.end('second');
+    expect(started).toBe(1);
+    expect(chunks).toHaveLength(0);
+    expect(await profiler.control(false)).toBe(true);
+    expect(await profiler.control(false)).toBe(false);
+    expect(chunks[0][1].profiler_id).toBe(id);
+    expect(profiler.begin('later')).toBeUndefined();
+    expect(await profiler.control(true)).toBe(true);
+  } finally {
+    await profiler.close();
+  }
+  expect(chunks).toHaveLength(2);
+  expect(await profiler.control(true)).toBe(false);
 });
 
 test('disabled, unsupported and refused profilers never claim a profile id', async () => {

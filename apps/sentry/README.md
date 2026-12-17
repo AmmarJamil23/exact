@@ -523,6 +523,35 @@ and [macOS](https://docs.sentry.io/platforms/apple/guides/macos/profiling/).
 These profiles show native stacks. Use action traces for the duration
 of a specific application operation.
 
+### Start and stop a profile manually
+
+Set `manualProfiling: true` at startup and choose a nonzero session rate
+with `nativeProfileSampleRate` or [`webProfile`](#profile-a-web-action).
+This replaces automatic profiling for sampled traces. A recording can
+cover multiple actions even when `tracesSampleRate` is zero.
+
+```ts
+import { controlProfiler } from 'local/reporter';
+
+export async function reviewOrder(): Promise<string> {
+  let started = false;
+  try { started = await controlProfiler({ running: true }); } catch {}
+  try {
+    return await loadOrder();
+  } finally {
+    if (started) {
+      try { await controlProfiler({ running: false }); } catch {}
+    }
+  }
+}
+```
+
+Use one owner for the recording. Native controls affect the whole
+process. A true result means a request was issued. Sampling, OS limits
+and a short interval can still leave no samples. Native SDKs can finish
+the current chunk after a stop request. Start again if a long break
+in the background ended the session.
+
 ### Profile a TypeScript call in Ibex
 
 To see the functions behind an action, run its compiled bytecode locally
