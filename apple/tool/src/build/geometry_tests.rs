@@ -78,3 +78,43 @@ component App
         assert!(!policy.regions && !policy.chain && !policy.inset_padding);
     }
 }
+
+#[test]
+fn geometry_resource_selects_scroll_sampling_only_for_adjustment_readers() {
+    for (field, selected) in [("scroll: ScrollFact?", true), ("available: bool", false)] {
+        let plan = contract::compile(
+            &r#"
+type Insets = { top: number }
+type ScrollFact = { adjustedContentInset: Insets }
+type Box = { FIELD }
+component App
+  resource box = exactGeometry("port") as shape Box
+  view
+    scroll id="port" height=120
+      text "Item"
+"#
+            .replace("FIELD", field),
+        )
+        .unwrap();
+        let owner = owner_policy(&plan);
+        assert_eq!(owner.scroll_geometry, selected);
+        assert!(!owner.enabled);
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll: true,
+            viewport: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(out.contains("class GeometryScroll:"), selected);
+        assert_eq!(
+            out.contains("exact_session_update_scroll_geometry("),
+            selected
+        );
+        assert_eq!(
+            out.contains("ReportingScrollBase = GeometryScroll"),
+            selected
+        );
+    }
+}

@@ -86,6 +86,10 @@ const _: () = assert!(
         && exact_scene::flag::IMAGELAZY == NODE_WIRE_FLAGS_MASK + 1
 );
 
+/// Wire flag bit (`1 << 17`, repurposing `AUTHOREDINERT`, which travels in `inert: u8`)
+/// forwarding `exact_scene::flag::FIELDBARE` onto Android `SceneNode.flags`.
+pub const FLAG_FIELD_BARE: u32 = 1 << 17;
+
 /// Wire flag bits (`20..=24`, `27..=31`) projecting `exact_scene::Authored::state` onto Android
 /// `SceneNode.flags` (`LLP 1209.005` D1/D3).
 pub const FLAG_AX_SELECTED: u32 = 1 << 20;

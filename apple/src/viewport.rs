@@ -297,6 +297,55 @@ appkit_inset_entry!("exact_session_", Session);
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! scroll_geometry_entries {
+    ($session:ty, $next:meta, $update:meta) => {
+        /// # Safety
+        /// The session is exclusive, cursor is initialized and both outputs are writable.
+        #[$next]
+        pub unsafe extern "C" fn exact_session_next_scroll_geometry(
+            raw: *mut c_void,
+            cursor: *mut usize,
+            out: *mut $crate::ContentOwnerId,
+        ) -> bool {
+            let s = &mut *raw.cast::<$session>();
+            let Ok(loaded) = s.engine() else {
+                return false;
+            };
+            let Some(id) = loaded.engine.next_scroll_geometry(&mut *cursor) else {
+                return false;
+            };
+            out.write(id);
+            true
+        }
+
+        /// # Safety
+        /// The session is exclusive and a non-null sample is readable.
+        #[$update]
+        pub unsafe extern "C" fn exact_session_update_scroll_geometry(
+            raw: *mut c_void,
+            revision: u64,
+            id: $crate::ContentOwnerId,
+            adjusted: *const SafeAreaInsets,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            let result = s.engine().map(|e| {
+                e.engine
+                    .update_scroll_geometry(revision, id, adjusted.as_ref().copied())
+            });
+            s.record_resize_with_insets(result)
+        }
+    };
+}
+
+#[cfg(not(exact_apple_canvas))]
+scroll_geometry_entries!(
+    Session,
+    cfg_attr(not(feature = "captured-archive"), no_mangle),
+    cfg_attr(not(feature = "captured-archive"), no_mangle)
+);
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! document_chain_entry {
     ($session:ty, $export:meta) => {
         /// # Safety
@@ -341,6 +390,11 @@ document_chain_entry!(
 #[macro_export]
 macro_rules! viewport_entries {
     ($prefix:literal, $engine:ty) => {
+        $crate::scroll_geometry_entries!(
+            $crate::captured_session::Session<$engine>,
+            export_name = concat!($prefix, "next_scroll_geometry"),
+            export_name = concat!($prefix, "update_scroll_geometry")
+        );
         $crate::document_chain_entry!(
             $crate::captured_session::Session<$engine>,
             export_name = concat!($prefix, "resize_placed_chain")

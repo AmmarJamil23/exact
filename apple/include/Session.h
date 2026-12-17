@@ -136,6 +136,9 @@ int32_t exact_session_update_controller(void *, ExactContentOwnerId, const Exact
 typedef struct {
     ExactSafeAreaInsets reach, overlap, keyboard;
 } ExactScrollTerms;
+// Start cursor at zero. Report the mounted port's adjustment or pass null on detachment.
+bool exact_session_next_scroll_geometry(void *, size_t *cursor, ExactContentOwnerId *);
+int32_t exact_session_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *);
 // Returns false without writing for an obsolete revision or a non-scroll node.
 bool exact_session_scroll_terms(void *, uint64_t, uint32_t, ExactScrollTerms *);
 // Scroll padding supplied by a matching window, owner or keyboard inset.

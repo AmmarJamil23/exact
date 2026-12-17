@@ -345,11 +345,29 @@ internal class CanvasPrimitives(
                     2 -> (wPx - tw).coerceAtLeast(0f)
                     else -> 0f
                 }
-                canvas.drawText(node.text, tx, -drawPaint.ascent(), drawPaint)
+                val ascent = drawPaint.ascent()
+                val shiftPx = if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
+                    lineLeadingShiftPx(ascent, drawPaint.descent(), node.lineHeight * density)
+                } else {
+                    0f
+                }
+                canvas.drawText(node.text, tx, -ascent + shiftPx, drawPaint)
                 return
             }
         }
-        obtainLayout(node, wPx, color) { node.text }.draw(canvas)
+        val layout = obtainLayout(node, wPx, color) { node.text }
+        if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
+            val lp = layout.paint
+            val shiftPx = lineLeadingShiftPx(lp.ascent(), lp.descent(), node.lineHeight * density)
+            if (shiftPx != 0f) {
+                val save = canvas.save()
+                canvas.translate(0f, shiftPx)
+                layout.draw(canvas)
+                canvas.restoreToCount(save)
+                return
+            }
+        }
+        layout.draw(canvas)
     }
 
     internal inline fun obtainLayout(
@@ -380,11 +398,13 @@ internal class CanvasPrimitives(
         val builder = StaticLayout.Builder.obtain(text, 0, text.length, drawPaint, widthInt)
             .setAlignment(align)
             .setIncludePad(false)
-        if (node.lineHeight > 0f) {
+        if (node.lineHeight.isFinite() && node.lineHeight > 0f) {
             val fm = drawPaint.fontMetrics
             val nat = fm.descent - fm.ascent
-            val target = node.lineHeight * density
-            builder.setLineSpacing(target - nat, 1f)
+            if (nat > 0f) {
+                val target = node.lineHeight * density
+                builder.setLineSpacing(target - nat, 1f)
+            }
         }
         val layout = builder.build()
         node.cachedLayout = layout
