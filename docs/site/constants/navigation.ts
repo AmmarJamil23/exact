@@ -127,6 +127,12 @@ export const sections: NavSection[] = [
         source: '@main/apps/sentry/README.md',
         description: 'Report errors, logs, metrics and feedback on web, iOS, Android and macOS with Sentry Local.',
       },
+      {
+        route: 'sentryDiagnostics',
+        path: '/docs/examples/sentry/diagnostics',
+        source: '@main/apps/sentry/DIAGNOSTICS.md',
+        description: 'Trace a checkout across screens and requests, investigate hangs and replay a masked screen in Sentry.',
+      },
     ],
   },
   {
