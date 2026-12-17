@@ -1,33 +1,11 @@
 import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
+import { clientOptions, defaults, readyReceiver, receiver } from './receiver.mjs';
 import {
   remoteParent, reportAction, reportBreadcrumb, reportException, reportFields, reportMessage, reportingOptions,
   traceparent, traceRequest, withErrorReporting, withExpoUpdate, withTrace,
 } from '../report.ts';
-
-function receiver() {
-  const items = [];
-  const reporter = createReporter(() => ({
-    async send([, envelope]) {
-      items.push(...envelope);
-      return { statusCode: 200 };
-    },
-    async flush() {
-      return true;
-    },
-  }));
-  return { reporter, items };
-}
-
-const clientOptions = { dsn: 'http://public@127.0.0.1:48761/1', tracesSampleRate: 1, nativeProfileSampleRate: 0 };
-const defaults = { environment: 'test', ...clientOptions };
-
-async function readyReceiver() {
-  const target = receiver();
-  await target.reporter.initialize({ deployment: defaults });
-  return target;
-}
 
 const anonymous = {
   tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], user: null, trace: null,
@@ -892,99 +870,6 @@ test('a sampled upstream parent cannot override local opt-out', async () => {
   });
   await reporter.destroy();
   expect(items.some(([h]) => h.type === 'span')).toBe(false);
-});
-
-test('requests use the same trace on the wire and report only the route template', async () => {
-  const { reporter, items } = await readyReceiver();
-  const request = {
-    url: 'https://api.example.test/cart/123?private', method: 'GET', route: '/cart/:id',
-    trustedOrigins: ['https://api.example.test'],
-  };
-  const response = { status: 503 };
-  let headers;
-  const answer = await traceRequest(reporter, request, async (url, fields) => {
-    expect(url).toBe(request.url);
-    headers = fields;
-    return response;
-  });
-  expect(answer).toBe(response);
-  await reporter.destroy();
-  const span = items.find(([item]) => item.type === 'span')[1].items[0];
-  expect(span).toMatchObject({ name: 'GET /cart/:id', status: 'error' });
-  expect(span.attributes['http.response.status_code'].value).toBe(503);
-  expect(headers.sentryTrace).toBe(`${span.trace_id}-${span.span_id}-1`);
-  expect(headers.baggage).toContain('sentry-trace_id=' + span.trace_id);
-  expect(JSON.stringify([items, headers])).not.toMatch(/private|api\.example|cart\/123/);
-});
-
-test('only an explicitly trusted authority receives tracing headers', async () => {
-  const origin = 'https://api.example.test';
-  let calls = 0;
-  const recorder = {
-    async beginTrace() { return {}; },
-    async finishTrace() {},
-    async traceHeaders() { calls++; return { sentryTrace: 'unexpected' }; },
-  };
-  for (const url of [origin + '.other', origin + ':8443', origin + '@other/', origin + '\\other/',
-    'http://api.example.test/', '/relative', 'https://other.test/' + origin, 'https://other.test/']) {
-    const request = { url, method: 'GET', route: '/cart', trustedOrigins: [origin] };
-    await traceRequest(recorder, request, async (_, headers) => {
-      expect(headers).toBeNull();
-      return { status: 200 };
-    });
-  }
-  expect(calls).toBe(0);
-});
-
-test('failed requests report only opted-in targets, route templates and selected statuses', async () => {
-  const { reporter, items } = await readyReceiver();
-  const origin = 'https://api.example.test';
-  const request = {
-    method: 'GET', route: '/orders/:id', url: origin + '/orders/218?private', trustedOrigins: [origin],
-    captureFailures: { captureException: reporter.captureException },
-  };
-  for (const [status, override] of [
-    [200, {}], [500, {}], [599, {}], [404, {}],
-    [503, { url: origin + '.foreign/private' }], [503, { captureFailures: undefined }],
-    [503, { route: '//private/path' }], [503, { method: 'GET private' }], [503, { route: '/?private' }],
-    ...[401, 404, 408, 429, 500].map(code => [code, {
-      captureFailures: { ...request.captureFailures, statusCodes: [401, [404, 408]] },
-    }]),
-  ]) {
-    const response = { status, body: 'private', headers: { cookie: 'private' } };
-    expect(await traceRequest(reporter, { ...request, ...override }, async () => response)).toBe(response);
-  }
-  await reporter.destroy();
-  const events = items.filter(([h]) => h.type === 'event').map(([, e]) => e);
-  const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
-  expect(events.map(e => e.contexts.response.status_code)).toEqual([500, 599, 401, 404, 408]);
-  for (const event of events) {
-    const { trace, response } = event.contexts;
-    const span = spans.find(item => item.span_id === trace.span_id);
-    expect(span.trace_id).toBe(trace.trace_id);
-    expect(span.attributes['http.response.status_code'].value).toBe(response.status_code);
-    expect(event.fingerprint).toEqual(['http.client', 'GET', request.route, String(response.status_code)]);
-    expect(event.request).toEqual({ method: 'GET', url: request.route });
-    expect(event.exception.values[0]).toMatchObject({
-      type: 'HttpClientError', mechanism: { type: 'auto.http.client.exact', handled: true, synthetic: true },
-    });
-  }
-  expect(JSON.stringify(items)).not.toMatch(/private|api\.example|orders\/218/);
-});
-
-test('a failed request keeps its response when both tracing and capture fail', async () => {
-  const unavailable = async () => { throw new Error('recorder failed'); };
-  const origin = 'https://api.example.test';
-  const recorder = { beginTrace: unavailable, finishTrace: unavailable, traceHeaders: unavailable };
-  const events = [];
-  const request = {
-    method: 'POST', route: '/order', url: origin, trustedOrigins: [origin],
-    captureFailures: { async captureException(event) { events.push(event); await unavailable(); } },
-  };
-  const response = { status: 503 };
-  expect(await traceRequest(recorder, request, async () => response)).toBe(response);
-  expect(events).toHaveLength(1);
-  expect(events[0].details.trace).toBeNull();
 });
 
 test('telemetry failures do not mask application results or change the thrown error', async () => {

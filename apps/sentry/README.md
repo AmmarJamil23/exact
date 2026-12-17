@@ -415,8 +415,13 @@ also reports a handled `HttpClientError` for a trusted response with a
 status of 500 through 599. Use `captureFailures: { captureException,
 statusCodes: [429, [500, 599]] }` to select individual codes and inclusive
 ranges. The helper returns the original response even if reporting fails.
-Connection failures still throw. Use `reportAction` to report those at
-the action boundary.
+
+If the transport rejects or uses status zero for a connection failure,
+set `networkErrors: true` in `captureFailures` to report that too. The
+helper groups those failures separately and omits the response status.
+It rethrows the original rejection. Leave this off for opaque responses
+or if you already report the rejection in `reportAction`. Use `beforeSend`
+to filter expected cancellations.
 
 Check `contexts.response.status_code` on the event and compare its span
 ID with the outgoing `sentry-trace` header. The event groups by method,
@@ -1203,8 +1208,8 @@ export async function submit(): Promise<string> {
 The filter can also return a promise. Returning `null` or throwing skips
 the report. The action rethrows its original failure and skips recovery.
 You can pass the same recorder as `captureFailures` for HTTP status
-reports. There the second argument is `undefined` and the app still
-receives its response.
+reports. A rejected transport passes its original error to the filter.
+A returned response passes `undefined` and the app still receives its response.
 
 Use `reportMessage({ captureMessage, beforeSend }, message, details)` for
 messages. Its filter accepts a `MessageReport` and a dropped message

@@ -64,7 +64,7 @@ export async function withTrace<T>(
   }
 }
 
-type FailedRequests = Exceptions & { statusCodes?: (number | [number, number])[] };
+type FailedRequests = Exceptions & { statusCodes?: (number | [number, number])[]; networkErrors?: boolean };
 
 function matchesStatus(config: FailedRequests, status: number): boolean {
   if (!Number.isInteger(status) || status < 100 || status > 599) return false;
@@ -84,33 +84,43 @@ export function traceRequest<T extends { status: number }>(
   const valid = /^[A-Z]{1,16}$/.test(method) && /^\/[a-zA-Z0-9_./:-]{0,199}$/.test(route) && !route.startsWith('//');
   const name = valid ? method + ' ' + route : 'HTTP request';
   const span = { name, operation: 'http.client', parent: request.parent };
+  // match a complete authority. the transport must refuse redirects to another origin.
+  const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
+  const trusted = origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1]);
+  // capture the caller while it is still on the ibex stack.
+  const source = captureFailures && trusted && valid ? new Error() : null;
   return withTrace(recorder, span, async (trace, result) => {
     if (valid) result.attributes = reportFields({ 'http.request.method': method });
-    // match a complete authority. the transport must refuse redirects to another origin.
-    const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
-    const trusted = origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1]);
     let headers: ReportHeaders | null = null;
     if (trace && trusted) {
       try { headers = await recorder.traceHeaders({ trace }); } catch {}
     }
-    const source = captureFailures && trusted && valid ? new Error() : null;
-    const response = await send(url, headers);
-    result.httpStatus = response.status;
-    result.failed = response.status < 100 || response.status >= 400;
-    if (source && captureFailures && matchesStatus(captureFailures, response.status)) {
-      const code = response.status;
+    async function report(code: number | null, original?: unknown) {
+      if (!source || !captureFailures) return;
+      if (code === null ? !captureFailures.networkErrors : !matchesStatus(captureFailures, code)) return;
       try {
         await captureFailure(captureFailures, {
-          name: 'HttpClientError', message: 'HTTP ' + code + ' for ' + name, code,
+          name: 'HttpClientError', code: code ?? 0,
+          message: (code === null ? 'Network failure' : 'HTTP ' + code) + ' for ' + name,
           request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
           details: context({
             trace,
-            fingerprint: ['http.client', method, route, String(code)],
-            contexts: [{ name: 'response', strings: [], flags: [], numbers: [{ key: 'status_code', value: code }] }],
+            fingerprint: ['http.client', method, route, code === null ? 'network' : String(code)],
+            contexts: code === null ? [] : [{ name: 'response', ...reportFields({ status_code: code }) }],
           }),
-        });
+        }, original);
       } catch {}
     }
+    let response: T;
+    try {
+      response = await send(url, headers);
+    } catch (error) {
+      if (source) await report(null, error);
+      throw error;
+    }
+    result.httpStatus = response.status === 0 ? null : response.status;
+    result.failed = response.status < 100 || response.status >= 400;
+    if (source) await report(result.httpStatus);
     return response;
   });
 }
