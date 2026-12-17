@@ -8,6 +8,13 @@ type ReportBreadcrumb = {
   message: string,
 }
 
+type ReportDeployment = {
+  environment: string,
+  release: string?,
+  dist: string?,
+  tags: ReportTag[],
+}
+
 type ReportFrame = {
   file: string,
   functionName: string,
@@ -31,6 +38,7 @@ type ReportContext = {
 }
 
 module:
+  async initialize(deployment: ReportDeployment) -> unit
   async beginTrace(name: string, operation: string) -> ReportTrace
   async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[]) -> unit
   async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[]) -> string

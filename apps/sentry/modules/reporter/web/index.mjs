@@ -12,21 +12,33 @@ export function implementation() {
 }
 
 export function createReporter(transport) {
-  const client = new BrowserClient({
-    dsn: 'http://public@127.0.0.1:48761/1',
-    environment: 'development',
-    transport,
-    stackParser: defaultStackParser,
-    integrations: [],
-    sendDefaultPii: false,
-    tracesSampleRate: 1,
-  });
-  client.init();
   const active = new Map();
+  let client;
+  let tags;
+
+  function start(deployment) {
+    if (client) return;
+    const next = new BrowserClient({
+      dsn: 'http://public@127.0.0.1:48761/1',
+      environment: deployment?.environment ?? 'development',
+      release: deployment?.release ?? undefined,
+      dist: deployment?.dist ?? undefined,
+      transport,
+      stackParser: defaultStackParser,
+      integrations: [],
+      sendDefaultPii: false,
+      tracesSampleRate: 1,
+    });
+    next.init();
+    tags = fields(deployment?.tags ?? []);
+    client = next;
+  }
 
   function newScope() {
+    start();
     const scope = new Scope();
     scope.setClient(client);
+    scope.setTags(tags);
     return scope;
   }
 
@@ -45,6 +57,9 @@ export function createReporter(transport) {
   }
 
   return {
+    async initialize({ deployment }) {
+      start(deployment);
+    },
     async beginTrace({ name, operation }) {
       if (active.size >= 64) throw new Error('Too many active traces');
       const scope = newScope();
@@ -114,7 +129,7 @@ export function createReporter(transport) {
         withScope(scope, () => span.end());
       }
       active.clear();
-      return client.close(2000);
+      return client?.close(2000);
     },
   };
 }

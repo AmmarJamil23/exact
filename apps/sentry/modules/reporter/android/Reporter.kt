@@ -26,13 +26,20 @@ import io.sentry.protocol.SentryStackFrame
 import io.sentry.protocol.SentryStackTrace
 import io.sentry.protocol.User
 
-private fun start(context: ExactModuleContext) {
+suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
+    start(context, deployment)
+}
+
+private fun start(context: ExactModuleContext, deployment: ReportDeployment? = null) {
     synchronized(Sentry::class.java) {
         if (!Sentry.isEnabled()) {
             val app = checkNotNull(context.androidContext).applicationContext
             SentryAndroid.init(app) { options ->
                 options.dsn = "http://public@127.0.0.1:48761/1"
-                options.environment = "development"
+                options.environment = deployment?.environment ?: "development"
+                deployment?.release?.let { options.release = it }
+                deployment?.dist?.let { options.dist = it }
+                deployment?.tags?.forEach { options.setTag(it.key, it.value) }
                 // the local development apk has no version name.
                 if (options.release == "${app.packageName}@null+0") {
                     options.release = "${app.packageName}@local"

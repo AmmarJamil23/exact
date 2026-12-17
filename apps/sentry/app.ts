@@ -1,7 +1,18 @@
 import {
-  beginTrace, captureException, captureMessage, feedback, finishTrace, log, metric, type ReportContext,
+  beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
+  type ReportContext,
 } from 'local/reporter';
 import { withErrorReporting } from './report';
+
+export async function startReporting(): Promise<boolean> {
+  await initialize({
+    deployment: {
+      environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
+      tags: [{ key: 'example', value: 'checkout' }],
+    },
+  });
+  return true;
+}
 
 function rejectCoupon(): never {
   throw new Error('The coupon has expired.');

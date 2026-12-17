@@ -193,7 +193,9 @@ the ID shown when you sent the note. The sample sends the text you enter,
 without a name, email address or screenshot. Use synthetic data. A queued
 report can still fail in transit.
 
-## Test a native crash in the simulator
+## Test crash reporting
+
+### iOS Simulator
 
 This optional test deliberately terminates the sample. Use only the
 temporary simulator copy. In `$reporter/apple/Reporter.swift`, insert this
@@ -211,14 +213,28 @@ it without a debugger, then press **Send test error** to trigger the crash.
 xcrun simctl launch --terminate-running-process booted "$id" -TriggerTestCrash YES
 ```
 
-Relaunch with the flag off and press **Send test error** again. The first
-press starts the SDK in this sample, so that press lets it send the saved
-crash as well as the new handled error. Check the receiver for a
-`"level":"fatal"` event. Discard the temporary edit when finished.
+Relaunch with the flag off. Leave the buttons alone. The `reporting`
+resource starts the SDK on launch, so it can send the saved crash.
+Check the receiver for a `"level":"fatal"` event. Discard the temporary
+edit when finished.
 
 ```sh
 xcrun simctl launch booted "$id" -TriggerTestCrash NO
 ```
+
+### Android emulator
+
+In the temporary Android copy, insert this line before
+`level = SentryLevel.ERROR` in `Reporter.kt`.
+
+```kt
+Thread { throw RuntimeException("Sentry local startup test") }.start()
+```
+
+Rebuild, install and press **Send test error**. The uncaught exception
+on the new thread terminates the sample. Check the receiver for a fatal
+`RuntimeException`. Reinstall an unmodified build before continuing.
+This test covers a JVM crash. Native signals require the NDK integration.
 
 ## Use the pattern in an app
 
@@ -265,8 +281,18 @@ project and rebuild. Keep authentication tokens out of the app. Report
 the error you catch, and check the event in Sentry before sending real
 application data. An ID can appear even if the receiver is offline.
 
-This example initializes the SDK on demand. It misses errors before the
-first call. The browser example disables automatic integrations. For
-startup coverage, initialize the SDK earlier in the host's lifecycle.
+## Identify a deployment
+
+The `reporting` resource in [app.contract](app.contract) calls
+[`startReporting`](app.ts) when the first screen loads. It sets the
+environment, release, distribution (`dist`) and tags shared by reports.
+Pass `null` for a release or distribution you want the native SDK to
+infer. Use the same release and distribution when uploading symbols.
+Keep the deployment constant for the life of the app.
+
+The sample waits for startup before enabling its test buttons. Keep
+ordinary application work independent of telemetry availability. The
+SDK misses crashes before it starts, including failures loading the
+first screen. The browser provider disables automatic integrations.
 Uploading source maps, native debug symbols and linking a project to the Expo
 dashboard are separate setup steps.

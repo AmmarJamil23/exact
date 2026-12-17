@@ -6,12 +6,20 @@ import struct ExactModules.CallContext
 
 final class ReporterModule: ExactModule {
   private var active: [String: any Span] = [:]
+  private var tags: [ReportTag] = []
 
-  private func start() {
+  func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
+    start(args.deployment)
+  }
+
+  private func start(_ deployment: ReportDeployment? = nil) {
+    if let deployment { tags = deployment.tags }
     guard !SentrySDK.isEnabled else { return }
     SentrySDK.start { options in
       options.dsn = "http://public@127.0.0.1:48761/1"
-      options.environment = "development"
+      options.environment = deployment?.environment ?? "development"
+      if let release = deployment?.release { options.releaseName = release }
+      if let dist = deployment?.dist { options.dist = dist }
       options.enableAutoSessionTracking = false
       options.enableAutoBreadcrumbTracking = false
       options.enableAutoPerformanceTracing = false
@@ -21,6 +29,7 @@ final class ReporterModule: ExactModule {
       // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
       options.initialScope = { scope in
         scope.setUser(User())
+        for tag in deployment?.tags ?? [] { scope.setTag(value: tag.value, key: tag.key) }
         return scope
       }
       options.enableLogs = true
@@ -84,6 +93,7 @@ final class ReporterModule: ExactModule {
   private func scope(for details: ReportContext) throws -> Scope {
     start()
     let scope = Scope()
+    for tag in tags { scope.setTag(value: tag.value, key: tag.key) }
     if let trace = details.trace { scope.span = try running(trace) }
     if let id = details.userId, !id.isEmpty {
       scope.setUser(User(userId: id))

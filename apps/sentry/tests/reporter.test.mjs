@@ -19,6 +19,27 @@ function receiver() {
 
 const anonymous = { tags: [], breadcrumbs: [], userId: null, trace: null };
 
+test('startup sets release metadata once per app without sending anything', async () => {
+  const { reporter, items } = receiver();
+  const deployment = {
+    environment: 'staging', release: 'shop@1.0', dist: '12',
+    tags: [{ key: 'expo-update-id', value: 'checkout-test' }],
+  };
+  await reporter.initialize({ deployment });
+  await reporter.initialize({ deployment });
+  expect(items).toHaveLength(0);
+  const eventId = await reporter.captureMessage({ message: 'Ready', details: anonymous });
+  await reporter.feedback({ eventId, message: 'OK' });
+  await reporter.destroy();
+  expect(items).toHaveLength(2);
+  for (const [, event] of items) {
+    expect(event).toMatchObject({
+      release: 'shop@1.0', dist: '12', environment: 'staging', tags: { 'expo-update-id': 'checkout-test' },
+    });
+    expect(event.user?.id).toBeUndefined();
+  }
+});
+
 test('concurrent reports keep their own identity, breadcrumbs and deployment tags', async () => {
   const previous = getClient();
   const { reporter, items } = receiver();

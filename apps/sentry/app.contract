@@ -10,12 +10,15 @@ style Send:
   border-radius=10
 
 component App:
+  resource reporting = startReporting() as shape bool
   mutation receipt as shape string
   mutation reply as shape string then clear
   state note = ""
   derive eventId = match receipt { case some(id) => id, case none => "" }
   derive feedbackId = match reply { case some(id) => id, case none => "" }
-  derive busy = pending(receipt) || pending(reply)
+  derive busy = pending(reporting) || failed(reporting) || pending(receipt) || pending(reply)
+  action retryReporting:
+    refresh reporting
   action submit:
     if !busy:
       note = ""
@@ -34,16 +37,23 @@ component App:
   view:
     column padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
       text "Sentry Local" font-size=26 font-weight=600
-      text "Compare the event ID here with the one in your terminal."
-      column gap=10:
+      if failed(reporting):
+        text "Couldn’t start reporting."
         button(
-          "Send test error", press=submit, testId="send", disabled=busy, style=[Send],
+          "Try again", press=retryReporting, testId="retry", style=[Send],
           color="light-dark(#ffffff, #17142e)", background-color="light-dark(#5342bd, #bcafff)"
         )
-        button(
-          "Send anonymous message", press=message, testId="message", disabled=busy, style=[Send],
-          color="light-dark(#443490, #e3dcff)", background-color="light-dark(#eeebff, #322b54)"
-        )
+      else:
+        text "Compare the event ID here with the one in your terminal."
+        column gap=10:
+          button(
+            "Send test error", press=submit, testId="send", disabled=busy, style=[Send],
+            color="light-dark(#ffffff, #17142e)", background-color="light-dark(#5342bd, #bcafff)"
+          )
+          button(
+            "Send anonymous message", press=message, testId="message", disabled=busy, style=[Send],
+            color="light-dark(#443490, #e3dcff)", background-color="light-dark(#eeebff, #322b54)"
+          )
       if pending(receipt):
         text "Capturing event..."
       elif failed(receipt):
