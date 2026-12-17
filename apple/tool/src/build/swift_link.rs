@@ -379,8 +379,7 @@ pub(super) struct SwiftLinkInputs<'a> {
 }
 
 // Swift drops the graph when a source or link argument moves. Give the driver
-// stable paths while the workspace is leased. The frontend needs the real
-// provider path for diagnostics and #filePath.
+// stable paths while the workspace is leased. Report errors at the real paths.
 pub(super) struct SimulatorJobs {
     dir: PathBuf,
     pub(super) transport: PathBuf,
@@ -424,21 +423,11 @@ impl SimulatorJobs {
             }
             std::os::unix::fs::symlink(root, &alias)?;
         }
-        let overlay = serde_json::json!({
-            "version": 0,
-            "use-external-names": true,
-            "roots": [{
-                "type": "directory-remap",
-                "name": jobs.dir.join("provider"),
-                "external-contents": jobs.modules
-            }]
-        });
-        fs::write(jobs.dir.join("sources.json"), overlay.to_string())?;
         Ok(jobs)
     }
 
-    fn remap(&self, out: &Path, args: &mut Vec<String>) {
-        for arg in &mut *args {
+    fn remap(&self, out: &Path, args: &mut [String]) {
+        for arg in args {
             for (root, name) in [(out, "product"), (&self.modules, "provider")] {
                 if let Ok(relative) = Path::new(arg).strip_prefix(root) {
                     *arg = self.dir.join(name).join(relative).display().to_string();
@@ -446,10 +435,18 @@ impl SimulatorJobs {
                 }
             }
         }
-        args.extend([
-            "-vfsoverlay".into(),
-            self.dir.join("sources.json").display().to_string(),
-        ]);
+    }
+
+    fn diagnostic(&self, out: &Path, mut error: Failure) -> Failure {
+        if let Failure::Internal(text) = &mut error {
+            for (root, name) in [(out, "product"), (&self.modules, "provider")] {
+                *text = text.replace(
+                    self.dir.join(name).to_string_lossy().as_ref(),
+                    &root.to_string_lossy(),
+                );
+            }
+        }
+        error
     }
 }
 
@@ -491,7 +488,6 @@ fn incremental_jobs(
     let changed = old.next() != Some(&header_stamp);
     let mut hashes = vec![header_stamp];
     let mut map = serde_json::json!({"": {"swift-dependencies": dir.join("master.swiftdeps")}});
-    let provider = out.join("provider");
     for (i, source) in args[sources]
         .iter()
         .map(Path::new)
@@ -499,12 +495,7 @@ fn incremental_jobs(
         .enumerate()
     {
         // Swift can skip hashing a file whose timestamp was restored.
-        let mut hash = prebuilt::digest(&fs::read(source).map_err(|e| e.to_string())?);
-        if source.starts_with(&provider) {
-            // The same bytes in another checkout may expand #filePath differently.
-            let location = source.canonicalize().map_err(|e| e.to_string())?;
-            hash.push_str(&prebuilt::digest(location.as_os_str().as_encoded_bytes()));
-        }
+        let hash = prebuilt::digest(&fs::read(source).map_err(|e| e.to_string())?);
         let object = dir.join(format!("{i}.o"));
         if old.next() != Some(hash.as_str()) && object.try_exists().map_err(|e| e.to_string())? {
             fs::remove_file(&object).map_err(|e| e.to_string())?;
@@ -631,9 +622,9 @@ pub(super) fn compile_and_link(
         if simulator && !ctx.compile_only {
             if ctx.combined_simulator {
                 let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
-                let supports = |flag| help.split_whitespace().any(|f| f == flag);
-                incremental = supports("-enable-incremental-file-hashing")
-                    && (ctx.jobs.is_none() || supports("-vfsoverlay"));
+                incremental = help
+                    .split_whitespace()
+                    .any(|f| f == "-enable-incremental-file-hashing");
             } else if ctx.own.is_core() {
                 args.extend(native_views::reuse::cache_flags(ctx.out)?);
             }
@@ -1090,7 +1081,11 @@ fn link_and_finalize(
         ctx.swift_cache_root,
         ctx.executable,
         !ctx.app_worlds.is_empty(),
-    )?;
+    )
+    .map_err(|error| match ctx.jobs {
+        Some(jobs) => jobs.diagnostic(ctx.out, error),
+        None => error,
+    })?;
     entitlements.remove()?;
     if let Some(path) = symbols_out {
         fs::rename(ctx.executable.with_extension("dSYM"), path)

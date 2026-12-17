@@ -260,7 +260,10 @@ fn private_imports_keep_the_simulator_graph_in_the_product() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir(&out).unwrap();
     fs::write(out.join("Scene.h"), "#pragma once").unwrap();
+    let provider = root.join("Provider.swift");
+    fs::write(&provider, "struct Example {}").unwrap();
     let packages = Packages {
+        legacy: vec![provider.clone()],
         legacy_root: Some(root.clone()),
         ..Default::default()
     };
@@ -271,5 +274,9 @@ fn private_imports_keep_the_simulator_graph_in_the_product() {
         fs::create_dir(&path).unwrap();
         assert!(jobs().is_none());
         fs::remove_dir(path).unwrap();
+    }
+    for capture in ["#filePath", "#file", "#sourceLocation()"] {
+        fs::write(&provider, capture).unwrap();
+        assert!(jobs().is_none());
     }
 }

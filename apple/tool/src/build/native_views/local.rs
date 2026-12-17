@@ -478,6 +478,14 @@ impl Packages {
                 && !root.join("SDK").exists()
                 && !root.join("Frameworks").exists()
             {
+                // A default argument in one file can capture another file's
+                // location. Keep the whole provider on real paths in that case.
+                for source in &self.legacy {
+                    let text = fs::read_to_string(source).map_err(|e| e.to_string())?;
+                    if text.contains("#file") || text.contains("#sourceLocation") {
+                        return Ok(None);
+                    }
+                }
                 return SimulatorJobs::share(cache, id, root, out)
                     .map(Some)
                     .map_err(|e| e.to_string().into());

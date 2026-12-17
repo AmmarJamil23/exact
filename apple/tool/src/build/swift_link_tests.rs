@@ -576,10 +576,10 @@ fn simulator_edits_keep_one_object_per_source_and_reset_on_replacement() {
 
 #[cfg(unix)]
 #[test]
-fn simulator_worktrees_rebuild_private_sources_and_link_into_the_active_product() {
+fn simulator_worktrees_share_identical_inputs_and_link_into_the_active_product() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let prepare = |name: &str| {
+    let prepare = |name: &str, value: &str| {
         let out = root.join("build").join(name);
         fs::create_dir_all(&out).unwrap();
         let modules = root.join(name).join("modules/apple");
@@ -587,9 +587,8 @@ fn simulator_worktrees_rebuild_private_sources_and_link_into_the_active_product(
         let modules = modules.canonicalize().unwrap();
         let host = out.join("Host.swift");
         let app = modules.join("Provider.swift");
-        for path in [&host, &app] {
-            fs::write(path, "let location = #filePath").unwrap();
-        }
+        fs::write(&host, "let host = true").unwrap();
+        fs::write(&app, value).unwrap();
         let mut args = [host, app, out.join("Hello.app/Hello")]
             .map(|p| p.display().to_string())
             .to_vec();
@@ -611,13 +610,15 @@ fn simulator_worktrees_rebuild_private_sources_and_link_into_the_active_product(
         );
         [0, 1].map(|i| std::path::PathBuf::from(map[&args[i]]["object"].as_str().unwrap()))
     };
-    let objects = prepare("one");
+    let objects = prepare("one", "let value = 1");
     for path in &objects {
         fs::write(path, "compiled").unwrap();
     }
-    assert_eq!(objects, prepare("one"));
+    assert_eq!(objects, prepare("one", "let value = 1"));
     assert!(objects.iter().all(|p| p.exists()));
-    assert_eq!(objects, prepare("two"));
+    assert_eq!(objects, prepare("two", "let value = 1"));
+    assert!(objects.iter().all(|p| p.exists()));
+    assert_eq!(objects, prepare("two", "let value = 2"));
     assert!(objects[0].exists());
     assert!(!objects[1].exists());
     assert!(!objects[0]
@@ -627,4 +628,39 @@ fn simulator_worktrees_rebuild_private_sources_and_link_into_the_active_product(
         .unwrap()
         .join("product")
         .is_symlink());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "compiles and runs a Swift source location probe"]
+fn simulator_provider_retains_file_id_and_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let modules = root.join("modules/apple");
+    fs::create_dir_all(&modules).unwrap();
+    let source = modules.join("Widget.swift");
+    fs::write(&source, "print(#fileID, #line)").unwrap();
+    let output = root.join("probe");
+    let mut args = vec![
+        "swiftc".into(),
+        "-module-name".into(),
+        "Fixture".into(),
+        source.display().to_string(),
+        "-o".into(),
+        output.display().to_string(),
+    ];
+    let product = root.join("out");
+    fs::create_dir(&product).unwrap();
+    fs::write(product.join("Scene.h"), "").unwrap();
+    let lease =
+        super::SimulatorJobs::share(&root, "dev.exact.fixture", &modules, &product).unwrap();
+    lease.remap(&product, &mut args);
+    crate::run("xcrun", &args).unwrap();
+    let actual = crate::run(output.to_str().unwrap(), &[]).unwrap();
+    assert_eq!(actual.trim(), "Fixture/Widget.swift 1");
+    fs::write(&source, "let value = ?").unwrap();
+    let error = lease.diagnostic(&product, crate::run("xcrun", &args).unwrap_err());
+    assert!(error
+        .to_string()
+        .contains(&format!("{}:1:", source.display())));
 }
