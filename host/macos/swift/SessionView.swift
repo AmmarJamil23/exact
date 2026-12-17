@@ -33,7 +33,6 @@ final class SessionView: SessionViewBase {
   var toolbarHostStorage: AnyObject?
   var controlServerStorage: AnyObject?
   var menuHostStorage: AnyObject?
-  var popoverHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
   var glassBackdrops = MacGlassBackdrops()
   let routeRoots = AppRouteRoots()

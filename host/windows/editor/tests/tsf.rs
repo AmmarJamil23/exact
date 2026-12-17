@@ -200,6 +200,8 @@ enum Reply {
     Read,
     FailedRead,
     Reject,
+    Correct,
+    Select,
     ReadOnly,
 }
 
@@ -215,7 +217,14 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
         unsafe {
             let end = self.text.GetEndACP()?;
             self.calls.borrow_mut().push(Call::Grant(flags.0, end));
-            if self.reply.get() == Reply::ReadOnly {
+            if self.reply.get() == Reply::Correct {
+                self.text.SetText(0, 0, 1, &[0x41])?;
+                self.text.SetText(0, 1, 2, &[0x42])?;
+            }
+            if matches!(
+                self.reply.get(),
+                Reply::Correct | Reply::Select | Reply::ReadOnly
+            ) {
                 let text = &self.text;
                 text.SetSelection(&[TS_SELECTION_ACP {
                     acpStart: 0,
@@ -225,6 +234,9 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
                         ..Default::default()
                     },
                 }])?;
+                if self.reply.get() != Reply::ReadOnly {
+                    return Ok(());
+                }
                 let mut start = 0;
                 let mut last = 0;
                 check(
@@ -268,7 +280,7 @@ impl ITextStoreACPSink_Impl for Listener_Impl {
                     check(result.is_ok() == (self.reply.get() == Reply::Read))
                 }
                 Reply::Reject | Reply::ReadOnly => Err(E_FAIL.into()),
-                Reply::Normal => Ok(()),
+                Reply::Normal | Reply::Correct | Reply::Select => Ok(()),
             }
         }
     }
@@ -308,6 +320,35 @@ fn listen(text: &ITextStoreACP) -> Result<ComObject<Listener>> {
         )?;
     }
     Ok(sink)
+}
+
+#[test]
+fn seeded_only_the_last_service_edit_takes_the_final_selection() -> Result<()> {
+    let store = Store::new(HWND::default(), field());
+    store.enable_history();
+    let text = store.to_interface::<ITextStoreACP>();
+    let sink = listen(&text)?;
+    unsafe {
+        sink.reply.set(Reply::Correct);
+        text.RequestLock(TS_LF_READWRITE.0)?.ok()?;
+        assert_eq!(store.selection(), 0..2);
+        store.navigate(Motion::Home, false)?;
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, "Ab");
+        assert_eq!(store.selection(), 1..1);
+        sink.reply.set(Reply::Select);
+        text.RequestLock(TS_LF_READWRITE.0)?.ok()?;
+        assert_eq!(store.selection(), 0..2);
+        text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>())?;
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, "ab");
+    assert!(store.redo()?);
+    assert_eq!(store.selection(), 1..1);
+    assert!(store.redo()?);
+    assert_eq!(store.value()?, "AB");
+    assert_eq!(store.selection(), 0..2);
+    Ok(())
 }
 
 #[test]
