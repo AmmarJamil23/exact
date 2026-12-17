@@ -1,0 +1,16 @@
+{
+  "source": "applyCoupon",
+  "args": [],
+  "expect_failure": true,
+  "replies": [
+    {
+      "operation": "local/reporter#beginTrace",
+      "result": {
+        "traceId": "abcdef0012345678abcdef0012345678",
+        "spanId": "12345678abcdef00"
+      }
+    },
+    { "operation": "local/reporter#captureException", "reject": true },
+    { "operation": "local/reporter#finishTrace", "result": null }
+  ]
+}

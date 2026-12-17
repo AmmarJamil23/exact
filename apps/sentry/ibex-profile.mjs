@@ -74,7 +74,8 @@ export function ibexSamples(raw, map) {
 }
 
 export function profileEnvelopes(raw, directory) {
-  const { source, bytecode_sha256: digest, started_us: start } = raw.exact ?? {};
+  const { source, bytecode_sha256: digest, started_us: start, failed = false } = raw.exact ?? {};
+  check(typeof failed === 'boolean');
   check(typeof source === 'string' && /^[a-zA-Z_$][\w$]{0,127}$/.test(source));
   check(typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest));
   const { map } = nativeSymbols(directory, join(directory, 'app.ibc'), digest);
@@ -96,6 +97,7 @@ export function profileEnvelopes(raw, directory) {
       profile: { profiler_id },
       trace: {
         trace_id: uuid4(), span_id: uuid4().slice(0, 16), op: 'function',
+        status: failed ? 'internal_error' : 'ok',
         data: { 'thread.id': '0', 'thread.name': 'Ibex' },
       },
     },

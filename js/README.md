@@ -25,3 +25,10 @@ the app bytecode on this machine without invoking native providers. Open the
 private CPU profile in a compatible viewer. Times cover execution of the
 function and its continuations, excluding module preparation and waits
 for provider replies. The profiler is a development dependency.
+
+Replace `"result": "ready"` with `"reject": true` to simulate a rejected
+provider call. If the app does not recover, add `"expect_failure": true`
+beside `"source"`. This records a runtime error, including a rejected promise
+or a result that failed conversion. The recording keeps an `exact.failed`
+flag and omits the failure detail. An unexpected success, missing reply,
+invalid bytecode or exhausted budget still stops the run.

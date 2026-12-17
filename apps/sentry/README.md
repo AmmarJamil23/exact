@@ -602,6 +602,12 @@ the local release. Look for `rejectCoupon` in `app.ts` in
 `profile.envelope`. The exporter omits directories, source text and
 native function names. It makes no network requests.
 
+Try the [failed checkout](tests/failed-checkout.json) in place of
+`tests/checkout.json`. It rejects the provider call that would have
+reported the coupon error. The action rethrows and still finishes its
+trace. The exported transaction carries `internal_error`. The fixture
+must [expect the failure](../../js/README.md#profile-one-typescript-call-locally).
+
 With Sentry Local running, send the two files to the local receiver.
 
 ```sh

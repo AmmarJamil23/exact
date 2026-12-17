@@ -1,7 +1,7 @@
 //! record one compiled app call locally. provider replies come only from the supplied
 //! fixture, so measuring a purchase or message never performs the requested operation.
 
-use exact_engine_api::Reply;
+use exact_engine_api::{CallFailureKind, Reply};
 use exact_js_api::EngineConfig;
 use exact_js_ibex::IbexAppCarrier;
 use exact_js_value::{from_json, PlanShapes};
@@ -25,13 +25,31 @@ struct Fixture {
     source: String,
     args: Vec<Json>,
     replies: Vec<Answer>,
+    #[serde(default)]
+    expect_failure: bool,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answer {
-    operation: String,
-    result: Json,
+#[serde(untagged, deny_unknown_fields)]
+enum Answer {
+    Return { operation: String, result: Json },
+    Reject { operation: String, reject: bool },
+}
+
+fn check_outcome(answer: Reply, expect_failure: bool) -> Result<(), String> {
+    match answer {
+        Reply::Called(Ok(_)) if !expect_failure => Ok(()),
+        Reply::Called(Ok(_)) => Err("expected the app call to fail, but it returned".into()),
+        // only the stable diagnostic prefix is public. never include the detail or guest code.
+        Reply::Called(Err(failure))
+            if expect_failure
+                && failure.kind == CallFailureKind::Unavailable
+                && failure.message.starts_with("[js:runtime] ") =>
+        {
+            Ok(())
+        }
+        _ => Err("app call failed. check the bytecode and the fixture".into()),
+    }
 }
 
 // the vm owns the sink and closes before the client reads the finished recording.
@@ -60,6 +78,7 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
         source,
         args,
         replies,
+        expect_failure,
     } = input;
     let row = plan
         .sources
@@ -100,9 +119,7 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
     let mut replies = replies.into_iter();
     loop {
         if let Some(answer) = call.take_reply() {
-            if !matches!(answer, Reply::Called(Ok(_))) {
-                return Err("app call failed. check the bytecode and the fixture".into());
-            }
+            check_outcome(answer, expect_failure)?;
             if replies.next().is_some() {
                 return Err("remove unused replies from the fixture".into());
             }
@@ -114,10 +131,17 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
         }
         for request in requests {
             let op = format!("{}#{}", request.package, request.operation);
-            let answer = replies
-                .next()
-                .filter(|r| r.operation == op)
-                .ok_or_else(|| format!("supply a reply for {op} in request order"))?;
+            let result = match replies.next() {
+                Some(Answer::Return { operation, result }) if operation == op => result,
+                Some(Answer::Reject {
+                    operation,
+                    reject: true,
+                }) if operation == op => {
+                    call.complete(request.id, Err("provider rejected the request".into()))?;
+                    continue;
+                }
+                _ => return Err(format!("supply a reply for {op} in request order")),
+            };
             let module = plan
                 .modules
                 .iter()
@@ -127,8 +151,8 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
                 })
                 .ok_or_else(|| format!("missing module declaration for {op}"))?;
             let shape = shapes.shape(plan.source(module.source).ty)?;
-            let value = from_json(&answer.result, &shape)
-                .map_err(|_| format!("match the return type of {op}"))?;
+            let value =
+                from_json(&result, &shape).map_err(|_| format!("match the return type of {op}"))?;
             call.complete(request.id, Ok(value.to_bytes()))?;
         }
     }
@@ -144,7 +168,8 @@ fn record(plan: Plan, bytecode: Vec<u8>, input: Fixture) -> Result<Json, String>
     }
     let mut profile: Json = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     profile["exact"] = json!({
-        "source": source, "bytecode_sha256": digest, "started_us": start.as_micros()
+        "source": source, "bytecode_sha256": digest, "started_us": start.as_micros(),
+        "failed": expect_failure
     });
     Ok(profile)
 }
@@ -198,12 +223,14 @@ mod tests {
                 return total;
             }
             export function run(id) {
+                if (id < 0) throw new Error("private failure data");
                 __exact_turn_host("local/fixture#read", "{}");
                 return new Promise(resolve => { finish = resolve; });
             }
             export function __exactLocalPump() {
                 const text = __exact_turn_host("poll", "");
                 if (!text) return false;
+                if (text.slice(2, 3) === "-") throw new Error("private provider failure");
                 finish(calculate(Number(text.slice(3))));
                 return true;
             }
@@ -256,10 +283,11 @@ mod tests {
                     source: "run".into(),
                     args: vec![json!(8675309123456u64)],
                     replies,
+                    expect_failure: false,
                 },
             )
         };
-        let reply = |n| Answer {
+        let reply = |n| Answer::Return {
             operation: "local/fixture#read".into(),
             result: n,
         };
@@ -275,7 +303,7 @@ mod tests {
             .any(|n| n["callFrame"]["functionName"] == "calculate"));
         assert!(!output.to_string().contains("8675309123456"));
         assert!(run(vec![]).unwrap_err().contains("local/fixture#read"));
-        assert!(run(vec![Answer {
+        assert!(run(vec![Answer::Return {
             operation: "local/fixture#write".into(),
             result: json!(0)
         }])
@@ -287,5 +315,33 @@ mod tests {
         assert!(run(vec![reply(json!(0)), reply(json!(0))])
             .unwrap_err()
             .contains("unused"));
+    }
+
+    #[test]
+    fn expected_failures_keep_the_recording_but_no_error_detail() {
+        let (plan, bytes) = app();
+        let run = |args, replies, expect| {
+            let input = json!({
+                "source": "run", "args": [args], "replies": replies, "expect_failure": expect,
+            });
+            let fixture = serde_json::from_value(input).map_err(|_| "invalid fixture")?;
+            record(plan.clone(), bytes.clone(), fixture)
+        };
+        let rejected = json!([{"operation": "local/fixture#read", "reject": true}]);
+        let answer = json!([{"operation": "local/fixture#read", "result": 100}]);
+        for result in [run(-1, json!([]), true), run(1, rejected.clone(), true)] {
+            let recording = result.unwrap();
+            assert_eq!(recording["exact"]["failed"], true);
+            assert!(!recording.to_string().contains("private"));
+        }
+        assert!(run(1, answer.clone(), true)
+            .unwrap_err()
+            .contains("returned"));
+        assert!(run(-1, answer, true).unwrap_err().contains("unused"));
+        assert!(run(1, rejected, false).unwrap_err().contains("failed"));
+        let mixed = json!([{"operation": "local/fixture#read", "reject": true, "result": 1}]);
+        assert!(run(1, mixed, true).unwrap_err().contains("invalid fixture"));
+        let timeout = exact_js_api::RuntimeFault::TurnTimeout { timeout_ms: 1 };
+        assert!(check_outcome(Reply::Called(Err(timeout.to_call_failure("run"))), true).is_err());
     }
 }

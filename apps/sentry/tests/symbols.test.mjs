@@ -146,6 +146,7 @@ test('a local ibex profile and transaction share one recording and reject a mism
     expect(chunk.release).toBe(trace.release);
     expect(trace.environment).toBe('development');
     expect(trace.transaction).toBe('checkout');
+    expect(trace.contexts.trace.status).toBe('ok');
     expect(trace.start_timestamp).toBe(1740000000);
     expect(trace.timestamp).toBe(1740000000.002);
     expect(chunk.profile.frames[0].filename).toBe(JSON.parse(map).sources[0]);
@@ -154,6 +155,14 @@ test('a local ibex profile and transaction share one recording and reject a mism
       expect(sample.timestamp).toBeGreaterThanOrEqual(trace.start_timestamp);
       expect(sample.timestamp).toBeLessThan(trace.timestamp);
     }
+    raw.exact.failed = true;
+    const failed = profileEnvelopes(raw, directory);
+    const failure = parseEnvelope(failed.transaction)[1][0][1];
+    expect(failure.contexts.trace.status).toBe('internal_error');
+    expect(failure.contexts.profile.profiler_id).toBe(parseEnvelope(failed.profile)[1][0][1].profiler_id);
+    raw.exact.failed = 'private detail';
+    expect(() => profileEnvelopes(raw, directory)).toThrow(/recording/);
+    delete raw.exact.failed;
     raw.exact.bytecode_sha256 = 'a'.repeat(64);
     expect(() => profileEnvelopes(raw, directory)).toThrow(/different build/);
   });
