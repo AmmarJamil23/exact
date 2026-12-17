@@ -2,6 +2,7 @@
 //! extracts the real `measureSingleLineCoreText` function from `apple/swift/Applier.swift`,
 //! compiles it against `UILabel.sizeThatFits` for `arm64-apple-ios16.0-simulator`, and runs
 //! the adversarial Dynamic Type / Unicode / wrap-boundary matrix on Simulator.
+#![cfg(target_os = "macos")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
