@@ -6,6 +6,7 @@ import { closeSession, getRootSpan, makeSession } from '@sentry/core';
 import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
 import { webReplay } from './replay.mjs';
+import { appSurface, webInteractions } from './interactions.mjs';
 
 const dsn = 'http://public@127.0.0.1:48761/1';
 
@@ -51,6 +52,7 @@ export function createReporter(transport, retryOffline = false, context) {
   let session;
   let profiler;
   let replay;
+  let interactions;
 
   function start(deployment) {
     if (client) return;
@@ -88,7 +90,11 @@ export function createReporter(transport, retryOffline = false, context) {
     contexts = deployment?.contexts ?? [];
     client = next;
     profiler = webProfiler(client, deployment?.webProfile);
-    replay = webReplay(client, deployment?.webReplay, context?.root);
+    if (deployment?.webReplay || deployment?.webInteractions) {
+      const surface = appSurface(context?.root);
+      replay = webReplay(client, deployment.webReplay, surface);
+      if (deployment.webInteractions && deployment.tracesSampleRate) interactions = webInteractions(surface, newScope);
+    }
     if (deployment?.trackSessions) {
       session = makeSession({ release: deployment.release, environment: deployment.environment });
       client.captureSession(session);
@@ -211,6 +217,7 @@ export function createReporter(transport, retryOffline = false, context) {
         name, op: operation, scope, forceTransaction: !parentSpan, parentSpan,
       }));
       const { traceId, spanId } = span.spanContext();
+      if (!owner && span.isRecording()) interactions?.link(span.spanContext());
       const profileId = owner ? owner.profileId : span.isRecording() && profiler?.begin(spanId);
       if (profileId) {
         scope.setContext('profile', { profiler_id: profileId });
@@ -297,6 +304,8 @@ export function createReporter(transport, retryOffline = false, context) {
       }, {}, scope);
     },
     async destroy() {
+      interactions?.stop();
+      interactions = undefined;
       replay?.flush();
       replay?.stop();
       replay = undefined;

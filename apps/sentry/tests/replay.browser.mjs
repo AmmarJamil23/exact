@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
+import { testInteractions } from './interactions.browser.mjs';
 
 // test the actual wire bytes and player in a page without a server or a live dsn.
 const bundle = await build({
@@ -17,6 +18,7 @@ const bundle = await build({
 
 const browser = await chromium.launch();
 try {
+  await testInteractions(browser, bundle.outputFiles[0].text);
   for (const session of [false, true]) {
     const page = await browser.newPage();
     const failures = [];

@@ -57,6 +57,7 @@ type ReportDeployment = {
   appleMetricKit: bool,
   androidAnr: ReportAnr?,
   webProfile: ReportWebProfile?,
+  webInteractions: bool,
   mobileReplay: ReportReplay?,
   webReplay: ReportReplay?,
   tags: ReportTag[],

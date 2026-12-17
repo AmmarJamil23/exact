@@ -451,6 +451,25 @@ outside the span. Use the display measurements for screens timed after
 the fact. When upgrading the Android SDK, check the collector APIs and
 compare a sampled animation with Android's `Window.OnFrameMetricsAvailableListener` callbacks.
 
+### Time a slow web interaction
+
+Set `webInteractions: true` in [app.ts](app.ts) and keep
+`tracesSampleRate` at 1 for testing. Mark one direct child of the app
+mount with `testId="sentry-replay"`, as in the [sample](app.contract).
+This works with replay off. In a browser with
+[Event Timing](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceEventTiming),
+look for `ui.interaction.click` or `ui.interaction.keydown` spans when a
+click or key press takes at least 40 ms to reach the next paint.
+
+The duration includes waiting for the main thread, processing the input
+and presenting the result. Inspect `ui.input_delay_ms`, `ui.processing_ms`
+and `ui.presentation_delay_ms` for those phases. Browser rounding affects
+the last value. A span can link to a sampled action started during the
+same input dispatch. Actions that start later have no inferred link.
+These timings omit keys, control labels, selectors and page URLs.
+Inputs outside the container and targets removed before measurement
+are skipped. Each measurement describes one input event.
+
 ### Investigate a frozen screen
 
 Android already checks for [fatal ANRs](https://docs.sentry.io/platforms/android/responsiveness/fatal-anrs/).
@@ -570,7 +589,7 @@ the newest snapshots share a 192 KiB budget. Recording ends after
 Keep the page open for at least five seconds after the error. Match
 `tags.replayId` on the error to `replay_id` in the `replay_event`.
 Its paired `replay_recording` contains the rrweb timeline. The web
-reporter sends recordings online only. To test masking and playback
+reporter sends recordings online only. To test input timing, masking and playback
 locally with Playwright Chromium installed, run the browser fixture.
 
 ```sh

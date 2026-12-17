@@ -19,17 +19,11 @@ export function sendSegment(client, replay, recording) {
   client.sendEnvelope(envelope).catch(() => {});
 }
 
-export function webReplay(client, options, mount) {
-  if (!options || !mount || typeof MutationObserver === 'undefined') return;
-  const selector = ':scope > [data-testid="sentry-replay"]';
-  const roots = mount.querySelectorAll(selector);
-  if (roots.length !== 1) return;
-  const root = roots[0];
+export function webReplay(client, options, surface) {
+  if (!options || !surface || typeof MutationObserver === 'undefined') return;
+  const { root, attached } = surface;
   const state = { paused: false, touches: true };
   let current;
-  function attached() {
-    return root.isConnected && root.parentNode === mount && root.matches('[data-testid="sentry-replay"]');
-  }
   function start(session) {
     if (!current?.active() && attached()) {
       current = record(client, root, attached, state, session, options.onErrorSampleRate);

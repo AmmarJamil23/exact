@@ -14,6 +14,7 @@ export async function startReporting(): Promise<boolean> {
       appleMetricKit: false,
       androidAnr: null,
       webProfile: webProfile(0),
+      webInteractions: false,
       mobileReplay: null,
       webReplay: null,
       tags: [{ key: 'example', value: 'checkout' }],
