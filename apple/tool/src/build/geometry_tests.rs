@@ -118,3 +118,31 @@ component App
         );
     }
 }
+
+#[test]
+fn authored_scroll_policy_selects_the_existing_viewport_writer() {
+    for (declaration, selected) in [
+        ("", false),
+        (r#"-exact-scroll-inset-adjustment="scrollable-axes""#, true),
+        (r#"-exact-scroll-content-inset="12px 0""#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=120 {declaration}\n      text \"Body\"\n"
+        ))
+        .unwrap();
+        let owner = owner_policy(&plan);
+        assert_eq!(owner.scroll_policy, selected);
+        assert_eq!(owner.enabled, selected);
+        let hooks = crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll: true,
+            viewport: true,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        assert_eq!(out.contains("ExactSceneScrollPolicy"), selected);
+        assert_eq!(out.contains("exact_session_scroll_terms("), selected);
+        assert!(!out.contains("class GeometryScroll:"));
+    }
+}

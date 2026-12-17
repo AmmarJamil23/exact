@@ -190,10 +190,12 @@ For the multiline comparison,
 start at the active selection end or the top visible paragraph when
 scrolling. Shape each visible paragraph in full. Keep one row of
 neighboring text on either side when available. Match
-unchanged paragraphs by position from either end of the file, checking
-text and decorations before reuse. Recompute UTF-16 offsets after each
-splice. Retain the visual side of a soft wrap for the caret and preserve
-the preferred column through short lines. Clip text extents to the field.
+unchanged paragraphs by position from either end of the file. If a
+long paragraph moved or was copied, also look for its complete text
+in the current and saved views. Check text and decorations before reuse.
+Recompute UTF-16 offsets after each splice. Retain the visual side
+of a soft wrap for the caret and preserve the preferred column through
+short lines. Clip text extents to the field.
 
 For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
 [limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
@@ -468,15 +470,35 @@ use it to save the start of a resize. Count both views against the
 same limits. Keep the original size through intermediate widths and
 scales. Swap views on return and reuse only matching paragraphs.
 
-At a fixed width and scale, use that slot for a long paragraph
-that leaves the view. Keep it through moves within the current
-paragraph and through short rows. Swap on a jump between distant
-paragraphs. A resize can replace this saved location. During a drag
-keep the original size. A saved undo or redo view takes precedence
-over both. If the rows before an edit were too short to save, keep
-a distant view from that revision. Locate the unchanged prefix or
-suffix again and check all its text before reuse. Only the current
-view supplies screen coordinates.
+At a fixed width and scale, use the free slots for up to two recent
+views of long paragraphs. Keep them through moves within a paragraph
+and through short rows. A jump to an identical copy can keep the same
+layout in view, leaving both slots free for other paragraphs. A resize
+can replace a saved location. During a drag keep the original size.
+A saved undo or redo view takes precedence over both. If the rows
+before an edit were too short to save, keep a distant view from
+that revision. Only the current view supplies screen coordinates.
+
+[Jump to copies](../host/windows/tests/multiline/reflow/jumps.rs)
+of a 65,536-unit paragraph separated by CRLF, 🦊 and LF. Check the
+new text service hit, the clipped old hit, caret and pixels. Require
+a new layout when only the last character changes outside the clip.
+Move the paragraph in a replacement and undo it without reshaping.
+Cycle among three distinct paragraphs of the same length, including a
+detour to a copy of the second. After the first visit to each, require
+zero new layouts. Add one unit to the first and check the evictions.
+
+On Windows 11 x64 at 96 DPI, start with four 65,536-unit paragraphs
+in a 406 × 110 field. The middle two are identical. Visit the second,
+third and fourth, then cycle twice through the first, second and
+fourth. Time selection and reveal at offset 2,050 through GDI flush.
+Run four pairs of optimized processes, reversing order in the middle
+two pairs. Discard the first of six documents per process.
+
+The median of process medians fell from 104 to 1.6 ms for the copy
+and from 101 to 1.4 ms in the cycle. The first visits to distinct text
+still took 89 ms. After the cycle, median process private commit rose
+from 14.2 to 18.2 MiB.
 
 [Jump between paragraphs](../host/windows/tests/multiline/reflow/jumps.rs)
 at 96 DPI in a 406 × 110 field. Separate two 65,527-unit paragraphs

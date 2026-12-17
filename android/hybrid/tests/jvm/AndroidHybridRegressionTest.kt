@@ -69,6 +69,7 @@ object AndroidHybridRegressionTest {
         testCanvasMotion()
         testTranslationHitTargets()
         testParagraphRuns()
+        testSingleLineStyleChanges()
         testPlainLineWidth()
         // A 40px trailing span puts the baseline below the requested 20px line box.
         requireHybridEquals(48f, paragraphHeight(48, 1, 20f, true, true), "retain the larger run's descent")
@@ -81,6 +82,7 @@ object AndroidHybridRegressionTest {
         testImageFlightCancelBeforeHandleInstallAndLateDemandHandshake()
         testWorldHostDistinguishesUnattachedFromClosed()
         testFocusScopeAndCoverDetection()
+        testScrollReportAxis()
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
         testFieldBackgroundResolutionAndWireTransitions()
@@ -386,6 +388,35 @@ object AndroidHybridRegressionTest {
             }) { _, _ -> error("ineligible line") }
             check(calls == 1 && width == 9f)
         }
+    }
+
+    private fun testSingleLineStyleChanges() {
+        val scene = SceneState()
+        val label = SceneNode(1).apply {
+            kind = KIND_TEXT
+            text = "A line\nwith several words"
+        }
+        scene.nodes[1] = label
+        fun style(flags: Int) {
+            label.singleLineState = 2
+            val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(1L).putInt(1).put(0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0)
+            buf.putInt(1).putInt(1).put(MASK_TEXT_STYLE.toByte())
+            buf.putInt(0).putFloat(16f).putShort(400.toShort()).putFloat(24f)
+            buf.put(0.toByte()).put(flags.toByte()).putFloat(1f).put(0.toByte()).putShort(0.toShort())
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.bytes())
+            requireHybridEquals(0, label.singleLineState, "discard the previous wrap decision")
+        }
+        style(0xcf)
+        check(label.singleLine && label.ellipsize && label.italic && label.tabularNums)
+        requireHybridEquals("A line with several words", label.layoutText(label.text), "single line")
+        style(0x4f)
+        check(label.singleLine && !label.ellipsize)
+        style(0x0f)
+        check(!label.singleLine && !label.ellipsize)
+        requireHybridEquals("A line\nwith several words", label.layoutText(label.text), "normal wrapping")
     }
 
     private fun testParagraphRuns() {
@@ -889,6 +920,40 @@ object AndroidHybridRegressionTest {
             ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
             "dynamic transition back to #e0f2fe",
         )
+    }
+
+    private fun testScrollReportAxis() {
+        val scene = SceneState()
+        fun publish(revision: Long, geometry: Int): SceneNode {
+            val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+            buf.putLong(revision).putInt(1).put(if (revision == 1L) 1.toByte() else 0.toByte())
+            buf.putInt(1).putInt(1).putInt(0).putInt(0).putInt(1)
+            buf.putInt(1).put((MASK_GEOM or MASK_SCROLL).toByte())
+            buf.putInt(1).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
+            buf.putInt(FLAG_SCROLLS).putInt(0)
+            buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
+            // Both axes have travel, but the action receives just the authored axis.
+            buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
+            repeat(4) { buf.putInt(0) }
+            scene.applyDelta(buf.bytes())
+            return checkNotNull(scene.nodes[1])
+        }
+        val rail = publish(1, 2)
+        check(!rail.inert && rail.canScrollX && rail.canScrollY)
+        check(!rail.moveScroll(0f, 20f))
+        for (x in listOf(240f, 479.75f, 480f, 0f)) {
+            check(rail.moveScroll(x, 20f))
+            requireHybridEquals(x, rail.reportOffset, "horizontal scroll reports the displayed left offset")
+            check(!rail.moveScroll(x, 20f))
+        }
+        val column = publish(2, 0)
+        check(!column.moveScroll(50f, column.scrollY))
+        check(column.moveScroll(50f, 64f))
+        requireHybridEquals(64f, column.reportOffset, "vertical scroll ignores horizontal travel")
+        val inert = publish(3, 3)
+        check(inert.inert && inert.reportsScrollX)
+        inert.reset(2)
+        check(!inert.inert && !inert.reportsScrollX)
     }
 
     private fun testQuietScrollWakeSuppression() {
