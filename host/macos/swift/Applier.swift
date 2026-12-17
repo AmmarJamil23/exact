@@ -702,10 +702,10 @@ extension SessionView {
       }
       linkText.applyClip(snapshot.row(id, .cliprect))
       let role = mapAppKitRole(snapshot.role(id), pressable: true).0
-      let name = snapshot.name(id).isEmpty ? snapshot.text(id) : snapshot.name(id)
+      let name = snapshot.name(id)
       linkText.syncAccessibility(
-        role: role, label: name, identifier: testIds[id] ?? "", enabled: !disabled && !inert,
-        hidden: axHidden)
+        role: role, label: name.isEmpty ? snapshot.text(id) : name, identifier: testIds[id] ?? "",
+        enabled: !disabled && !inert, hidden: axHidden)
       linkText.onPress = { [weak self] mouse in
         _ = self?.performAccessiblePress(id, mouse: mouse)
       }
@@ -794,7 +794,7 @@ extension SessionView {
       applyAppBoxShadow(box, id, snapshot, self)
 
       var (role, subrole) = mapAppKitRole(
-        snapshot.role(id), pressable: pressable, named: !snapshot.name(id).isEmpty)
+        snapshot.role(id), pressable: pressable, named: { !snapshot.name(id).isEmpty })
       if let progress = box as? SceneProgressView {
         let authored: ExactSceneAuthored? = snapshot.row(id, .authored)
         if let authored, authored.state & macValuedMask != 0 {
@@ -1029,7 +1029,7 @@ func macTextAlignment(_ style: ExactSceneTextStyle?) -> NSTextAlignment {
 }
 
 /// The AX API mapping of https://www.w3.org/TR/core-aam-1.2/; an unnamed region is no landmark.
-private func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: Bool = true) -> MacAXRole {
+func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: () -> Bool = { true }) -> MacAXRole {
   switch role {
   case .button: return (.button, nil)
   case .heading, .text: return (.staticText, nil)
@@ -1047,7 +1047,7 @@ private func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: Bool = tru
   case .slider: return (.slider, nil)
   case .meter: return (.levelIndicator, NSAccessibility.Subrole(rawValue: "AXMeter"))
   case .toolbar: return (.toolbar, nil)
-  case .region where named: return (.group, .init(rawValue: "AXLandmarkRegion"))
+  case .region where named(): return (.group, .init(rawValue: "AXLandmarkRegion"))
   default:
     if let subrole = groupSubroles[role] { return (.group, .init(rawValue: subrole)) }
     return (pressable && ![.region, .group, .dialog].contains(role) ? .button : .group, nil)

@@ -240,7 +240,10 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - **Accessibility updates.** Install the initial role, subrole, label,
      identifier and enabled state of a box. Use the subrole to distinguish
      landmarks that share the group role. Only a named region gets the
-     region landmark subrole. Write only the properties that change.
+     region landmark subrole. Role selection reads the accessible name only
+     for a region. For other roles, a second lookup can walk a button’s
+     caption subtree again. Read a link’s name once and use its text when
+     the name is empty. Write only the properties that change.
      When recycling, restore the native group role and clear the subrole,
      name and identifier. Restore the enabled state and reset hidden state.
      Every button remembers native selection assignments and clears
@@ -975,7 +978,7 @@ wider than the port, changes to spacing and proximity.
 
 The primary vertical scroll in a covering route uses its local side padding (LLP 1245.000 S3). Keep automatic adjustment off while those sides read zero. The clip still clears the toolbar once. When a side expands, the grid can lose a column without gaining horizontal travel. The collection window tests move both sides independently while reading 103 points down the document, on the worker and on the main thread.
 
-Use the route’s published `navigationScroll` target as the primary scroll view. In a viewport session AppKit adjusts that view’s content insets automatically unless its padding reads a matching inset. Other scroll views keep their existing placement, including documents that pad a child explicitly. When the primary view itself pays part of an edge in document padding (LLP 1245.000 S3), use its current `safeAreaInsets` minus that part for content. Add the credited part to `scrollerInsets` so the scrollbar clears the entire band. Restore automatic adjustment when the matching read disappears. Revoke the binding on reuse or a change of target. The same credit keeps a pinned section heading below the toolbar once its document padding scrolls out of view (LLP 1263.004 D2).
+Use the route’s published `navigationScroll` target as the primary scroll view. In a viewport session AppKit adjusts that view’s content insets automatically unless its padding reads a matching inset. Other scroll views keep their existing placement, including documents that pad a child explicitly. When the primary view itself pays part of an edge in document padding (LLP 1245.000 S3), use its current `safeAreaInsets` minus that part for content. Add the credited part to `scrollerInsets` so the scrollbar clears the entire band. Restore automatic adjustment when the matching read disappears. Revoke the binding on reuse or a change of target. A pinned section heading uses the document credit after padding scrolls away. Include the part of the safe band removed by a negative content margin and exclude authored track offsets (LLP 1263.000 D5.1 and LLP 1263.004 D2).
 
 Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust the clip before the engine reports how much of the new safe area the document supplies. With 96 points of minimum top padding, changing the local top from 0 to 18, 46, 12 and back to 0 must leave a reader at y = 160 throughout. Check the row during native layout, on a repeated prior measurement and after the new credit arrives. At rest the scroller clears the entire top band.
 

@@ -91,7 +91,7 @@ exact-data-actor-api = { path = "../../data/actor-api" }
 exact-vector = { path = "../../vector" }
 sha2 = "0.10"
 tempfile = "3"
-exact-linux-api = { path = "api", features = ["account","script","query-clock"] }
+exact-linux-api = { path = "api", features = ["account","script","query-clock","transfers"] }
 contract = { path = "../../contract/cli" }
 png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
@@ -126,7 +126,8 @@ query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
 commands = ["desktop", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
-drag-trial = ["desktop", "exact-core-engine/typed-drag"]
+drag-trial = ["transfers"]
+transfers = ["commands", "exact-linux-api/transfers", "exact-core-engine/typed-drag"]
 reader-trial = ["desktop", "exact-core-engine/document-reader", "dep:tempfile", "dep:webkit6"]
 guest-trial = ["reader-trial", "dep:getrandom", "exact-linux-api/bundled-page"]
 page-activities = ["vulkan-canvas", "guest-trial", "exact-linux-api/page-activities"]
@@ -260,6 +261,12 @@ test = false
 name = "exact-linux-motion"
 path = "src/motion_main.rs"
 required-features = ["desktop"]
+test = false
+
+[[bin]]
+name = "exact-linux-transfer"
+path = "src/transfer_main.rs"
+required-features = ["transfers"]
 test = false
 
 [[bin]]

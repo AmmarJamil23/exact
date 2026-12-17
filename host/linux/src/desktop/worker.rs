@@ -55,7 +55,7 @@ pub(super) struct Control {
     pub form: Option<Box<exact_core_engine::forms::FormState>>,
     #[cfg(feature = "commands")]
     pub choices: Option<std::sync::Arc<exact_core_engine::forms::Choices>>,
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     pub transfer: Option<Box<drag::Site>>,
     #[cfg(feature = "reader-trial")]
     pub document: Option<Box<reader::Packet>>,
@@ -426,9 +426,9 @@ fn project<const MOTION: bool>(
         let bound = region.is_some();
         #[cfg(not(feature = "showcase"))]
         let bound = false;
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let transfer = drag::Site::read(host.engine, node, kind);
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let bound = bound || transfer.is_some();
         #[cfg(feature = "commands")]
         let bound = bound
@@ -632,6 +632,9 @@ fn project<const MOTION: bool>(
             flags & flag::FIELDMULTILINE != 0 || meta.semantic_tag.as_deref() == Some("textarea");
         let menu = layers::Command::read(host, node);
         let resolved = root || meta.popover.is_none() || menu.is_some();
+        // A draggable link can lift even without a router.
+        #[cfg(feature = "transfers")]
+        let routed = routed || transfer.as_ref().is_some_and(|s| s.source.is_some());
         controls.push(Control {
             palette,
             #[cfg(all(feature = "providers", not(exact_native)))]
@@ -653,7 +656,7 @@ fn project<const MOTION: bool>(
                 .map(Box::new),
             #[cfg(feature = "commands")]
             choices: exact_core_engine::forms::Choices::read(scene, node).map(std::sync::Arc::new),
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             transfer,
             #[cfg(feature = "reader-trial")]
             document: documents
@@ -843,7 +846,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             id: *serial,
             ..Default::default()
         };
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
         let mut displayed = paint::Palette::default();
@@ -987,7 +990,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     .is_none_or(|old| old.0 != scope.0 || old.1 != scope.1);
                 visits.change(new_page, scope.2.is_some());
                 previous = Some(scope);
-                #[cfg(feature = "drag-trial")]
+                #[cfg(feature = "transfers")]
                 if transfers.active() {
                     host.transfer(&mut transfers, drag::Event::Close)?;
                     changed = true;
@@ -1214,7 +1217,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     continue;
                 }
                 Action::End => {
-                    #[cfg(feature = "drag-trial")]
+                    #[cfg(feature = "transfers")]
                     if transfers.active() {
                         host.transfer(&mut transfers, drag::Event::Close)?;
                     }
@@ -1233,7 +1236,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     {
                         changed |= host.provider().documents().is_some();
                     }
-                    #[cfg(feature = "drag-trial")]
+                    #[cfg(feature = "transfers")]
                     {
                         changed |= transfers.active();
                     }
@@ -1316,7 +1319,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     t.visit == active && i.node.generation == t.generation && !surface.inert(t.node)
                 })
             };
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             if let Action::Transfer(event) = action {
                 if event.current(receipt.id, live) {
                     changed |= !matches!(*event, drag::Event::Preview { .. });
