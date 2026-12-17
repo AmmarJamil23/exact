@@ -2043,6 +2043,7 @@ grow = [
   [20, "Resolve controller allocations against the published visit index with a fallback during design replacement (LLP 1245.000 S3)."],
   [27, "Publish system bar preferences with the native viewport (LLP 1105)."],
   [99, "Bind window and display insets to one viewport update and preserve their individual fallbacks (LLP 1263.000 D2)."],
+  [87, "Parse open line-height, letter-spacing, fill, stroke, caret, colour-scheme, placeholder and layered box-shadow values, and clear open colours and font families on CSS-wide keywords."],
 ]
 
 [[piece]]
@@ -4067,6 +4068,7 @@ grow = [
   [40, "Locate unsupported roles, fields and SVG bindings and classify window manifest failures before AppKit packaging (LLP 1252 D2)."],
   [26, "Apply ordered relative motion to the live AppKit clip with its remaining safe insets (LLP 1258.001 D3)."],
   [113, "Observe AppKit content layout and display changes only for styles that read them (LLP 1263.000 D2)."],
+  [15, "Hide display: none nodes and closed dialogs for every AppKit view kind, and mount no shadow carrier for a hidden view (LLP 1252)."],
 ]
 
 [[piece]]

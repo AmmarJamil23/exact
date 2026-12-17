@@ -316,9 +316,34 @@ pub fn value_in(
             | P::ROW_GAP
             | P::COLUMN_GAP
             | P::GAP
-            | P::BORDER,
+            | P::BORDER
+            | P::LINE_HEIGHT,
             Literal::Str(s),
-        ) => length(property, s.strip_suffix("px")?.parse().ok()?, false),
+        ) if s.ends_with("px") => length(property, s.strip_suffix("px")?.parse().ok()?, false),
+        (P::LINE_HEIGHT, Literal::Str("normal")) => Some(V::Auto),
+        (P::LINE_HEIGHT, Literal::Number(n)) if n.is_finite() && n >= 0. => {
+            Some(V::Factor((n as f32).to_bits()))
+        }
+        (P::LINE_HEIGHT, Literal::Str(s)) => {
+            let em = s.strip_suffix("em").filter(|_| !s.ends_with("rem"));
+            let factor = em.unwrap_or(s).trim().parse::<f32>().ok()?;
+            (factor.is_finite() && factor >= 0.).then(|| V::Factor(factor.to_bits()))
+        }
+        (P::LETTER_SPACING, Literal::Str("normal")) => Some(V::Factor(0.0f32.to_bits())),
+        (P::LETTER_SPACING, Literal::Number(n)) if (n as f32).is_finite() => {
+            Some(V::Factor((n as f32).to_bits()))
+        }
+        (P::LETTER_SPACING, Literal::Str(s)) => {
+            let (n, unit): (_, fn(u32) -> V) = match s.strip_suffix("rem") {
+                Some(n) => (n, V::Rem),
+                None => match s.strip_suffix("em") {
+                    Some(n) => (n, V::Em),
+                    None => (s.strip_suffix("px")?, V::Factor),
+                },
+            };
+            let n: f32 = n.trim().parse().ok()?;
+            n.is_finite().then(|| unit(n.to_bits()))
+        }
         (P::COLOR, Literal::Str(s)) => {
             if let Some(c) = literal_colour(s) {
                 return Some(V::Color(c));

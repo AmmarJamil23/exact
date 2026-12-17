@@ -380,6 +380,7 @@ extension SessionView {
 
   private func retireView(_ id: UInt32) {
     MacImageResults.reset(self, id: id)
+    displayNoneHidden.remove(id)
     guard let view = views.removeValue(forKey: id) else { return }
     retireMacNativeView(view)
     retireMacVideo(view)
@@ -587,6 +588,18 @@ extension SessionView {
   ) throws {
     let disabled = (node.flags & SceneFlag.disabled) != 0
     let inert = snapshot.inert(id)
+    let authoredState = (snapshot.row(id, .authored) as ExactSceneAuthored?)?.state ?? 0
+    let displayNone = (authoredState & macDisplayNoneMask) != 0
+    let closedDialog = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
+    if displayNone {
+      if !view.isHidden { view.isHidden = true }
+      displayNoneHidden.insert(id)
+    } else if closedDialog {
+      displayNoneHidden.remove(id)
+      if !view.isHidden { view.isHidden = true }
+    } else if displayNoneHidden.remove(id) != nil {
+      view.isHidden = false
+    }
     // AppKit can draw a button bezel beyond a zero-size projected header.
     if inert, !view.isHidden, macHeaderCovered(snapshot, id) {
       view.isHidden = true
@@ -785,9 +798,9 @@ extension SessionView {
       box.applyClip(snapshot.row(id, .cliprect))
       box.needsDisplay = true
 
-      // Hide closed `<dialog>` subtrees until opened by `MacDialogHost`.
-      let closed = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
-      if closed { box.isHidden = true }
+      // Hide closed `<dialog>` / `popover` subtrees until opened by `MacDialogHost`.
+      let closed = closedDialog
+      if closed && !box.isHidden { box.isHidden = true }
       if macosHasMaterial {
         applyAppMaterialOnBox(box, id, snapshot, self, closed: closed)
       }

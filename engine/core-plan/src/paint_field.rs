@@ -62,6 +62,10 @@ impl PaintField {
                 | Self::PressScale
                 | Self::PressBackgroundColor
                 | Self::Border(_)
+                | Self::Fill
+                | Self::Stroke
+                | Self::CaretColor
+                | Self::ColorScheme
                 | Self::Shadows
                 | Self::ScrollEdgeEffect
                 | Self::ScrollEdgeHidden
