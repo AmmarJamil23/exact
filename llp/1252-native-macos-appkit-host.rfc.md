@@ -240,7 +240,10 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - **Accessibility updates.** Install the initial role, subrole, label,
      identifier and enabled state of a box. Use the subrole to distinguish
      landmarks that share the group role. Only a named region gets the
-     region landmark subrole. Write only the properties that change.
+     region landmark subrole. Role selection reads the accessible name only
+     for a region. For other roles, a second lookup can walk a button’s
+     caption subtree again. Read a link’s name once and use its text when
+     the name is empty. Write only the properties that change.
      When recycling, restore the native group role and clear the subrole,
      name and identifier. Restore the enabled state and reset hidden state.
      Every button remembers native selection assignments and clears
@@ -664,7 +667,9 @@ Give AppKit the measured size of the scroll document on each axis.
 document in a 400-point clip with a 66-point toolbar has no travel.
 Compare both limits against a native clip in
 `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
-Keep a virtual list on its vertical axis. For other documents report
+Keep a virtual list on its vertical axis. For a listener, use the axis
+in the current scroll extent even when both directions have travel
+from margins alone (LLP 1172.002 E7). Without a listener, report
 horizontal travel when only the inset-adjusted width overflows. When
 both axes can move, keep the horizontal axis for a strip wider than
 the pane whose height fits the pane. When the axis changes or

@@ -179,6 +179,7 @@ final class SceneScrollView: NSScrollView {
   fileprivate var movedGeneration: UInt32?
   fileprivate var adjustingGeometry = false
   fileprivate var lastReportedOffset = 0.0
+  var reportAxis: UInt32 = 0
   var snapAxis: UInt32 = 0
   var isLiveScrolling = false {
     didSet {
@@ -851,7 +852,10 @@ final class SceneScrollView: NSScrollView {
     // A strip may fit the full pane but overflow between the safe edges.
     // Keep vertical lists on their keyed axis and preserve two-axis behavior.
     let strip = docSize.width > port.width + 0.5 && docSize.height <= port.height + 0.5
-    let across = listAnchor == nil && (strip || (range.width > 0.5 && range.height <= 0.5))
+    let across =
+      reportAxis == 0
+      ? listAnchor == nil && (strip || (range.width > 0.5 && range.height <= 0.5))
+      : reportAxis == 1
     let maxVal = across ? range.width : range.height
     // Clamp rubber-band overscroll offsets before reporting to CoreEngine (`Trap 7`).
     let clamped = CGPoint(
@@ -1069,6 +1073,7 @@ final class SceneScrollView: NSScrollView {
     listAnchor = nil
     nodeId = newId
     incarnation &+= 1
+    reportAxis = 0
     snapAxis = 0
     isLiveScrolling = false
     isKnobDragging = false

@@ -275,6 +275,9 @@ fn exercise_scroll_actions(worker: bool) {
         button "Missing" press=seek("absent", 2) testId="missing"
         button "Reveal" press=reveal testId="reveal"
         button "Nudge" press=nudge testId="nudge"
+      scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40 flex-shrink=0
       button "Change targets" press=advance testId="advance"
       text `${stage}` testId="stage"
       scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"

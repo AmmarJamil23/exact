@@ -434,6 +434,22 @@ At 50 points of top clearance and 14 points of matching padding, applying a −3
 
 Keep the full clearance for visible placement while letting AppKit clamp the clip inset at zero. A nested reveal checks the row’s leading and trailing corners in the outer clip against the pane’s converted safe rectangle. The inner list gets no second copy of the band (LLP 1263.000 D5.1).
 
+### R65. A short document can scroll on both axes
+
+A 220 by 40 document in a 240 by 40 view has no layout overflow. Add 16 points on the left and 84 on the right. On the iOS 26.5 simulator the document reached a native horizontal offset of 64, or 80 from rest. The app saw no horizontal change. Its enclosing vertical page still reported the expected 800 points at the end.
+
+Add 10 points at the top and bottom on AppKit. The clip had 80 points of horizontal travel and 20 of vertical travel. Inferring the axis from the document size sent the horizontal listener a maximum of 20. Switching the same port from row to column and back should report maxima of 80, 20 and 80. The native clip retains both ranges throughout.
+
+The iOS 26.5 simulator now reports 80 points of horizontal travel in both release and development builds. The release fixture listens only for `scroll`, so it also checks that reporting works without the animation tracking used by `scrollend`. The AppKit fixture reports 80, 20 and 80 through the same mounted view.
+
+The listener's axis is a property of its computed style and list ownership. The reachable range comes from the mounted scroll view. Publish the former even on a short document and sample the latter at delivery (LLP 1172.002 E7).
+
+### R66. A compact strip can regain travel with both side insets at zero
+
+In the Duo simulator, withdraw the side clearance from a strip with 40 points of travel. Widen the viewport until UIKit limits the reading position to one point. Narrow the viewport while keeping both side insets at zero. Waiting for a side inset to return left the reader at one point even when the original 21 points were reachable.
+
+Use the adjusted native range on each resize. Keep the original distance or trailing attachment separate from the last reachable position. Check that position against UIKit before restoring again so a new scroll wins (LLP 1245.000 S3).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
