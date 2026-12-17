@@ -8,6 +8,7 @@ import android.os.SystemClock
 import exact.android.ExactModuleContext
 import io.sentry.Attachment
 import io.sentry.Breadcrumb
+import io.sentry.CustomSamplingContext
 import io.sentry.Hint
 import io.sentry.IScope
 import io.sentry.ISpan
@@ -296,6 +297,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.metrics.isEnabled = deployment.enableMetrics
                 if (deployment.errorSampleRate < 1.0) options.sampleRate = deployment.errorSampleRate
                 options.tracesSampleRate = deployment.tracesSampleRate
+                if (deployment.tracesSampleRate > 0) {
+                    options.setTracesSampler { it.customSamplingContext?.get("report.rate") as? Double }
+                }
                 if (host is Activity && deployment.tracesSampleRate != 0.0) trackDrawnFrames(host, options)
                 val profileRate = deployment.nativeProfileSampleRate
                 if (profileRate > 0 && (deployment.manualProfiling || deployment.tracesSampleRate != 0.0)) {
@@ -427,8 +431,17 @@ private class ReporterSession : AutoCloseable {
         return true
     }
 
-    @Synchronized fun begin(name: String, operation: String, parent: ReportTrace?, remote: ReportParent?): ReportTrace {
+    @Synchronized fun begin(
+        name: String, operation: String, parent: ReportTrace?, remote: ReportParent?, sampleRate: Double?
+    ): ReportTrace {
         check(!closed && active.size < 64)
+        if (sampleRate != null) require(sampleRate in 0.0..1.0 && parent == null && remote?.sampled == null)
+        fun options() = TransactionOptions().apply {
+            scopeBindingMode = ScopeBindingMode.OFF
+            if (sampleRate != null) customSamplingContext = CustomSamplingContext().apply {
+                set("report.rate", sampleRate)
+            }
+        }
         val owner = parent?.let { running(it) }
         val transaction = when {
             remote != null -> {
@@ -442,10 +455,10 @@ private class ReporterSession : AutoCloseable {
                 )
                 incoming.name = name
                 incoming.operation = operation
-                Sentry.startTransaction(incoming, TransactionOptions().apply { scopeBindingMode = ScopeBindingMode.OFF })
+                Sentry.startTransaction(incoming, options())
             }
             owner != null -> owner.transaction
-            else -> Sentry.startTransaction(name, operation)
+            else -> Sentry.startTransaction(name, operation, options())
         }
         val span = owner?.span?.startChild(operation, name) ?: transaction
         val trace = span.spanContext
@@ -498,10 +511,11 @@ private class ReporterSession : AutoCloseable {
 private fun ExactModuleContext.reporter() = sessionResource(ReporterSession::class.java, ::ReporterSession)
 
 suspend fun beginTrace(
-    context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?, remote: ReportParent?
+    context: ExactModuleContext, name: String, operation: String, parent: ReportTrace?, remote: ReportParent?,
+    sampleRate: Double?
 ): ReportTrace {
     check(context.reporter().enabled)
-    return context.reporter().begin(name, operation, parent, remote)
+    return context.reporter().begin(name, operation, parent, remote, sampleRate)
 }
 
 suspend fun reportDisplay(

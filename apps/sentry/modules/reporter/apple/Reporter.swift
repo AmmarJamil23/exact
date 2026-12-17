@@ -387,6 +387,9 @@ final class ReporterModule: ExactModule {
       options.sampleRate = NSNumber(value: deployment.errorSampleRate)
       let rate = deployment.tracesSampleRate
       options.tracesSampleRate = NSNumber(value: rate)
+      if rate > 0 {
+        options.tracesSampler = { $0.customSamplingContext?["report.rate"] as? NSNumber }
+      }
       if deployment.nativeProfileSampleRate > 0, deployment.manualProfiling || rate > 0 {
         options.configureProfiling = { profiler in
           profiler.sessionSampleRate = Float(deployment.nativeProfileSampleRate)
@@ -438,6 +441,17 @@ final class ReporterModule: ExactModule {
   {
     guard active.count < 64 else { throw ReportError.invalidTrace }
     try requireEnabled()
+    var sampling: [String: Any] = [:]
+    if let rate = args.sampleRate {
+      guard (0...1).contains(rate), args.parent == nil, args.remote?.sampled == nil else {
+        throw ReportError.invalidTrace
+      }
+      sampling["report.rate"] = NSNumber(value: rate)
+    }
+    func start(_ transaction: TransactionContext) -> any Span {
+      SentrySDK.startTransaction(
+        transactionContext: transaction, bindToScope: false, customSamplingContext: sampling)
+    }
     let span: any Span
     if let remote = args.remote {
       guard args.parent == nil,
@@ -455,12 +469,11 @@ final class ReporterModule: ExactModule {
       let incoming = TransactionContext(
         name: args.name, operation: args.operation, trace: trace, spanId: SpanId(),
         parentSpanId: parent, parentSampled: decision, parentSampleRate: nil, parentSampleRand: nil)
-      span = SentrySDK.startTransaction(transactionContext: incoming, bindToScope: false)
+      span = start(incoming)
     } else if let parent = args.parent {
       span = try running(parent).startChild(operation: args.operation, description: args.name)
     } else {
-      span = SentrySDK.startTransaction(
-        name: args.name, operation: args.operation, bindToScope: false)
+      span = start(TransactionContext(name: args.name, operation: args.operation))
     }
     let id = span.spanId.sentrySpanIdString
     guard !span.isFinished, active[id] == nil else { throw ReportError.invalidTrace }

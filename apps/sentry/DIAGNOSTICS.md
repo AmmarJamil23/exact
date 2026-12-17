@@ -132,6 +132,30 @@ present. Never trust an arbitrary URL or deep link to supply this data.
 The helper ignores incoming baggage. Each SDK builds its own outgoing
 baggage from the local transaction.
 
+### Sample different operations at different rates
+
+With a positive deployment `tracesSampleRate`, use a synchronous
+`tracesSampler` on the recorder passed to `withTrace`, `reportAction` or
+`traceRequest`. For example, sample one in ten reads and all checkouts.
+
+```ts
+const recorder = {
+  beginTrace, finishTrace,
+  tracesSampler({ name, operation }: { name: string; operation: string }) {
+    if (name === 'Checkout') return 1;
+    if (operation === 'cart.read') return 0.1;
+    return null;
+  },
+};
+```
+
+Return a number from 0 to 1, a boolean, or `null` for the deployment
+rate. An exception or invalid result requests zero. The SDK draws the
+sample and sends the decision in trace headers. Children and incoming
+traces with an explicit decision skip the callback. A deployment rate
+of zero always disables recording. This callback runs in the app, so
+automatic SDK spans and `reportDisplay` use the deployment rate.
+
 ### Skip tracing for an operation
 
 Pass the recorder from `suppressTracing` to `withTrace`, `reportAction`

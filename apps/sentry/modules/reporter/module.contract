@@ -186,7 +186,7 @@ module:
   async controlReplay(action: string) -> bool
   async replayId() -> string?
   async reportDisplay(name: string, epochAtZero: number, startedAt: number?, initialAt: number, fullAt: number) -> unit
-  async beginTrace(name: string, operation: string, parent: ReportTrace?, remote: ReportParent?) -> ReportTrace
+  async beginTrace(name: string, operation: string, parent: ReportTrace?, remote: ReportParent?, sampleRate: number?) -> ReportTrace
   async setSpanAttributes(trace: ReportTrace, attributes: ReportFields) -> unit
   async setMeasurement(trace: ReportTrace, name: string, value: number, unit: string?) -> unit
   async traceHeaders(trace: ReportTrace) -> ReportHeaders

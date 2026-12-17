@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { getSpanStatusFromHttpCode } from '@sentry/core';
 import { reportAction, reportFields, suppressTracing, traceRequest, withScope, withTrace } from '../report.ts';
-import { readyReceiver } from './receiver.mjs';
+import { defaults, readyReceiver, receiver } from './receiver.mjs';
 
 const root = { name: 'Cart', operation: 'checkout' };
 const spans = items => items.filter(([header]) => header.type === 'span').flatMap(([, data]) => data.items);
@@ -157,4 +157,65 @@ test('nested suppression never starts a span and preserves sync and async return
     throw original;
   })))).rejects.toBe(original);
   expect(calls).toEqual([]);
+});
+
+test('a root sampler can change the sdk rate without splitting a trace', async () => {
+  const { reporter, items } = await readyReceiver();
+  const seen = [];
+  let sampled = 0;
+  for (const rate of [true, false, 0, 1, 0.35, null, NaN, Infinity, -1, 1.5, '1', 'throw']) {
+    const recorder = {
+      ...reporter,
+      tracesSampler(context) {
+        seen.push(context);
+        if (rate === 'throw') throw new Error('private');
+        return rate;
+      },
+    };
+    await withTrace(recorder, root, async trace => {
+      const headers = await recorder.traceHeaders({ trace });
+      if (rate === 0.35) expect(headers.baggage).toContain('sentry-sample_rate=0.35');
+      else expect(trace.sampled).toBe(rate === null || rate === 1 || rate === true);
+      if (trace.sampled) sampled++;
+      expect(headers.sentryTrace).toEndWith(trace.sampled ? '-1' : '-0');
+      await withTrace(recorder, { name: 'Confirm', operation: 'pay', parent: trace }, child => {
+        expect(child.sampled).toBe(trace.sampled);
+        expect(child.traceId).toBe(trace.traceId);
+      });
+    });
+  }
+  expect(seen).toEqual(Array(12).fill(root));
+  await reporter.destroy();
+  const sent = spans(items);
+  expect(sent).toHaveLength(sampled * 2);
+  expect(sent.filter(item => item.name === root.name)).toHaveLength(sampled);
+  expect(JSON.stringify(items)).not.toContain('private');
+});
+
+test('a deployment veto and explicit upstream decisions take precedence over local sampling', async () => {
+  for (const tracesSampleRate of [0, 1]) {
+    const { reporter, items } = receiver();
+    await reporter.initialize({ deployment: { ...defaults, tracesSampleRate } });
+    const remote = { traceId: 'a'.repeat(32), parentSpanId: 'b'.repeat(16) };
+    const called = [];
+    for (const sampled of [true, false, null]) {
+      const recorder = { ...reporter, tracesSampler(ctx) { called.push(ctx); return !sampled; } };
+      await withTrace(recorder, { ...root, remote: { ...remote, sampled } }, trace => {
+        expect(trace.sampled).toBe(tracesSampleRate > 0 && sampled !== false);
+        expect(trace.traceId).toBe(remote.traceId);
+      });
+    }
+    expect(called).toEqual([root]);
+    const trace = await reporter.beginTrace({ ...root, sampleRate: 1 });
+    expect(trace.sampled).toBe(tracesSampleRate === 1);
+    for (const sampleRate of [-0.1, NaN, '0', Infinity, 1.25]) {
+      await expect(reporter.beginTrace({ ...root, sampleRate })).rejects.toThrow('sample rate');
+    }
+    await expect(reporter.beginTrace({ ...root, parent: trace, sampleRate: 1 })).rejects.toThrow('sample rate');
+    const upstream = { ...remote, sampled: false };
+    await expect(reporter.beginTrace({ ...root, remote: upstream, sampleRate: 1 })).rejects.toThrow('sample rate');
+    await reporter.finishTrace({ trace, status: 'ok' });
+    await reporter.destroy();
+    expect(spans(items)).toHaveLength(tracesSampleRate ? 3 : 0);
+  }
 });

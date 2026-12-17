@@ -36,7 +36,8 @@ export type ReportStatus = typeof statuses[number];
 type Outcome = { status: ReportStatus; attributes: ReportFields | null };
 type Tracing = {
   tracingSuppressed?: boolean;
-  beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null }): Promise<ReportTrace>;
+  tracesSampler?(context: Pick<Span, 'name' | 'operation'>): number | boolean | null;
+  beginTrace(span: Span & { parent: ReportTrace | null; remote: ReportParent | null; sampleRate: number | null }): Promise<ReportTrace>;
   finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
 };
 
@@ -62,6 +63,17 @@ export function suppressTracing<R extends Tracing, T>(recorder: R, run: (silent:
   return run({ ...recorder, tracingSuppressed: true });
 }
 
+function rootSampleRate(recorder: Tracing, { name, operation, parent, remote }: Span): number | null {
+  if (parent || remote?.sampled != null || !recorder.tracesSampler) return null;
+  try {
+    const rate = recorder.tracesSampler({ name, operation });
+    if (rate === null) return null;
+    if (typeof rate === 'boolean') return rate ? 1 : 0;
+    if (Number.isFinite(rate) && rate >= 0 && rate <= 1) return rate;
+  } catch {}
+  return 0;
+}
+
 // a failed recorder must never change the result of the operation being measured.
 export async function withTrace<T>(
   recorder: Tracing,
@@ -72,7 +84,10 @@ export async function withTrace<T>(
   const { name, operation } = span;
   try {
     if (!recorder.tracingSuppressed) {
-      trace = await recorder.beginTrace({ name, operation, parent: span.parent ?? null, remote: span.remote ?? null });
+      trace = await recorder.beginTrace({
+        name, operation, parent: span.parent ?? null, remote: span.remote ?? null,
+        sampleRate: rootSampleRate(recorder, span),
+      });
     }
   } catch {}
   const outcome: Outcome = { status: 'ok', attributes: null };

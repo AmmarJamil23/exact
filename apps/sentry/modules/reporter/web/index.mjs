@@ -191,6 +191,10 @@ export function createReporter(transport, retryOffline = false, context) {
       },
       sampleRate: deployment.errorSampleRate,
       tracesSampleRate: deployment.tracesSampleRate,
+      tracesSampler: deployment.tracesSampleRate > 0
+        ? ({ attributes, inheritOrSampleWith }) =>
+          inheritOrSampleWith(attributes?.['sentry.sample_rate'] ?? deployment.tracesSampleRate)
+        : undefined,
     });
     next.init();
     settings = deployment;
@@ -415,7 +419,9 @@ export function createReporter(transport, retryOffline = false, context) {
       replay?.flush();
       await client?.flush(timeoutMs);
     },
-    async beginTrace({ name, operation, parent, remote }) {
+    async beginTrace({ name, operation, parent, remote, sampleRate }) {
+      if (sampleRate != null && (!Number.isFinite(sampleRate) || sampleRate < 0 || sampleRate > 1 ||
+          parent || remote?.sampled != null)) throw new Error('Invalid trace sample rate');
       if (active.size >= 64) throw new Error('Too many active traces');
       const owner = parent ? running(parent) : null;
       const parentSpan = owner?.span ?? null;
@@ -432,6 +438,7 @@ export function createReporter(transport, retryOffline = false, context) {
       }
       const span = withScope(scope, () => startInactiveSpan({
         name, op: operation, scope, forceTransaction: !parentSpan, parentSpan,
+        attributes: sampleRate != null && settings.tracesSampleRate > 0 ? { 'sentry.sample_rate': sampleRate } : undefined,
       }));
       const { traceId, spanId, traceFlags } = span.spanContext();
       if (!owner && span.isRecording()) interactions?.link(span.spanContext());
