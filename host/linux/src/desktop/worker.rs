@@ -872,7 +872,7 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
     images: api::Images,
     font: text::Font,
     channels: Channels,
-    #[cfg(feature = "facts")] installed: Option<&api::delivery::Identity>,
+    #[cfg(feature = "facts")] installed: Option<exact_core_plan::host_facts::DeliveryFacts>,
     #[cfg(feature = "activities")] activities: Option<Box<activity::Service>>,
 ) -> Result<(), String> {
     #[cfg(feature = "commands")]
@@ -903,8 +903,8 @@ pub(super) fn work_session<const MOTION: bool, H: Http>(
         start.1,
         |engine: &mut exact_core_engine::CoreEngine| {
             (start.2)(engine);
-            if let Some(identity) = installed {
-                engine.set_delivery(identity.facts());
+            if let Some(facts) = installed {
+                engine.set_delivery(facts);
             }
             #[cfg(feature = "wall-clock")]
             if let Some(clock) = &wall {
