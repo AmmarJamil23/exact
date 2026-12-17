@@ -92,8 +92,9 @@ component App:
             )
             button(
               "Send feedback", press=followUp, testId="feedback", disabled=busy || note.trim() == "",
-              style=[Send], color="light-dark(#ffffff, #17142e)",
-              background-color=(note.trim() == "" ? "light-dark(#827e95, #787389)" : "light-dark(#5342bd, #bcafff)")
+              style=[Send],
+              color=(note.trim() == "" ? "light-dark(#504b62, #f6f4ff)" : "light-dark(#ffffff, #17142e)"),
+              background-color=(note.trim() == "" ? "light-dark(#e4e2eb, #444150)" : "light-dark(#5342bd, #bcafff)")
             )
             if failed(reply):
               text "Couldn’t capture feedback. Try again."
