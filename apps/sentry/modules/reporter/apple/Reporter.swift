@@ -95,6 +95,7 @@ private final class ReporterScope: Scope {
 
 // the sdk only collects host stacks and debug images when the corresponding fields are empty.
 private final class ScriptEvent: Event {
+  var excludeScreen = false
   var sourceMap: DebugMeta?
   var caller: SentryStacktrace?
 
@@ -456,10 +457,12 @@ final class ReporterModule: ExactModule {
       options.tracePropagationTargets = []
       #if os(iOS)
         options.attachViewHierarchy = deployment.mobileViewHierarchy
+        options.beforeCaptureViewHierarchy = { ($0 as? ScriptEvent)?.excludeScreen != true }
         options.reportAccessibilityIdentifier =
           deployment.mobileViewHierarchy && deployment.reportAccessibilityIdentifier
         if deployment.iosScreenshots {
           options.attachScreenshot = true
+          options.beforeCaptureScreenshot = { ($0 as? ScriptEvent)?.excludeScreen != true }
           options.screenshot.maskAllText = true
           options.screenshot.maskAllImages = true
           options.screenshot.maskedViewClasses = customDrawingViews()
@@ -753,7 +756,8 @@ final class ReporterModule: ExactModule {
     try requireEnabled()
     let level = try details.level.map(severity)
     let breadcrumbs = try details.breadcrumbs.suffix(maxBreadcrumbs).map(breadcrumb)
-    let files = try checkedFiles(details.attachments) + layoutFiles(details, deployment: deployment)
+    let layout = details.excludeScreen ? [] : layoutFiles(details, deployment: deployment)
+    let files = try checkedFiles(details.attachments) + layout
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
       if let level { scope.setLevel(level) }
@@ -828,6 +832,7 @@ final class ReporterModule: ExactModule {
     let scope = try scope(for: args.details)
     // nserror capture replaces a stackless javascript exception's description with its code.
     let event = ScriptEvent(level: .error)
+    event.excludeScreen = args.details.excludeScreen
     let image = linkSourceMap(event, args.bundleDebugId)
     let failure = exception(args.name, args.message, args.frames, image)
     let mechanism = Mechanism(type: args.request == nil ? "generic" : "auto.http.client.exact")
@@ -851,6 +856,7 @@ final class ReporterModule: ExactModule {
     -> String
   {
     let event = ScriptEvent(level: .info)
+    event.excludeScreen = args.details.excludeScreen
     event.message = SentryMessage(formatted: args.message)
     if !args.frames.isEmpty {
       event.caller = stacktrace(args.frames, linkSourceMap(event, args.bundleDebugId))

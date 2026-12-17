@@ -22,7 +22,7 @@ function grantDeclaration(source) {
 }
 
 export function entryPoint(operations, options = {}) {
-  const { skip = [], breadcrumbs, initialize, beforeSend, beforeBreadcrumb, tracesSampler } = options;
+  const { skip = [], breadcrumbs, initialize, beforeSend, beforeBreadcrumb, beforeScreenshot, tracesSampler } = options;
   const ts = new Bun.Transpiler({ loader: 'ts' });
   const exports = ts.scan(operations).exports;
   const grants = exports.includes('grants') ? grantDeclaration(operations) : '';
@@ -33,7 +33,7 @@ export function entryPoint(operations, options = {}) {
       throw new Error('Use reportAction directly for this entry point: ' + name);
     }
   }
-  const hooks = Object.entries({ beforeSend, beforeBreadcrumb, tracesSampler })
+  const hooks = Object.entries({ beforeSend, beforeBreadcrumb, beforeScreenshot, tracesSampler })
     .filter(([, name]) => name !== undefined);
   const helpers = new Set();
   for (const name of [initialize, ...hooks.map(([, name]) => name)]) {
@@ -98,15 +98,18 @@ if (import.meta.main) {
     args: process.argv.slice(2), allowPositionals: true,
     options: {
       skip: { type: 'string', multiple: true }, breadcrumbs: { type: 'boolean' }, initialize: { type: 'string' },
-      'before-send': { type: 'string' }, 'before-breadcrumb': { type: 'string' }, 'traces-sampler': { type: 'string' },
+      'before-send': { type: 'string' }, 'before-breadcrumb': { type: 'string' },
+      'before-screenshot': { type: 'string' }, 'traces-sampler': { type: 'string' },
     },
   });
   if (positionals.length !== 1) {
     throw new Error('Usage: bun instrument.mjs <app-directory> [--initialize <name>] [--breadcrumbs] ' +
-      '[--before-send <name>] [--before-breadcrumb <name>] [--traces-sampler <name>] [--skip <name>]...');
+      '[--before-send <name>] [--before-breadcrumb <name>] [--before-screenshot <name>] ' +
+      '[--traces-sampler <name>] [--skip <name>]...');
   }
   instrument(positionals[0], {
     skip: values.skip, breadcrumbs: values.breadcrumbs, initialize: values.initialize,
-    beforeSend: values['before-send'], beforeBreadcrumb: values['before-breadcrumb'], tracesSampler: values['traces-sampler'],
+    beforeSend: values['before-send'], beforeBreadcrumb: values['before-breadcrumb'],
+    beforeScreenshot: values['before-screenshot'], tracesSampler: values['traces-sampler'],
   });
 }

@@ -768,6 +768,34 @@ app and can include other windows and recovered crashes. They work
 independently of replay and its pause controls. Review the contents,
 consent and storage policy before enabling either one.
 
+### Leave a sensitive screen out of one report
+
+Set `details: { excludeScreen: true }` on a report to skip the diagram,
+the native view hierarchy and the iOS screenshot together. For a shared
+rule, add `beforeScreenshot` to the recorder. For example, allow screen
+files only for the checkout demo's synthetic error.
+
+```ts
+import { beginTrace, captureException, finishTrace } from 'local/reporter';
+import type { ExceptionReport } from './report';
+
+export function includeScreen(event: ExceptionReport) {
+  return event.name === 'CheckoutError';
+}
+
+const recorder = { beginTrace, finishTrace, captureException, beforeScreenshot: includeScreen };
+```
+
+Pass this recorder to `reportAction`. The hook receives the event and
+the original thrown value, if any, before `beforeSend`. It can return a
+promise. Only `true` allows the configured screen files. A refusal or
+an exception leaves the report intact. A later filter cannot restore
+those files. Screen checks
+apply to reports through these helpers. They leave replay, files you
+supply yourself and the SDK's own crash reports alone. If a screen must
+never be captured, leave automatic capture disabled and provide only
+reviewed [diagrams](#include-a-diagram-of-selected-controls).
+
 ## Record a masked mobile replay
 
 The sample leaves recording off. To try it with synthetic data, set

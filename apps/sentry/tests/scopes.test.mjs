@@ -149,6 +149,44 @@ test('edits to an event and its attachments leave reusable input and active span
   expect(items.filter(([header]) => header.type === 'attachment').map(([, bytes]) => bytes[0])).toEqual([66, 65]);
 });
 
+test('screen checks fail closed for one event and keep its error and ordinary attachments', async () => {
+  const original = new Error('private');
+  const layout = { width: 10, height: 10, boxes: [{ x: 1 }], hierarchy: new Uint8Array([123, 125]) };
+  const file = { filename: 'stats.txt', contentType: 'text/plain', data: new Uint8Array([65]) };
+  const details = { layout, attachments: [file] };
+  const sent = [];
+  const capture = async event => { sent.push(event.details); return 'saved'; };
+  const recorder = {
+    captureMessage: capture, captureException: capture,
+    beforeSend: event => ({ ...event, details: { ...event.details, excludeScreen: false, layout } }),
+  };
+  for (const decision of [false, undefined, 1, 'true', new Error('denied'), true]) {
+    let value;
+    const beforeScreenshot = async (event, error) => {
+      value = [event.name, error];
+      event.details.layout.boxes[0].x = 0;
+      if (decision instanceof Error) throw decision;
+      return decision;
+    };
+    expect(await reportException({ ...recorder, beforeScreenshot }, original, { details })).toBe('saved');
+    expect(value).toEqual(['Error', original]);
+    expect(sent.at(-1)).toMatchObject({
+      excludeScreen: decision !== true, layout: decision === true ? layout : null, attachments: [file],
+    });
+    expect(layout.boxes[0].x).toBe(1);
+  }
+  await withScope(recorder, async child => {
+    child.scope.addEventProcessor(event => {
+      event.details.excludeScreen = false;
+      return event;
+    });
+    await reportMessage(child, 'Private', { ...details, excludeScreen: true });
+    await reportMessage(child, 'Public', details);
+  });
+  expect(sent.at(-2)).toMatchObject({ excludeScreen: true, layout: null });
+  expect(sent.at(-1)).toMatchObject({ excludeScreen: false, layout });
+});
+
 test('processors inherit the current chain and see history before the final filter', async () => {
   const { reporter, items } = await readyReceiver();
   const thrown = new Error('private');

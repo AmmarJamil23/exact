@@ -249,6 +249,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 // the sdk's screenshot masks do not cover text drawn on the exact canvas.
                 options.isAttachScreenshot = false
                 options.isAttachViewHierarchy = deployment.mobileViewHierarchy
+                options.setBeforeViewHierarchyCaptureCallback { _, hint, debounced ->
+                    !debounced && hint.get("report.excludeScreen") != true
+                }
                 options.isEnableAnrFingerprinting = deployment.enableAnrFingerprinting
                 deployment.androidAnr?.takeIf { crashes }?.let { anr ->
                     anr.nonFatalThresholdMs?.let { options.nonFatalAnrThresholdMs = it }
@@ -674,10 +677,12 @@ private fun capture(
     check(reporter.enabled)
     details.level?.let { event.level = severity(it) }
     for (item in details.breadcrumbs.takeLast(reporter.maxBreadcrumbs)) event.addBreadcrumb(item.breadcrumb())
-    val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
+    val layout = if (details.excludeScreen) emptyList() else layoutFiles(details, reporter.nativeTree)
+    val attachments = checkedFiles(details.attachments) + layout
     val hint = Hint()
     // supplying threads on the event would prevent the sdk from collecting host threads.
     hint.set("report.handled", true)
+    if (details.excludeScreen) hint.set("report.excludeScreen", true)
     if (caller != null) hint.set("report.caller", caller)
     details.user?.let { subject ->
         val user = User().apply {

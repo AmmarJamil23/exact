@@ -568,8 +568,10 @@ to the generation command. Each flag is optional. Use a distinct name
 for each hook and leave it out of `--skip`. The generated entry point
 keeps the hooks private. Set a positive `tracesSampleRate` at startup
 to enable the [sampler](DIAGNOSTICS.md#sample-different-operations-at-different-rates).
-Use `--skip refreshCart` to bypass all three and the startup check for
-that operation.
+To [withhold screen files](DIAGNOSTICS.md#leave-a-sensitive-screen-out-of-one-report)
+use `--before-screenshot includeScreen` and export the rule from
+`operations.ts`. Use `--skip refreshCart` to bypass the hooks and
+startup check for that operation.
 
 Run the helper on a fresh copy for each build. Use `reportAction`
 directly if you export other values or must preserve synchronous calls.

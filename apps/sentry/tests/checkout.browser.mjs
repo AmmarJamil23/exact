@@ -106,6 +106,9 @@ import type { ReportBreadcrumb } from 'local/reporter';
 export function filter(event: ExceptionReport): ExceptionReport | null {
   return event.details.trace?.sampled === false ? { ...event, message: 'Order failed' } : null;
 }
+export function includeScreen(event: ExceptionReport): boolean {
+  return event.message !== 'saveOrder';
+}
 export function redact(item: ReportBreadcrumb): ReportBreadcrumb {
   return { ...item, message: 'Checkout' };
 }
@@ -129,7 +132,8 @@ export async function saveOrder(): Promise<string> {
 `);
   execFileSync('bun', [
     join(sample, 'instrument.mjs'), app, '--initialize', 'startReporting', '--breadcrumbs',
-    '--before-send', 'filter', '--before-breadcrumb', 'redact', '--traces-sampler', 'sample',
+    '--before-send', 'filter', '--before-breadcrumb', 'redact', '--before-screenshot', 'includeScreen',
+    '--traces-sampler', 'sample',
   ]);
   execFileSync('exact', ['check', source, '--strict']);
   execFileSync('contract', ['build', source, '--target', 'android', '-o', join(root, 'wrapped.plan')]);

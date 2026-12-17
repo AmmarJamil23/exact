@@ -15,9 +15,10 @@ export async function testLayout(browser, script) {
     const layout = maskedLayout(root, [{ kind: 'button', frame: { x: 10, y: 10, width: 280, height: 64 } }]);
     const details = { tags: [], contexts: [], attachments: [], featureFlags: [], fingerprint: [], breadcrumbs: [] };
     await reporter.captureMessage({ message: 'One', details: { ...details, layout } });
-    await reporter.captureMessage({ message: 'Two', details });
+    await reporter.captureMessage({ message: 'Two', details: { ...details, layout, excludeScreen: true } });
+    await reporter.captureMessage({ message: 'Three', details });
     await reporter.destroy();
-    const [[, [header, tree], [image, bytes]], next] = envelopes;
+    const [[, [header, tree], [image, bytes]], next, last] = envelopes;
     const bitmap = await createImageBitmap(new Blob([bytes], { type: image.content_type }));
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const draw = canvas.getContext('2d');
@@ -26,7 +27,7 @@ export async function testLayout(browser, script) {
     return {
       first: header.attachment_type, tree: new TextDecoder().decode(tree),
       image: image.filename, size: [bitmap.width, bitmap.height], button: pixel(50), blank: pixel(100),
-      next: next.map(([h]) => h.type),
+      next: next.map(([h]) => h.type), last: last.map(([h]) => h.type),
     };
   });
   assert.equal(result.first, 'event.view_hierarchy');
@@ -36,5 +37,6 @@ export async function testLayout(browser, script) {
   assert.deepEqual(result.button, [83, 66, 189, 255]);
   assert.deepEqual(result.blank, [255, 255, 255, 255]);
   assert.deepEqual(result.next, ['event']);
+  assert.deepEqual(result.last, ['event']);
   await page.close();
 }

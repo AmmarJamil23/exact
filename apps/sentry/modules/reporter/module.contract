@@ -170,6 +170,7 @@ type ReportContext = {
   featureFlags: ReportFlag[],
   attachments: ReportAttachment[],
   layout: ReportLayout?,
+  excludeScreen: bool,
   fingerprint: string[],
   breadcrumbs: ReportBreadcrumb[],
   user: ReportUser?,

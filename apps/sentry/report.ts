@@ -620,13 +620,15 @@ export type ExceptionReport = MessageReport & Description & {
 type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
 type EventProcessor = Filter<MessageReport | ExceptionReport>;
 type History = Scoped & BreadcrumbPolicy & { getBreadcrumbs?: () => Promise<ReportBreadcrumb[]> };
-type Exceptions = History & {
-  captureException(input: ExceptionReport): Promise<string>;
-  beforeSend?: Filter<ExceptionReport>;
+type Policy<T> = {
+  beforeSend?: Filter<T>;
+  beforeScreenshot?: (event: T, original: unknown) => boolean | Promise<boolean>;
 };
-type Messages = History & {
+type Exceptions = History & Policy<ExceptionReport> & {
+  captureException(input: ExceptionReport): Promise<string>;
+};
+type Messages = History & Policy<MessageReport> & {
   captureMessage(event: MessageReport): Promise<string>;
-  beforeSend?: Filter<MessageReport>;
   attachStacktrace?: boolean;
 };
 
@@ -818,17 +820,17 @@ function applyScope(scope: ScopeData, event: ReportDetails): ReportDetails {
   };
 }
 
-function context(recorder: Scoped & { beforeSend?: unknown }, supplied: ReportDetails = {}): ReportContext {
+function context(recorder: Scoped & { beforeSend?: unknown; beforeScreenshot?: unknown }, supplied: ReportDetails = {}): ReportContext {
   const scope = recorder.scope?.snapshot();
   const details = scope ? applyScope(scope, supplied) : supplied;
   const user = copyUser(details.user ?? null);
   const breadcrumbs = (details.breadcrumbs ?? []).slice(-100).map(reportBreadcrumb);
   const result: ReportContext = {
     level: null, extra: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
-    fingerprint: [], trace: null, ...details, breadcrumbs,
+    fingerprint: [], trace: null, excludeScreen: false, ...details, breadcrumbs,
     user: user ? { id: null, username: null, email: null, ipAddress: null, ...user } : null,
   };
-  if (!recorder.beforeSend && !scope?.processors.length) return result;
+  if (!recorder.beforeSend && !recorder.beforeScreenshot && !scope?.processors.length) return result;
   // a filter can edit nested fields in place. never hand it the caller's buffers or a live trace.
   const { layout } = result;
   return {
@@ -861,16 +863,33 @@ async function includeHistory(recorder: History, details: ReportContext) {
   details.breadcrumbs = [...recent, ...details.breadcrumbs].slice(-100);
 }
 
-async function processEvent(recorder: History, event: MessageReport | ExceptionReport, original?: unknown) {
+async function processEvent(
+  recorder: History, event: MessageReport | ExceptionReport, original?: unknown,
+): Promise<MessageReport | ExceptionReport> {
   // freeze the chain before the first await. registration during a capture affects later calls.
   const processors = recorder.scope?.processors() ?? [];
+  let exclude = event.details.excludeScreen;
   await includeHistory(recorder, event.details);
   for (const processor of processors) {
     const next = await processor(event, original);
     if (!next) throw new Error('Report filtered');
+    exclude = exclude || next.details.excludeScreen;
     event = next;
   }
-  return event;
+  return exclude ? { ...event, details: { ...event.details, excludeScreen: true, layout: null } } : event;
+}
+
+// a failed screen check still allows the error itself. never enable a disabled sdk option.
+async function approve<T extends MessageReport>(policy: Policy<T>, event: T, original?: unknown): Promise<T> {
+  let exclude = event.details.excludeScreen;
+  if (!exclude && policy.beforeScreenshot) {
+    try { exclude = await policy.beforeScreenshot(event, original) !== true; }
+    catch { exclude = true; }
+  }
+  const approved = policy.beforeSend ? await policy.beforeSend(event, original) : event;
+  if (!approved) throw new Error('Report filtered');
+  if (!exclude && !approved.details.excludeScreen) return approved;
+  return { ...approved, details: { ...approved.details, excludeScreen: true, layout: null } };
 }
 
 // keep the original thrown value inside the app. only the approved report crosses the module boundary.
@@ -878,9 +897,7 @@ function captureFailure(recorder: Exceptions, event: ExceptionReport, original?:
   async function send() {
     const prepared = await processEvent(recorder, event, original);
     if (!('name' in prepared)) throw new Error('Expected an exception');
-    const approved = recorder.beforeSend ? await recorder.beforeSend(prepared, original) : prepared;
-    if (!approved) throw new Error('Report filtered');
-    return recorder.captureException(approved);
+    return recorder.captureException(await approve(recorder, prepared, original));
   }
   if (recorder.scope && original !== null && (typeof original === 'object' || typeof original === 'function')) {
     return recorder.scope.captureOnce(original, send);
@@ -927,9 +944,7 @@ export async function reportContractFailure(
 async function captureNote(recorder: Messages, event: MessageReport): Promise<string> {
   const prepared = await processEvent(recorder, event);
   if ('name' in prepared) throw new Error('Expected a message');
-  const approved = recorder.beforeSend ? await recorder.beforeSend(prepared, undefined) : prepared;
-  if (!approved) throw new Error('Report filtered');
-  return recorder.captureMessage(approved);
+  return recorder.captureMessage(await approve(recorder, prepared));
 }
 
 export function reportMessage(recorder: Messages, message: string, details?: ReportDetails): Promise<string> {

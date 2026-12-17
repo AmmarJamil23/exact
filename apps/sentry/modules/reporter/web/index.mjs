@@ -319,7 +319,7 @@ export function createReporter(transport, retryOffline = false, context) {
     const { level, user, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs } = details;
     if (level != null) event.level = severity(level);
     addAttachments(scope, attachments);
-    addLayout(scope, layout, attachments);
+    if (!details.excludeScreen) addLayout(scope, layout, attachments);
     // setting a scope user would also copy its id to the session.
     if (user && (user.id || user.username || user.email || user.ipAddress)) {
       event.user = {};
