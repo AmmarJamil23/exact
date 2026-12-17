@@ -54,6 +54,41 @@ bun web/serve/serve.mjs --publication "$work/web"
 Open the loopback URL the server prints. Try the actions above. Look for
 two different IDs and the matching events in the first terminal.
 
+### Look up a browser error locally
+
+Add `--map` to the build command above. Keep the JSON result outside
+the published directory. In a second terminal connected to the local
+receiver, run the following and press **Send test error**.
+
+```sh
+bunx sentry@4.8.0 local serve --host 127.0.0.1 --port 48761 --format json | bun apps/sentry/locate.mjs --web "$work/web.json" "$work/web"/assets/app.*.mjs
+```
+
+The reader verifies the published JavaScript against the full hash in
+the report. Look for `original.filename` and `original.lineno` pointing
+at the throw in `app.ts`. The build report contains no TypeScript source
+text in its [private maps](../../web/README.md#private-typescript-source-maps).
+
+### Stage web artifacts for a hosted project
+
+Use a fresh build ID for the web bundle. Prepare a temporary app with
+that ID in place of the sample's empty [build-id.ts](build-id.ts).
+
+```sh
+mkdir "$work/site"
+cp -R apps/sentry/{app.json,app.contract,app.ts,report.ts,modules,package.json,bun.lock} "$work/site/"
+bun apps/sentry/symbols.mjs create "$work/site/build-id.ts"
+(cd "$work/site" && bun install --frozen-lockfile)
+exact --static-web build "$work/site" --out "$work/dist" --map --json > "$work/dist.json"
+bun apps/sentry/symbols.mjs stage-web "$work/site/build-id.ts" "$work/dist.json" "$work/dist"/assets/app.*.mjs "$work/web-upload"
+bunx sentry@4.8.0 sourcemaps resolve "$work/web-upload" --json
+```
+
+Match the resolved ID to the `sourcemap` image under
+`debug_meta.images` in the browser event. Publish only `dist`. Review
+the JavaScript and source paths before sending the private upload
+directory to Sentry. These commands send no artifacts.
+
 ## Run on Android
 
 Start one arm64 emulator. With the Android SDK, NDK, JDK 17, Kotlin

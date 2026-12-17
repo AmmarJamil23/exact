@@ -162,12 +162,23 @@ export function createReporter(transport, retryOffline = false) {
         span.end();
       });
     },
-    async captureException({ name, message, code, details, frames, causes }) {
+    async captureException({ name, message, code, details, frames, causes, bundleDebugId }) {
       const values = causes.map(cause => exception(cause, 'Caused by ' + cause.name));
       values.push(exception({ name, frames }, message));
+      const event = { level: 'error', exception: { values } };
+      if (bundleDebugId) {
+        const appFrames = values.flatMap(value => value.stacktrace?.frames ?? [])
+          .filter(frame => /^app\.[0-9a-f]{12}\.mjs$/.test(frame.filename));
+        const files = new Set(appFrames.map(frame => frame.filename));
+        if (files.size === 1) {
+          const codeFile = 'app:///' + appFrames[0].filename;
+          for (const frame of appFrames) frame.abs_path = codeFile;
+          event.debug_meta = { images: [{ type: 'sourcemap', code_file: codeFile, debug_id: bundleDebugId }] };
+        }
+      }
       return inTrace(details.trace, scope => {
         scope.setContext('error', { code });
-        return capture(scope, details, { level: 'error', exception: { values } });
+        return capture(scope, details, event);
       });
     },
     async captureMessage({ message, details }) {

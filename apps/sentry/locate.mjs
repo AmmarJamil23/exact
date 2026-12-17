@@ -1,17 +1,21 @@
 import { SourceMap } from 'node:module';
 import { createInterface } from 'node:readline';
-import { nativeSymbols } from './symbols.mjs';
+import { basename } from 'node:path';
+import { nativeSymbols, webSymbols } from './symbols.mjs';
 
 // enrich sentry local's event summaries without sending the map or source anywhere.
-const [directory, bytecode] = process.argv.slice(2);
-if (!directory || !bytecode) {
-  throw new Error('Usage: bun locate.mjs <symbols directory> <app.ibc from the installed build>');
+const args = process.argv.slice(2);
+const web = args[0] === '--web';
+if (web) args.shift();
+if (args.length !== 2) {
+  throw new Error('Usage: bun locate.mjs <symbols> <installed.ibc> or bun locate.mjs --web <build.json> <asset.mjs>');
 }
-const map = new SourceMap(nativeSymbols(directory, bytecode).map);
+const file = web ? basename(args[1]) : 'app.bundle.mjs';
+const map = new SourceMap((web ? webSymbols : nativeSymbols)(...args).map);
 for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
   const event = JSON.parse(line);
-  if (['app.bundle.mjs', 'app:///app.bundle.mjs'].includes(event.filename) && event.lineno > 0 && event.colno > 0) {
+  if ([file, 'app:///' + file].includes(event.filename) && event.lineno > 0 && event.colno > 0) {
     const entry = map.findEntry(event.lineno - 1, event.colno - 1);
     if (entry?.originalSource && entry.generatedLine === event.lineno - 1) {
       event.original = {

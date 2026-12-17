@@ -439,6 +439,29 @@ test('an application failure keeps its original stack and is rethrown unchanged'
   expect(JSON.stringify(event)).not.toMatch(/private|site\.invalid/);
 });
 
+test('a web debug ID applies only to matching app frames across the exception chain', async () => {
+  const { reporter, items } = receiver();
+  const bundleDebugId = 'bd71e5b8-861c-4c79-ad5e-0883fbe45670';
+  const frame = { file: 'app.aabbccddeeff.mjs', functionName: 'pay', line: 2, column: 160 };
+  const error = {
+    name: 'CheckoutError', message: 'Expired', code: 42, details: anonymous, bundleDebugId,
+    frames: [{ ...frame, file: 'lib.js' }, frame], causes: [{ name: 'Error', frames: [frame] }],
+  };
+  await reporter.captureException(error);
+  await reporter.captureException({ ...error, bundleDebugId: null });
+  await reporter.captureException({ ...error, frames: [{ ...frame, file: 'app.111111111111.mjs' }] });
+  await reporter.destroy();
+  const [mapped, plain, ambiguous] = items.map(([, event]) => event);
+  const path = 'app:///' + frame.file;
+  expect(mapped.debug_meta.images).toEqual([{ code_file: path, debug_id: bundleDebugId, type: 'sourcemap' }]);
+  const [cause, latest] = mapped.exception.values;
+  expect(cause.stacktrace.frames[0].abs_path).toBe(path);
+  expect(latest.stacktrace.frames[1].abs_path).toBe(path);
+  expect(latest.stacktrace.frames[0].abs_path).toBeUndefined();
+  expect(plain.debug_meta).toBeUndefined();
+  expect(ambiguous.debug_meta).toBeUndefined();
+});
+
 test('success, explicit recovery and transport failures preserve application control flow', async () => {
   const receipt = async () => 'test-id';
   const fail = () => { throw new Error('expired'); };
