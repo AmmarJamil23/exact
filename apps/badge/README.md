@@ -1,7 +1,7 @@
 # Badge
 
 Badge turns an illustration into a round avatar on Linux and iOS.
-On iOS it presents the native editor from [TOCropViewController 3.3.0](https://api.github.com/repositories/36997653/releases/tags/3.3.0).
+On iOS it presents the native editor from TOCropViewController 3.3.0.
 The image stays in memory. The app uses no network or photo library.
 
 [Contract](app.contract) opens the editor from a button, handles
@@ -13,7 +13,7 @@ reads the image from the same module instance. Only the latest crop is kept.
 ## Linux
 
 With the Linux CLI, its matching SDK and GTK development packages
-installed, run `exact dev linux` from this directory. The [GTK provider](modules/cropper/linux/lib.rs)
+installed, run `exact dev linux` from `apps/badge`. The [GTK provider](modules/cropper/linux/lib.rs)
 draws the same illustration and opens a modal editor in the calling
 window. No external crop library is required.
 

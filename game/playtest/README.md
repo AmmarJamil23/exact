@@ -1,8 +1,9 @@
-# Find the first tick where two Drift runs differ
+# Playtest and replay diffing
 
-Record the expected turn and a run that steers the wrong way. From the repository
-root, use [the pinned Bun](../GUIDE.md#pinned-bun) and `jq` to keep each capsule
-from the last JSONL reply.
+Use the Drift sample game (`game/fixtures/drift`) to record an expected turn
+and a run that steers the wrong way, then find the first tick where they differ.
+From the repository root, use [the pinned Bun](../GUIDE.md#pinned-bun) and `jq`
+to keep each capsule from the last JSONL reply.
 
 ```sh
 cargo build --manifest-path game/Cargo.toml -p exact-game-drift --example playtest

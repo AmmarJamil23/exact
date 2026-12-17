@@ -501,7 +501,7 @@ For a pixel comparison, use the same set of capture ticks on both runs. Earlier 
 
 ## Check the delivered pixels
 
-A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in chapter 13. To check actual pixels as well, pass a normal held command to the native runner.
+A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in [chapter 13 of Write a game](../GUIDE.md#13-testing-a-game). To check actual pixels as well, pass a normal held command to the native runner.
 
 ```rust
 use exact_game_core::Game;

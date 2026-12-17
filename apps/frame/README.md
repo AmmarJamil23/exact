@@ -4,7 +4,7 @@ Frame is a camera and color picker for iOS, Android and Linux. Take a picture, t
 
 ## Try it on iOS
 
-Start an iPhone simulator. With Xcode and an Exact toolchain that includes the iOS module SDK, run these commands from this directory.
+Start an iPhone simulator. With Xcode and an Exact toolchain that includes the iOS module SDK, run these commands from `apps/frame`.
 
 ```sh
 exact build ios --sdk simulator
@@ -45,7 +45,7 @@ Choose **Retake**, then **Return to camera**. Denying access should offer **Open
 
 ## Try it on Linux
 
-From this directory, use an x86-64 Linux toolchain with the GTK 4.14
+From `apps/frame`, use an x86-64 Linux toolchain with the GTK 4.14
 and GStreamer development files and the Exact native module SDK.
 The SDK needs the combined clipboard and camera lockfile.
 
