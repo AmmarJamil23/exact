@@ -675,8 +675,8 @@
         "stops-scroll-at-view"
       ],
       "infrastructure": false,
-      "find": "        size.width = CGFloat(extent.width)\n",
-      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        size.width = CGFloat(extent.width)\n"
+      "find": "        let old = scroll.contentSize\n",
+      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        let old = scroll.contentSize\n"
     },
     {
       "file": "ApplierApply.swift",

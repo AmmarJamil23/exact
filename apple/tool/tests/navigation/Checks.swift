@@ -692,6 +692,23 @@ final class NavigationChecks {
         }
       }
     }
+    if (6...9).contains(stage) {
+      guard
+        let page = host.views.values.first(where: { $0.accessibilityLabel == "Window scroll" })
+          as? UIScrollView
+      else {
+        check(false, "missing outer scroll")
+        finish()
+        return
+      }
+      if stage == 6 { page.contentOffset.y = 23 - page.adjustedContentInset.top }
+      let tall = stage == 7 || stage == 8
+      check(page.bounds.height == (tall ? 108 : 80), "unexpected page height")
+      check(page.contentSize.height == (tall ? 160 : 112), "unexpected document height")
+      check(
+        page.contentOffset.y + page.adjustedContentInset.top == 23,
+        "resizing the pane lost the visible row")
+    }
     if stage == 6 || stage == 7,
       let strip = host.views.values.first(where: { $0.accessibilityLabel == "Contents change" })
         as? UIScrollView

@@ -470,14 +470,14 @@ extension SessionView {
       for extent in revision.scroll_extents {
         let id = extent.node
         scrolls.insert(id)
-        // Widening a strip first lets UIKit clamp the reader against the old cards.
+        // Grow before UIKit clamps to the new frame and shrink after the frame fits.
         guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
-          !(scroll is UITextView), scroll.contentSize.width > 0,
-          scroll.contentSize.height <= scroll.bounds.height,
-          CGFloat(extent.width) > scroll.contentSize.width
+          !(scroll is UITextView), scroll.contentSize != .zero
         else { continue }
-        var size = scroll.contentSize
-        size.width = CGFloat(extent.width)
+        let old = scroll.contentSize
+        let size = CGSize(
+          width: max(old.width, CGFloat(extent.width)),
+          height: max(old.height, CGFloat(extent.height)))
         resizeScroll(scroll, id, size)
       }
     #endif
