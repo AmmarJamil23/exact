@@ -520,13 +520,18 @@ pub struct Rendered {
 /// (`u.arm.is_none()`) enter the common interval so component-only and mixed plans mount
 /// through the same keyed forest (`LLP 1243.002` D2).
 pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
+    outer_interval(p, &p.component_regions())
+}
+
+fn outer_interval(
+    p: &Plan,
+    skip: &[bool],
+) -> Option<exact_core::keyed::schedule::Interval<NodesId>> {
     let regions = p
         .regions
         .iter()
         .enumerate()
-        .filter(|(i, r)| {
-            r.arm.is_none() && !p.is_component_region(exact_plan::RegionsId(*i as u32))
-        })
+        .filter(|(i, r)| r.arm.is_none() && !skip[*i])
         .map(|(_, r)| (r.parent, r.order));
     let uses = p
         .component_uses
@@ -543,26 +548,7 @@ pub fn interval(p: &Plan) -> Option<exact_core::keyed::schedule::Interval<NodesI
 /// directly to the enclosing region's parent. For a node inside a compiled-once
 /// component def carrier arm, returns the parent of the first use site (or `None`).
 pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
-    let mut arm = n.arm;
-    let mut parent = n.parent;
-    while parent.is_none() {
-        let arm_id = arm?;
-        let region_id = p.arm(arm_id).region;
-        if p.is_component_region(region_id) {
-            let def_idx = p.component_defs.iter().position(|d| d.arm == arm_id)?;
-            let u = p
-                .component_uses
-                .iter()
-                .find(|u| u.def.0 as usize == def_idx)?;
-            parent = u.parent;
-            arm = u.arm;
-            continue;
-        }
-        let region = p.region(region_id);
-        parent = region.parent;
-        arm = region.arm;
-    }
-    parent
+    p.layout_parent(n)
 }
 
 impl Template {
@@ -575,7 +561,10 @@ impl Template {
         if scopes.len() != p.component_uses.len() {
             return Err("components.unlinked");
         }
-        let span = interval(p).ok_or("regions.container")?.map(|id| id.0);
+        let skip_regions = p.component_regions();
+        let span = outer_interval(p, &skip_regions)
+            .ok_or("regions.container")?
+            .map(|id| id.0);
         let root = p.node(NodesId(span.parent));
         use LayoutKind as K;
         const CONTAINERS: &[K] = &[
@@ -598,44 +587,30 @@ impl Template {
         if root.arm.is_some() || !kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
             return Err("regions.container");
         }
+        let place = |arm: Option<exact_plan::ArmsId>, parent: Option<NodesId>, order| Place {
+            arm: arm.map(|id| id.0),
+            parent: parent.map(|id| id.0),
+            order,
+        };
         let places = p
             .nodes
             .iter()
-            .map(|n| Place {
-                arm: n.arm.map(|id| id.0),
-                parent: n.parent.map(|id| id.0),
-                order: n.order,
-            })
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let regions = p
             .regions
             .iter()
-            .map(|r| Place {
-                arm: r.arm.map(|id| id.0),
-                parent: r.parent.map(|id| id.0),
-                order: r.order,
-            })
-            .collect::<Vec<_>>();
-        let skip_regions = (0..p.regions.len())
-            .map(|i| p.is_component_region(exact_plan::RegionsId(i as u32)))
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let uses = p
             .component_uses
             .iter()
-            .map(|u| Place {
-                arm: u.arm.map(|id| id.0),
-                parent: u.parent.map(|id| id.0),
-                order: u.order,
-            })
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let slots = p
             .component_slots
             .iter()
-            .map(|sl| Place {
-                arm: sl.arm.map(|id| id.0),
-                parent: sl.parent.map(|id| id.0),
-                order: sl.order,
-            })
+            .map(|row| place(row.arm, row.parent, row.order))
             .collect::<Vec<_>>();
         let tree = Topology::with_uses(span, &places, &regions, &uses, &slots, &skip_regions)?;
         if p.regions.iter().enumerate().any(|(i, r)| {

@@ -166,20 +166,12 @@ extension SessionView {
     var dirtyParentViews: [ObjectIdentifier: NSView] = [:]
     revisitAppScrollOrder(self, &dirtyParentViews)
     let detachedRecycled = detachAppRecycledViews(self, recyclePlan)
-    if whole {
-      for id in views.keys where snapshot.node(id) == nil {
-        if hoveredNode == id { hoveredNode = nil }
-        if fieldFocus?.node == id { fieldFocus = nil }
-        retireAppBoxShadow(self, id)
-        retireView(id)
-      }
-    } else {
-      for id in removed {
-        if hoveredNode == id { hoveredNode = nil }
-        if fieldFocus?.node == id { fieldFocus = nil }
-        retireAppBoxShadow(self, id)
-        retireView(id)
-      }
+    let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
+    for id in retiring {
+      if hoveredNode == id { hoveredNode = nil }
+      if fieldFocus?.node == id { fieldFocus = nil }
+      retireAppBoxShadow(self, id)
+      retireView(id)
     }
     adoptAppRecycledViews(self, detachedRecycled)
 

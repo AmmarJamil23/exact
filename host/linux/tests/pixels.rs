@@ -394,3 +394,28 @@ fn seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers() {
         assert!(output.frame == expected.frame);
     }
 }
+
+#[test]
+fn seeded_sparse_fills_follow_their_nodes_across_a_rank_change() {
+    let source = r##"component App:
+  view:
+    column width=64 height=64:
+      box width=8 height=8 background-color="#102030"
+      box width=8 height=8
+      box width=8 height=8 position="relative" z-index=1 background-color="#203040"
+      box width=8 height=8 background-color="#304050"
+      view color-scheme="dark":
+        box width=8 height=8 background-color="light-dark(#ffffff, #405060)"
+      box width=8 height=8 background-color="#506070"
+"##;
+    let host: Host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (64, 64)).unwrap();
+    let mut quads = Vec::new();
+    for _ in 0..2 {
+        host.stage_layers::<true>(Vec::new(), &mut quads, |_| Default::default());
+        let fills: Vec<_> = quads.iter().map(|q| q.rgba).collect();
+        assert_eq!(
+            fills,
+            [0x102030ff, 0x304050ff, 0x405060ff, 0x506070ff, 0x203040ff]
+        );
+    }
+}

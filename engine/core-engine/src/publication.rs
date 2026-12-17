@@ -35,6 +35,7 @@ pub(super) struct Sites<const SELECT: u32> {
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
+    uikit: bool,
     #[cfg(exact_canvas_images)]
     pub portable_symbols: bool,
     #[cfg(exact_native)]
@@ -168,6 +169,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
+            uikit: links.uikit_scene(),
             #[cfg(exact_canvas_images)]
             portable_symbols: false,
             #[cfg(exact_native)]
@@ -262,9 +264,6 @@ impl<const SELECT: u32> Sites<SELECT> {
     /// A site's literal control type, read from the plan these sites were made from.
     pub(super) fn control(&self, site: Site) -> Option<&str> {
         site.control(&self.plan)
-    }
-    fn has_press(&self, core: &exact_core::CoreSession, slot: SlotId) -> bool {
-        self.site(core, slot).is_some_and(|(_, site)| site.press)
     }
     #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
     pub(super) fn button_caption(&self, core: &exact_core::CoreSession, row: &TextNode) -> bool {
@@ -414,7 +413,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             structure::apply_back_guards(
                 &reader,
                 |n| numbers.id(n),
-                |slot| self.has_press(core, slot),
+                |slot, allow_pop| self.guards_back(core, slot, allow_pop),
                 &mut tables.sides.entries,
             );
         }

@@ -16,6 +16,7 @@ class SceneBoxView: SceneIdentifiedView {
   var isPressable: Bool = false
   var isFocusableNode: Bool = false
   var axRole: NSAccessibility.Role = .group
+  private var assignedSubrole: NSAccessibility.Subrole?
   var axLabel: String = ""
   var axEnabled: Bool = true
   var axHidden: Bool = false
@@ -310,6 +311,11 @@ class SceneBoxView: SceneIdentifiedView {
     }
   }
 
+  override func setAccessibilitySubrole(_ value: NSAccessibility.Subrole?) {
+    assignedSubrole = value
+    super.setAccessibilitySubrole(value)
+  }
+
   /// Write-diffed accessibility update to avoid redundant AppKit AX notifications (`LLP 1252` D3).
   func syncAccessibility(
     role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
@@ -323,8 +329,12 @@ class SceneBoxView: SceneIdentifiedView {
     axLabel = label
     axEnabled = enabled
     axHidden = hidden
-    if writeRole { setAccessibilityRole(role) }
-    if accessibilitySubrole() != subrole { setAccessibilitySubrole(subrole) }
+    if writeRole {
+      setAccessibilityRole(role)
+      // A role can supply a different native default.
+      assignedSubrole = accessibilitySubrole()
+    }
+    if assignedSubrole != subrole { setAccessibilitySubrole(subrole) }
     if writeLabel { setAccessibilityLabel(label.isEmpty ? nil : label) }
     syncMacIdentifier(identifier)
     if writeEnabled { setAccessibilityEnabled(enabled) }
@@ -339,10 +349,7 @@ class SceneBoxView: SceneIdentifiedView {
 
   override func accessibilityPerformPress() -> Bool {
     guard isPressable && !isDisabled else { return false }
-    if let host = enclosingSessionView() {
-      return host.performAccessiblePress(nodeId)
-    }
-    return false
+    return enclosingSessionView()?.performAccessiblePress(nodeId) ?? false
   }
 
   func enclosingSessionView() -> SessionView? {

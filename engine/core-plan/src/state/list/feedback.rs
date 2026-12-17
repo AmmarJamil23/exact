@@ -4,6 +4,7 @@
 //! measured height first: a row's height can follow either. After a change of body
 //! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
+use crate::lists::index::Window;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -14,7 +15,7 @@ const JUMP_THRESHOLD: f64 = 0.45;
 #[derive(Clone, Copy)]
 pub(super) enum JumpBuffer {
     Fixed,
-    ShiftAtEdges,
+    ShiftAtEdges { retain: bool },
 }
 
 pub struct WindowFeedback {
@@ -531,7 +532,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let shift_at_edges =
             cfg!(exact_host_appkit) && !handles_start && !handles_end && !next.options.follow_end;
         next.jump_buffer = (is_teleport || same_landing).then_some(if shift_at_edges {
-            JumpBuffer::ShiftAtEdges
+            JumpBuffer::ShiftAtEdges { retain: true }
         } else {
             JumpBuffer::Fixed
         });
@@ -820,11 +821,7 @@ fn feedback_fault(failure: rows::Failure, diagnostic: &mut Option<Trap>) -> Core
 }
 
 impl List {
-    pub(super) fn row_window(
-        &self,
-        index: &SizeIndex,
-        height: f64,
-    ) -> Result<crate::lists::index::Window, IndexError> {
+    pub(super) fn row_window(&self, index: &SizeIndex, height: f64) -> Result<Window, IndexError> {
         let window = |lead| index.window_led(self.offset, height, lead, [None, None]);
         let Some(jump) = self.jump_buffer else {
             return window(self.lead_mult.map(|multiple| height * multiple));
@@ -849,9 +846,46 @@ impl List {
             } else {
                 side
             };
-            let mut wider = window(shifted([reach; 2]))?;
+            let wider = window(shifted([reach; 2]))?;
             let slots = self.mounted_row_indices().count();
             let needed = wider.segments.iter().map(|r| r.len()).sum::<usize>();
+            if matches!(jump, JumpBuffer::ShiftAtEdges { retain: true })
+                && (head == 0. || tail == 0.)
+                && needed > 0
+                && needed < slots
+            {
+                // A jump can overlap rows already mounted on the return side.
+                // Keep the adjacent ones within the ordinary three viewports.
+                let full = window(shifted([height; 2]))?;
+                let rows = full.segments.iter().cloned().flatten();
+                let old = self.mounted_row_indices();
+                let spare = slots - needed;
+                let extra = if head == 0. {
+                    let edge = wider.overscan.end;
+                    rows.skip(needed)
+                        .zip(old.skip_while(|&i| i < edge))
+                        .take(spare)
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                } else {
+                    let edge = wider.overscan.start;
+                    rows.rev()
+                        .skip(needed)
+                        .zip(old.rev().skip_while(|&i| i >= edge))
+                        .take(spare)
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                };
+                if extra > 0 {
+                    let take = needed + extra;
+                    let skip = if head == 0. {
+                        0
+                    } else {
+                        full.segments.iter().map(|r| r.len()).sum::<usize>() - take
+                    };
+                    return Ok(Self::trim_jump(full, skip, take));
+                }
+            }
             if needed <= slots {
                 return Ok(wider);
             }
@@ -873,20 +907,23 @@ impl List {
                 .map(|r| r.end.min(base.overscan.start).saturating_sub(r.start))
                 .sum::<usize>();
             let spare = slots - required;
-            let mut skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
-            let mut take = slots;
-            wider.segments.retain_mut(|r| {
-                let cut = skip.min(r.len());
-                skip -= cut;
-                r.start += cut;
-                r.end = r.start + take.min(r.len());
-                take -= r.len();
-                r.start < r.end
-            });
-            wider.overscan = wider.segments[0].start..wider.segments.last().unwrap().end;
-            return Ok(wider);
+            let skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
+            return Ok(Self::trim_jump(wider, skip, slots));
         }
         window(shifted(compact))
+    }
+
+    fn trim_jump(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
+        wider.segments.retain_mut(|r| {
+            let cut = skip.min(r.len());
+            skip -= cut;
+            r.start += cut;
+            r.end = r.start + take.min(r.len());
+            take -= r.len();
+            r.start < r.end
+        });
+        wider.overscan = wider.segments[0].start..wider.segments.last().unwrap().end;
+        wider
     }
 
     fn mounted_row_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
@@ -977,6 +1014,32 @@ impl List {
             // anchor before another report, so also bound the saved pair.
             let limit = 4.2 - lead[ahead].min(remaining);
             lead[back] = behind.max(1.).min(limit);
+            // A partial front row already extends the buffer. Count its
+            // overhang when a refill is needed, so the rear row can leave
+            // in the same update. Keep at least two viewports for a turn.
+            if lead[ahead] == 2.
+                && remaining >= 2.
+                && behind > 2.
+                && distance <= 0.5
+                && loaded(ahead) < 2. * h
+            {
+                let edge = if ahead == 0 {
+                    start - 2. * h
+                } else {
+                    end + 2. * h
+                };
+                if let Ok(Some(row)) = index.row_at(edge) {
+                    let left = index.prefix(row).unwrap();
+                    let extra = if ahead == 0 {
+                        edge - left
+                    } else if left < edge {
+                        index.prefix(row + 1).unwrap() - edge
+                    } else {
+                        0.
+                    };
+                    lead[back] = lead[back].min(limit - (extra / h).min(0.125));
+                }
+            }
             lead[ahead] = lead[ahead].min(4.2 - lead[back]);
             return;
         }
