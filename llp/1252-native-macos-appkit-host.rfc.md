@@ -932,6 +932,14 @@ Select this observer for a local or window read of the safe area or any of its f
 
 Plans without viewport support and the size-only local origin archive retain the size callback. They install no observer.
 
+#### Window page zoom
+
+Select `setPageZoom` through the window command drain (LLP 1021, LLP 1047.001). Each session starts at actual size. Refuse a nonpositive or nonfinite factor, clamp positive values to 0.25 through 5 and snap values within 1e-9 of a menu step. Skip a repeated factor.
+
+Keep window chrome and separate sheets in window points. Divide the content frame and safe edges by the factor to report one logical viewport (LLP 1123). Use the same bounds transform for hit testing, accessibility, native children and overlays. Give a page popover its own matching transform. Keep the clip origin in document coordinates, subject to backing pixel alignment (LLP 1057.001.000). Multiply the display scale by the factor for text and raster placement without changing the window backing scale.
+
+The `page_zoom` tests exercise selection, two independent windows, pointer conversion, native child geometry, scroll position and reset.
+
 #### External links
 
 The builder takes the built-in `href` schemes from Contract (LLP 1191 D2.4). AppKit hands admitted URLs to `NSWorkspace` so the system chooses the handler. Internal links stay in the session.

@@ -59,7 +59,10 @@ mod panels;
 pub use panels::{native_bar, tabs};
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
-    matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
+    matches!(
+        name,
+        "hideWindow" | "setWindowOpacity" | "exitFullscreen" | PAGE_ZOOM_COMMAND
+    )
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -465,6 +468,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
+pub use support::PAGE_ZOOM_COMMAND;
 mod tags;
 mod terminal;
 mod translate;

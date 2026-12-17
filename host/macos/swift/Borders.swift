@@ -255,7 +255,8 @@ func packedNSColor(_ rgba: UInt32) -> NSColor {
 
   func layout(_ view: NSView) {
     guard let layer = view.layer else { return }
-    let nextScale = view.window?.backingScaleFactor ?? layer.contentsScale
+    let nextScale =
+      view.window.map { macRasterScale(view, $0.backingScaleFactor) } ?? layer.contentsScale
     guard owner !== layer || bounds != view.bounds || scale != nextScale else { return }
     clear()
     owner = layer

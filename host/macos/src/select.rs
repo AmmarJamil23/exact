@@ -77,6 +77,7 @@ pub struct SelectedPlan {
     pub open_url: bool,
     pub reveal: bool,
     pub window_commands: bool,
+    pub page_zoom: bool,
     pub nav_chrome: bool,
     pub header_search: bool,
     pub hrefs: bool,
@@ -337,6 +338,10 @@ pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> S
     )
 }
 
+pub(crate) fn uses_page_zoom(plan: &Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == exact_core_plan::PAGE_ZOOM_COMMAND)
+}
+
 pub(crate) fn select_with_modules(
     plan: &Plan,
     config: &MacosAppConfig,
@@ -408,8 +413,10 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
+    let page_zoom = uses_page_zoom(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
-    let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
+    let viewport =
+        page_zoom || window_content_insets || screen_insets || selection::appkit_viewport(plan);
     let mouse_press = takes_mouse_record(plan);
     let pointer = plan.handlers.iter().any(|h| {
         use exact_plan::EventKind::{Pan, Pointerdown, Pointermove, Pointerup};
@@ -722,6 +729,7 @@ pub(crate) fn select_with_modules(
         share,
         open_url,
         reveal,
+        page_zoom,
         window_commands: exact_core_link::plan_uses_window_commands(plan),
         nav_chrome,
         header_search: nav_chrome && field && selection::header_search(plan),
@@ -870,6 +878,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         open_url: true,
         reveal: true,
         window_commands: true,
+        page_zoom: true,
         nav_chrome: true,
         header_search: true,
         hrefs: true,

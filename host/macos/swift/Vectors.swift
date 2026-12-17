@@ -202,7 +202,9 @@ final class SceneVectorView: NSView {
   }
 
   private func updateDisplayScale() {
-    guard let scale = window?.backingScaleFactor, scale != rootLayer.contentsScale else { return }
+    guard let window else { return }
+    let scale = macRasterScale(self, window.backingScaleFactor)
+    guard scale != rootLayer.contentsScale else { return }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     rootLayer.contentsScale = scale
@@ -212,6 +214,7 @@ final class SceneVectorView: NSView {
 
   override func layout() {
     super.layout()
+    updateDisplayScale()
     updateTransform()
   }
 

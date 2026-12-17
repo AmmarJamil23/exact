@@ -34,8 +34,11 @@ func exact_session_resize_with_insets(
   return view.refused ? -1 : view.result
 }
 
+struct MacPageZoom { func insets(_ safe: NSEdgeInsets) -> NSEdgeInsets { safe } }
 final class SessionView: NSView {
   let viewport = AppViewport()
+  var pageZoom = MacPageZoom()
+  func updateWindowTextScale() {}
   var routeSheets: SessionView { self }
   var fitChanges = 0
   func fitChanged() { fitChanges += 1 }

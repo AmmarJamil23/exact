@@ -1,4 +1,5 @@
 let macosHasSnap = true
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
 
 let macosHasVisualEffects = false
 final class MacRowImages {}

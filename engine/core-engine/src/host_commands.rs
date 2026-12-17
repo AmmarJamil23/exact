@@ -1,6 +1,19 @@
 use super::*;
 use exact_plan::Value;
 
+fn page_zoom(value: f64) -> u64 {
+    // Preserve an invalid dynamic argument for the issuing window to refuse.
+    if !value.is_finite() || value <= 0.0 {
+        return f64::NAN.to_bits();
+    }
+    // An accumulated step around Actual Size must not create fractional overflow (LLP 1021).
+    [0.5, 0.75, 0.85, 1., 1.15, 1.25, 1.5, 1.75, 2., 2.5, 3.]
+        .into_iter()
+        .find(|step| (value - step).abs() <= 1e-9)
+        .unwrap_or_else(|| value.clamp(0.25, 5.0))
+        .to_bits()
+}
+
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
         return None;
@@ -163,6 +176,9 @@ where
                 ("blur", _) => PendingHostCommand::Blur,
                 ("hideWindow", []) => PendingHostCommand::HideWindow,
                 ("exitFullscreen", []) => PendingHostCommand::ExitFullscreen,
+                (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
+                    PendingHostCommand::SetPageZoom(page_zoom(*value))
+                }
                 ("setWindowOpacity", [Value::Number(value)]) => {
                     // Refuse before rounding a value just outside the range back into it.
                     let opacity = if (0.0..=1.0).contains(value) {
@@ -331,10 +347,35 @@ where
                 PendingHostCommand::Blur => HostCommand::Blur,
                 PendingHostCommand::FocusWindow => HostCommand::FocusWindow,
                 PendingHostCommand::HideWindow => HostCommand::HideWindow,
+                PendingHostCommand::SetPageZoom(bits) => HostCommand::SetPageZoom(bits),
                 PendingHostCommand::SetWindowOpacity(bits) => HostCommand::SetWindowOpacity(bits),
                 PendingHostCommand::ExitFullscreen => HostCommand::ExitFullscreen,
             };
             self.window.resolved_host_commands.push(command);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_zoom_bounds_and_menu_steps_preserve_custom_factors() {
+        for (value, expected) in [
+            (f64::MIN_POSITIVE, 0.25),
+            (0.75, 0.75),
+            (1.0, 1.0),
+            (1.25, 1.25),
+            (1. + 9e-10, 1.),
+            (1. - 2e-9, 1. - 2e-9),
+            (1.15 - 1e-12, 1.15),
+            (f64::MAX, 5.0),
+        ] {
+            assert_eq!(f64::from_bits(page_zoom(value)), expected);
+        }
+        for invalid in [0., -1., f64::INFINITY, f64::NAN] {
+            assert!(f64::from_bits(page_zoom(invalid)).is_nan());
         }
     }
 }

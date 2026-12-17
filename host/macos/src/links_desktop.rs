@@ -644,6 +644,9 @@ fn emit_multi_window_and_host_command_links(
 ) {
     if selected.window_commands {
         swift.push_str(include_str!("../swift/WindowCommands.swift"));
+        if !selected.page_zoom || selected.origin {
+            swift.push_str("@inline(__always) func applyMacPageZoom(_: SessionView, _: UInt32, _: UInt32) {}\n");
+        }
     } else {
         swift.push_str(
             "@inline(__always) func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {}\n",

@@ -669,7 +669,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
 
 /// Only the current native popover may report a transient dismissal.
 final class MacPopoverHost: NSObject, NSPopoverDelegate {
-  private var popovers: [UInt32: NSPopover] = [:]
+  private(set) var popovers: [UInt32: NSPopover] = [:]
   private var onClose: [UInt32: (UInt32) -> Void] = [:]
 
   func show(
