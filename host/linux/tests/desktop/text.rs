@@ -47,7 +47,8 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
         round: true,
         description: "Sans 10".into(),
     }
-    .measurer();
+    .prepare(&list_plan("list virtualized=true estimated-item-height=24"))
+    .unwrap();
     let style = ResolvedStyle {
         font_size: 16.,
         ..ResolvedStyle::initial()
@@ -73,7 +74,8 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
         assert_eq!(misses.get() == 0, hit, "unexpected reuse for {m:?}");
     };
     font.measure_field(&request);
-    assert!(font.labels.borrow().is_none());
+    let labels = font.labels.as_ref().unwrap();
+    assert!(labels.borrow().pages.iter().all(HashMap::is_empty));
     assert_eq!(font.measure(&request), font.layout(&request, 24.));
     check(&request, true);
     assert_eq!(
@@ -106,6 +108,9 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
     font.context.changed();
     check(&request, false);
     check(&request, true);
+    font.context.font_map().unwrap().changed();
+    check(&request, false);
+    check(&request, true);
     request.paragraph.line_clamp = 1;
     check(&request, false);
     let mut heavier = runs.clone();
@@ -132,7 +137,14 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
             false,
         );
     };
-    for n in 0..128 {
+    row(0);
+    row(1);
+    {
+        let cache = labels.borrow();
+        let rows = &cache.pages[0];
+        assert!(Rc::ptr_eq(&rows["Row 0"].key, &rows["Row 1"].key));
+    }
+    for n in 2..128 {
         row(n);
     }
     check(&request, true);
@@ -140,4 +152,49 @@ fn seeded_label_measurements_follow_the_run_and_font_context() {
         row(n);
     }
     check(&request, false);
+}
+
+fn list_plan(container: &str) -> exact_plan::Plan {
+    contract::compile(&format!(
+        "component App:\n  view:\n    {container} height=96 width=120:\n      for i in [1, 2] key=i:\n        text(`Count ${{i}}`)\n"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn seeded_label_measurements_require_a_virtual_list() {
+    let font = Font {
+        row: 36.,
+        round: true,
+        description: "Sans 10".into(),
+    };
+    let style = ResolvedStyle::initial();
+    let runs = [TextRun::new("Count 1", style)];
+    let request = Measurement {
+        runs: &runs,
+        paragraph: Paragraph::initial(style),
+        width: AxisOffer::MaxContent,
+        height: AxisOffer::MaxContent,
+        exclusions: &[],
+        atoms: Default::default(),
+    };
+    for (container, reuse) in [
+        ("scroll", false),
+        ("list virtualized=false", false),
+        ("list virtualized=true estimated-item-height=24", true),
+    ] {
+        let plan = list_plan(container);
+        let worker = font.prepare(&plan).unwrap();
+        assert_eq!(worker.labels.is_some(), reuse);
+        let shaped = worker.measure(&request);
+        let hit = Cell::new(true);
+        assert_eq!(
+            worker.label(&request, || {
+                hit.set(false);
+                shaped
+            }),
+            shaped
+        );
+        assert_eq!(hit.get(), reuse, "{container}");
+    }
 }

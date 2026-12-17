@@ -118,10 +118,11 @@ pub(super) fn run(
             let _ = tell.send(Action::Wake);
         },
         move |launch, selection| {
+            let measure = font.for_plan(selection.plan().plan());
             Collecting::from_styled_selection(
                 selection,
                 1,
-                Box::new(font.measurer()),
+                Box::new(measure),
                 viewport(size),
                 api::desktop_links(),
                 Origin {

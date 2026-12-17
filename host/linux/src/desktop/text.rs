@@ -86,15 +86,21 @@ pub(super) struct Font {
     pub description: String,
 }
 
+type LabelKey = (u32, u32, Paragraph, ResolvedStyle);
+
 struct Intrinsic {
-    key: (u32, Paragraph, ResolvedStyle),
+    key: Rc<LabelKey>,
     widths: [Option<Metrics>; 2],
 }
 
-type Labels = [HashMap<String, Intrinsic>; 2];
+#[derive(Default)]
+struct Labels {
+    last: Option<Rc<LabelKey>>,
+    pages: [HashMap<Box<str>, Intrinsic>; 2],
+}
 
 pub(super) struct Measurer {
-    labels: RefCell<Option<Box<Labels>>>,
+    labels: Option<Box<RefCell<Labels>>>,
     context: pango::Context,
     row: f32,
 }
@@ -111,12 +117,20 @@ impl Font {
                 )
             })
             .then(|| {
-                let measure = self.measurer();
+                let measure = self.for_plan(plan);
                 if let Some(face) = measure.context.font_description() {
                     let _ = measure.context.load_font(&face);
                 }
                 measure
             })
+    }
+
+    pub(super) fn for_plan(&self, plan: &exact_plan::Plan) -> Measurer {
+        let mut measure = self.measurer();
+        if exact_core_plan::lists::uses_window(plan) {
+            measure.labels = Some(Box::default());
+        }
+        measure
     }
 
     pub fn measurer(&self) -> Measurer {
@@ -126,7 +140,7 @@ impl Font {
             &self.description,
         )));
         Measurer {
-            labels: RefCell::default(),
+            labels: None,
             context,
             row: self.row,
         }
@@ -168,7 +182,7 @@ impl Measurer {
     // A virtual list can remount a caption on a different node. Keep its
     // intrinsic measurements on this worker, independent of node identity.
     fn label(&self, m: &Measurement<'_>, shape: impl FnOnce() -> Metrics) -> Metrics {
-        let [run] = m.runs else {
+        let (Some(labels), [run]) = (&self.labels, m.runs) else {
             return shape();
         };
         let width = match m.width {
@@ -185,16 +199,27 @@ impl Measurer {
         {
             return shape();
         }
-        let key = (self.context.serial(), m.paragraph, run.style);
-        let mut labels = self.labels.borrow_mut();
-        let pages = labels.get_or_insert_with(Box::default);
+        let key = (
+            self.context.serial(),
+            self.context.font_map().map_or(0, |map| map.serial()),
+            m.paragraph,
+            run.style,
+        );
+        let Labels { last, pages } = &mut *labels.borrow_mut();
         let text = run.text.as_ref();
-        let fresh = || Intrinsic {
-            key,
-            widths: [None; 2],
+        // Adjacent rows usually share typography. A different style on the
+        // next row must not evict measurements for the rest of the list.
+        let mut fresh = || {
+            if last.as_deref() != Some(&key) {
+                *last = Some(Rc::new(key));
+            }
+            Intrinsic {
+                key: last.as_ref().unwrap().clone(),
+                widths: [None; 2],
+            }
         };
         let entry = if let Some(entry) = pages.iter_mut().find_map(|p| p.get_mut(text)) {
-            if entry.key != key {
+            if *entry.key != key {
                 *entry = fresh();
             }
             entry
@@ -204,7 +229,7 @@ impl Measurer {
                 pages.swap(0, 1);
                 pages[0].clear();
             }
-            pages[0].entry(text.to_owned()).or_insert_with(fresh)
+            pages[0].entry(text.into()).or_insert_with(fresh)
         };
         *entry.widths[width].get_or_insert_with(shape)
     }
