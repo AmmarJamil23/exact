@@ -2463,7 +2463,7 @@ resolver (`bun add --dev expo-modules-autolinking`; commit the lockfile).
 The `eas` CLI reads it from the app's `node_modules` on the machine that runs
 `eas build`, so run `bun install` there first: without it, `eas build -p ios`
 fails in its entitlements step, before anything is sent to Expo.
-Exact does not need Expo or React Native at run time. Pin the `eas` CLI in the app's
+Exact does not need Expo at run time. Pin the `eas` CLI in the app's
 dev dependencies too (`bun add --dev --exact eas-cli`). `exact new` and
 `bun exact.mjs update` record the Exact commit in `exact.mjs` as
 `const commit = "<40-hex>";`, so `.ci/prepare-native.sh` reads it directly
@@ -3132,8 +3132,8 @@ when the files it reads differ from that commit. Files Git ignores count as
 source too. The snapshot leaves out build outputs such as `target/`,
 `node_modules/`, and `dist/` at their build roots, generated workspaces
 under `.exact/`, and run records such as `app.contract.d.ts` and logs under
-`.exact/`. It also leaves out the repository's nested linked Git worktrees and untracked
-entries under `.claude/worktrees/`. You can deploy from a worktree. Relative
+`.exact/`. It also leaves out nested linked Git worktrees and untracked
+entries in the agent’s worktree directory. You can deploy from a worktree. Relative
 dependency paths through a symlink beside it are staged when they lead to
 captured source.
 
@@ -9806,7 +9806,7 @@ visibility deviation; other native hosts remain unqualified.
 | Host | Input delivered to `pinch` and `pinchrelease` |
 | --- | --- |
 | iOS and iPadOS | UIKit's simultaneous pinch recognizer. A drifting pair scrolls the list as it pinches. Lifting the pair leaves the list at its release offset; a surviving or later finger that moves again can still fling. An iPad trackpad pinch reaches this recognizer (unverified on hardware). |
-| Android, Web JS, Web wasm, macOS, painted Linux and Windows, terminal | Both bindings compile and stay silent. Android and touch-web recognizers are queued on `fable/pinch-report-1804`. |
+| Android, Web JS, Web wasm, macOS, painted Linux and Windows, terminal | Both bindings compile and stay silent. |
 
 Use `wheel` with `ctrlKey` for trackpad magnification on macOS and the web.
 On other desktops the same handler can consume a Control-held wheel where

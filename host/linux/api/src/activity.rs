@@ -17,10 +17,13 @@ pub fn report() -> serde_json::Value {
 }
 
 pub struct Local {
+    pub images: super::Images,
     pub name: String,
     pub plan: Plan,
     pub placements: Vec<Placement>,
     pub installed: Option<delivery::Identity>,
+    #[cfg(feature = "page-activities")]
+    pub page: Option<(Vec<usize>, super::page::Page)>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,22 +47,7 @@ struct Description {
     bytes: usize,
 }
 
-pub fn is_send(name: &str) -> bool {
-    matches!(name, "startActivity" | "updateActivity" | "endActivity")
-}
-
-#[cfg(feature = "activity-compiler")]
-pub fn requested(plan: &Plan) -> bool {
-    let mut found = false;
-    if !plan.mutations.is_empty() {
-        plan.each_code(&mut |code| {
-            found |= exact_plan::bytecode::instructions(plan.code(code))
-                .flatten()
-                .any(|i| i.op == Opcode::Send && is_send(plan.str(StrId(i.args[1] as u32))));
-        });
-    }
-    found
-}
+pub use super::services::is_send;
 
 #[cfg(feature = "activity-compiler")]
 pub fn compile(root: &std::path::Path, owner: &Plan, dev: bool) -> Result<App, String> {
@@ -84,6 +72,286 @@ pub fn product(
     package: Option<&str>,
     release: Option<delivery::Release<'_>>,
 ) -> Result<App, String> {
+    let installed = if package.is_some() {
+        delivery::read(root, owner, release)?
+    } else {
+        None
+    };
+    let (mut placements, push) = placements(root, owner)?;
+    admit(
+        &mut placements,
+        owner,
+        package.is_some(),
+        installed.as_ref(),
+        push.as_deref(),
+    )?;
+    let payload = bundle(
+        placements,
+        package.map(|name| live::Receipt::new(name, installed)),
+    );
+    super::describe_inner(root, owner, dev, Some(payload))
+}
+
+/// The GTK drawing trial supplies its own drawers and optional bundled page.
+#[cfg(feature = "activity-compiler")]
+pub fn drawing(
+    root: &std::path::Path,
+    owner: &Plan,
+    providers: &[(String, usize)],
+    bundled_page: bool,
+) -> Result<Vec<Placement>, String> {
+    if bundled_page {
+        exact_core_link::reader::bundled_entry(owner)?;
+    }
+    let (mut entries, push) = placements(root, owner)?;
+    admit_drawing(
+        owner,
+        &mut entries,
+        providers,
+        bundled_page,
+        push.as_deref(),
+        None,
+        false,
+    )?;
+    Ok(entries)
+}
+
+#[cfg(any(feature = "activity-compiler", feature = "drawing-activities"))]
+fn admit_drawing(
+    owner: &Plan,
+    entries: &mut [Placement],
+    providers: &[(String, usize)],
+    bundled_page: bool,
+    push: Option<&str>,
+    installed: Option<&delivery::Identity>,
+    live_drawing: bool,
+) -> Result<(), String> {
+    let services = live::check_services(
+        owner,
+        providers,
+        bundled_page,
+        true,
+        installed,
+        live_drawing,
+    );
+    validate(entries, owner, push, Some(services))?;
+    if providers.is_empty()
+        || providers
+            .iter()
+            .any(|(name, _)| !owner.surfaces.iter().any(|s| owner.str(s.name) == name))
+        || entries
+            .iter()
+            .any(|e| !e.signatures.contains_key("startActivity"))
+    {
+        return Err("match each drawing and activity to the app plan".into());
+    }
+    if live_drawing {
+        if !owner
+            .resources
+            .iter()
+            .any(|r| owner.str(r.source) == "exactDelivery")
+            || exact_core_plan::any_command(owner, |name, args| {
+                !matches!(
+                    (name, args),
+                    ("reload" | "deliveryActivate" | "deliveryCheck", 0) | ("setScheme", 1)
+                )
+            })
+        {
+            return Err("Read exactDelivery() and use only reload(), setScheme(mode), deliveryCheck() and deliveryActivate() for a live drawing.".into());
+        }
+    } else if exact_core_plan::any_command(owner, |name, args| {
+        !matches!((name, args), ("reload", 0) | ("setScheme", 1))
+    }) {
+        return Err("the GTK drawing session supports only reload() and setScheme(mode)".into());
+    }
+    Ok(())
+}
+
+/// A linked RGBA painter consumes drawer output. A projector places native children.
+#[cfg(feature = "drawing-activities")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawing {
+    pub drawers: Vec<(String, usize)>,
+    pub projector: Option<(String, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<(String, usize)>,
+}
+
+#[cfg(feature = "drawing-activities")]
+impl Drawing {
+    /// Both kinds of native composition are supplied by the same linked crate.
+    pub fn needs_projector_crate(&self) -> bool {
+        self.projector.is_some() || self.artwork.is_some()
+    }
+
+    fn check_artwork(&self, owner: &Plan) -> Result<(), String> {
+        let Some((name, _)) = &self.artwork else {
+            return Ok(());
+        };
+        let mut children = std::collections::BTreeMap::new();
+        for (index, node) in owner.nodes.iter().enumerate() {
+            if node
+                .surface
+                .is_some_and(|s| owner.str(owner.surfaces[s.0 as usize].name) == name)
+            {
+                children.insert(index as u32, false);
+            }
+        }
+        let invalid = "Linux artwork needs one direct scroll child.";
+        if children.is_empty() {
+            return Err(invalid.into());
+        }
+        for node in owner.nodes.iter() {
+            if let Some(seen) = node.parent.and_then(|id| children.get_mut(&id.0)) {
+                if *seen || node.node_type != NodeType::ScrollView as u8 {
+                    return Err(invalid.into());
+                }
+                *seen = true;
+            }
+        }
+        if children.values().any(|seen| !seen) {
+            return Err(invalid.into());
+        }
+        Ok(())
+    }
+
+    fn admit(
+        &self,
+        owner: &Plan,
+        entries: &mut [Placement],
+        push: Option<&str>,
+        installed: Option<&delivery::Identity>,
+        bundled: bool,
+        live_drawing: bool,
+    ) -> Result<(), String> {
+        if self.drawers.is_empty() {
+            return Err("the drawing presenter needs a Canvas 2D source".into());
+        }
+        self.check_artwork(owner)?;
+        let roster = self
+            .drawers
+            .iter()
+            .chain(&self.projector)
+            .chain(&self.artwork)
+            .cloned()
+            .collect::<Vec<_>>();
+        admit_drawing(
+            owner,
+            entries,
+            &roster,
+            bundled,
+            push,
+            installed,
+            live_drawing,
+        )
+    }
+
+    #[cfg(feature = "activity-compiler")]
+    pub fn product(
+        &self,
+        root: &std::path::Path,
+        owner: &Plan,
+        package: &str,
+        release: Option<delivery::Release<'_>>,
+    ) -> Result<App, String> {
+        self.build(root, owner, package, release, None)
+    }
+
+    #[cfg(all(feature = "activity-compiler", feature = "page-activities"))]
+    pub fn product_with_page(
+        &self,
+        root: &std::path::Path,
+        owner: &Plan,
+        package: &str,
+        release: Option<delivery::Release<'_>>,
+        names: &[&str],
+    ) -> Result<App, String> {
+        self.build(root, owner, package, release, Some(names))
+    }
+
+    #[cfg(feature = "activity-compiler")]
+    fn build(
+        &self,
+        root: &std::path::Path,
+        owner: &Plan,
+        package: &str,
+        release: Option<delivery::Release<'_>>,
+        names: Option<&[&str]>,
+    ) -> Result<App, String> {
+        let installed = delivery::read(root, owner, release)?;
+        let (mut entries, push) = placements(root, owner)?;
+        let manifest = contract::Manifest::read(root)?;
+        let mode = manifest
+            .json
+            .pointer("/host/linux/updates/mode")
+            .and_then(|v| v.as_str());
+        let live =
+            cfg!(all(feature = "signed-live", feature = "signed-updates")) && mode == Some("live");
+        self.admit(
+            owner,
+            &mut entries,
+            push.as_deref(),
+            installed.as_ref(),
+            names.is_some(),
+            live,
+        )?;
+        let mut receipt = live::Receipt::new(package, installed);
+        #[cfg(feature = "signed-live")]
+        {
+            receipt.live_drawing = live;
+        }
+        receipt.drawing = Some(Box::new(self.clone()));
+        #[cfg(feature = "page-activities")]
+        if let Some(names) = names {
+            let signed =
+                cfg!(feature = "signed-updates") && matches!(mode, Some("nextLaunch" | "live"));
+            receipt.page = Some(Box::new(super::page::Files::read(
+                owner, root, names, signed,
+            )?));
+        }
+        super::describe_inner(root, owner, false, Some(bundle(entries, Some(receipt))))
+    }
+
+    /// The build links the package checksum into its presenter. Unpack recomputes it.
+    pub fn decode(
+        &self,
+        bytes: &[u8],
+        checksum: &[u8; 32],
+        file: &std::path::Path,
+    ) -> Result<Local, String> {
+        self.load(bytes, checksum, file, false)
+    }
+
+    #[cfg(feature = "page-activities")]
+    pub fn decode_page(
+        &self,
+        bytes: &[u8],
+        checksum: &[u8; 32],
+        file: &std::path::Path,
+    ) -> Result<Local, String> {
+        self.load(bytes, checksum, file, true)
+    }
+
+    fn load(
+        &self,
+        bytes: &[u8],
+        checksum: &[u8; 32],
+        file: &std::path::Path,
+        bundled: bool,
+    ) -> Result<Local, String> {
+        if !bytes.starts_with(checksum) {
+            return Err("this Linux drawing presenter belongs to another release".into());
+        }
+        decode_package(bytes, Package::Drawing(file, self, bundled)).map_err(remedy)
+    }
+}
+
+#[cfg(feature = "activity-compiler")]
+fn placements(
+    root: &std::path::Path,
+    owner: &Plan,
+) -> Result<(Vec<Placement>, Option<String>), String> {
     use contract::snapshot::{self, Declaration};
     let items = contract::Manifest::read(root)?.live_activities()?;
     if !(1..=LIMIT).contains(&items.len()) {
@@ -123,24 +391,8 @@ pub fn product(
         placements.push(Placement::new(declared.kind, title, entry.plan, owner)?);
     }
     placements.sort_by(|a, b| a.kind.cmp(&b.kind));
-    let installed = if package.is_some() {
-        delivery::read(root, owner, release)?
-    } else {
-        None
-    };
-    let push = items.iter().find(|item| item.push || item.frequent);
-    admit(
-        &mut placements,
-        owner,
-        package.is_some(),
-        installed.as_ref(),
-        push.map(|item| item.kind.as_str()),
-    )?;
-    let payload = bundle(
-        placements,
-        package.map(|name| live::Receipt::new(name, installed)),
-    );
-    super::describe_inner(root, owner, dev, Some(payload))
+    let push = items.into_iter().find(|item| item.push || item.frequent);
+    Ok((placements, push.map(|item| item.kind)))
 }
 
 pub(super) fn encode(out: &mut Vec<u8>, entries: &[Placement], owner: &Plan) -> Result<(), String> {
@@ -189,24 +441,47 @@ pub(super) fn present(app: &App) -> bool {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Local, String> {
-    decode_package(bytes, None).map_err(remedy)
+    decode_package(bytes, Package::Ordinary(None)).map_err(remedy)
 }
 
 #[cfg(feature = "activity-queries")]
 pub fn decode_queries(bytes: &[u8], file: &std::path::Path) -> Result<Local, String> {
-    decode_package(bytes, Some(file)).map_err(remedy)
+    decode_package(bytes, Package::Ordinary(Some(file))).map_err(remedy)
 }
 
 fn remedy(reason: String) -> String {
     format!("Rebuild the Linux activity package. {reason}")
 }
 
-fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local, String> {
+#[derive(Clone, Copy)]
+enum Package<'a> {
+    Ordinary(Option<&'a std::path::Path>),
+    #[cfg(feature = "drawing-activities")]
+    Drawing(&'a std::path::Path, &'a Drawing, bool),
+    #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+    Update,
+}
+
+fn decode_package(bytes: &[u8], package: Package<'_>) -> Result<Local, String> {
+    let (app, plan) = unpack(bytes, package)?;
+    local(app, plan)
+}
+
+#[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+pub(super) fn update(bytes: &[u8]) -> Result<(App, Plan), String> {
+    unpack(bytes, Package::Update)
+}
+
+fn unpack(bytes: &[u8], package: Package<'_>) -> Result<(App, Plan), String> {
     let (mut header, body) = super::unpack(bytes)?;
-    let presenter = match file {
+    let (presenter, file) = match package {
+        #[cfg(feature = "drawing-activities")]
+        Package::Drawing(path, ..) => (Provider::DrawingActivities, Some(path)),
+        #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+        Package::Update => (Provider::DrawingActivities, None),
         #[cfg(feature = "activity-queries")]
-        Some(_) => Provider::ActivityQueries,
-        _ => Provider::Activities,
+        Package::Ordinary(Some(path)) => (Provider::ActivityQueries, Some(path)),
+        Package::Ordinary(path) => (Provider::Activities, path),
     };
     if header.protocol != presenter.protocol() || header.schema.is_some() {
         return Err("wrong Linux activity presenter".into());
@@ -215,6 +490,14 @@ fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local,
     let (receipt, body) = match file {
         Some(path) => {
             let (r, body) = live::Receipt::read(body, path, presenter)?;
+            (Some(r), body)
+        }
+        #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+        None if matches!(package, Package::Update) => {
+            let (r, body) = live::Receipt::parse(body, presenter)?;
+            if r.native.is_none() {
+                return Err("Missing signed drawing profile".into());
+            }
             (Some(r), body)
         }
         None => (None, body),
@@ -262,19 +545,67 @@ fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local,
     let installed = receipt.as_ref().and_then(|r| r.installed.clone());
     #[cfg(not(feature = "activity-queries"))]
     let installed = None;
-    admit(
-        &mut placements,
-        &plan,
-        file.is_some(),
-        installed.as_ref(),
-        None,
-    )?;
+    match package {
+        #[cfg(feature = "drawing-activities")]
+        Package::Drawing(_, actual, bundled) => {
+            #[cfg(feature = "page-activities")]
+            if bundled != receipt.as_ref().is_some_and(|r| r.page.is_some()) {
+                return Err("expected the matching Linux page presenter".into());
+            }
+            if header.app.dev || receipt.as_ref().and_then(|r| r.drawing.as_deref()) != Some(actual)
+            {
+                return Err("drawing providers do not match the installed application".into());
+            }
+            actual.admit(
+                &plan,
+                &mut placements,
+                None,
+                installed.as_ref(),
+                bundled,
+                false,
+            )?;
+        }
+        #[cfg(all(feature = "signed-updates", feature = "drawing-activities"))]
+        Package::Update => {
+            let r = receipt.as_ref().ok_or("Missing drawing receipt")?;
+            #[cfg(feature = "page-activities")]
+            let bundled = r.page.is_some();
+            #[cfg(not(feature = "page-activities"))]
+            let bundled = false;
+            r.drawing.as_ref().ok_or("Missing drawing roster")?.admit(
+                &plan,
+                &mut placements,
+                None,
+                installed.as_ref(),
+                bundled,
+                r.live_drawing(),
+            )?;
+        }
+        Package::Ordinary(_) => admit(
+            &mut placements,
+            &plan,
+            file.is_some(),
+            installed.as_ref(),
+            None,
+        )?,
+    }
     #[cfg(feature = "activity-queries")]
     let payload = bundle(placements, receipt);
     #[cfg(not(feature = "activity-queries"))]
     let payload = Payload::Activities(placements);
     header.app.payload = Some(payload);
-    let mut app = super::validate_header::<false, true>(header, &plan)?;
+    Ok((super::validate_header::<false, true>(header, &plan)?, plan))
+}
+
+pub(super) fn local(mut app: App, plan: Plan) -> Result<Local, String> {
+    let installed = delivery::installed(&app).cloned();
+    #[cfg(feature = "page-activities")]
+    let page = match &mut app.payload {
+        Some(Payload::ActivityQueries(_, r)) => {
+            r.page.take().map(|files| files.open(&plan)).transpose()?
+        }
+        _ => None,
+    };
     let placements = match app.payload.take() {
         Some(Payload::Activities(entry)) => entry,
         #[cfg(feature = "activity-queries")]
@@ -282,6 +613,9 @@ fn decode_package(bytes: &[u8], file: Option<&std::path::Path>) -> Result<Local,
         _ => return Err("missing activity placement".into()),
     };
     Ok(Local {
+        images: app.images,
+        #[cfg(feature = "page-activities")]
+        page,
         installed,
         name: app.name,
         plan,
@@ -403,6 +737,27 @@ fn admit(
     _installed: Option<&delivery::Identity>,
     push: Option<&str>,
 ) -> Result<(), String> {
+    #[cfg(feature = "activity-queries")]
+    let services = queries.then(|| live::services(p, &[], false, true, _installed));
+    #[cfg(not(feature = "activity-queries"))]
+    let services = queries.then(|| Err("missing Linux query presenter".into()));
+    validate(entries, p, push, services)?;
+    if !p.modules.is_empty()
+        || !p.fetches.is_empty()
+        || !p.surfaces.is_empty()
+        || exact_core_plan::any_command(p, |_, _| true)
+    {
+        return Err("Linux local activities cannot be combined with other services".into());
+    }
+    Ok(())
+}
+
+fn validate(
+    entries: &mut [Placement],
+    p: &Plan,
+    push: Option<&str>,
+    queries: Option<Result<(), String>>,
+) -> Result<(), String> {
     let mut result = Ok(());
     p.each_code(&mut |code| {
         if result.is_ok() {
@@ -418,14 +773,11 @@ fn admit(
     }
     let unsupported = push
         .map(|kind| format!("Activity {kind} requires push. Use only local activities on Linux."));
-    #[cfg(feature = "activity-queries")]
-    if queries {
-        if let Err(reason) = live::services(p, &[], false, true, _installed) {
-            return Err(match unsupported {
-                Some(push) => format!("{push} {reason}"),
-                None => reason,
-            });
-        }
+    if let Some(Err(reason)) = queries {
+        return Err(match unsupported {
+            Some(push) => format!("{push} {reason}"),
+            None => reason,
+        });
     }
     if let Some(reason) = unsupported {
         return Err(reason);
@@ -438,7 +790,7 @@ fn admit(
     };
     for r in &p.resources {
         let name = p.str(r.source);
-        if queries && (!exact_plan::host_owned_source(name) || name == "exactDelivery") {
+        if queries.is_some() && (!exact_plan::host_owned_source(name) || name == "exactDelivery") {
             continue;
         }
         if !viewport(p, r)
@@ -447,13 +799,6 @@ fn admit(
         {
             return Err(format!("unsupported activity resource {}", p.str(r.source)));
         }
-    }
-    if !p.modules.is_empty()
-        || !p.fetches.is_empty()
-        || !p.surfaces.is_empty()
-        || exact_core_plan::any_command(p, |_, _| true)
-    {
-        return Err("Linux local activities cannot be combined with other services".into());
     }
     Ok(())
 }

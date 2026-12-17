@@ -95,7 +95,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             let sampled_host = !sampled_surface
                 && host_facts.is_some()
                 && exact_core_data::host_facts::is_host_resource(p.str(r.source));
-            let sampled = sampled_viewport || sampled_surface || sampled_host;
+            let geometry = p.str(r.source) == "exactGeometry";
+            if geometry && !state::geometry::valid(p, r, links.data.and_then(|d| d.geometry)) {
+                missing_resource("resources.geometry-fields");
+            }
+            let sampled = geometry || sampled_viewport || sampled_surface || sampled_host;
             if sampled_viewport
                 && (r.args.len != 0
                     || r.each.len != 0
@@ -508,7 +512,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
         if b.kind == BindingKind::Style
             && b.id == exact_schema::StyleId::SafeArea as u16
-            && !matches!(scan.literal(p.code(b.expr)), Ok(code::Value::Str(id)) if exact_schema::safe_area::Ignore::from_plan(p.str(id)).is_some())
+            && code::binding_values::<SELECT>(p, &b, true, false, |value| {
+                exact_schema::safe_area::Ignore::from_plan(value.as_str()?).map(|_| ())
+            })
+            .is_none()
         {
             mapped("value.style.safe_area".into(), 1);
         }
@@ -888,7 +895,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(*id);
                 b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Filter as u16
             }) {
-                if !is_leaf(i) || !sites::foreground_text(p, exact_plan::NodesId(i as u32)) {
+                if !is_leaf(i)
+                    || (n.node_type != vocab::NodeType::Image as u8
+                        && !sites::foreground_text(p, exact_plan::NodesId(i as u32)))
+                {
                     let key = "value.style.filter";
                     site(AdmissionSite::Binding(id), key);
                     mapped(key.into(), 1);
@@ -967,20 +977,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(exact_native)]
         if SELECT & PROPERTY_WORDS != 0 && name == Some("TextInput") {
             for id in n.bindings.iter() {
-                let b = p.binding(id);
-                if b.kind == BindingKind::Prop
-                    && b.id == crate::vocab::PropId::Type as u16
-                    && direct(p.code(b.expr), Opcode::Str).is_some_and(|s| {
-                        let word = p.str(exact_plan::StrId(s));
-                        !word.eq_ignore_ascii_case("password")
-                            && !catalog::KEYBOARDS
-                                .iter()
-                                .any(|k| k.eq_ignore_ascii_case(word))
-                    })
+                if bindings[id.0 as usize].literal.is_some()
+                    && native_tables::unsupported_field_type(p, &p.binding(id)).is_some()
                 {
-                    if bindings[id.0 as usize].literal.is_some() {
-                        mapped("value.prop.type".into(), 1);
-                    }
+                    mapped("value.prop.type".into(), 1);
                 }
             }
         }

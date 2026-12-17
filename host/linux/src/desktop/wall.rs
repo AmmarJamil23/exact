@@ -45,7 +45,7 @@ pub(crate) struct Clock {
 
 impl Clock {
     pub fn new(plan: &exact_plan::Plan) -> Result<Option<Box<Self>>, String> {
-        if !exact_linux_api::live::needs_clock(plan) {
+        if !exact_linux_api::services::needs_clock(plan) {
             return Ok(None);
         }
         let seed = getrandom::u32().map_err(|e| e.to_string())?;

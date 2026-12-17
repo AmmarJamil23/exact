@@ -675,6 +675,16 @@
         "stops-scroll-at-view"
       ],
       "infrastructure": false,
+      "find": "        let old = scroll.contentSize\n",
+      "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        let old = scroll.contentSize\n"
+    },
+    {
+      "file": "ApplierApply.swift",
+      "seeds": [
+        "keeps-scroll-extent",
+        "stops-scroll-at-view"
+      ],
+      "infrastructure": false,
       "find": "          let size = snapshot.scrollExtent(id)\n",
       "replace": "          if seeded(\"keeps-scroll-extent\") { continue }\n          func extent(_ ids: [UInt32], _ at: CGPoint) -> CGSize {\n            ids.compactMap(snapshot.node).reduce(.zero) { size, n in\n              let f = n.frame.offsetBy(dx: at.x, dy: at.y)\n              let inner =\n                n.flags & SceneFlag.scrolls != 0 || views[n.node] != nil\n                ? .zero : extent(snapshot.children(n.node), f.origin)\n              return CGSize(\n                width: max(size.width, f.maxX, inner.width),\n                height: max(size.height, f.maxY, inner.height))\n            }\n          }\n          let size = seeded(\"stops-scroll-at-view\")\n            ? extent(snapshot.children(id), .zero) : snapshot.scrollExtent(id)\n"
     },
@@ -897,8 +907,8 @@
         "chrome-large"
       ],
       "infrastructure": false,
-      "find": "        let hidden = syncChromeBackBindings(for: colGroup)\n        nav.navigationBar.prefersLargeTitles = colGroup.contains { chrome($0.node)?.large == 1 }\n        for entry in colGroup {\n",
-      "replace": "        let hidden = syncChromeBackBindings(for: colGroup)\n        nav.navigationBar.prefersLargeTitles =\n          !seeded(\"chrome-large\") && colGroup.contains { chrome($0.node)?.large == 1 }\n        for entry in colGroup {\n"
+      "find": "        nav.navigationBar.prefersLargeTitles =\n          results != nil || colGroup.contains { chrome($0.node)?.large == 1 }\n",
+      "replace": "        nav.navigationBar.prefersLargeTitles =\n          !seeded(\"chrome-large\") && (results != nil || colGroup.contains { chrome($0.node)?.large == 1 })\n"
     },
     {
       "file": "Chrome.swift",
@@ -915,8 +925,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "          c.setContentScrollView(scroll, for: .top)\n",
-      "replace": "          c.setContentScrollView(seeded(\"chrome-scroll\") ? nil : scroll, for: .top)\n"
+      "find": "          if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }\n",
+      "replace": "          if !arrangementOwnsBar(self, c) { c.setContentScrollView(seeded(\"chrome-scroll\") ? nil : scroll, for: .top) }\n"
     },
     {
       "file": "Chrome.swift",
@@ -924,8 +934,8 @@
         "chrome-bar"
       ],
       "infrastructure": false,
-      "find": "        if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {\n          nav.setNavigationBarHidden(hidden, animated: false)\n          nav.view.layoutIfNeeded()\n",
-      "replace": "        if col != 0 || !deferPendingNavigationBarHidden(self, outlet: outlet, hidden: hidden) {\n          nav.setNavigationBarHidden(seeded(\"chrome-bar\") ? !hidden : hidden, animated: false)\n          nav.view.layoutIfNeeded()\n"
+      "find": "        let hidden =\n          syncChromeBackBindings(for: colGroup)\n          && !(results != nil && nav.topViewController === results)\n",
+      "replace": "        let hidden = (\n          syncChromeBackBindings(for: colGroup)\n          && !(results != nil && nav.topViewController === results)) != seeded(\"chrome-bar\")\n"
     },
     {
       "file": "Chrome.swift",
@@ -1973,8 +1983,8 @@
         "keeps-back-action"
       ],
       "infrastructure": false,
-      "find": "      #if DEVELOPMENT\n        worked(\"back-guard-update\", entry.node)\n",
-      "replace": "      #if DEVELOPMENT\n        if !guarded && seeded(\"keeps-back-action\") { return }\n        worked(\"back-guard-update\", entry.node)\n"
+      "find": "      worked(\"back-guard-update\", entry.node)\n",
+      "replace": "      if !guarded && seeded(\"keeps-back-action\") { return }\n      worked(\"back-guard-update\", entry.node)\n"
     },
     {
       "file": "Navigation.swift",
@@ -2087,8 +2097,8 @@
         "skips-order"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    if let snapshot = snapshot {\n      for id in mountOrder(snapshot.all) {\n",
-      "replace": "    #endif\n    if !seeded(\"skips-order\"), let snapshot = snapshot {\n      for id in mountOrder(snapshot.all) {\n"
+      "find": "    if let snapshot, !orderParents.isEmpty {\n      for id in mountOrder(snapshot.all) {\n",
+      "replace": "    if !seeded(\"skips-order\"), let snapshot, !orderParents.isEmpty {\n      for id in mountOrder(snapshot.all) {\n"
     },
     {
       "file": "Navigation.swift",
@@ -2132,8 +2142,8 @@
         "allows-guarded-swipe"
       ],
       "infrastructure": false,
-      "find": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n      if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {\n",
-      "replace": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n      #if DEVELOPMENT\n        if argument(\"--applier-seed\") == \"allows-guarded-swipe\" { return }\n      #endif\n      if guarded || interactivePopGestureRecognizer?.delegate is PopGuard {\n"
+      "find": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n",
+      "replace": "      let guarded = topViewController?.navigationItem.routeBackAction != nil\n      #if DEVELOPMENT\n        if argument(\"--applier-seed\") == \"allows-guarded-swipe\" { return }\n      #endif\n"
     },
     {
       "file": "Reports.swift",

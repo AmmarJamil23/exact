@@ -64,6 +64,8 @@ pub struct ViewportGeometry {
     pub width_px: u32,
     /// True on dual-screen vertical-split foldables (`horizontal-viewport-segments: 2`).
     pub dual_screen: bool,
+    /// A compact host collapses automatic splits without changing the viewport.
+    pub compact_split: bool,
     /// Optional physical vertical hinge rectangle in window coordinates (`None` when single-screen
     /// or normalized away from degenerate bounds). Note: `width_px == 0` with `x_px > 0`
     /// represents a zero-width separating crease (`LLP 1245.000` S1).
@@ -85,6 +87,7 @@ impl ViewportGeometry {
         Self {
             width_px,
             dual_screen,
+            compact_split: false,
             hinge: None,
         }
     }
@@ -106,9 +109,8 @@ impl ViewportGeometry {
             None
         };
         Self {
-            width_px,
-            dual_screen,
             hinge,
+            ..Self::new(width_px, dual_screen)
         }
     }
 
@@ -135,9 +137,8 @@ impl ViewportGeometry {
             None
         };
         Self {
-            width_px,
-            dual_screen,
             hinge,
+            ..Self::new(width_px, dual_screen)
         }
     }
 
@@ -153,16 +154,8 @@ impl ViewportGeometry {
     /// Canonical geometry corresponding to a discrete [`WidthClass`].
     pub const fn from_width_class(width: WidthClass) -> Self {
         match width {
-            WidthClass::Compact => Self {
-                width_px: 390,
-                dual_screen: false,
-                hinge: None,
-            },
-            WidthClass::Regular => Self {
-                width_px: 1024,
-                dual_screen: false,
-                hinge: None,
-            },
+            WidthClass::Compact => Self::new(390, false),
+            WidthClass::Regular => Self::new(1024, false),
         }
     }
 }
@@ -393,14 +386,19 @@ pub struct SplitSpec {
     pub route: usize,
     /// Preferred logical width of this route's column.
     pub width: u32,
-    /// Logical viewport width threshold at which this split opens side-by-side.
+    /// Authored width threshold in logical pixels, or zero for automatic placement.
     pub min_width: u32,
 }
 
 impl SplitSpec {
     /// Whether this split opens side-by-side at `geom`.
     pub const fn is_open(self, geom: ViewportGeometry) -> bool {
-        geom.width_px >= self.min_width || geom.dual_screen
+        geom.dual_screen
+            || if self.min_width == 0 {
+                !geom.compact_split && geom.width_px >= ViewportGeometry::COMPACT_MAX_PX
+            } else {
+                geom.width_px >= self.min_width
+            }
     }
 }
 
@@ -478,6 +476,19 @@ pub fn project_stacks_for_viewport(
     splits: &[SplitSpec],
     geom: ViewportGeometry,
 ) -> Vec<ProjectedVisit> {
+    project_stacks_with_presentation_requests(table, router, presentations, splits, geom, |_| None)
+}
+
+/// Resolve mounted pane overrides before grouping so a full-screen overlay retains
+/// its presenter across compact-to-regular width changes.
+pub fn project_stacks_with_presentation_requests(
+    table: &Table,
+    router: &Router,
+    presentations: &[StackPresentation],
+    splits: &[SplitSpec],
+    geom: ViewportGeometry,
+    mut requested: impl FnMut(u64) -> Option<StackPresentation>,
+) -> Vec<ProjectedVisit> {
     let width_class = geom.width_class();
     let mut route_indices: alloc::collections::BTreeMap<&str, usize> =
         alloc::collections::BTreeMap::new();
@@ -508,12 +519,15 @@ pub fn project_stacks_for_viewport(
             let raw_presentation = route_idx
                 .and_then(|i| presentations.get(i).copied())
                 .unwrap_or(StackPresentation::Push);
-            let presentation = match (raw_presentation, width_class) {
-                (StackPresentation::ModalOnCompact, WidthClass::Compact) => {
-                    StackPresentation::Sheet
+            let presentation = match raw_presentation {
+                StackPresentation::ModalOnCompact => {
+                    requested(visit.id).unwrap_or(match width_class {
+                        WidthClass::Compact => StackPresentation::Sheet,
+                        WidthClass::Regular => StackPresentation::Push,
+                    })
                 }
-                (StackPresentation::ModalOnCompact, WidthClass::Regular) => StackPresentation::Push,
-                (p, _) => p,
+                StackPresentation::Sheet => requested(visit.id).unwrap_or(raw_presentation),
+                other => other,
             };
             let starts_modal = matches!(
                 presentation,
@@ -744,6 +758,63 @@ mod tests {
         assert_eq!(sheet_rows[0].modal_group, Some(0));
         assert_eq!(sheet_rows[0].presentation, StackPresentation::Sheet);
         assert!(sheet_rows[0].is_top);
+    }
+
+    #[test]
+    fn sheet_requested_as_a_page_keeps_the_parent_sheet_and_its_back_stack() {
+        let t = sample_table();
+        let (r, _) = Router::launch(&t, "/");
+        let (r, _) = push(&t, r, "/compose");
+        let (r, _) = push(&t, r, "/notes/2");
+        let child = crate::top(&r).unwrap().id;
+        let presentations = [
+            StackPresentation::Push,
+            StackPresentation::Sheet,
+            StackPresentation::Sheet,
+            StackPresentation::Push,
+        ];
+        for width in [WidthClass::Compact, WidthClass::Regular] {
+            let nested = project_stacks_for_width(&t, &r, &presentations, width);
+            assert_ne!(nested[1].modal_group, nested[2].modal_group);
+            let pages = project_stacks_with_presentation_requests(
+                &t,
+                &r,
+                &presentations,
+                &[],
+                ViewportGeometry::from_width_class(width),
+                |visit| (visit == child).then_some(StackPresentation::Push),
+            );
+            assert_eq!(pages[1].presentation, StackPresentation::Sheet);
+            assert_eq!(pages[2].presentation, StackPresentation::Push);
+            assert_eq!(pages[2].modal_group, Some(pages[1].visit_id));
+            assert_eq!(pages[2].order, 1);
+        }
+    }
+
+    #[test]
+    fn fullscreen_offer_retains_its_presenter_when_unfolding() {
+        let t = sample_table();
+        let (r, _) = Router::launch(&t, "/");
+        let (r, _) = push(&t, r, "/compose");
+        let offer = crate::top(&r).unwrap().id;
+        for width in [WidthClass::Compact, WidthClass::Regular] {
+            let rows = project_stacks_with_presentation_requests(
+                &t,
+                &r,
+                &[
+                    StackPresentation::Push,
+                    StackPresentation::Push,
+                    StackPresentation::ModalOnCompact,
+                    StackPresentation::Push,
+                ],
+                &[],
+                ViewportGeometry::from_width_class(width),
+                |id| (id == offer).then_some(StackPresentation::FullScreen),
+            );
+            assert_eq!(rows[0].modal_group, None);
+            assert_eq!(rows[1].presentation, StackPresentation::FullScreen);
+            assert_eq!(rows[1].modal_group, Some(offer));
+        }
     }
 
     #[test]

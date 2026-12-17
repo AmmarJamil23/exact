@@ -32,6 +32,7 @@ pub(super) struct Sites<const SELECT: u32> {
     /// retained map.
     pub(super) stacking_written: crate::stacking::Written,
     pub(super) plan: exact_core_plan::PlanRef,
+    pub(super) keyboard_policy: core::cell::OnceCell<Option<KeyboardPolicy>>,
     #[cfg(feature = "development")]
     unsupported_colours: Vec<(u32, &'static str, String)>,
     pub back_guards: bool,
@@ -164,6 +165,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             stacking,
             stacking_written: Default::default(),
             plan: shared.clone(),
+            keyboard_policy: Default::default(),
             #[cfg(feature = "development")]
             unsupported_colours: crate::border::unsupported_colours(plan),
             back_guards: false,
@@ -1238,10 +1240,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if kind == Kind::NativeView {
-            if let Some(payload) = crate::carried::native_view_payload(&row.properties) {
-                insert(sides, exact_scene::NativeViewData::new(node), payload);
-            }
+        if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
+            insert(sides, exact_scene::NativeViewData::new(node), payload);
         }
         #[cfg(exact_vectors)]
         if matches!(kind, Kind::Svg | Kind::SvgPart) {
