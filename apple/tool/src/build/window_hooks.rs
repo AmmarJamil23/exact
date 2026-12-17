@@ -329,6 +329,7 @@ pub(crate) struct OwnerPolicy {
     pub reorder_credit: bool,
     pub element_scroll: bool,
     pub scroll_policy: bool,
+    pub view_margins: bool,
     pub scroll_geometry: bool,
     pub scroll_indicators: bool,
     pub scroll_completion: bool,
@@ -417,9 +418,14 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     OwnerPolicy {
         chain,
         vertical_bar,
-        view_geometry: exact_core_plan::geometry_view(plan),
+        view_geometry: exact_core_plan::geometry_view(plan)
+            || crate::selection::view_region_styles(plan),
         arrangement,
         scroll_policy,
+        view_margins: crate::selection::native_property(
+            plan,
+            &exact_schema::safe_area::MARGIN_PROPERTIES,
+        ),
         enabled: chain
             || vertical_bar
             || scroll_policy
@@ -457,6 +463,9 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
+    if hooks.owner.view_margins || hooks.resident || hooks.development {
+        out.push_str(include_str!("../../../swift/ViewMargins.swift"));
+    }
     if hooks.owner.view_geometry && !hooks.canvas {
         out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
     }

@@ -310,8 +310,20 @@ a font change. Apply each turn once at the new line height. Limit each
 turn to one page and stop at the document edges before applying the
 next turn. A turn toward the start when already there must leave the
 next downward turn intact. Retain only the view and its row margins
-between steps. Finish synchronously on the 64th turn, as for queued
-keys. Paint and publish only the final view.
+between steps. Paint and publish only the final view.
+
+Group equal turns in runs of up to eight. For equal step sizes a
+forward run, a retreat and another forward run can collapse into one
+when each forward run covers the retreat. This holds even at an edge
+and in either direction. Keep up to 64 runs so a repaint replays at
+most 512 pending turns. If another turn arrives with all 64 slots in
+use, finish synchronously. A repaint alone can still wait for the worker.
+
+On Windows 11 x64, change the width before each of 64 turns over
+65,536 UTF-16 units of mixed Latin, Hebrew and Arabic. With no layout
+ready, the median time to return from the last turn fell from 91.87 ms
+to 3.5 µs. Completing the paint still took 93.48 ms with the worker.
+These are ten warm trials after two practice runs at 96 DPI.
 
 Resolve pending scrolling before a pointer hit. A keyboard movement
 or edit needs the caret's rows and takes precedence over pending scroll.
@@ -325,8 +337,11 @@ the original insertion point. At 150% text size keep an empty row
 after emoji and CRLF. Compare a wheel turn during reflow with one
 afterward, including visible ranges, pixels and a click in mixed text.
 Repeat with three turns spanning more than a page, full pages and
-reversals at each document edge. Compare a burst of 64 turns with
-64 separate paints. Click during reflow, type and undo at that hit.
+reversals at each document edge. Compare bursts of 64 and 144 turns
+with separate paints. Force the bound with 65 distinct turns. Check
+[every six-turn sequence of one or two lines in either direction](../host/windows/editor/tests/document.rs)
+from each possible starting position in three small views.
+Click during reflow, type and undo at that hit.
 Without the click, typing must return to the original insertion point.
 
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
