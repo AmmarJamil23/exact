@@ -5,6 +5,12 @@ import Foundation
 import struct ExactModules.CallContext
 
 #if os(iOS)
+  import UIKit
+#else
+  import AppKit
+#endif
+
+#if os(iOS)
   // include the app's custom drawing surfaces when the builder links them.
   private func customDrawingViews() -> [AnyClass] {
     var count: UInt32 = 0
@@ -113,6 +119,7 @@ final class ReporterModule: ExactModule {
   private weak var boundScope: Scope?
   private var requestedProfile = false
   private var history: [ReportBreadcrumb] = []
+  private var lifecycle: [NSObjectProtocol] = []
   private var taps: [ContinuousClock.Instant] = []
   private var tapTarget: String?
   private var lastId: String?
@@ -184,6 +191,7 @@ final class ReporterModule: ExactModule {
     boundScope = scope
     deployment = args.deployment
     requestedProfile = false
+    observeLifecycle()
   }
 
   private var currentScope: Scope? {
@@ -238,6 +246,48 @@ final class ReporterModule: ExactModule {
   }
 
   private var maxBreadcrumbs: Int { Int(deployment?.maxBreadcrumbs ?? 0) }
+
+  private func observeLifecycle() {
+    stopObservingLifecycle()
+    guard deployment?.enableAppLifecycleBreadcrumbs == true, maxBreadcrumbs > 0 else { return }
+    #if os(iOS)
+      let transitions = [
+        (UIApplication.willResignActiveNotification, "inactive"),
+        (UIApplication.didEnterBackgroundNotification, "background"),
+        (UIApplication.willEnterForegroundNotification, "foreground"),
+        (UIApplication.didBecomeActiveNotification, "active"),
+      ]
+    #else
+      let transitions = [
+        (NSApplication.willResignActiveNotification, "inactive"),
+        (NSApplication.didBecomeActiveNotification, "active"),
+      ]
+    #endif
+    for (name, state) in transitions {
+      let observer = NotificationCenter.default.addObserver(
+        forName: name, object: nil, queue: .main
+      ) {
+        [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, self.enabled else { return }
+          self.taps.removeAll()
+          try? self.remember(
+            ReportBreadcrumb(
+              category: "app.lifecycle", message: state, kind: "navigation", level: "info",
+              timestampMs: nil,
+              data: ReportFields(
+                strings: [ReportTag(key: "state", value: state)], flags: [], numbers: [])
+            ))
+        }
+      }
+      lifecycle.append(observer)
+    }
+  }
+
+  private func stopObservingLifecycle() {
+    for observer in lifecycle { NotificationCenter.default.removeObserver(observer) }
+    lifecycle.removeAll()
+  }
 
   func addBreadcrumb(context: CallContext, args: LocalReporter_AddBreadcrumbArgs) async throws {
     try remember(args.item)
@@ -624,6 +674,7 @@ final class ReporterModule: ExactModule {
   }
 
   private func detach() {
+    stopObservingLifecycle()
     if enabled { (boundScope as? ReporterScope)?.setPaused(false, for: self) }
     clearHistory()
     lastId = nil

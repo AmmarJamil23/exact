@@ -27,26 +27,42 @@ import io.sentry.time.JavaMonotonicTicker
 import java.io.Closeable
 import java.lang.ref.WeakReference
 
-internal fun observeActivity(activity: Activity, options: SentryAndroidOptions, deployment: ReportDeployment) {
+internal fun observeActivity(activity: Activity, options: SentryAndroidOptions, deployment: ReportDeployment): ActivityState? {
     val anr = deployment.androidAnr
     val hangs = deployment.enableNativeCrashHandling && Build.VERSION.SDK_INT >= 30 && anr != null &&
         (anr.nonFatalSampleRate > 0 || anr.profileSampleRate > 0)
     val profiles = deployment.nativeProfileSampleRate > 0 && (deployment.manualProfiling || deployment.tracesSampleRate > 0)
     val sessions = deployment.trackSessions || deployment.mobileReplay != null || profiles
-    if (!hangs && !sessions) return
+    val steps = deployment.enableAppLifecycleBreadcrumbs && deployment.maxBreadcrumbs > 0
+    if (!hangs && !sessions && !steps) return null
     val state = ActivityState(activity)
     if (hangs) options.integrations.add(0, HangTracking(state))
     if (sessions) options.addIntegration(SessionTracking(state, options))
+    return if (steps) state else null
 }
 
 // the sdk normally gets this signal from an androidx startup provider.
 // keep all activity observations on the main thread and retain no closed window.
-private class ActivityState(activity: Activity) : AppStateProvider, Application.ActivityLifecycleCallbacks {
+internal class ActivityState(activity: Activity) : AppStateProvider, Application.ActivityLifecycleCallbacks {
     private val app = activity.application
     private val initial = WeakReference(activity)
     private val main = Handler(Looper.getMainLooper())
     private val started = mutableSetOf<Activity>()
     private val listeners = mutableSetOf<AppState.AppStateListener>()
+
+    fun observeChanges(record: (String) -> Unit): AutoCloseable {
+        val listener = object : AppState.AppStateListener {
+            private var previous: String? = null
+            private fun changed(state: String) {
+                if (previous != null && previous != state) record(state)
+                previous = state
+            }
+            override fun onBackground() = changed("background")
+            override fun onForeground() = changed("foreground")
+        }
+        addAppStateListener(listener)
+        return AutoCloseable { removeAppStateListener(listener) }
+    }
 
     override fun addAppStateListener(listener: AppState.AppStateListener) {
         main.post {

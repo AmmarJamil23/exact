@@ -189,7 +189,7 @@ private fun restoreUpdate(event: SentryEvent) {
 }
 
 // the callback belongs to the process sdk and survives recreation of an activity.
-private class ReporterFilter(val deployment: ReportDeployment) : SentryOptions.BeforeSendCallback {
+private class ReporterFilter(val deployment: ReportDeployment, val lifecycle: ActivityState?) : SentryOptions.BeforeSendCallback {
     override fun execute(event: SentryEvent, hint: Hint): SentryEvent {
         restoreUpdate(event)
         if (hint.get("report.handled") == true) {
@@ -278,7 +278,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.isEnableAppLifecycleBreadcrumbs = false
                 options.isEnableAppComponentBreadcrumbs = false
                 options.isEnableNetworkEventBreadcrumbs = false
-                if (host is Activity) observeActivity(host, options, deployment)
+                val lifecycle = if (host is Activity) observeActivity(host, options, deployment) else null
                 deployment.mobileReplay?.let { replay ->
                     // exact draws text on a canvas. a view-only mask cannot see those glyphs.
                     options.sessionReplay.screenshotStrategy = ScreenshotStrategyType.CANVAS
@@ -309,7 +309,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.profileSessionSampleRate = profileRate
                     options.profileLifecycle = if (deployment.manualProfiling) ProfileLifecycle.MANUAL else ProfileLifecycle.TRACE
                 }
-                options.setBeforeSend(ReporterFilter(deployment))
+                options.setBeforeSend(ReporterFilter(deployment, lifecycle))
                 options.setBeforeSendFeedback { event, _ ->
                     event.user = null
                     event.contexts.device?.id = null
@@ -358,10 +358,11 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
             }
         }
         val scope = checkNotNull(globalScope())
-        check((scope.options.beforeSend as? ReporterFilter)?.deployment == deployment) {
+        val filter = scope.options.beforeSend as? ReporterFilter
+        check(filter != null && filter.deployment == deployment) {
             "Different reporting settings are already active"
         }
-        reporter.enable(scope, deployment)
+        reporter.enable(scope, filter)
     }
 }
 
@@ -387,22 +388,40 @@ private class ReporterSession : AutoCloseable {
     private var manualProfiling = false
     private var requested = false
     private val breadcrumbs = ArrayDeque<ReportBreadcrumb>()
+    private var lifecycle: AutoCloseable? = null
     private val taps = ArrayDeque<Long>()
     private var tapTarget: String? = null
     private var lastId: String? = null
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
 
-    @Synchronized fun enable(scope: IScope, deployment: ReportDeployment) {
+    @Synchronized fun enable(scope: IScope, filter: ReporterFilter) {
         check(!closed)
         active.clear()
+        val deployment = filter.deployment
         this.deployment = deployment
         manualProfiling = deployment.manualProfiling && deployment.nativeProfileSampleRate > 0 &&
             scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
         requested = false
         clearHistory()
         lastId = null
-        owner = WeakReference(scope)
+        val binding = WeakReference(scope)
+        owner = binding
+        lifecycle?.close()
+        lifecycle = filter.lifecycle?.observeChanges { state ->
+            synchronized(this) {
+                if (owner === binding && enabled) {
+                    taps.clear()
+                    val data = ReportFields(
+                        strings = listOf(ReportTag(key = "state", value = state)), flags = emptyList(), numbers = emptyList()
+                    )
+                    append(ReportBreadcrumb(
+                        category = "app.lifecycle", message = state, kind = "navigation", level = "info",
+                        timestampMs = null, data = data
+                    ))
+                }
+            }
+        }
     }
 
     @Synchronized fun settings(): ReportDeployment {
@@ -418,12 +437,12 @@ private class ReporterSession : AutoCloseable {
     }
 
     @Synchronized fun remember(item: ReportBreadcrumb) {
+        check(enabled)
         append(item)
         if (item.category in listOf("navigation", "gesture", "touch")) taps.clear()
     }
 
     private fun append(item: ReportBreadcrumb) {
-        check(enabled)
         if (maxBreadcrumbs == 0) return
         item.breadcrumb()
         breadcrumbs.addLast(item.copy(timestampMs = item.timestampMs ?: System.currentTimeMillis()))
@@ -439,6 +458,7 @@ private class ReporterSession : AutoCloseable {
     }
 
     @Synchronized fun tap(item: ReportBreadcrumb, threshold: Long, windowMs: Long): Boolean {
+        check(enabled)
         require(item.category == "touch" &&
             item.message.matches(Regex("""[a-zA-Z_][a-zA-Z0-9_-]{0,63}\.[a-zA-Z_][a-zA-Z0-9_-]{0,63}""")))
         require(threshold in 2L..20L && windowMs in 1L..10_000L)
@@ -522,6 +542,8 @@ private class ReporterSession : AutoCloseable {
 
     fun detach() {
         val pending = synchronized(this) {
+            lifecycle?.close()
+            lifecycle = null
             clearHistory()
             lastId = null
             if (requested) controlProfiler(false)

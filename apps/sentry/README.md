@@ -415,6 +415,17 @@ Leave it out for an unrelated event. Clear the history when switching
 users. Shutdown and session disposal clear it too. Native crashes and
 direct SDK calls have no access to this history.
 
+Set `enableAppLifecycleBreadcrumbs: true` in `reportingOptions` to store
+app state changes in this same history. Pass `getBreadcrumbs` to the
+reports that need them or use [`--breadcrumbs`](#cover-several-typescript-operations).
+On Android and iOS, try leaving the app and reopening it after startup.
+Look for `app.lifecycle` steps with `data.state` set to `background` and
+`foreground`. On the web those states follow page visibility. Apple
+also records changes between `active` and `inactive` on iOS and macOS.
+The module stores only the state and time. These steps bypass
+`beforeBreadcrumb`. You can still remove them in `beforeSend`.
+This works independently of release health.
+
 Use the same synchronous `beforeBreadcrumb` function on calls to
 `recordBreadcrumb`, `reportAction` and `traceRequest` to filter new
 steps before storing them. The capture helpers also apply the filter to

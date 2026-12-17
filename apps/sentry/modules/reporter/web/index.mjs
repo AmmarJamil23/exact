@@ -222,9 +222,22 @@ export function createReporter(transport, retryOffline = false, context) {
       replay = webReplay(client, deployment.webReplay, surface);
       if (deployment.webInteractions && deployment.tracesSampleRate) interactions = webInteractions(surface, newScope);
     }
+    const page = context?.root?.ownerDocument;
+    if (page && deployment.enableAppLifecycleBreadcrumbs && deployment.maxBreadcrumbs !== 0) {
+      let hidden = !!page.hidden;
+      page.addEventListener('visibilitychange', () => {
+        if (hidden === !!page.hidden) return;
+        hidden = !!page.hidden;
+        taps.length = 0;
+        const state = hidden ? 'background' : 'foreground';
+        remember({
+          category: 'app.lifecycle', kind: 'navigation', level: 'info', message: state,
+          data: { strings: [{ key: 'state', value: state }], flags: [], numbers: [] },
+        });
+      }, { signal: lifetime.signal });
+    }
     if (deployment.trackSessions) {
       const { release, environment, sessionTrackingIntervalMillis: interval } = deployment;
-      const page = context?.root?.ownerDocument;
       function begin() {
         session = makeSession({ release, environment });
         next.captureSession(session);

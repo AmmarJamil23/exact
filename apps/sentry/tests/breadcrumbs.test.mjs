@@ -62,3 +62,45 @@ test('new steps pass the filter once before storage or capture, including automa
   expect(names(message.breadcrumbs)).toEqual([...names(stored), 'note step']);
   expect(names(exception.breadcrumbs)).toEqual([...names(stored), 'ui.action step']);
 });
+
+test('lifecycle events record only state transitions in opted-in live mounts', async () => {
+  const page = new EventTarget();
+  const mount = { root: { ownerDocument: page } };
+  const { reporter, items } = receiver(mount);
+  const other = receiver(mount);
+  const deployment = reportingOptions({ ...defaults, enableAppLifecycleBreadcrumbs: true });
+  const hide = hidden => {
+    page.hidden = hidden;
+    page.dispatchEvent(new CustomEvent('visibilitychange', { detail: 'private' }));
+  };
+  await other.reporter.initialize({ deployment: reportingOptions(defaults) });
+  await reporter.initialize({ deployment });
+  await reporter.initialize({ deployment });
+  for (const value of [false, true, true, false, false]) hide(value);
+  expect(await other.reporter.getBreadcrumbs()).toEqual([]);
+  expect(names(await reporter.getBreadcrumbs())).toEqual(['background', 'foreground']);
+  await reportMessage(reporter, 'Resumed');
+  await reportMessage({ captureMessage: reporter.captureMessage }, 'Unrelated');
+  const [resumed, unrelated] = events(items);
+  expect(resumed.breadcrumbs.map(b => [b.category, b.type, b.data])).toEqual([
+    ['app.lifecycle', 'navigation', { state: 'background' }],
+    ['app.lifecycle', 'navigation', { state: 'foreground' }],
+  ]);
+  expect(names(unrelated.breadcrumbs)).toEqual([]);
+  expect(JSON.stringify(items)).not.toContain('private');
+  await reporter.clearBreadcrumbs();
+  expect(await reporter.getBreadcrumbs()).toEqual([]);
+  await reporter.shutdown();
+  hide(true);
+  await reporter.initialize({ deployment });
+  hide(false);
+  expect(names(await reporter.getBreadcrumbs())).toEqual(['foreground']);
+  await reporter.shutdown();
+  await reporter.initialize({ deployment: { ...deployment, maxBreadcrumbs: 0 } });
+  hide(true);
+  hide(false);
+  expect(await reporter.getBreadcrumbs()).toEqual([]);
+  await reporter.destroy();
+  await other.reporter.destroy();
+  hide(true);
+});

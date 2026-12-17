@@ -83,6 +83,7 @@ type ReportDeployment = {
   sessionTrackingIntervalMillis: int?,
   shutdownTimeout: int,
   maxBreadcrumbs: int,
+  enableAppLifecycleBreadcrumbs: bool,
   maxCacheItems: int?,
   maxQueueSize: int?,
   webOfflineCache: bool,
