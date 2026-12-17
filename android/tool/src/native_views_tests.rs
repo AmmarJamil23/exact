@@ -143,6 +143,8 @@ component App:
     assert_eq!(stage_android_native_views(&plan, &app, &out).unwrap(), 2);
     let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
     for slug in ["one", "two"] {
+        let source = read(&format!("provider_{slug}/Meter.kt"));
+        assert!(source.starts_with(&format!("package exact.local.{slug}\n")));
         assert!(read("nv_entry.kt").contains(&format!("local-s3-{slug}-meter-box")));
         assert!(read("calls.kt").contains(&format!("exact.local.{slug}.invokeExact")));
     }

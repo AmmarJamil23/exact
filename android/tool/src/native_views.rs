@@ -9,10 +9,6 @@ use std::path::Path;
 
 const API: &str = "package exact.android.app\n\nimport exact.android.*\n\n";
 
-fn package(id: &str) -> Result<String> {
-    Ok(local::kotlin_package(local::slug(id)?))
-}
-
 fn kotlin_type(t: &TypeRef) -> Result<String> {
     use TypeRef::*;
     Ok(match t {
@@ -83,8 +79,7 @@ fn codec(t: &TypeRef, value: Option<&str>, depth: usize) -> String {
     }
 }
 
-fn bindings(schema: &ModuleSchema, names: &BTreeSet<&str>) -> Result<String> {
-    let pkg = package(&schema.package_id)?;
+fn bindings(schema: &ModuleSchema, names: &BTreeSet<&str>, pkg: &str) -> Result<String> {
     let mut src = format!("package {pkg}\n\nimport exact.android.ExactModuleContext\nimport exact.android.ExactCommand\nimport exact.android.app.Arguments\nimport exact.android.app.Answer\n\n");
     for shape in &schema.shapes {
         let name = &shape.name;
@@ -235,15 +230,20 @@ pub fn stage_android_native_views(
             return Err(format!("invalid local Android binding for {id}"));
         }
         let mut schema = local::load(&root, id, Target::Android)?;
-        let module = root.join("modules").join(local::slug(id)?);
-        let pkg = package(id)?;
+        let slug = local::slug(id)?;
+        let module = root.join("modules").join(slug);
+        let pkg = local::kotlin_package(slug);
         let paths = schema.slices[0]
             .adapter_sources(Target::Android)
             .ok_or_else(|| format!("missing Android source for {id}"))?;
+        // keep original source names in kotlin stack frames and r8 maps across modules.
+        let provider = dir.join(format!("provider_{slug}"));
+        fs::create_dir(&provider).map_err(|e| e.to_string())?;
         for path in paths {
             let src =
                 fs::read_to_string(module.join(path)).map_err(|e| format!("{id}/{path}: {e}"))?;
-            write(dir, &format!("provider_{idx}_{sources}.kt"), &src)?;
+            let (_, name) = path.rsplit_once('/').ok_or("missing Kotlin file name")?;
+            write(&provider, name, &src)?;
             sources += 1;
         }
         let approved = libraries.stage(&root, &module, dir, &mut schema)?;
@@ -289,7 +289,7 @@ pub fn stage_android_native_views(
         }
         if !operations.is_empty() {
             let names = operations.iter().map(String::as_str).collect();
-            let src = bindings(&schema, &names)?;
+            let src = bindings(&schema, &names, &pkg)?;
             write(dir, &format!("bindings_{idx}.kt"), &src)?;
             calls.push_str(&format!(
                 "        \"{id}\" -> {pkg}.invokeExact(context, operation, arguments, command) {{ bytes, latest -> emitSample(context, bytes, latest) }}\n"
