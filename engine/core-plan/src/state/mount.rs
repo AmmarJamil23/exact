@@ -277,9 +277,16 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     #[cfg(not(exact_localized))]
     let changes = BTreeMap::new();
     for (i, row) in p.derives.iter().enumerate().filter(|(_, r)| r.unsettled) {
-        state
-            .executable
-            .insert(i as u32, lower(p.code(row.body))?.into());
+        let steps = lower(p.code(row.body))?;
+        if row.owner.is_none() {
+            state.executable.insert(i as u32, steps.into());
+            continue;
+        }
+        state.arm_programs.get_or_insert_with(|| ArmPrograms {
+            plan: plan.clone(),
+            lower,
+            bodies: Default::default(),
+        });
     }
     for g in &p.route_guards {
         let steps = lower(p.code(g.predicate))?;
@@ -297,32 +304,25 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         });
     }
     for (i, row) in p.slots.iter().enumerate() {
-        if row.owner.is_some() {
-            if CARRY {
-                if let Some(seed) = carry.as_deref_mut() {
-                    seed.boot_inits.push(None);
-                }
+        if row.owner.is_some() || row.late {
+            if let (true, Some(seed)) = (CARRY, carry.as_deref_mut()) {
+                seed.boot_inits.push(None);
             }
-            state.graph.slots.push(Source {
-                cell: None,
-                value: Value::Unit,
-            });
-            continue;
-        }
-        if row.late {
-            if CARRY {
-                if let Some(seed) = carry.as_deref_mut() {
-                    seed.boot_inits.push(None);
-                }
+            if row.owner.is_some() {
+                state.graph.slots.push(Source {
+                    cell: None,
+                    value: Value::Unit,
+                });
+            } else {
+                state
+                    .graph
+                    .source(core, Value::Unit)
+                    .map_err(|e| format!("{e:?}"))?;
             }
-            state
-                .graph
-                .source(core, Value::Unit)
-                .map_err(|e| format!("{e:?}"))?;
             continue;
         }
         let mut scope = Image::<DATA>::new(&state, &changes);
-        let init_value = if let Some(value) = changes.get(&i) {
+        let mut value = if let Some(value) = changes.get(&i) {
             value.clone()
         } else if Some(SlotsId(i as u32)) == p.router {
             router.clone().ok_or("missing route table")?
@@ -333,8 +333,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
-        if !init_value.conforms(p, row.ty) {
-            if init_value.typed(p, row.ty) {
+        if !value.conforms(p, row.ty) {
+            if value.typed(p, row.ty) {
                 let name = p.str(row.name);
                 return Err(format!(
                     "slot `{name}` initialized with a number that is not finite"
@@ -342,41 +342,25 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             return Err(format!("slot {i} initializer violates its declared type"));
         }
-        let value = if CARRY {
-            let slot_id = SlotsId(i as u32);
-            let carryable = terminal_reload::is_carryable_root_slot(p, slot_id);
-            if let Some(seed) = carry.as_deref_mut() {
-                seed.boot_inits.push(carryable.then(|| init_value.clone()));
-                if carryable {
-                    let name = p.str(row.name);
-                    if let Some((_, old_ty, live_val)) =
-                        seed.carry.root_slots.iter().find(|(n, _, _)| n == name)
+        if let (true, Some(seed)) = (CARRY, carry.as_deref_mut()) {
+            let carryable = terminal_reload::is_carryable_root_slot(p, SlotsId(i as u32));
+            seed.boot_inits.push(carryable.then(|| value.clone()));
+            if carryable {
+                let name = p.str(row.name);
+                if let Some((_, old_ty, live_val)) =
+                    seed.carry.root_slots.iter().find(|(n, _, _)| n == name)
+                {
+                    if terminal_reload::types_compatible(&seed.carry.old_plan, *old_ty, p, row.ty)
+                        && live_val.conforms(p, row.ty)
                     {
-                        if terminal_reload::types_compatible(
-                            &seed.carry.old_plan,
-                            *old_ty,
-                            p,
-                            row.ty,
-                        ) && live_val.conforms(p, row.ty)
-                        {
-                            seed.report.carried_slots.push(name.to_owned());
-                            live_val.clone()
-                        } else {
-                            seed.report.reset_slots.push(name.to_owned());
-                            init_value
-                        }
+                        seed.report.carried_slots.push(name.to_owned());
+                        value = live_val.clone();
                     } else {
-                        init_value
+                        seed.report.reset_slots.push(name.to_owned());
                     }
-                } else {
-                    init_value
                 }
-            } else {
-                init_value
             }
-        } else {
-            init_value
-        };
+        }
         state
             .graph
             .source(core, value)
@@ -388,13 +372,30 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         data::sources::<SELECT>(&mut state, core, pages, mutations)?;
     }
     let mut questions = BTreeMap::new();
-    let eval_root_derive = |index: usize,
-                            p: &Plan,
-                            core: &mut CoreSession,
-                            state: &mut State,
-                            changes: &BTreeMap<usize, Value>,
-                            questions: &BTreeMap<usize, exact_core_data::Question>,
-                            journal: &mut Vec<String>|
+    let guarded = !state.route_guards.is_empty();
+    let mut ask = |res,
+                   state: &mut State,
+                   questions: &mut BTreeMap<usize, exact_core_data::Question>|
+     -> Result<(), String> {
+        data::boot_question::<SELECT>(p, state, &changes, questions, res)?;
+        let Some(exact_core_data::Question::Ask { args, .. }) = questions.get(&res) else {
+            return Ok(());
+        };
+        let slot = exact_core_data::cell(p, res, exact_core_eval::ResourcePart::Value);
+        if let Some(value) = kept_seed.and_then(|kept| kept.match_resource(p, res, args)) {
+            state.graph.slots[slot].value = value;
+        }
+        if let (true, Some(seed)) = (CARRY && !guarded, carry.as_deref_mut()) {
+            if let Some(val) = terminal_reload::match_carried_resource(seed.carry, p, res, args) {
+                state.graph.slots[slot].value = val.clone();
+                seed.report.carried_resources += 1;
+            }
+        }
+        Ok(())
+    };
+    let mut eval_root_derive = |index: usize,
+                                state: &mut State,
+                                questions: &BTreeMap<usize, exact_core_data::Question>|
      -> Result<(), String> {
         let row = &p.derives[index];
         if row.unsettled {
@@ -430,7 +431,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         } else {
             let name = p.str(row.name);
             let mut body = lower(p.code(row.body))?;
-            let mut image = Image::<DATA>::new(state, changes);
+            let mut image = Image::<DATA>::new(state, &changes);
             image.questions = Some(questions);
             if state.order_members {
                 image.deriving = index as u32;
@@ -464,55 +465,13 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         state.derives[index] = Some(derived);
         Ok(())
     };
-    if state.route_guards.is_empty() {
+    if !guarded {
         for index in root_order {
             if DATA && index >= p.derives.len() {
-                let res_idx = index - p.derives.len();
-                data::boot_question::<SELECT>(p, &mut state, &changes, &mut questions, res_idx)?;
-                if let Some(kept) = kept_seed {
-                    if let Some(exact_core_data::Question::Ask { args, .. }) =
-                        questions.get(&res_idx)
-                    {
-                        if let Some(val) = kept.match_resource(p, res_idx, args) {
-                            let v_idx = exact_core_data::cell(
-                                p,
-                                res_idx,
-                                exact_core_eval::ResourcePart::Value,
-                            );
-                            state.graph.slots[v_idx].value = val;
-                        }
-                    }
-                }
-                if CARRY {
-                    if let Some(seed) = carry.as_deref_mut() {
-                        if let Some(exact_core_data::Question::Ask { args, .. }) =
-                            questions.get(&res_idx)
-                        {
-                            if let Some(val) = terminal_reload::match_carried_resource(
-                                seed.carry, p, res_idx, args,
-                            ) {
-                                let v_idx = exact_core_data::cell(
-                                    p,
-                                    res_idx,
-                                    exact_core_eval::ResourcePart::Value,
-                                );
-                                state.graph.slots[v_idx].value = val.clone();
-                                seed.report.carried_resources += 1;
-                            }
-                        }
-                    }
-                }
+                ask(index - p.derives.len(), &mut state, &mut questions)?;
                 continue;
             }
-            eval_root_derive(
-                index,
-                p,
-                core,
-                &mut state,
-                &changes,
-                &questions,
-                &mut journal,
-            )?;
+            eval_root_derive(index, &mut state, &questions)?;
         }
     } else {
         // 3-phase guarded boot (`LLP 1212.001` D1/D2):
@@ -526,21 +485,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             if DATA && index >= p.derives.len() {
                 let res = index - p.derives.len();
                 if guard_res.contains(&res) {
-                    data::boot_question::<SELECT>(p, &mut state, &changes, &mut questions, res)?;
-                    if let Some(kept) = kept_seed {
-                        if let Some(exact_core_data::Question::Ask { args, .. }) =
-                            questions.get(&res)
-                        {
-                            if let Some(val) = kept.match_resource(p, res, args) {
-                                let v_idx = exact_core_data::cell(
-                                    p,
-                                    res,
-                                    exact_core_eval::ResourcePart::Value,
-                                );
-                                state.graph.slots[v_idx].value = val;
-                            }
-                        }
-                    }
+                    ask(res, &mut state, &mut questions)?;
                 } else {
                     deferred_order.push(index);
                 }
@@ -579,15 +524,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 deferred_derives.insert(index);
                 deferred_order.push(index);
             } else {
-                eval_root_derive(
-                    index,
-                    p,
-                    core,
-                    &mut state,
-                    &changes,
-                    &questions,
-                    &mut journal,
-                )?;
+                eval_root_derive(index, &mut state, &questions)?;
             }
         }
         // Phase 2: enforce route guards (Allow / Hold / Redirect) before router-dependent work.
@@ -596,27 +533,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         for index in deferred_order {
             if DATA && index >= p.derives.len() {
                 let res = index - p.derives.len();
-                data::boot_question::<SELECT>(p, &mut state, &changes, &mut questions, res)?;
-                if let Some(kept) = kept_seed {
-                    if let Some(exact_core_data::Question::Ask { args, .. }) = questions.get(&res) {
-                        if let Some(val) = kept.match_resource(p, res, args) {
-                            let v_idx =
-                                exact_core_data::cell(p, res, exact_core_eval::ResourcePart::Value);
-                            state.graph.slots[v_idx].value = val;
-                        }
-                    }
-                }
+                ask(res, &mut state, &mut questions)?;
                 continue;
             }
-            eval_root_derive(
-                index,
-                p,
-                core,
-                &mut state,
-                &changes,
-                &questions,
-                &mut journal,
-            )?;
+            eval_root_derive(index, &mut state, &questions)?;
         }
     }
     for (i, row) in p.slots.iter().enumerate() {
@@ -1077,4 +997,29 @@ fn restored_setting(plan: &Plan, state: &State, index: usize) -> Option<Value> {
     #[cfg(exact_core_no_std)]
     let _ = (plan, state, index);
     None
+}
+
+// An arm owns its unsettled derives. Keep their steps only after a frame reads them.
+// A recursive evaluation must be free to consult the cache again.
+pub(super) struct ArmPrograms {
+    plan: crate::PlanRef,
+    lower: crate::BodyLink,
+    bodies: core::cell::RefCell<BTreeMap<u32, alloc::rc::Rc<[Step]>>>,
+}
+impl ArmPrograms {
+    pub(super) fn get(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
+        let mut bodies = self.bodies.borrow_mut();
+        let body = match bodies.entry(id) {
+            alloc::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            alloc::collections::btree_map::Entry::Vacant(e) => {
+                let row = self
+                    .plan
+                    .derives
+                    .get(id as usize)
+                    .filter(|r| r.unsettled && r.owner.is_some())?;
+                e.insert((self.lower)(self.plan.code(row.body)).ok()?.into())
+            }
+        };
+        Some(body.clone())
+    }
 }

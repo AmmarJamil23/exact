@@ -70,12 +70,20 @@ fn seeded_bound_field_capacity_excludes_text_and_test_id() {
             (Field::String(StringProperty::TestId), 51),
         ];
         fields.extend((0..width).map(|i| (Field::HostStyle(i), i)));
-        let nodes = Declarations::new(vec![2], |_| {
-            Ok::<_, ()>((LayoutKind::Container, fields.clone()))
+        let nodes = Declarations::new(vec![9, 2, 5], |id| {
+            let row = match id {
+                2 => fields.clone(),
+                5 => Vec::new(),
+                _ => vec![(Field::Text, 52)],
+            };
+            Ok::<_, ()>((LayoutKind::Container, row))
         })
         .unwrap()
         .compile(Ok::<_, ()>)
         .unwrap();
+        assert_eq!(nodes.fields(2), Some(fields.as_slice()));
+        assert_eq!(nodes.fields(5), Some([].as_slice()));
+        assert_eq!(nodes.fields(9), Some([(Field::Text, 52)].as_slice()));
         let node = nodes
             .evaluate(2, String::from("k"), |_, &n| Ok::<_, ()>(Some(n)))
             .unwrap();

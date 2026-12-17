@@ -4,7 +4,7 @@
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::{Declaration, StyleLink};
-use alloc::collections::{BTreeMap, BTreeMap as HashMap};
+use alloc::{collections::BTreeMap, rc::Rc};
 use exact_core::CoreSession;
 use exact_plan::{BindingKind, Plan};
 
@@ -727,7 +727,7 @@ pub struct PaintRows {
     /// A clear bit proves that the declaration has no paint. Collisions use the map.
     declarations: u64,
     scoped: bool,
-    entries: HashMap<u32, Box<[Source]>>,
+    entries: BTreeMap<u32, (u32, Rc<[Source]>)>,
     regional: Option<Box<Regional>>,
     dynamic: Option<Box<DynamicPaint>>,
     read: for<'a> fn(
@@ -758,6 +758,11 @@ impl PaintRows {
         site: exact_core::SlotId,
     ) -> Result<(), exact_core::CoreFault> {
         if let Some(kind) = inline_translate_kind(field) {
+            let declaration = self
+                .entries
+                .get(&declaration)
+                .ok_or(exact_core::CoreFault::InvalidPlan)?
+                .0;
             if let Some(binding) = self
                 .dynamic
                 .as_ref()
@@ -866,6 +871,7 @@ impl PaintRows {
         field: u16,
         value: &exact_plan::Value,
     ) -> Option<u32> {
+        let declaration = self.entries.get(&declaration)?.0;
         if let Some(map) = self
             .regional
             .as_ref()
@@ -948,9 +954,9 @@ fn read<'a, const BOUND: bool>(
     let work = core.table_work();
     let basis = Basis { core, size, row };
     work.count(|c| c.entries_compared += 1);
-    let entries = rows.entries.get(&declaration)?;
+    let (_, entries) = rows.entries.get(&declaration)?;
     let mut out = PaintInputs::default();
-    for source in entries {
+    for source in entries.iter() {
         work.count(|c| c.entries_compared += 1);
         let op = match source {
             Source::Fixed(op) => op,
@@ -1094,7 +1100,7 @@ impl Regional {
 impl PaintRows {
     pub(crate) fn reads_body(&self, id: u32) -> bool {
         let reads = |op: &Op| matches!(op, Op::RootScalar(_));
-        self.entries.get(&id).is_some_and(|sources| {
+        self.entries.get(&id).is_some_and(|(_, sources)| {
             sources.iter().any(|source| match source {
                 Source::Fixed(op) => reads(op),
                 Source::Choice(_, ops) => ops.iter().any(reads),
@@ -1141,6 +1147,7 @@ impl PaintRows {
         ordinal: u16,
         value: Literal<'_>,
     ) -> Option<u32> {
+        let declaration = self.entries.get(&declaration)?.0;
         if let Some(choices) = self
             .regional
             .as_ref()
@@ -1321,11 +1328,29 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     metric: Option<MetricLink>,
     column: Option<crate::StyleColumn>,
 ) -> Option<PaintRows> {
-    let mut rows = HashMap::new();
+    let mut rows = BTreeMap::<u32, (u32, Rc<[Source]>)>::new();
+    let mut shared = BTreeMap::new();
+    let mut key = Vec::new();
     let mut regional = None::<Box<Regional>>;
     let mut dynamic = None::<Box<DynamicPaint>>;
     let mut scoped = false;
     for (i, node) in p.nodes.iter().enumerate() {
+        // The parser sees these style operands in order. Reuse their sources and
+        // choice tables, while each mounted row still selects its own alternative.
+        key.clear();
+        for id in node.bindings.iter() {
+            let b = p.binding(id);
+            if b.kind == BindingKind::Style && !crate::support::unread_style::<ROWS>(b.id) {
+                key.push((b.id, b.written, p.code(b.expr)));
+            }
+        }
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(first) = shared.get(&key) {
+            rows.insert(i as u32, rows[first].clone());
+            continue;
+        }
         let mut winners = BTreeMap::new();
         for id in node.bindings.iter() {
             let b = p.binding(id);
@@ -1390,7 +1415,8 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         }
         winners.retain(|_, s| !matches!(s, Source::Fixed(Op::Empty | Op::ClearAnims(_))));
         if !winners.is_empty() {
-            rows.insert(i as u32, winners.into_values().collect());
+            shared.insert(key.clone(), i as u32);
+            rows.insert(i as u32, (i as u32, winners.into_values().collect()));
         }
     }
     (!rows.is_empty()).then(|| PaintRows {

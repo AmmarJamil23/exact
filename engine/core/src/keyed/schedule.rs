@@ -129,7 +129,8 @@ impl Place {
     }
 }
 pub struct Topology {
-    groups: BTreeMap<Group, Vec<(u32, Site)>>,
+    groups: Vec<(Group, core::ops::Range<usize>)>,
+    sites: Vec<(u32, Site)>,
     pub root: Group,
 }
 impl Topology {
@@ -196,16 +197,27 @@ impl Topology {
                     .push((n.order, Site::Node(index as u32)));
             }
         }
-        for sites in groups.values_mut() {
-            sites.sort_by_key(|s| s.0);
-        }
-        Ok(Self { root, groups })
+        let mut sites = Vec::with_capacity(groups.values().map(Vec::len).sum());
+        let groups = groups
+            .into_iter()
+            .map(|(group, mut children)| {
+                let start = sites.len();
+                children.sort_by_key(|s| s.0);
+                sites.extend(children);
+                (group, start..sites.len())
+            })
+            .collect();
+        Ok(Self {
+            root,
+            groups,
+            sites,
+        })
     }
     pub fn children(&self, group: Group) -> &[(u32, Site)] {
-        self.groups
-            .get(&group)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        match self.groups.binary_search_by_key(&group, |(key, _)| *key) {
+            Ok(i) => &self.sites[self.groups[i].1.clone()],
+            Err(_) => &[],
+        }
     }
     pub fn descendants(
         &self,

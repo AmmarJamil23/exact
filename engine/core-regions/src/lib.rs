@@ -21,8 +21,8 @@ pub mod template;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{Plan, Value};
 struct Region {
-    subject: alloc::rc::Rc<[Step]>,
-    key: Option<alloc::rc::Rc<[Step]>>,
+    subject: template::ProgramId,
+    key: Option<template::ProgramId>,
     /// The subject is computed in place, where no slot or derive has refused a number
     /// that is not finite: its NaNs are made the one NaN before its items are retained.
     computed: bool,
@@ -221,7 +221,8 @@ impl Scope for Item<'_> {
 pub(crate) enum Props<'a> {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
-        args: &'a [alloc::rc::Rc<[Step]>],
+        args: &'a [template::ProgramId],
+        programs: &'a template::Programs,
         cache: Vec<Option<(Value, BTreeSet<usize>)>>,
     },
 }
@@ -254,7 +255,11 @@ impl Scope for ComponentFrame<'_> {
         let index = index as usize;
         match &mut self.props {
             Props::Captured(values) if index < values.len() => Ok(Some(values[index].clone())),
-            Props::Lazy { args, cache } if index < args.len() => {
+            Props::Lazy {
+                args,
+                cache,
+                programs,
+            } if index < args.len() => {
                 // A header, key and row can share the value but subscribe separately.
                 if let Some((value, reads)) = &cache[index] {
                     if let Some(cells) = self.outer.reads() {
@@ -265,9 +270,10 @@ impl Scope for ComponentFrame<'_> {
                 if depth >= 64 {
                     return Err(Trap::CallDepth { pc });
                 }
+                let steps = programs.steps(args[index], plan)?;
                 let prior = self.outer.reads().map(core::mem::take);
                 let value = exact_core_eval::run_at_depth(
-                    &args[index],
+                    steps,
                     plan,
                     &mut Item::inputs(&self.context, self.outer, None),
                     depth + 1,
@@ -383,18 +389,21 @@ fn text(
         value => value?,
     };
     if !value.is_str() {
-        return Err(Trap::TypeMismatch {
-            pc: body.last().map_or(0, |s| s.pc),
-            op: Opcode::Return,
-        });
+        return Err(mismatch(body));
     }
     budget.charge(value.text_len(), body)?;
     Ok(Some(value))
 }
+fn mismatch(steps: &[Step]) -> Trap {
+    Trap::TypeMismatch {
+        pc: steps.last().map_or(0, |s| s.pc),
+        op: Opcode::Return,
+    }
+}
 impl Region {
     /// The subject as its items and payload are retained (LLP 1190 C10).
-    fn subject(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-        let subject = run(&self.subject, p, scope)?;
+    fn subject(&self, steps: &[Step], p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
+        let subject = run(steps, p, scope)?;
         Ok(if self.computed {
             exact_core_eval::one_nan(subject)
         } else {
@@ -403,6 +412,7 @@ impl Region {
     }
     fn visit(
         &self,
+        programs: &template::Programs,
         p: &Plan,
         scope: &mut dyn Scope,
         region: u32,
@@ -416,11 +426,9 @@ impl Region {
             &mut template::Hook<'_>,
         ) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
-        let subject = self.subject(p, scope)?;
-        let mismatch = Trap::TypeMismatch {
-            pc: self.subject.last().map_or(0, |s| s.pc),
-            op: Opcode::Return,
-        };
+        let steps = programs.steps(self.subject, p)?;
+        let subject = self.subject(steps, p, scope)?;
+        let mismatch = mismatch(steps);
         let Some(key) = &self.key else {
             let (branch, value) = match p.regions[region as usize].kind {
                 exact_plan::RegionKind::Match => match &subject {
@@ -449,6 +457,7 @@ impl Region {
         let Value::List(items) = subject else {
             return Err(mismatch);
         };
+        let key = programs.steps(*key, p)?;
         // Every key is validated before any row is initialized, as the kept rows and the
         // current engine validate them: a later row's refused key is the turn's refusal.
         let mut repeats = BTreeMap::new();
@@ -498,20 +507,20 @@ impl Region {
     /// only on its item. Falls back to the full `keys` walk on any duplicate or general edit.
     fn occurrences_with_runs(
         &self,
+        programs: &template::Programs,
         p: &Plan,
         scope: &mut dyn Scope,
         region: u32,
         kept: &dyn template::Kept,
         charge: &mut dyn FnMut(usize) -> Result<(), Trap>,
     ) -> Result<template::Occurrences, Trap> {
-        let subject = self.subject(p, scope)?;
-        let mismatch = Trap::TypeMismatch {
-            pc: self.subject.last().map_or(0, |s| s.pc),
-            op: Opcode::Return,
-        };
+        let steps = programs.steps(self.subject, p)?;
+        let subject = self.subject(steps, p, scope)?;
+        let mismatch = mismatch(steps);
         let (Value::List(items), Some(key)) = (subject, &self.key) else {
             return Err(mismatch);
         };
+        let key = programs.steps(*key, p)?;
         if let Some(old_len) = kept.unique_len(false) {
             if old_len > 0
                 && items.len() != old_len

@@ -7,7 +7,8 @@ use crate::no_std_prelude::*;
 
 pub struct Styles<'a> {
     region: u32,
-    fields: &'a [(Field, (BindingsId, Body))],
+    fields: &'a [(Field, (BindingsId, ProgramId))],
+    programs: &'a Programs,
     dynamic: Vec<usize>,
     scratch: exact_core_eval::Scratch,
 }
@@ -65,6 +66,7 @@ impl Forest {
         layout.then_some(Styles {
             region,
             fields,
+            programs: &self.programs,
             dynamic,
             scratch: exact_core_eval::Scratch::default(),
         })
@@ -78,7 +80,10 @@ impl Styles<'_> {
             .iter()
             .filter_map(|&i| {
                 let (id, body) = &self.fields[i].1;
-                let number = exact_core_eval::row_number(p.code(p.binding(*id).expr), body)?;
+                let number = exact_core_eval::row_number(
+                    p.code(p.binding(*id).expr),
+                    self.programs.steps(*body, p).ok()?,
+                )?;
                 Some((*id, number))
             })
             .collect()
@@ -109,7 +114,9 @@ impl Styles<'_> {
             }
             let value = match numbers.iter().find(|(id, _)| id == bid) {
                 Some((_, number)) => number(p, &mut frame, item),
-                None => self.scratch.run(body, p, &mut frame),
+                None => self
+                    .scratch
+                    .run(self.programs.steps(*body, p)?, p, &mut frame),
             }
             .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
             let Value::Number(number) = exact_core_eval::one_nan(value) else {

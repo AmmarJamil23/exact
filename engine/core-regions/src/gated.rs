@@ -10,13 +10,11 @@ use super::{
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-use core::marker::PhantomData;
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site};
 use exact_core::keyed::tree::Node;
-use exact_core_eval::{run, ReadSite, ResourcePart, Scope, Step, Trap};
-use exact_plan::{NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
+use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
+use exact_plan::{NodesId, Plan, RegionKind, Value};
 
 /// How a node stands at a gate.
 #[derive(Clone, Copy, PartialEq)]
@@ -185,10 +183,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             value => value?,
         };
         if !value.is_str() {
-            return Err(Trap::TypeMismatch {
-                pc: body.last().map_or(0, |s| s.pc),
-                op: Opcode::Return,
-            });
+            return Err(crate::mismatch(body));
         }
         self.outer(value.text_len(), body)?;
         Ok(Some(value))
@@ -212,7 +207,11 @@ impl<G: Gate> Walk<'_, '_, G> {
             return Ok(());
         };
         let prefix = format!("{path}:{}:{key}", key.len());
-        self.outer(prefix.len(), &self.forest.regions[i].subject)?;
+        let programs = &self.forest.programs;
+        self.outer(
+            prefix.len(),
+            programs.steps(self.forest.regions[i].subject, self.p)?,
+        )?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
             let (p, previous, writes) = (self.p, self.previous, self.writes);
@@ -232,20 +231,10 @@ impl<G: Gate> Walk<'_, '_, G> {
                         index,
                         Some(region),
                         || {
-                            let mut init = Init::<G> {
-                                initializing: BTreeMap::new(),
-                                frame: &mut *frame,
-                                gate: PhantomData,
-                            };
-                            for (slot, body) in initializers {
-                                let value = run(body, p, &mut init)?;
-                                let ty = p.slot(*slot).ty;
-                                if !value.conforms(p, ty) {
-                                    return Err(Trap::SlotValue {
-                                        slot: slot.0 as usize,
-                                        typed: value.typed(p, ty),
-                                    });
-                                }
+                            // Overlay earlier initializers without adding a lexical level.
+                            let mut init = crate::Item::inputs(&Context::default(), frame, None);
+                            for &(slot, body) in initializers {
+                                let value = programs.initial(slot, body, p, &mut init)?;
                                 init.initializing.insert(slot.0, value);
                             }
                             Ok(init.initializing)
@@ -309,6 +298,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                         forest
                             .nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
+                                let body = forest.programs.steps(*body, p)?;
                                 let value = if field.unsets_on_refusal() {
                                     self.text(body, scope)
                                 } else {
@@ -409,6 +399,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             // Every key is charged to the shared budget before any item renders, as
             // `Region::visit` charges them.
             let (forest, p) = (self.forest, self.p);
+            let key = forest.programs.steps(*key, p)?;
             let charge = |bytes| self.outer(bytes, key);
             let items = forest.charged_occurrences(region, p, scope, &Fresh, charge)?;
             for (index, keyed) in items.keyed {
@@ -424,11 +415,9 @@ impl<G: Gate> Walk<'_, '_, G> {
             }
             return Ok(());
         }
-        let subject = run(&row.subject, self.p, scope)?;
-        let mismatch = Trap::TypeMismatch {
-            pc: row.subject.last().map_or(0, |s| s.pc),
-            op: Opcode::Return,
-        };
+        let steps = self.forest.programs.steps(row.subject, self.p)?;
+        let subject = run(steps, self.p, scope)?;
+        let mismatch = crate::mismatch(steps);
         let (branch, value) = match self.p.regions[region as usize].kind {
             RegionKind::Match => match &subject {
                 Value::Option(some) => (usize::from(some.is_none()), some.as_deref().cloned()),
@@ -453,72 +442,5 @@ impl<G: Gate> Walk<'_, '_, G> {
             rows,
             slots,
         )
-    }
-}
-
-/// An arm's frame while its initializers run: each sees the values of those before it.
-struct Init<'a, G> {
-    initializing: BTreeMap<u32, Value>,
-    frame: &'a mut dyn Scope,
-    gate: PhantomData<G>,
-}
-
-impl<G> Scope for Init<'_, G> {
-    fn component_prop(
-        &mut self,
-        plan: &Plan,
-        derive: u32,
-        pc: usize,
-        depth: usize,
-    ) -> Result<Option<Value>, Trap> {
-        self.frame.component_prop(plan, derive, pc, depth)
-    }
-    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        match self.initializing.get(&id.0) {
-            Some(v) => Ok(v.clone()),
-            None => self.frame.slot(id, pc),
-        }
-    }
-    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-        self.frame.derive(id, pc)
-    }
-    fn resource(&mut self, index: u32, part: ResourcePart, pc: usize) -> Result<Value, Trap> {
-        self.frame.resource(index, part, pc)
-    }
-    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.frame.mutation(index, failed, pc)
-    }
-    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.frame.resource_failure(index, pc)
-    }
-    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.frame.mutation_failure(index, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.frame.executable(id)
-    }
-    fn cut(&self, region: Option<u32>) -> Option<u16> {
-        self.frame.cut(region)
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.frame.clock()
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.frame.routes()
-    }
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.frame.refuse(intent, message)
-    }
-    fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.frame.bound(depth, pc)
-    }
-    fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.frame.item(depth, pc)
-    }
-    fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-        self.frame.reads()
-    }
-    fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        self.frame.index(depth, pc)
     }
 }
