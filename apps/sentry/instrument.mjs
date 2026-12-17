@@ -21,7 +21,8 @@ function grantDeclaration(source) {
   return 'export const grants = ' + source.slice(literal.start, literal.end) + ';\n\n';
 }
 
-export function entryPoint(operations, { skip = [], breadcrumbs, initialize } = {}) {
+export function entryPoint(operations, options = {}) {
+  const { skip = [], breadcrumbs, initialize, beforeSend, beforeBreadcrumb, tracesSampler } = options;
   const ts = new Bun.Transpiler({ loader: 'ts' });
   const exports = ts.scan(operations).exports;
   const grants = exports.includes('grants') ? grantDeclaration(operations) : '';
@@ -32,24 +33,33 @@ export function entryPoint(operations, { skip = [], breadcrumbs, initialize } = 
       throw new Error('Use reportAction directly for this entry point: ' + name);
     }
   }
-  const unwrapped = new Set(skip);
-  if (initialize !== undefined) unwrapped.add(initialize);
-  for (const name of unwrapped) {
+  const hooks = Object.entries({ beforeSend, beforeBreadcrumb, tracesSampler })
+    .filter(([, name]) => name !== undefined);
+  const helpers = new Set();
+  for (const name of [initialize, ...hooks.map(([, name]) => name)]) {
+    if (name === undefined) continue;
+    if (skip.includes(name) || helpers.has(name)) throw new Error('Conflicting roles for: ' + name);
+    helpers.add(name);
+  }
+  for (const name of [...skip, ...helpers]) {
     if (!names.includes(name)) throw new Error('Unknown operation: ' + name);
   }
-  if (names.every(name => unwrapped.has(name))) throw new Error('No operations selected');
+  const entries = names.filter(name => !helpers.has(name));
+  if (entries.every(name => skip.includes(name))) throw new Error('No operations selected');
 
   // named imports and ordinary functions work with both static web and native admission.
   const imports = names.map(name => '  ' + name + ' as $op_' + name + ',').join('\n');
-  const functions = names.filter(name => name !== initialize).map(name => {
+  const functions = entries.map(name => {
     const call = '$op_' + name + '(...args)';
-    const body = unwrapped.has(name) ? call : "$record('" + name + "', () => " + call + ")";
+    const body = skip.includes(name) ? call : "$record('" + name + "', () => " + call + ")";
     return `export function ${name}(...args: Parameters<typeof $op_${name}>) {
   return ${body};
 }`;
   });
   const methods = ['beginTrace', 'captureException', 'finishTrace'];
   if (breadcrumbs) methods.push('addBreadcrumb', 'getBreadcrumbs');
+  const fields = methods.map(name => '    ' + name + ': $' + name + ',');
+  for (const [hook, name] of hooks) fields.push('    ' + hook + ': $op_' + name + ',');
   const startup = initialize ? `
   let enabled = false;
   try { enabled = await $op_${initialize}(); } catch {}
@@ -65,7 +75,7 @@ ${imports}
 
 ${grants}${initialize ? 'async ' : ''}function $record<T>(name: string, run: () => T | Promise<T>): Promise<T> {${startup}
   const recorder = {
-${methods.map(name => '    ' + name + ': $' + name + ',').join('\n')}
+${fields.join('\n')}
   };
   return $report(recorder, { name, operation: 'app.source' }, run);
 }
@@ -88,10 +98,15 @@ if (import.meta.main) {
     args: process.argv.slice(2), allowPositionals: true,
     options: {
       skip: { type: 'string', multiple: true }, breadcrumbs: { type: 'boolean' }, initialize: { type: 'string' },
+      'before-send': { type: 'string' }, 'before-breadcrumb': { type: 'string' }, 'traces-sampler': { type: 'string' },
     },
   });
   if (positionals.length !== 1) {
-    throw new Error('Usage: bun instrument.mjs <app-directory> [--initialize <name>] [--breadcrumbs] [--skip <name>]...');
+    throw new Error('Usage: bun instrument.mjs <app-directory> [--initialize <name>] [--breadcrumbs] ' +
+      '[--before-send <name>] [--before-breadcrumb <name>] [--traces-sampler <name>] [--skip <name>]...');
   }
-  instrument(positionals[0], values);
+  instrument(positionals[0], {
+    skip: values.skip, breadcrumbs: values.breadcrumbs, initialize: values.initialize,
+    beforeSend: values['before-send'], beforeBreadcrumb: values['before-breadcrumb'], tracesSampler: values['traces-sampler'],
+  });
 }

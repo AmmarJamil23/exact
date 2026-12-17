@@ -101,6 +101,17 @@ async function testFirstAction(browser, root, setup) {
     cpSync(join(sample, path), join(app, path), { recursive: true });
   }
   writeFileSync(join(app, 'operations.ts'), setup + `
+import type { ExceptionReport } from './report';
+import type { ReportBreadcrumb } from 'local/reporter';
+export function filter(event: ExceptionReport): ExceptionReport | null {
+  return event.details.trace?.sampled === false ? { ...event, message: 'Order failed' } : null;
+}
+export function redact(item: ReportBreadcrumb): ReportBreadcrumb {
+  return { ...item, message: 'Checkout' };
+}
+export function sample({ name }: { name: string }): boolean {
+  return name !== 'saveOrder';
+}
 export async function saveOrder(): Promise<string> {
   throw new Error('private order details');
 }
@@ -116,7 +127,10 @@ export async function saveOrder(): Promise<string> {
       if failed(saved):
         text "Couldn’t save your order."
 `);
-  execFileSync('bun', [join(sample, 'instrument.mjs'), app, '--initialize', 'startReporting', '--breadcrumbs']);
+  execFileSync('bun', [
+    join(sample, 'instrument.mjs'), app, '--initialize', 'startReporting', '--breadcrumbs',
+    '--before-send', 'filter', '--before-breadcrumb', 'redact', '--traces-sampler', 'sample',
+  ]);
   execFileSync('exact', ['check', source, '--strict']);
   execFileSync('contract', ['build', source, '--target', 'android', '-o', join(root, 'wrapped.plan')]);
   compile(app, site);
@@ -131,9 +145,9 @@ export async function saveOrder(): Promise<string> {
   const { event } = reports[0];
   const error = event.exception.values.at(-1);
   assert.equal(error.type, 'ActionError');
-  assert.equal(error.value, 'saveOrder');
+  assert.equal(error.value, 'Order failed');
   assert(error.stacktrace.frames.at(-1).lineno > 0);
-  assert.equal(event.breadcrumbs.at(-1).message, 'saveOrder');
+  assert.equal(event.breadcrumbs.at(-1).message, 'Checkout');
   assert.doesNotMatch(JSON.stringify(event), /private order details/);
 }
 

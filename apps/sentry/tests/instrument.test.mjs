@@ -19,6 +19,10 @@ test('instrumentation only reads public names and leaves skipped calls synchrono
   expect(output).not.toMatch(/must never execute|private|Detail/);
   expect(() => entryPoint(source, { skip: ['other'] })).toThrow('Unknown operation');
   expect(() => entryPoint(source, { initialize: 'other' })).toThrow('Unknown operation');
+  expect(() => entryPoint(source, { beforeSend: 'other' })).toThrow('Unknown operation');
+  expect(() => entryPoint(source, { beforeSend: 'read', skip: ['read'] })).toThrow('Conflicting roles');
+  expect(() => entryPoint(source, { beforeBreadcrumb: 'read', tracesSampler: 'read' })).toThrow('Conflicting roles');
+  expect(() => entryPoint(source, { beforeBreadcrumb: 'read', initialize: 'read' })).toThrow('Conflicting roles');
   expect(() => entryPoint(source, { initialize: 'read', skip: ['save'] })).toThrow('No operations');
   expect(() => entryPoint(source, { skip: ['read', 'save'] })).toThrow('No operations');
   expect(() => entryPoint('export default function save(){}')).toThrow('reportAction');

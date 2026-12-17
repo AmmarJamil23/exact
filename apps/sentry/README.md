@@ -541,9 +541,39 @@ Clear the history on sign-out. For individual actions, pass
 `addBreadcrumb` to `reportAction` to save successful steps and
 `getBreadcrumbs` to include them when reporting a failure.
 
+To reuse filters and sampling rules across generated operations, export
+named functions from `operations.ts`. Here the first removes a specific
+action's automatic error report. The second drops its breadcrumb. The
+third samples one in ten traces for the remaining operations.
+
+```ts
+import type { ExceptionReport } from './report';
+import type { ReportBreadcrumb } from 'local/reporter';
+
+export function filter(event: ExceptionReport) {
+  return event.message === 'refreshCart' ? null : event;
+}
+
+export function steps(item: ReportBreadcrumb) {
+  return item.message === 'refreshCart' ? null : item;
+}
+
+export function sample({ name }: { name: string }) {
+  return name === 'refreshCart' ? 0 : 0.1;
+}
+```
+
+Add `--before-send filter --before-breadcrumb steps --traces-sampler sample`
+to the generation command. Each flag is optional. Use a distinct name
+for each hook and leave it out of `--skip`. The generated entry point
+keeps the hooks private. Set a positive `tracesSampleRate` at startup
+to enable the [sampler](DIAGNOSTICS.md#sample-different-operations-at-different-rates).
+Use `--skip refreshCart` to bypass all three and the startup check for
+that operation.
+
 Run the helper on a fresh copy for each build. Use `reportAction`
-directly if you export other values, need custom filters or must
-preserve synchronous calls. This covers
+directly if you export other values or must preserve synchronous calls.
+This covers
 errors that reach the wrapped function's caller. Detached work, code
 that catches its own errors and failures before startup need separate
 handling.
