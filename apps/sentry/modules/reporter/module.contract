@@ -181,6 +181,7 @@ module:
   async getBreadcrumbs() -> ReportBreadcrumb[]
   async clearBreadcrumbs() -> unit
   async controlProfiler(running: bool) -> bool
+  async controlAppHangTracking(paused: bool) -> bool
   async controlReplay(action: string) -> bool
   async replayId() -> string?
   async reportDisplay(name: string, epochAtZero: number, startedAt: number?, initialAt: number, fullAt: number) -> unit

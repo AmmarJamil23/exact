@@ -373,6 +373,9 @@ export function createReporter(transport, retryOffline = false, context) {
     async controlProfiler({ running }) {
       return client && profiler ? profiler.control(running) : false;
     },
+    async controlAppHangTracking() {
+      return false;
+    },
     async controlReplay({ action }) {
       return replay?.control(action) ?? false;
     },

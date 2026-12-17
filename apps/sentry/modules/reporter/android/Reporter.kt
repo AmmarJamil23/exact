@@ -139,6 +139,9 @@ suspend fun clearBreadcrumbs(context: ExactModuleContext) {
 suspend fun controlProfiler(context: ExactModuleContext, running: Boolean): Boolean =
     context.reporter().controlProfiler(running)
 
+// android's anr integration has no per-session pause.
+suspend fun controlAppHangTracking(context: ExactModuleContext, paused: Boolean): Boolean = false
+
 suspend fun replayId(context: ExactModuleContext): String? {
     if (!context.reporter().replayConfigured || !context.reporter().enabled) return null
     // the android hybrid sdk scope only exposes an id once the replay can be linked.

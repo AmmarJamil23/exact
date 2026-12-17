@@ -72,6 +72,19 @@ private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
 // keep ownership information on the app's sdk scope, out of event tags and crash reports.
 private final class ReporterScope: Scope {
   var deployment: ReportDeployment?
+  @MainActor private var pausedWindows = Set<ObjectIdentifier>()
+
+  // the sdk switch is process-wide. one window must not undo another window's pause.
+  @MainActor func setPaused(_ paused: Bool, for window: ReporterModule) {
+    let id = ObjectIdentifier(window)
+    if paused {
+      if pausedWindows.insert(id).inserted && pausedWindows.count == 1 {
+        SentrySDK.pauseAppHangTracking()
+      }
+    } else if pausedWindows.remove(id) != nil && pausedWindows.isEmpty {
+      SentrySDK.resumeAppHangTracking()
+    }
+  }
 }
 
 // the sdk only collects host stacks and debug images when the corresponding fields are empty.
@@ -243,6 +256,16 @@ final class ReporterModule: ExactModule {
   func clearBreadcrumbs(context: CallContext, args: LocalReporter_ClearBreadcrumbsArgs) async throws
   {
     history.removeAll()
+  }
+
+  func controlAppHangTracking(context: CallContext, args: LocalReporter_ControlAppHangTrackingArgs)
+    async throws -> Bool
+  {
+    guard enabled, let scope = boundScope as? ReporterScope, let deployment,
+      deployment.enableAppHangTracking, !deployment.appleMetricKit
+    else { return false }
+    scope.setPaused(args.paused, for: self)
+    return true
   }
 
   func controlProfiler(context: CallContext, args: LocalReporter_ControlProfilerArgs) async throws
@@ -551,6 +574,7 @@ final class ReporterModule: ExactModule {
   }
 
   private func detach() {
+    if enabled { (boundScope as? ReporterScope)?.setPaused(false, for: self) }
     history.removeAll()
     lastId = nil
     if requestedProfile && enabled { SentrySDK.stopProfiler() }

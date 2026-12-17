@@ -428,6 +428,15 @@ is 2 and the minimum here is 0.1. Use `enableAppHangTracking: false`
 to turn off the SDK detector. `enableWatchdogTerminationTracking: false`
 separately disables watchdog reports on supported devices.
 
+For a known blocking operation on Apple, call
+`await controlAppHangTracking({ paused: true })` from `local/reporter`.
+Resume with `paused: false` in a `finally` block. The pause applies to
+the whole process until every window that requested it resumes or
+closes. Repeated pauses from one window count once. This API returns
+`false` when unavailable, including on Android, web, a disabled
+detector or a client using MetricKit. It controls the legacy detector
+in Sentry Cocoa 9. The SDK has deprecated it in favor of MetricKit.
+
 On iOS and macOS, `appleMetricKit: true` switches from the SDK's older
 hang detector to [Apple's hang reports](https://docs.sentry.io/platforms/apple/guides/ios/responsiveness/).
 It requests launch, CPU, disk write and memory diagnostics plus launch,

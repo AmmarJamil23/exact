@@ -714,6 +714,8 @@ test('mobile replay settings are validated without starting a browser recording'
   }
   await reporter.initialize({ deployment: { ...deployment, replaysSessionQuality: 'high' } });
   expect(await reporter.controlReplay({ action: 'start' })).toBe(false);
+  expect(await reporter.controlAppHangTracking({ paused: true })).toBe(false);
+  expect(await reporter.controlAppHangTracking({ paused: false })).toBe(false);
   expect(await reporter.controlReplay({ action: 'flush' })).toBe(false);
   expect(await reporter.replayId()).toBeNull();
   await reporter.destroy();
