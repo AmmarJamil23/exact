@@ -31,6 +31,7 @@ export async function applyCoupon(): Promise<string> {
     details: {
       userId: 'demo-customer',
       tags: [{ key: 'screen', value: 'checkout' }],
+      featureFlags: [{ key: 'new-coupon-flow', value: true }],
       fingerprint: ['{{ default }}', 'coupon-expired'],
       contexts: [{
         name: 'coupon', strings: attributes,
@@ -54,6 +55,6 @@ export async function sendFeedback(eventId: string, message: string): Promise<st
 export async function sendMessage(): Promise<string> {
   return captureMessage({
     message: 'Checkout opened',
-    details: { userId: null, tags: [], contexts: [], fingerprint: [], breadcrumbs: [], trace: null },
+    details: { userId: null, tags: [], contexts: [], featureFlags: [], fingerprint: [], breadcrumbs: [], trace: null },
   });
 }

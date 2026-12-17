@@ -1,5 +1,5 @@
 import {
-  BrowserClient, Scope, captureFeedback, defaultStackParser, logger, makeFetchTransport, metrics,
+  BrowserClient, Scope, captureFeedback, defaultStackParser, featureFlagsIntegration, logger, makeFetchTransport, metrics,
   setHttpStatus, spanToBaggageHeader, spanToTraceHeader, startInactiveSpan, withActiveSpan, withScope,
 } from '@sentry/browser';
 import { closeSession, makeSession } from '@sentry/core';
@@ -115,11 +115,17 @@ export function createReporter(transport, retryOffline = false) {
     }
   }
 
-  function capture(scope, { userId, tags, contexts, fingerprint, breadcrumbs }, event) {
+  function capture(scope, { userId, tags, contexts, featureFlags, fingerprint, breadcrumbs }, event) {
     // setting a scope user would also copy its id to the session.
     if (userId) event.user = { id: userId };
     if (fingerprint.length) event.fingerprint = fingerprint;
     applyContexts(scope, contexts);
+    if (featureFlags.length) {
+      const flags = featureFlagsIntegration();
+      withScope(scope, () => {
+        for (const { key, value } of featureFlags) flags.addFeatureFlag(key, value);
+      });
+    }
     for (const { key, value } of tags) scope.setTag(key, value);
     for (const crumb of breadcrumbs) scope.addBreadcrumb(crumb);
     return scope.captureEvent(event);

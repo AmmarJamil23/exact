@@ -583,6 +583,12 @@ empty for default grouping. Include `{{ default }}` and a stable value
 to separate one failure mode within a group. Avoid identifiers specific
 to a customer or request.
 
+Pass the boolean experiments that affected the action in
+`details.featureFlags`. Look for `new-coupon-flow` in
+`contexts.flags.values` on the error and `flag.evaluation.new-coupon-flow`
+on the action span. The anonymous message has neither. The reporter
+does not store these flags on the installation or infer them at crash time.
+
 Replace the provider's loopback DSN with the client DSN of a Sentry test
 project and rebuild. Keep authentication tokens out of the app. Report
 the error you catch, and check the event in Sentry before sending real

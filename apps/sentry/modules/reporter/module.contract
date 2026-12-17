@@ -74,6 +74,7 @@ type ReportHeaders = {
 type ReportContext = {
   tags: ReportTag[],
   contexts: ReportSection[],
+  featureFlags: ReportFlag[],
   fingerprint: string[],
   breadcrumbs: ReportBreadcrumb[],
   userId: string?,

@@ -152,7 +152,7 @@ export function reportAction<T>(
       return recorder.captureException({
         ...failure, frames: locations, causes, bundleDebugId,
         details: {
-          userId: null, tags: [], contexts: [], fingerprint: [], ...details, trace,
+          userId: null, tags: [], contexts: [], featureFlags: [], fingerprint: [], ...details, trace,
           breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],
         },
       });

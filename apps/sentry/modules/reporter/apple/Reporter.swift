@@ -221,6 +221,7 @@ final class ReporterModule: ExactModule {
     applyContexts(details.contexts, to: scope)
     if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }
     if let trace = details.trace { scope.span = try running(trace) }
+    for flag in details.featureFlags { scope.addFeatureFlag(name: flag.key, result: flag.value) }
     if let id = details.userId, !id.isEmpty {
       scope.setUser(User(userId: id))
     } else {

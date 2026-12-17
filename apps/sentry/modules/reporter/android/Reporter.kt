@@ -257,6 +257,10 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     for (section in details.contexts) event.contexts[section.name] = section.values()
     val current = details.trace?.let { context.traces().running(it) }
     val id = Sentry.captureEvent(event) { scope ->
+        for (flag in details.featureFlags) {
+            scope.addFeatureFlag(flag.key, flag.value)
+            current?.span?.addFeatureFlag(flag.key, flag.value)
+        }
         if (current != null) {
             // the sdk writes a newly buffered replay id into the current transaction's baggage.
             scope.setTransaction(current.transaction)

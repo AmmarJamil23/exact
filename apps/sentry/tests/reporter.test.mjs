@@ -17,7 +17,7 @@ function receiver() {
   return { reporter, items };
 }
 
-const anonymous = { tags: [], contexts: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null };
+const anonymous = { tags: [], contexts: [], featureFlags: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null };
 
 test('flushing drains buffered items and leaves the reporter available', async () => {
   const { reporter, items } = receiver();
@@ -216,9 +216,10 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   expect(getActiveSpan()).toBe(previous);
   expect(getClient()).toBe(client);
   const attributes = [{ key: 'reason', value: 'expired' }];
+  const featureFlags = [{ key: 'coupon', value: true }, { key: 'coupon', value: false }];
   const first = await reporter.captureException({
     name: 'CouponError', message: 'Expired', code: 42, frames: [], causes: [],
-    details: { ...anonymous, trace: a, userId: 'customer' },
+    details: { ...anonymous, trace: a, userId: 'customer', featureFlags },
   });
   const second = await reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: b } });
   await reporter.log({ level: 'warn', message: 'Rejected', attributes, trace: a });
@@ -230,6 +231,9 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   expect(getActiveSpan()).toBe(previous);
   expect(getClient()).toBe(client);
   const eventTrace = id => items.find(([, item]) => item.event_id === id)[1].contexts.trace;
+  expect(items.find(([, item]) => item.event_id === first)[1].contexts.flags.values)
+    .toEqual([{ flag: 'coupon', result: false }]);
+  expect(items.find(([, item]) => item.event_id === second)[1].contexts.flags).toBeUndefined();
   expect(eventTrace(first)).toMatchObject({ trace_id: a.traceId, span_id: a.spanId });
   expect(eventTrace(second)).toMatchObject({ trace_id: b.traceId, span_id: b.spanId });
   const batch = type => items.filter(([header]) => header.type === type).flatMap(([, d]) => d.items);
@@ -238,6 +242,8 @@ test('each trace binds only its own errors, logs and metrics across overlapping 
   const checkout = spans.find(span => span.span_id === a.spanId);
   expect(checkout).toMatchObject({ trace_id: a.traceId, status: 'error' });
   expect(checkout.attributes.reason.value).toBe('expired');
+  expect(checkout.attributes['flag.evaluation.coupon'].value).toBeFalse();
+  expect(spans.find(span => span.span_id === b.spanId).attributes['flag.evaluation.coupon']).toBeUndefined();
   for (const type of ['log', 'trace_metric']) {
     const [entry] = batch(type);
     expect(entry.trace_id).toBe(a.traceId);
