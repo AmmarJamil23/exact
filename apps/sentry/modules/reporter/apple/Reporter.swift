@@ -428,19 +428,39 @@ final class ReporterModule: ExactModule {
     }
   }
 
+  private func severity(_ value: String) throws -> SentryLevel {
+    switch value {
+    case "debug": return .debug
+    case "info", "log": return .info
+    case "warning": return .warning
+    case "error": return .error
+    case "fatal": return .fatal
+    default: throw ReportError.invalidLevel
+    }
+  }
+
+  private func breadcrumb(_ item: ReportBreadcrumb) throws -> Breadcrumb {
+    let level = try severity(item.level == "critical" ? "fatal" : item.level ?? "info")
+    let crumb = Breadcrumb(level: level, category: item.category)
+    crumb.message = item.message
+    if let kind = item.kind, !kind.isEmpty { crumb.type = kind }
+    if let ms = item.timestampMs {
+      guard (0...253_402_300_799_999).contains(ms) else { throw ReportError.invalidTimestamp }
+      crumb.timestamp = Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+    if let data = item.data {
+      for field in data.strings { crumb.setData(value: field.value, key: field.key) }
+      for field in data.flags { crumb.setData(value: field.value, key: field.key) }
+      for field in data.numbers { crumb.setData(value: field.value, key: field.key) }
+    }
+    return crumb
+  }
+
   private func scope(for details: ReportContext) throws -> (Scope) -> Void {
     let span = try details.trace.map { try running($0) }
     try requireEnabled()
-    let level = try details.level.map { value -> SentryLevel in
-      switch value {
-      case "debug": return .debug
-      case "info", "log": return .info
-      case "warning": return .warning
-      case "error": return .error
-      case "fatal": return .fatal
-      default: throw ReportError.invalidLevel
-      }
-    }
+    let level = try details.level.map(severity)
+    let breadcrumbs = try details.breadcrumbs.suffix(100).map(breadcrumb)
     let files = try checkedFiles(details.attachments) + layoutFiles(details, deployment: deployment)
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
@@ -456,11 +476,7 @@ final class ReporterModule: ExactModule {
         scope.setUser(User())
       }
       for tag in details.tags { scope.setTag(value: tag.value, key: tag.key) }
-      for item in details.breadcrumbs {
-        let crumb = Breadcrumb(level: .info, category: item.category)
-        crumb.message = item.message
-        scope.addBreadcrumb(crumb)
-      }
+      for crumb in breadcrumbs { scope.addBreadcrumb(crumb) }
     }
   }
 
@@ -596,6 +612,6 @@ final class ReporterModule: ExactModule {
   private enum ReportError: Error {
     case inactive, sdkInUse, invalidDestination
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
-      replayRequiresSessions, invalidTimeout, invalidAttachment
+      replayRequiresSessions, invalidTimeout, invalidAttachment, invalidTimestamp
   }
 }

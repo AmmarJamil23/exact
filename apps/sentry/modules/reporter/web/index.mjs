@@ -27,6 +27,24 @@ function applyContexts(scope, contexts) {
   }
 }
 
+function severity(level) {
+  if (!['debug', 'info', 'log', 'warning', 'error', 'fatal'].includes(level)) throw new Error('Invalid level');
+  return level;
+}
+
+function breadcrumb({ category, message, kind, level, timestampMs, data }) {
+  const result = { category, message, level: level === 'critical' ? 'fatal' : severity(level ?? 'info') };
+  if (kind) result.type = kind;
+  if (timestampMs != null) {
+    if (!Number.isInteger(timestampMs) || timestampMs < 0 || timestampMs > 253402300799999) {
+      throw new Error('Invalid breadcrumb timestamp');
+    }
+    result.timestamp = timestampMs / 1000;
+  }
+  if (data) result.data = fields([...data.strings, ...data.flags, ...data.numbers]);
+  return result;
+}
+
 function exception({ name, frames }, message) {
   const value = { type: name, value: message };
   if (frames.length) {
@@ -169,10 +187,7 @@ export function createReporter(transport, retryOffline = false, context) {
 
   function capture(scope, details, event) {
     const { level, userId, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs } = details;
-    if (level != null) {
-      if (!['debug', 'info', 'log', 'warning', 'error', 'fatal'].includes(level)) throw new Error('Invalid level');
-      event.level = level;
-    }
+    if (level != null) event.level = severity(level);
     addAttachments(scope, attachments);
     addLayout(scope, layout, attachments);
     // setting a scope user would also copy its id to the session.
@@ -186,7 +201,7 @@ export function createReporter(transport, retryOffline = false, context) {
       });
     }
     for (const { key, value } of tags) scope.setTag(key, value);
-    for (const crumb of breadcrumbs) scope.addBreadcrumb(crumb);
+    for (const crumb of breadcrumbs.slice(-100)) scope.addBreadcrumb(breadcrumb(crumb));
     const id = scope.captureEvent(event);
     // the browser creates an id even when sampling discards every event. let it update release health.
     if (client.getOptions().sampleRate === 0) throw new Error('Event sampled out');

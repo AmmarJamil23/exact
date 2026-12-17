@@ -461,12 +461,31 @@ private fun checkedFiles(files: List<ReportAttachment>): List<Attachment> {
     }
 }
 
+private fun severity(level: String): SentryLevel =
+    if (level == "log") SentryLevel.INFO else SentryLevel.values().first { it.name.lowercase() == level }
+
+private fun ReportBreadcrumb.breadcrumb(): Breadcrumb {
+    val item = timestampMs?.let {
+        require(it in 0L..253_402_300_799_999L)
+        Breadcrumb(it)
+    } ?: Breadcrumb()
+    item.message = message
+    item.category = category
+    if (!kind.isNullOrEmpty()) item.type = kind
+    item.level = if (level == "critical") SentryLevel.FATAL else severity(level ?: "info")
+    data?.let {
+        for (field in it.strings) item.setData(field.key, field.value)
+        for (field in it.flags) item.setData(field.key, field.value)
+        for (field in it.numbers) item.setData(field.key, field.value)
+    }
+    return item
+}
+
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
     val reporter = context.reporter()
     check(reporter.enabled)
-    details.level?.let { level ->
-        event.level = if (level == "log") SentryLevel.INFO else SentryLevel.values().first { it.name.lowercase() == level }
-    }
+    details.level?.let { event.level = severity(it) }
+    for (item in details.breadcrumbs.takeLast(100)) event.addBreadcrumb(item.breadcrumb())
     val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
@@ -487,9 +506,6 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
             scope.setPropagationContext(PropagationContext())
         }
         for (tag in details.tags) event.setTag(tag.key, tag.value)
-        for (item in details.breadcrumbs) {
-            event.addBreadcrumb(Breadcrumb(item.message).apply { category = item.category })
-        }
     }
     check(id != SentryId.EMPTY_ID)
     return id.toString()

@@ -2,7 +2,7 @@ import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
   reportDisplay,
 } from 'local/reporter';
-import { reportAction, reportMessage, reportingOptions, webProfile } from './report';
+import { reportAction, reportFields, reportMessage, reportingOptions, webProfile } from './report';
 
 export async function startReporting(): Promise<boolean> {
   await initialize({
@@ -37,10 +37,7 @@ export async function applyCoupon(): Promise<string> {
       tags: [{ key: 'screen', value: 'checkout' }],
       featureFlags: [{ key: 'new-coupon-flow', value: true }],
       fingerprint: ['{{ default }}', 'coupon-expired'],
-      contexts: [{
-        name: 'coupon', strings: attributes,
-        flags: [{ key: 'applied', value: false }], numbers: [{ key: 'attempt', value: 1 }],
-      }],
+      contexts: [{ name: 'coupon', ...reportFields({ reason: 'expired', applied: false, attempt: 1 }) }],
     },
   };
   const reporter = { beginTrace, finishTrace, captureException };

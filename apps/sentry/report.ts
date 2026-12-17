@@ -1,5 +1,5 @@
 import type {
-  ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
+  ReportBreadcrumb, ReportCause, ReportContext, ReportDeployment, ReportFields, ReportFrame, ReportHeaders, ReportNumber,
   ReportBox, ReportLayout, ReportParent, ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
@@ -238,10 +238,27 @@ type Exceptions = {
   beforeSend?: Filter<ExceptionReport>;
 };
 
-function context(details?: Partial<ReportContext>): ReportContext {
+export function reportFields(values: Record<string, string | boolean | number>): ReportFields {
+  const result: ReportFields = { strings: [], flags: [], numbers: [] };
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'string') result.strings.push({ key, value });
+    else if (typeof value === 'boolean') result.flags.push({ key, value });
+    else if (typeof value === 'number' && Number.isFinite(value)) result.numbers.push({ key, value });
+    else throw new Error('Expected a string, boolean or finite number');
+  }
+  return result;
+}
+
+type Breadcrumb = Pick<ReportBreadcrumb, 'category' | 'message'> & Partial<ReportBreadcrumb>;
+export type ReportDetails = Omit<Partial<ReportContext>, 'breadcrumbs'> & { breadcrumbs?: Breadcrumb[] };
+
+function context(details?: ReportDetails): ReportContext {
+  const breadcrumbs = (details?.breadcrumbs ?? []).slice(-100).map(item => ({
+    kind: null, level: null, timestampMs: null, data: null, ...item,
+  }));
   return {
     level: null, userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
-    fingerprint: [], breadcrumbs: [], trace: null, ...details,
+    fingerprint: [], trace: null, ...details, breadcrumbs,
   };
 }
 
@@ -254,7 +271,7 @@ async function captureFailure(recorder: Exceptions, event: ExceptionReport, orig
 
 export async function reportMessage(
   recorder: { captureMessage(event: MessageReport): Promise<string>; beforeSend?: Filter<MessageReport> },
-  message: string, details?: Partial<ReportContext>,
+  message: string, details?: ReportDetails,
 ): Promise<string> {
   const event = { message, details: context(details) };
   const approved = recorder.beforeSend ? await recorder.beforeSend(event, undefined) : event;
@@ -264,7 +281,7 @@ export async function reportMessage(
 
 export function reportAction<T>(
   recorder: Tracing & Exceptions,
-  action: Span & { error?: Description; details?: Partial<ReportContext>; attributes?: ReportTag[] },
+  action: Span & { error?: Description; details?: ReportDetails; attributes?: ReportTag[] },
   run: (trace: ReportTrace | null) => T | Promise<T>,
   recover?: (eventId: string, trace: ReportTrace | null) => T | Promise<T>,
 ): Promise<T> {

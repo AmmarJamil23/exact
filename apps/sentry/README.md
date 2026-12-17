@@ -991,6 +991,25 @@ Pass the boolean experiments that affected the action in
 on the action span. The anonymous message has neither. The reporter
 does not store these flags on the installation or infer them at crash time.
 
+To include [breadcrumbs](https://docs.sentry.io/platforms/react-native/enriching-events/breadcrumbs/)
+in one report, pass them in `details.breadcrumbs`, oldest first. Only
+`category` and `message` are required. Import `reportFields` from
+`./report` to keep strings, booleans and finite numbers in their original
+types. For example, add this to `details`.
+
+```ts
+breadcrumbs: [{
+  category: 'checkout', message: 'Viewed cart', kind: 'navigation', level: 'info',
+  data: reportFields({ items: 2, redeemed: false }),
+}],
+```
+
+Use `timestampMs` for the time of the step in whole milliseconds since
+the Unix epoch. Otherwise the SDK uses the time of capture. `kind` maps
+to the Sentry breadcrumb type. Levels follow event severity with
+`critical` also accepted as `fatal`. Keep text and data free of personal
+details. The last 100 entries include the action itself on failure.
+
 ### Cover several TypeScript operations
 
 If your entry point exports only named source functions, the

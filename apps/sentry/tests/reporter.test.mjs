@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
 import {
-  remoteParent, reportAction, reportMessage, reportingOptions, traceparent, traceRequest, withErrorReporting,
+  remoteParent, reportAction, reportFields, reportMessage, reportingOptions, traceparent, traceRequest, withErrorReporting,
   withExpoUpdate, withTrace,
 } from '../report.ts';
 
@@ -116,6 +116,48 @@ test('severity overrides apply only to a single error or message', async () => {
   await send(null);
   await reporter.destroy();
   expect(items.map(([, event]) => event.level)).toEqual([...levels, 'warning', 'error', 'info']);
+});
+
+test('typed breadcrumbs keep their original time on one event and leave space for the action', async () => {
+  const { reporter, items } = await readyReceiver();
+  const history = Array.from({ length: 100 }, (_, i) => ({ category: 'step', message: String(i) }));
+  const typed = {
+    category: 'checkout', kind: 'navigation', message: 'Viewed cart', timestampMs: 1700000000123,
+    level: 'warning', data: reportFields({ stage: 'cart', redeemed: false, items: 2 }),
+  };
+  const details = { breadcrumbs: [...history, typed] };
+  const action = { name: 'Submit', operation: 'checkout', details };
+  await reportAction(reporter, action, () => { throw new Error(); }, id => id);
+  await reportMessage(reporter, 'Next');
+  await reporter.destroy();
+  const [error, message] = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
+  expect(error.breadcrumbs).toHaveLength(100);
+  expect(error.breadcrumbs[0].message).toBe('2');
+  expect(error.breadcrumbs.at(-2)).toEqual({
+    category: 'checkout', type: 'navigation', message: 'Viewed cart', timestamp: 1700000000.123,
+    level: 'warning', data: { stage: 'cart', redeemed: false, items: 2 },
+  });
+  expect(error.breadcrumbs.at(-1)).toMatchObject({ category: 'ui.action', message: 'Submit' });
+  expect(message.breadcrumbs ?? []).toHaveLength(0);
+  expect(details.breadcrumbs).toHaveLength(101);
+});
+
+test('invalid breadcrumb times and severities reject before capture', async () => {
+  for (const value of [Infinity, NaN, { value: 2 }, undefined]) {
+    expect(() => reportFields({ value })).toThrow('finite number');
+  }
+  const { reporter, items } = await readyReceiver();
+  const send = fields => reportMessage(reporter, 'Report', {
+    breadcrumbs: [{ message: 'Retry', category: 'request', ...fields }],
+  });
+  for (const timestampMs of [NaN, -1, 1.2, 253402300800000]) {
+    await expect(send({ timestampMs })).rejects.toThrow('timestamp');
+  }
+  await expect(send({ level: 'unknown' })).rejects.toThrow('level');
+  await send({ level: 'critical' });
+  await reporter.destroy();
+  expect(items).toHaveLength(1);
+  expect(items[0][1].breadcrumbs[0].level).toBe('fatal');
 });
 
 test('attachments are copied into one event and excluded from the next capture on the same trace', async () => {

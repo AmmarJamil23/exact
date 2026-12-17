@@ -20,9 +20,19 @@ type ReportSection = {
   numbers: ReportNumber[],
 }
 
+type ReportFields = {
+  strings: ReportTag[],
+  flags: ReportFlag[],
+  numbers: ReportNumber[],
+}
+
 type ReportBreadcrumb = {
   category: string,
   message: string,
+  kind: string?,
+  level: string?,
+  timestampMs: int?,
+  data: ReportFields?,
 }
 
 type ReportAttachment = {
