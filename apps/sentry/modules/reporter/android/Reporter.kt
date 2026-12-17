@@ -433,6 +433,9 @@ private fun checkedFiles(files: List<ReportAttachment>): List<Attachment> {
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
     val reporter = context.reporter()
     check(reporter.enabled)
+    details.level?.let { level ->
+        event.level = if (level == "log") SentryLevel.INFO else SentryLevel.values().first { it.name.lowercase() == level }
+    }
     val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
     if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint

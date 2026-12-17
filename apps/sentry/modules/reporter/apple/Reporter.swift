@@ -398,9 +398,20 @@ final class ReporterModule: ExactModule {
   private func scope(for details: ReportContext) throws -> (Scope) -> Void {
     let span = try details.trace.map { try running($0) }
     try requireEnabled()
+    let level = try details.level.map { value -> SentryLevel in
+      switch value {
+      case "debug": return .debug
+      case "info", "log": return .info
+      case "warning": return .warning
+      case "error": return .error
+      case "fatal": return .fatal
+      default: throw ReportError.invalidLevel
+      }
+    }
     let files = try checkedFiles(details.attachments) + layoutFiles(details, deployment: deployment)
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
+      if let level { scope.setLevel(level) }
       for file in files { scope.addAttachment(file) }
       applyContexts(details.contexts, to: scope)
       if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }

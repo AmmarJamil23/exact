@@ -158,7 +158,12 @@ export function createReporter(transport, retryOffline = false, context) {
     }
   }
 
-  function capture(scope, { userId, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs }, event) {
+  function capture(scope, details, event) {
+    const { level, userId, tags, contexts, featureFlags, attachments, layout, fingerprint, breadcrumbs } = details;
+    if (level != null) {
+      if (!['debug', 'info', 'log', 'warning', 'error', 'fatal'].includes(level)) throw new Error('Invalid level');
+      event.level = level;
+    }
     addAttachments(scope, attachments);
     addLayout(scope, layout, attachments);
     // setting a scope user would also copy its id to the session.

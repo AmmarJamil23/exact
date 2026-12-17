@@ -850,6 +850,12 @@ promises. It rethrows the original failure even if reporting fails.
 [The sample](app.ts) supplies a public error description and an optional
 fourth argument to recover with the event ID so you can inspect it on screen.
 
+Set `details.level` to change the [severity](https://docs.sentry.io/platforms/react-native/usage/set-level/)
+of one report. Use `debug`, `info`, `warning`, `error` or `fatal`. The browser
+also supports `log`, which maps to `info` on Apple and Android. Use `null`
+for the defaults of `error` on exceptions and `info` on messages. A
+severity change leaves the action's return value and failure path alone.
+
 The helper follows up to five linked causes. It keeps up to 32 code
 locations per error and omits exception text, directories and URL
 parameters. Use a static action name. For a handled error without a stack,

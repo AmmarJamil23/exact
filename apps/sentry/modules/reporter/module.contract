@@ -110,6 +110,7 @@ type ReportRequest = {
 }
 
 type ReportContext = {
+  level: string?,
   tags: ReportTag[],
   contexts: ReportSection[],
   featureFlags: ReportFlag[],

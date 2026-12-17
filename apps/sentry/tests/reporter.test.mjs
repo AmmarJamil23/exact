@@ -29,6 +29,20 @@ const anonymous = {
   tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null,
 };
 
+test('severity overrides apply only to a single error or message', async () => {
+  const { reporter, items } = await readyReceiver();
+  const send = level => reporter.captureMessage({ message: 'Save', details: { ...anonymous, level } });
+  await expect(send('warn')).rejects.toThrow(/level/);
+  const levels = ['debug', 'info', 'log', 'warning', 'error', 'fatal'];
+  for (const level of levels) await send(level);
+  const error = { name: 'Failure', message: 'Save failed', code: 1, frames: [], causes: [] };
+  await reporter.captureException({ ...error, details: { ...anonymous, level: 'warning' } });
+  await reporter.captureException({ ...error, details: anonymous });
+  await send(null);
+  await reporter.destroy();
+  expect(items.map(([, event]) => event.level)).toEqual([...levels, 'warning', 'error', 'info']);
+});
+
 test('attachments are copied into one event and excluded from the next capture on the same trace', async () => {
   const { reporter, items } = await readyReceiver();
   const trace = await reporter.beginTrace({ name: 'Submit', operation: 'checkout' });

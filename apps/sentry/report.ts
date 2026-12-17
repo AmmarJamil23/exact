@@ -73,7 +73,7 @@ export function traceRequest<T extends { status: number }>(
           name: 'HttpClientError', message: 'HTTP ' + code + ' for ' + name, code,
           request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
           details: {
-            trace, userId: null, tags: [], featureFlags: [], attachments: [], layout: null, breadcrumbs: [],
+            trace, level: null, userId: null, tags: [], featureFlags: [], attachments: [], layout: null, breadcrumbs: [],
             fingerprint: ['http.client', method, route, String(code)],
             contexts: [{ name: 'response', strings: [], flags: [], numbers: [{ key: 'status_code', value: code }] }],
           },
@@ -222,7 +222,7 @@ export function reportAction<T>(
       return recorder.captureException({
         ...failure, frames: locations, causes, bundleDebugId, request: null,
         details: {
-          userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null, fingerprint: [],
+          level: null, userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null, fingerprint: [],
           ...details, trace,
           breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],
         },
