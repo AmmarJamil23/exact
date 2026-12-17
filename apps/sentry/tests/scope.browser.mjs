@@ -37,7 +37,7 @@ export async function testScopeIsolation(browser, reporterScript) {
         async flush() { return true; },
       }));
       await reporter.initialize({ deployment: {
-        tracesSampleRate: 1, nativeProfileSampleRate: 0, release: 'test@1', environment: 'test',
+        dsn: 'http://public@127.0.0.1:48761/1', tracesSampleRate: 1, nativeProfileSampleRate: 0, release: 'test@1', environment: 'test',
       } });
     });
     if (!first) await loadHost();

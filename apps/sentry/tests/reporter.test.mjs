@@ -19,7 +19,8 @@ function receiver() {
   return { reporter, items };
 }
 
-const defaults = { environment: 'test', tracesSampleRate: 1, nativeProfileSampleRate: 0 };
+const clientOptions = { dsn: 'http://public@127.0.0.1:48761/1', tracesSampleRate: 1, nativeProfileSampleRate: 0 };
+const defaults = { environment: 'test', ...clientOptions };
 
 async function readyReceiver() {
   const target = receiver();
@@ -207,7 +208,7 @@ test('shutdown drains a mount once and rejects its old traces after restarting',
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
   const deployment = {
-    tracesSampleRate: 1, nativeProfileSampleRate: 0,
+    ...clientOptions,
     environment: 'staging', release: 'shop@1.0', dist: '12', trackSessions: false, contexts: [],
     tags: [{ key: 'expo-update-id', value: 'checkout-test' }],
   };
@@ -228,7 +229,7 @@ test('startup sets release metadata once per app without sending anything', asyn
 
 test('rejects invalid hang sampling rates before starting the client', async () => {
   const { reporter, items } = receiver();
-  const deployment = { tracesSampleRate: 1, nativeProfileSampleRate: 0, tags: [], contexts: [] };
+  const deployment = { ...clientOptions, tags: [], contexts: [] };
   const rates = { nonFatalSampleRate: 1, profileSampleRate: 0 };
   for (const key of Object.keys(rates)) {
     for (const value of [-0.01, 1.01, NaN, Infinity]) {
@@ -240,6 +241,43 @@ test('rejects invalid hang sampling rates before starting the client', async () 
   await reporter.initialize({ deployment: { ...deployment, androidAnr: rates, appleMetricKit: true } });
   await reporter.destroy();
   expect(items).toHaveLength(0);
+});
+
+test('all three providers check the same public DSN syntax', async () => {
+  const source = file => Bun.file(new URL('../modules/reporter/' + file, import.meta.url)).text();
+  const web = await source('web/index.mjs');
+  const pattern = /const destination = \/\^(.+)\$\/;/.exec(web)?.[1].replaceAll('\\/', '/');
+  expect(pattern).toBeTruthy();
+  expect(await source('apple/Reporter.swift')).toContain('#"^' + pattern + '\\z"#');
+  expect(await source('android/Reporter.kt')).toContain('Regex("""' + pattern + '""")');
+});
+
+test('one client owns a public destination until shutdown', async () => {
+  const endpoints = [];
+  const reporter = createReporter(options => {
+    endpoints.push(new URL(options.url));
+    return { send: async () => ({ statusCode: 200 }), flush: async () => true };
+  });
+  const init = dsn => reporter.initialize({ deployment: { ...defaults, dsn } });
+  const hosted = 'https://test@ingest.example.org/prefix/123';
+  for (const dsn of [
+    '', undefined, 'http://public@ingest.example.org/1', 'https://key:secret@ingest.example.org/1',
+    'http://public@127.0.0.1.evil.example.org/1', 'http://public@127.0.0.1:77777/1',
+    hosted + '?token=private', hosted + '\n', 'https://public@ingest.example.org',
+  ]) {
+    await expect(init(dsn)).rejects.toThrow();
+    expect(await reporter.isEnabled()).toBe(false);
+  }
+  expect(endpoints).toEqual([]);
+  await init(hosted);
+  await init(hosted);
+  await expect(init(defaults.dsn)).rejects.toThrow('already active');
+  await reporter.shutdown();
+  await init(defaults.dsn);
+  await reporter.destroy();
+  expect(endpoints.map(url => url.origin + url.pathname)).toEqual([
+    'https://ingest.example.org/prefix/api/123/envelope/', 'http://127.0.0.1:48761/api/1/envelope/',
+  ]);
 });
 
 test('sampling out errors and messages preserves traces, feedback and application failures', async () => {
@@ -260,7 +298,7 @@ test('sampling out a trace keeps the error and forwards the sampling decision', 
   const { reporter, items } = receiver();
   const deployment = {
     environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: false,
-    tracesSampleRate: 0, nativeProfileSampleRate: 0,
+    ...clientOptions, tracesSampleRate: 0,
   };
   for (const field of ['errorSampleRate', 'tracesSampleRate', 'nativeProfileSampleRate']) {
     for (const value of [-0.1, 1.1, NaN]) {
@@ -324,7 +362,7 @@ test('incomplete, reversed, late and unsampled screen timings are skipped', asyn
     { fullAt: epochAtZero + 30_001 }, { startedAt: 0 }]) {
     await reporter.reportDisplay({ ...timing, ...invalid });
   }
-  await reporter.initialize({ deployment: { tracesSampleRate: 0, nativeProfileSampleRate: 0 } });
+  await reporter.initialize({ deployment: { ...clientOptions, tracesSampleRate: 0 } });
   await reporter.reportDisplay(timing);
   await reporter.destroy();
   expect(items.map(([header]) => header.type)).toEqual(['client_report']);
@@ -365,7 +403,7 @@ test('mobile replay rates are validated without starting a browser recording', a
   const { reporter, items } = receiver();
   const deployment = {
     environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: true,
-    tracesSampleRate: 1, nativeProfileSampleRate: 0,
+    ...clientOptions,
     mobileReplay: { sessionSampleRate: 0, onErrorSampleRate: 1 },
   };
   for (const key of ['sessionSampleRate', 'onErrorSampleRate']) {
@@ -382,7 +420,7 @@ test('mobile replay rates are validated without starting a browser recording', a
 
 test('update context describes the loaded code without changing the binary release', async () => {
   const base = {
-    tracesSampleRate: 1, nativeProfileSampleRate: 0,
+    ...clientOptions,
     environment: 'test', release: 'shop@1', dist: '42', tags: [], contexts: [], trackSessions: false,
   };
   const update = {
@@ -424,7 +462,7 @@ test('release health counts a handled error only in the session that captured it
   const left = receiver();
   const right = receiver();
   const deployment = {
-    tracesSampleRate: 1, nativeProfileSampleRate: 0,
+    ...clientOptions,
     environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: true,
   };
   await left.reporter.initialize({ deployment });
@@ -934,7 +972,7 @@ test('a standalone note can attach files and a reply address without changing la
 test('invalid calls fail before queueing telemetry', async () => {
   const { reporter, items } = receiver();
   await expect(reporter.initialize({
-    deployment: { environment: 'test', release: null, dist: null, tags: [], contexts: [], trackSessions: true },
+    deployment: { ...defaults, release: null, dist: null, tags: [], contexts: [], trackSessions: true },
   })).rejects.toThrow('Release health requires a release');
   await expect(reporter.log({ level: 'constructor', message: 'Oops', attributes: [] })).rejects.toThrow();
   for (const [kind, value] of [['sum', 1], ['count', -1], ['count', 0.3], ['gauge', Infinity]]) {

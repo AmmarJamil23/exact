@@ -64,6 +64,7 @@ type ReportWebProfile = {
 }
 
 type ReportDeployment = {
+  dsn: string,
   environment: string,
   release: string?,
   dist: string?,

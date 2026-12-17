@@ -9,7 +9,7 @@ import { webReplay } from './replay.mjs';
 import { appSurface, webInteractions } from './interactions.mjs';
 import { addLayout } from './masked-layout.mjs';
 
-const dsn = 'http://public@127.0.0.1:48761/1';
+const destination = /^(?:https:\/\/[A-Za-z0-9_]{1,128}@[A-Za-z0-9][A-Za-z0-9.-]*|http:\/\/[A-Za-z0-9_]{1,128}@127\.0\.0\.1)(?::[1-9][0-9]{0,4})?\/(?:[A-Za-z0-9_-]+\/)*[0-9]{1,20}$/;
 
 function fields(attributes) {
   return Object.fromEntries(attributes.map(({ key, value }) => [key, value]));
@@ -41,6 +41,10 @@ function exception({ name, frames }, message) {
 }
 
 function validate(deployment) {
+  const { dsn } = deployment;
+  if (typeof dsn !== 'string' || dsn.length > 512 || !destination.test(dsn) || !URL.canParse(dsn)) {
+    throw new Error('Expected a public HTTPS DSN or a loopback test DSN');
+  }
   if (deployment.trackSessions && !deployment.release) {
     throw new Error('Release health requires a release');
   }
@@ -77,7 +81,11 @@ export function createReporter(transport, retryOffline = false, context) {
   function start(deployment) {
     if (destroyed) throw new Error('Reporter destroyed');
     if (closing) throw new Error('Reporter is closing');
-    if (client) return;
+    const { dsn } = deployment;
+    if (client) {
+      if (client.getOptions().dsn !== dsn) throw new Error('A different DSN is already active');
+      return;
+    }
     validate(deployment);
     lifetime = new AbortController();
     const next = new BrowserClient({

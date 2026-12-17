@@ -1,3 +1,4 @@
+import CryptoKit
 import ExactAppModules
 import Foundation
 @preconcurrency import Sentry
@@ -41,6 +42,14 @@ final class ReporterModule: ExactModule {
   private weak var boundScope: Scope?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
+    let dsn = args.deployment.dsn
+    guard dsn.utf8.count <= 512,
+      dsn.range(
+        of:
+          #"^(?:https://[A-Za-z0-9_]{1,128}@[A-Za-z0-9][A-Za-z0-9.-]*|http://[A-Za-z0-9_]{1,128}@127\.0\.0\.1)(?::[1-9][0-9]{0,4})?/(?:[A-Za-z0-9_-]+/)*[0-9]{1,20}\z"#,
+        options: .regularExpression) != nil,
+      let url = URLComponents(string: dsn), (url.port ?? 0) <= 65535
+    else { throw ReportError.invalidDestination }
     guard (0...1).contains(args.deployment.errorSampleRate),
       (0...1).contains(args.deployment.tracesSampleRate),
       (0...1).contains(args.deployment.nativeProfileSampleRate),
@@ -57,11 +66,16 @@ final class ReporterModule: ExactModule {
         throw ReportError.replayRequiresSessions
       }
     #endif
-    if enabled { return }
+    if enabled {
+      guard deployment?.dsn == dsn else { throw ReportError.sdkInUse }
+      return
+    }
     active.removeAll()
-    if !SentrySDK.isEnabled { start(args.deployment) }
+    // the process sdk can outlive a window. identify the destination without tagging its url.
+    let owner = "local/reporter/" + Data(SHA256.hash(data: Data(dsn.utf8))).base64EncodedString()
+    if !SentrySDK.isEnabled { start(args.deployment, owner: owner) }
     guard let scope = currentScope else { throw ReportError.inactive }
-    guard scope.tags["exact.module"] == "local/reporter" else { throw ReportError.sdkInUse }
+    guard scope.tags["exact.module"] == owner else { throw ReportError.sdkInUse }
     boundScope = scope
     deployment = args.deployment
   }
@@ -148,9 +162,9 @@ final class ReporterModule: ExactModule {
     #endif
   }
 
-  private func start(_ deployment: ReportDeployment) {
+  private func start(_ deployment: ReportDeployment, owner: String) {
     SentrySDK.start { options in
-      options.dsn = "http://public@127.0.0.1:48761/1"
+      options.dsn = deployment.dsn
       options.environment = deployment.environment
       if let release = deployment.release { options.releaseName = release }
       if let dist = deployment.dist { options.dist = dist }
@@ -207,7 +221,7 @@ final class ReporterModule: ExactModule {
       options.initialScope = { scope in
         scope.setUser(User())
         for tag in deployment.tags { scope.setTag(value: tag.value, key: tag.key) }
-        scope.setTag(value: "local/reporter", key: "exact.module")
+        scope.setTag(value: owner, key: "exact.module")
         applyContexts(deployment.contexts, to: scope)
         return scope
       }
@@ -580,7 +594,7 @@ final class ReporterModule: ExactModule {
   }
 
   private enum ReportError: Error {
-    case inactive, sdkInUse
+    case inactive, sdkInUse, invalidDestination
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
       replayRequiresSessions, invalidTimeout, invalidAttachment
   }

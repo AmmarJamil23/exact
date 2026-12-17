@@ -1002,10 +1002,19 @@ credentials, unscreened logs or private screenshots.
 
 ### Connect to a hosted project
 
-Replace the provider's loopback DSN with the client DSN of a Sentry test
-project and rebuild. Keep authentication tokens out of the app. Report
-the error you catch, and check the event in Sentry before sending real
-application data. An ID can appear even if the receiver is offline.
+Set `deployment.dsn` in [app.ts](app.ts) to the
+[public DSN](https://docs.sentry.io/concepts/key-terms/dsn-explainer/)
+of a test project and rebuild. This one setting selects the destination
+on all four targets. Use an HTTPS URL with a public key and numeric
+project ID. Plain HTTP is limited to `127.0.0.1` for local testing.
+Keep authentication tokens out of the app. Never take the DSN from
+user input or a link.
+
+Check that the test event arrives in the intended project before sending
+real data. An ID can appear even if the receiver is offline. Changing
+the DSN requires [shutdown](#shut-down-reporting) and a fresh
+initialization. An attempt to switch while active fails and leaves the
+original destination in use.
 
 ## Identify a deployment
 

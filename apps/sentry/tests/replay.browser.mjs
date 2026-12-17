@@ -44,7 +44,7 @@ try {
         async flush() { return true; },
       }), false, { root: mount });
       await reporter.initialize({ deployment: {
-        tracesSampleRate: 1, nativeProfileSampleRate: 0, release: 'test@1', environment: 'test',
+        dsn: 'http://public@127.0.0.1:48761/1', tracesSampleRate: 1, nativeProfileSampleRate: 0, release: 'test@1', environment: 'test',
         webReplay: { sessionSampleRate: sampled ? 1 : 0, onErrorSampleRate: 1 },
       } });
     }, session);

@@ -7,6 +7,7 @@ import { reportAction, reportMessage, webProfile } from './report';
 export async function startReporting(): Promise<boolean> {
   await initialize({
     deployment: {
+      dsn: 'http://public@127.0.0.1:48761/1',
       environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
       trackSessions: false,
       errorSampleRate: 1,

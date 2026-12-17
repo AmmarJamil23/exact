@@ -32,7 +32,7 @@ export async function testInteractions(browser, script) {
       async flush() { return true; },
     });
     window.reporter = createReporter(transport, false, { root: mount });
-    const deployment = { tracesSampleRate: 1, nativeProfileSampleRate: 0, webInteractions: true };
+    const deployment = { dsn: 'http://public@127.0.0.1:48761/1', tracesSampleRate: 1, nativeProfileSampleRate: 0, webInteractions: true };
     await reporter.initialize({ deployment });
     window.disabled = createReporter(transport, false, { root: mount });
     await disabled.initialize({ deployment: { ...deployment, webInteractions: false } });

@@ -51,7 +51,11 @@ import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 
+private val destination = Regex("""(?:https://[A-Za-z0-9_]{1,128}@[A-Za-z0-9][A-Za-z0-9.-]*|http://[A-Za-z0-9_]{1,128}@127\.0\.0\.1)(?::[1-9][0-9]{0,4})?/(?:[A-Za-z0-9_-]+/)*[0-9]{1,20}""")
+
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
+    val dsn = deployment.dsn
+    require(dsn.length <= 512 && destination.matches(dsn) && java.net.URI(dsn).port <= 65535)
     require(deployment.errorSampleRate in 0.0..1.0)
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
     deployment.webProfile?.let { require(it.sampleRate in 0.0..1.0) }
@@ -138,12 +142,15 @@ private fun restoreUpdate(event: SentryEvent) {
 private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
     synchronized(Sentry::class.java) {
         val reporter = context.reporter()
-        if (reporter.enabled) return
+        if (reporter.enabled) {
+            check(globalScope()?.options?.dsn == deployment.dsn)
+            return
+        }
         if (!Sentry.isEnabled()) {
             val host = checkNotNull(context.androidContext)
             val app = host.applicationContext
             SentryAndroid.init(app) { options ->
-                options.dsn = "http://public@127.0.0.1:48761/1"
+                options.dsn = deployment.dsn
                 options.environment = deployment.environment
                 if (MAPPING_ID.isNotEmpty()) options.proguardUuid = MAPPING_ID
                 deployment.release?.let { options.release = it }
@@ -267,7 +274,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
             }
         }
         val scope = checkNotNull(globalScope())
-        check(scope.tags["exact.module"] == "local/reporter")
+        check(scope.tags["exact.module"] == "local/reporter" && scope.options.dsn == deployment.dsn)
         reporter.enable(scope, deployment)
     }
 }

@@ -10,7 +10,7 @@ export async function testLayout(browser, script) {
       async send([, items]) { envelopes.push(items); return { statusCode: 200 }; },
       async flush() { return true; },
     }));
-    await reporter.initialize({ deployment: { environment: 'test', tracesSampleRate: 1, nativeProfileSampleRate: 0 } });
+    await reporter.initialize({ deployment: { environment: 'test', dsn: 'http://public@127.0.0.1:48761/1', tracesSampleRate: 1, nativeProfileSampleRate: 0 } });
     const root = { x: 0, y: 0, width: 300, height: 120 };
     const layout = maskedLayout(root, [{ kind: 'button', frame: { x: 10, y: 10, width: 280, height: 64 } }]);
     const details = { tags: [], contexts: [], attachments: [], featureFlags: [], fingerprint: [], breadcrumbs: [] };
