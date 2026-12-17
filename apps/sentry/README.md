@@ -445,6 +445,33 @@ checkout trace, screen tag, customer ID and action breadcrumb. The SDK
 omits the raw crash file and skips older crashes. Restart once more to
 check that the crash appears only once. Reinstall an unmodified build.
 
+### Export an existing Exact fault
+
+If your host already writes a [fault record and matching symbol
+archive](../../delivery/src/faults.rs), convert one record on a trusted
+machine. Use the `FaultRecord` and `SymbolArchive` JSON formats.
+The TypeScript map and `app.plan.map.json` alone cannot substitute for
+the archive. The demo does not install a fault sink or Rust panic hook.
+
+```sh
+bun apps/sentry/faults.mjs fault.json symbols.json "$work/fault.envelope"
+```
+
+The [offline exporter](faults.mjs) runs `exact symbolicate` and refuses
+an unknown site or a mismatched binary or bundle digest. It handles
+Contract refusals, Ibex exceptions, Rust panics and game failures.
+It reports a rollback as a warning. Supply Ibex offsets innermost first.
+The exporter keeps up to 32 frames, with one-based lines and columns.
+It removes directory prefixes and omits unrecognized symbol names.
+
+Review the file, including the release, codes, file names and symbols,
+before forwarding it. To test with the loopback receiver above, use
+synthetic data and send the envelope once.
+
+```sh
+curl --fail -H 'Content-Type: application/x-sentry-envelope' --data-binary "@$work/fault.envelope" http://127.0.0.1:48761/api/1/envelope/
+```
+
 ## Use the pattern in an app
 
 Copy `modules/reporter`, [report.ts](report.ts) and [build-id.ts](build-id.ts). List `local/reporter`
