@@ -209,6 +209,7 @@ internal class LocalCalls(context: Activity) {
             // Back pressure crosses the owner lane. Resume the adapter only on its worker.
             val lease = ExactModuleContext(
                 androidContext = runCatching { moduleContext.requireAndroidContext() }.getOrNull() ?: return,
+                session = moduleContext,
                 publish = { bytes ->
                     suspendCoroutine { continuation ->
                         val posted = owner.post {

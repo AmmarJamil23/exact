@@ -159,6 +159,7 @@ class ExactModuleContext internal constructor(
     private val scheduleFrameHook: ((Choreographer.FrameCallback) -> Unit)? = null,
     private val cancelFrameHook: ((Choreographer.FrameCallback) -> Unit)? = null,
     private val postMainHook: ((() -> Unit) -> Unit)? = null,
+    private val session: ExactModuleContext? = null,
     internal val publish: (suspend (ByteArray) -> Unit)? = null,
 ) {
     constructor() : this(androidContext = null)
@@ -523,6 +524,20 @@ class ExactModuleContext internal constructor(
     }
 
     private val cleanup = ArrayList<() -> Unit>()
+    private var resources: MutableMap<Class<*>, AutoCloseable>? = null
+
+    /** one resource per class and session. keep construction short and close on retirement. */
+    fun <T : AutoCloseable> sessionResource(type: Class<T>, create: () -> T): T {
+        val owner = session ?: this
+        synchronized(owner.cleanup) {
+            check(!closed && !owner.closed) { "Module context retired" }
+            val entries = owner.resources ?: HashMap<Class<*>, AutoCloseable>().also { owner.resources = it }
+            val value = entries.getOrPut(type) {
+                create().also { owner.cleanup.add(it::close) }
+            }
+            return checkNotNull(type.cast(value))
+        }
+    }
 
     /** Detach an SDK observer on retirement. A late registration is disposed immediately. */
     fun onStop(stop: () -> Unit) {
@@ -538,6 +553,7 @@ class ExactModuleContext internal constructor(
     internal fun close() {
         val stops = synchronized(cleanup) {
             closed = true
+            resources = null
             cleanup.toList().also { cleanup.clear() }
         }
         finishSamples()

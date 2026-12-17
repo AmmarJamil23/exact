@@ -51,6 +51,7 @@ internal object NativeViewOcclusionAndLifecycleTest {
         testTraversalAnchorsExposedFilteringAndChaining()
         testScrollableAncestorTouchActionRestrictions()
         testCancelTicketsDuringDecodeFailureReset()
+        testSessionResourcesOutliveOnlyTheirOwnCalls()
         testSheetLogicalAriaHiddenAndZeroGestureOpacityHitTest()
         testOverflowNativeViewAndColumnBoundsHitTest()
         testBackdropPlanSinglePassAncestorGroupOpacity()
@@ -66,6 +67,33 @@ internal object NativeViewOcclusionAndLifecycleTest {
         testHiddenReorderRowUnoccludesNativeViewWithAndWithoutCache()
         testCanvasHitTestTinyScaleAndZeroWidthNativeView()
         testHiddenBindingAccessibilityModeStaysHidden()
+    }
+
+    private fun testSessionResourcesOutliveOnlyTheirOwnCalls() {
+        class Recorder : AutoCloseable {
+            var closed = 0
+            override fun close() { closed++ }
+        }
+        fun ExactModuleContext.recorder() = sessionResource(Recorder::class.java, ::Recorder)
+        val a = ExactModuleContext()
+        val b = ExactModuleContext()
+        val first = ExactModuleContext(session = a)
+        val second = ExactModuleContext(session = a)
+        val other = ExactModuleContext(session = b)
+        val one = first.recorder()
+        first.close()
+        requireTrue(runCatching { first.recorder() }.isFailure) { "a retired call regained access" }
+        requireTrue(one === second.recorder()) { "a second call lost the session resource" }
+        requireEquals(0, one.closed, "a call must not close its session")
+        val two = other.recorder()
+        requireTrue(one !== two) { "sessions shared a recorder" }
+        a.close()
+        a.close()
+        requireEquals(1, one.closed, "a resource closes once with its session")
+        requireEquals(0, two.closed, "the other session stays live")
+        requireTrue(runCatching { second.recorder() }.isFailure) { "a retired session reopened" }
+        b.close()
+        requireEquals(1, two.closed, "the second session owns its resource")
     }
 
     private fun testBackdropPlanSinglePassAncestorGroupOpacity() {

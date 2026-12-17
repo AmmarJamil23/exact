@@ -292,7 +292,13 @@ custom protocol handlers serve as callbacks for compatibility.
 
 On Android, `context.present(intent)` returns an `ExactActivityResult`
 with a result code and optional data. Use `context.onStop` to release
-observers. For a widget with a separate drawing surface, declare
+observers. To share an SDK object across operations in one session,
+use `context.sessionResource(Recorder::class.java, ::Recorder)` with a
+private `Recorder` class that implements `AutoCloseable`. Keep the
+constructor short. The session calls `close()` once when it retires.
+Do not keep a call's context or its reply in a session resource.
+
+For a widget with a separate drawing surface, declare
 `separateSurface = true` on the factory. See the
 [scanner trial](../android/hybrid/tests/fixtures/scanner/DEVICE.md)
 for the tested placements and the retry behavior.
