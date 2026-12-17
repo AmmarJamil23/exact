@@ -61,9 +61,9 @@ fn opacity_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
         .is_some_and(|forms| forms.iter().all(|(_, d)| supported(d)))
 }
 
-/// Returns structured refusals for motion features not yet presented by the macOS AppKit host.
-fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
-    let mut out = Vec::new();
+pub(super) fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
+    let mut out = Vec::from_iter(pull_to_refresh_refusal(plan));
+    let before_motion = out.len();
     let sites: BTreeSet<_> = exact_core_link::press_feedback_bindings(plan)
         .map(AdmissionSite::Binding)
         .collect();
@@ -96,17 +96,24 @@ fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
             ),
         });
     }
-    out
-}
-
-pub(super) fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
-    let motion = motion_refusals(plan);
-    let has_motion = !motion.is_empty();
-    let refusals = pull_to_refresh_refusal(plan)
-        .into_iter()
-        .chain(motion)
-        .collect();
-    (refusals, has_motion)
+    let has_motion = out.len() != before_motion;
+    if exact_core_link::plan_uses_vectors(plan) {
+        let (_, issues) = exact_vector::lower::lower_catalogue(plan, None, false);
+        for issue in issues {
+            let node = exact_plan::NodesId(issue.site);
+            let site = match issue.binding {
+                Some(id) => AdmissionSite::NodeBinding(node, id),
+                None => AdmissionSite::Node(node),
+            };
+            out.push(MacosAdmissionRefusal {
+                sites: BTreeSet::from([site]),
+                key: Some("host.macos.vector".into()),
+                message: format!("macOS cannot draw this SVG ({}). {}", issue.what, issue.fix),
+                guidance: Some(issue.fix),
+            });
+        }
+    }
+    (out, has_motion)
 }
 
 /// Checks whether `plan` at `app_dir` is admitted for native macOS without invoking Cargo or Swift.

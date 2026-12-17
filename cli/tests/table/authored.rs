@@ -391,6 +391,50 @@ fn ios_vector_refusals_locate_each_dynamic_operand() {
 }
 
 #[test]
+fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
+    let source = r#"component App:
+  state d = "M0 0L4 4"
+  view:
+    svg(width=24, height=24):
+      path(d=d)
+"#;
+    let key = "host.macos.vector";
+    let check = |command: &str, text: &str, token: &str, repair: &str| {
+        let (out, scratch) = run(command, &[("app.contract", text.as_bytes())]);
+        assert_ne!(out.exit_code, 0, "{command}");
+        let issue = finding(&out, key).unwrap_or_else(|| panic!("{command}: {:?}", out.findings));
+        let span = issue.range.as_ref().unwrap();
+        assert_eq!(span.line, 5);
+        assert_eq!(span.column, if token == "d" { 12 } else { 7 });
+        assert_eq!(&text[span.start..span.end], token);
+        let fix = issue.expected.as_deref().unwrap();
+        assert!(
+            fix.contains(repair) && issue.message.contains(fix),
+            "{issue:?}"
+        );
+        assert!(out.text.contains(fix), "{}", out.text);
+        assert!(!scratch.0.join(".exact/build/macos").exists());
+    };
+    let command = "exact check macos --strict";
+    check(command, source, "d", "Use literal geometry");
+    if cfg!(target_os = "macos") {
+        check(
+            "exact build macos --unsigned",
+            source,
+            "d",
+            "Use literal geometry",
+        );
+    }
+    let invalid = source.replace("d=d", r#"d="M0 0Lbroken""#);
+    check(command, &invalid, "path", "Correct the path data");
+    let literal = source.replace("d=d", r#"d="M0 0L4 4", stroke=(d == "" ? "red" : "blue")"#);
+    for (host, text) in [(command, literal.as_str()), ("exact check ios", source)] {
+        let (out, _) = run(host, &[("app.contract", text.as_bytes())]);
+        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    }
+}
+
+#[test]
 fn conditional_root_drawing_names_a_parent_that_admits_the_same_shapes() {
     let source = r#"component App:
   state on = true

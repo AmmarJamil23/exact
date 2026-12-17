@@ -185,7 +185,9 @@ impl std::fmt::Display for BuildError {
                     }
                     f.write_str(&refusal.message)?;
                     if let Some(hint) = &refusal.guidance {
-                        write!(f, "; fix: {hint}")?;
+                        if !refusal.message.ends_with(hint) {
+                            write!(f, "; fix: {hint}")?;
+                        }
                     }
                 }
                 Ok(())
