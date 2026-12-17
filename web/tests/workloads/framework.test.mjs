@@ -123,28 +123,45 @@ test('Back restores a keyed opener without copying all its siblings', async () =
     '        for i in range(64) key=i\n' +
     '          button press=open testId=`open-${i}` height=30 flex-shrink=0\n' +
     '            text `Open item ${i}`');
-  await suite.run('routes', async ({evaluate, click, wait}) => {
+  await suite.run('routes', async ({evaluate, click, wait, frame}) => {
     const seed = await evaluate(`(() => {
-      const rows = node('master').children, from = Array.from;
+      const pane = node('master'), rows = pane.children, from = Array.from;
+      const dataset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'dataset').get;
+      globalThis.rowReads = 0;
+      for (const button of rows) Object.defineProperty(button, 'dataset', {
+        get() { rowReads++; return dataset.call(this); }
+      });
       globalThis.rowCopies = 0;
       Array.from = function(items, ...args) {
         if (items === rows) rowCopies++;
         return from.call(this, items, ...args);
       };
-      Array.from(rows);
-      return rowCopies;
+      Array.from(rows, button => button.dataset.k);
+      return [rowCopies, rowReads];
     })()`);
-    expect(seed).toBe(1);
+    expect(seed).toEqual([1, 64]);
     for (const id of ['open-0', 'open-63']) {
+      await frame();
       await evaluate(`globalThis.openerNode=node('${id}');openerNode.scrollIntoView({block:'nearest'})`);
       const top = await evaluate("node('master').scrollTop");
       await click(id);
       const saved = await evaluate('navigation.entries().at(-2).getState().scroll.nodes.map(row=>row[2])');
       expect(saved).toEqual([top]);
-      await evaluate("node('draft').focus();rowCopies=0");
+      await evaluate(`{
+        node('draft').focus();
+        if (openerNode === node('open-63')) {
+          const key = openerNode.dataset.k;
+          const decoy = document.createElement('button');
+          decoy.dataset.k = key;
+          node('open-0').append(decoy);
+          node('master').append(decoy.cloneNode());
+        }
+        rowCopies = rowReads = 0;
+      }`);
       await click('close');
       await wait("location.pathname==='/'&&!node('detail')");
       expect(await evaluate('[document.activeElement===openerNode, rowCopies]')).toEqual([true, 0]);
+      expect(await evaluate('rowReads')).toBeLessThanOrEqual(10);
     }
     return {seed};
   }, {transform});
