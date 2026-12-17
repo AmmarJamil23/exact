@@ -227,6 +227,8 @@ pub enum Error {
     Quarantined,
     #[error("release is no longer staged; discard its late completion")]
     StaleRelease,
+    #[error("the selected release refused the launch input; check the requested destination")]
+    LaunchRefused,
     #[error("staging predates accepted trust metadata; refresh the signed head before activation")]
     StaleTrust,
     #[error("blob is outside this staging or embedded receipt")]

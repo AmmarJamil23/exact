@@ -113,6 +113,9 @@ pub trait Resolved {
     fn test_value(&self, _path: &str) -> Result<api::TestValue, String> {
         Err("the engine cannot read authored test values".into())
     }
+    fn test_failure(&self, _work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
+        Err("the engine cannot read authored test failures".into())
+    }
     fn screen(&self) -> Result<Vec<String>, String>;
     fn test_focus(&self) -> Result<Option<u32>, String> {
         Err("this session cannot read field focus".into())
@@ -288,6 +291,9 @@ impl Resolved for CoreEngine {
     }
     fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
         test_value::read(self, path)
+    }
+    fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
+        Ok(test_value::failure(self, work))
     }
     fn screen(&self) -> Result<Vec<String>, String> {
         CoreEngine::screen(self)
@@ -509,8 +515,8 @@ impl Begun {
         let hosts = hosts::Running::new(hosts, &dir, app, Some(tell));
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
-        if test_faults.is_some() {
-            state.enable_test_work();
+        if let Some(faults) = &test_faults {
+            state.enable_test_work(faults.lock().watch_failures);
         }
         state.board_config = Some(board_config);
         let closing = serve(state, (hosts, verifier), inbox, carried, test_faults);
@@ -957,6 +963,10 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let unheld = match host.as_deref() {
                     Some(name) => hosts.admit_wait(name, &mut until).err(),
                     None => match &until {
+                        api::Until::TestState { path, .. } => state
+                            .observe_test_value(path)
+                            .err()
+                            .map(|e| Refused::new(Code::Malformed, e)),
                         api::Until::State { read, .. } => state
                             .check_state_schema(read)
                             .err()

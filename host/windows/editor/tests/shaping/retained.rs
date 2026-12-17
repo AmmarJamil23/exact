@@ -12,6 +12,7 @@ struct Words<'a> {
     run: Run<'a>,
     window: Range<usize>,
     ids: Vec<usize>,
+    contexts: Option<super::run::Contexts>,
 }
 
 impl Shaper for Words<'_> {
@@ -49,7 +50,11 @@ impl Shaper for Words<'_> {
     }
 
     fn shape(&mut self, q: &api::ShapeRequest<'_>) -> api::ShapedRun {
-        self.run.request(q).unwrap()
+        match &mut self.contexts {
+            Some(cache) => cache.request(&self.run, q),
+            None => self.run.request(q),
+        }
+        .unwrap()
     }
 
     fn metrics(&mut self, font: api::FontId) -> api::FontMetrics {
@@ -75,6 +80,7 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
         run: analyzer(&face),
         window: 0..text.len(),
         ids: (0..128).collect(),
+        contexts: None,
     };
     let build = |text: &str, host: &mut Words<'_>| {
         host.window = 0..text.len();
@@ -125,6 +131,7 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
             assert_eq!(slots[id], slot);
         }
         host.ids = ids;
+        host.contexts = Some(Default::default());
         let mut attempts = 0;
         let mut prepared = 0;
         state
@@ -150,7 +157,9 @@ fn seeded_insertions_preserve_the_handles_of_shifted_words() -> Result<(), Strin
             text.len()
         );
         assert!(prepared <= 2 * (text.len() - host.window.start));
+        let hits = host.contexts.take().unwrap().hits;
         if replacement.len() == pasted.len() {
+            assert!(hits >= 1024, "only {hits} repeated words reused");
             assert!(attempts <= 2, "a large paste took {attempts} attempts");
         }
         retried |= attempts > 1;
@@ -183,6 +192,7 @@ struct Scripts<'a> {
     latin: Run<'a>,
     hebrew: Run<'a>,
     arabic: Run<'a>,
+    contexts: Option<super::run::Contexts>,
 }
 
 impl Shaper for Scripts<'_> {
@@ -196,7 +206,10 @@ impl Shaper for Scripts<'_> {
             &mut self.latin
         };
         run.rtl = q.level.0 & 1 != 0;
-        run.shape(q)
+        match &mut self.contexts {
+            Some(cache) => cache.request(run, q).unwrap(),
+            None => run.shape(q),
+        }
     }
 
     fn fallback_is_edit_local(&self) -> bool {
@@ -244,6 +257,7 @@ fn seeded_typing_keeps_chrome_line_starts() -> Result<(), String> {
         latin: analyzer(&latin),
         hebrew: analyzer(&hebrew),
         arabic: analyzer(&arabic),
+        contexts: None,
     };
     let build = |text: &str, scripts: &mut Scripts<'_>| {
         let mut style = api::TextStyle {
@@ -269,6 +283,7 @@ fn seeded_typing_keeps_chrome_line_starts() -> Result<(), String> {
     let mixed = "Latin עברית كتب ";
     // Chrome 159 at 96 DPI, one row of UTF-16 line starts per edit (LLP 1197 D3).
     let mut recorded = include_str!("typing.txt").lines();
+    let mut hits = 0;
     for (prefix, phrase) in [
         ("( ", mixed),
         ("( ", "Latin words "),
@@ -285,7 +300,9 @@ fn seeded_typing_keeps_chrome_line_starts() -> Result<(), String> {
                 new_text: ch.to_string(),
                 epoch: api::Epoch(i as u64 + 1),
             };
+            scripts.contexts = Some(Default::default());
             state.apply(edit, &mut scripts, None).unwrap();
+            hits += scripts.contexts.take().unwrap().hits;
             assert_eq!(state.text(), text);
             let fresh = build(&text, &mut scripts);
             assert!(state.lines() == fresh.lines(), "reflow at {text}");
@@ -306,6 +323,7 @@ fn seeded_typing_keeps_chrome_line_starts() -> Result<(), String> {
             assert_eq!(starts, expected, "{text}");
         }
     }
+    assert!(hits > 0);
     assert!(recorded.next().is_none());
     Ok(())
 }

@@ -88,8 +88,8 @@ pub use exact_scroll_placement::{
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, is_carryable_root_slot, mouse_record,
-    needs_session, types_compatible, ActionError, Admitted, CarryReport, OwnerBlock, Session,
-    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    needs_session, types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock,
+    Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -300,7 +300,7 @@ impl Links {
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
                         && (appkit || uikit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Style(p) if p.scroll_spacing()))
-                        && (appkit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
+                        && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
                     (host.supports_clipboard()
@@ -320,8 +320,7 @@ impl Links {
                 .or_else(|| {
                     (SELECT & self.property_mask & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.openURL"))
-                            || (uikit && key == "command.scrollBy")
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL"))
                             || (appkit && key == "command.selectText")
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)

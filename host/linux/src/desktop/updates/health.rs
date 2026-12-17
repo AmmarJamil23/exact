@@ -42,23 +42,36 @@ impl Witness {
             return;
         }
         let events = self.events;
-        self.timer.set(Some(after_stability(ground, move |at| {
-            #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
-            if self.probe.is_some_and(|p| !p.healthy()) {
-                return;
-            }
-            let _ = events.send(Event::Stable(at));
-        })));
+        // A cold destination can leave the first drawing off screen
+        // until the user returns to its parent.
+        #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+        let ready = self.probe.as_ref().map(|probe| probe.when_ready());
+        #[cfg(not(all(feature = "vulkan-canvas", feature = "signed-network")))]
+        let ready = None;
+        self.timer
+            .set(Some(after_stability(ground, ready, move |at| {
+                #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+                if self.probe.is_some_and(|p| !p.healthy()) {
+                    return;
+                }
+                let _ = events.send(Event::Stable(at));
+            })));
     }
 }
 
 pub(super) fn after_stability(
     ground: &Ground,
+    ready: Option<oneshot::Receiver<()>>,
     report: impl FnOnce(Instant) + 'static,
 ) -> glib::JoinHandle<()> {
     let weak = ground.downgrade();
     glib::spawn_future_local(async move {
         glib::timeout_future(Duration::from_millis(STABILITY_MS)).await;
+        if let Some(ready) = ready {
+            if ready.await.is_err() {
+                return;
+            }
+        }
         let Some(ground) = weak.upgrade() else { return };
         while !ground.is_mapped() {
             let (tx, rx) = oneshot::channel();
@@ -175,6 +188,7 @@ impl Installation {
         if self.presenter == api::Provider::Live {
             return self.run_live();
         }
+        let entry = self.entry.clone();
         self.observed(Self::load, |content, witness| {
             facts::show(
                 content.app,
@@ -183,6 +197,7 @@ impl Installation {
                 (),
                 Some(content.facts),
                 Options {
+                    entry,
                     witness,
                     ..Default::default()
                 },

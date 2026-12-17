@@ -22,8 +22,29 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     pub(super) fn read_test_value(&self, path: &str) -> Result<api::TestValue, String> {
+        match self.observe_test_value(path)? {
+            api::TestValue::Unavailable(why) => Err(why),
+            value => Ok(value),
+        }
+    }
+
+    pub(crate) fn observe_test_value(&self, path: &str) -> Result<api::TestValue, String> {
         self.require_test()?;
         self.engine.test_value(path)
+    }
+
+    pub(super) fn test_state_holds(
+        &self,
+        path: &str,
+        expected: &api::TestValue,
+    ) -> Result<String, String> {
+        let actual = self.read_test_value(path)?;
+        let seen = crate::test_value::describe(&actual);
+        if actual == *expected {
+            Ok(seen)
+        } else {
+            Err(seen)
+        }
     }
 
     fn require_test(&self) -> Result<(), String> {

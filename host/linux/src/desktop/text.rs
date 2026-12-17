@@ -250,14 +250,16 @@ fn append(text: &mut String, raw: &str, space: u8) {
 pub(super) fn runs(
     scene: &exact_scene::Snapshot,
     companion: &exact_core_engine::TerminalCompanion,
+    palette: crate::paint::Palette,
     node: u32,
     title: &mut String,
 ) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut stack = vec![node];
-    while let Some(id) = stack.pop() {
+    let mut stack = vec![(node, palette)];
+    while let Some((id, inherited)) = stack.pop() {
         let Some(item) = scene.item(id) else { continue };
-        stack.extend(item.children.iter().rev().copied());
+        let palette = inherited.enter(companion, id);
+        stack.extend(item.children.iter().rev().map(|&id| (id, palette)));
         let Some((_, raw)) = scene.row::<Text>(id) else {
             continue;
         };
@@ -268,7 +270,7 @@ pub(super) fn runs(
         runs.push(from_meta(
             m,
             title.len() as u32,
-            crate::paint::text_ink(scene, id),
+            palette.text_ink(scene, id),
         ));
     }
     if !companion
@@ -295,7 +297,7 @@ fn from_meta(m: &TerminalNodeMeta, end: u32, ink: Option<u32>) -> Run {
     }
 }
 
-pub(super) fn apply(label: &Label, c: &Control) {
+pub(super) fn attrs(c: &Control) -> pango::AttrList {
     let attrs = pango::AttrList::new();
     let mut start = 0;
     for run in &c.runs {
@@ -313,6 +315,11 @@ pub(super) fn apply(label: &Label, c: &Control) {
     if c.role == Role::Link {
         attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
     }
+    attrs
+}
+
+pub(super) fn apply(label: &Label, c: &Control) {
+    let attrs = attrs(c);
     if label.attributes().as_ref() != Some(&attrs) {
         label.set_attributes(Some(&attrs));
     }

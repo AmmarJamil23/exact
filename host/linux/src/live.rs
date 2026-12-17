@@ -72,6 +72,10 @@ impl Queries {
 
 impl Drop for Queries {
     fn drop(&mut self) {
+        #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+        if let Some(probe) = &self.0.probe {
+            probe.retire();
+        }
         self.0.requests.lock().unwrap().take();
         self.0.wake.notify_one();
     }
@@ -217,7 +221,7 @@ fn supervise(file: &Path, owner: Arc<Queue>) {
         #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
         if let Some(p) = &owner.probe {
             if matches!(result, Ok((Ok(_), false))) {
-                p.0.lock().unwrap().answered = true;
+                p.answered();
             } else {
                 p.fail();
             }
@@ -244,9 +248,11 @@ mod health {
 
     #[derive(Default)]
     pub(super) struct State {
-        pub(super) answered: bool,
+        answered: bool,
+        ready: Option<futures_channel::oneshot::Sender<()>>,
         drawn: bool,
         failed: bool,
+        retired: bool,
         close: Option<Close>,
     }
 
@@ -254,8 +260,17 @@ mod health {
     pub(crate) struct Probe(pub(super) Arc<Mutex<State>>);
 
     impl Probe {
+        pub(super) fn retire(&self) {
+            let mut state = self.0.lock().unwrap();
+            state.retired = true;
+            state.close.take();
+            state.ready.take();
+        }
         pub(crate) fn arm(&self, close: Close) {
             let mut state = self.0.lock().unwrap();
+            if state.retired {
+                return;
+            }
             state.close = Some(close);
             if state.failed {
                 Self::stop(&mut state)
@@ -270,15 +285,36 @@ mod health {
         pub(super) fn fail(&self) {
             let mut state = self.0.lock().unwrap();
             state.failed = true;
+            state.ready.take();
             Self::stop(&mut state);
         }
+        fn update(&self, record: impl FnOnce(&mut State)) {
+            let mut state = self.0.lock().unwrap();
+            if state.failed || state.retired {
+                return;
+            }
+            record(&mut state);
+            if state.drawn && state.answered {
+                if let Some(ready) = state.ready.take() {
+                    let _ = ready.send(());
+                }
+            }
+        }
+        pub(super) fn answered(&self) {
+            self.update(|state| state.answered = true);
+        }
+        pub(crate) fn when_ready(&self) -> futures_channel::oneshot::Receiver<()> {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            self.update(|state| state.ready = Some(tx));
+            rx
+        }
         pub(crate) fn drawn(&self) {
-            self.0.lock().unwrap().drawn = true;
+            self.update(|state| state.drawn = true);
         }
         pub(crate) fn healthy(&self) -> bool {
             let mut state = self.0.lock().unwrap();
             state.close = None;
-            !state.failed && state.answered && state.drawn
+            !state.failed && !state.retired && state.answered && state.drawn
         }
     }
 }
@@ -294,6 +330,24 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    fn seeded_retired_query_worker_cannot_cancel_a_queued_reload() {
+        let probe = Probe::default();
+        let (close, mut rx) = futures_channel::mpsc::unbounded();
+        probe.arm(close.clone());
+        let (queries, thread) = Queries::observed("unused".into(), probe.clone()).unwrap();
+        let mut ready = probe.when_ready();
+        drop(queries);
+        thread.join().unwrap();
+        // The child can report EOF after the window has queued reload.
+        probe.fail();
+        probe.arm(close);
+        assert!(rx.try_recv().is_err());
+        assert!(ready.try_recv().is_err());
+        assert!(!probe.healthy());
+    }
+
+    #[test]
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
     fn seeded_signed_drawing_needs_a_frame_and_a_responding_worker() {
         for (answered, drawn, failed) in [
             (false, true, false),
@@ -305,7 +359,7 @@ mod tests {
             let (close, mut rx) = futures_channel::mpsc::unbounded();
             probe.arm(close);
             if answered {
-                probe.0.lock().unwrap().answered = true;
+                probe.answered();
             }
             if drawn {
                 probe.drawn();
@@ -316,6 +370,27 @@ mod tests {
             assert_eq!(probe.healthy(), answered && drawn && !failed);
             assert_eq!(rx.try_recv().is_ok(), failed);
         }
+    }
+
+    #[test]
+    #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
+    fn seeded_entry_station_picker_can_present_the_map_after_the_health_interval() {
+        let probe = Probe::default();
+        probe.answered();
+        let mut ready = probe.when_ready();
+        assert_eq!(ready.try_recv(), Ok(None));
+        probe.drawn();
+        assert_eq!(ready.try_recv(), Ok(Some(())));
+        assert!(probe.healthy());
+
+        let map = Probe::default();
+        map.drawn();
+        let mut ready = map.when_ready();
+        assert_eq!(ready.try_recv(), Ok(None));
+        map.answered();
+        assert_eq!(ready.try_recv(), Ok(Some(())));
+        map.fail();
+        assert!(!map.healthy());
     }
 
     #[test]

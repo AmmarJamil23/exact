@@ -35,6 +35,7 @@ const ASSET: &str = "app.exact";
 /// An update changes neither the presenter nor the installed binary identity.
 #[cfg_attr(feature = "signed-network", derive(Clone))]
 pub struct Installation {
+    entry: LaunchUrl,
     #[cfg(feature = "signed-network")]
     online: bool,
     #[cfg(feature = "signed-network")]
@@ -112,6 +113,7 @@ impl Installation {
         let data = read_embedded(&config)?;
         let embedded = decode(&data, presenter, &boot.domain)?;
         Ok(Self {
+            entry: LaunchUrl::default(),
             #[cfg(feature = "signed-network")]
             origin: boot.origin,
             #[cfg(feature = "signed-network")]
@@ -135,7 +137,7 @@ impl Installation {
         let root = std::path::PathBuf::from(encode_hex(Sha256::digest(scope).into()));
         let assets = [(ASSET.into(), embedded)].into();
         #[cfg(feature = "signed-live")]
-        let assets = live::embedded(_presenter, directory, assets)?;
+        let assets = live::embedded(&boot.target, directory, assets)?;
         Ok(boot.into_host_config(root, directory.to_owned(), SCHEMA, assets))
     }
 
@@ -236,15 +238,43 @@ impl Installation {
             return Err("Linux update exceeds the package limit.".into());
         }
         #[cfg(feature = "signed-live")]
-        if self.presenter == api::Provider::Live {
+        if package::live_target(&self.config.envelope.target) {
             live::stage(cfg, &manifest, store, id)?;
         }
         Ok((id, blob))
     }
 
+    fn entry_plan(
+        &self,
+        generation: &exact_delivery::Generation,
+    ) -> Result<exact_plan::Plan, String> {
+        let mut bytes = Vec::new();
+        generation
+            .open_asset(ASSET)
+            .map_err(detail)?
+            .read_to_end(&mut bytes)
+            .map_err(detail)?;
+        #[cfg(all(feature = "vulkan-canvas", feature = "signed-network"))]
+        if self.presenter == api::Provider::DrawingActivities {
+            return Ok(self.drawing(&bytes)?.session.plan);
+        }
+        Ok(self.content(&bytes)?.plan)
+    }
+
     fn launch(&self) -> Result<HostSession, String> {
-        let session =
-            HostSession::launch(self.config.clone(), PriorTermination::Unknown).map_err(detail)?;
+        let config = self.config.clone();
+        let prior = PriorTermination::Unknown;
+        let session = if self.entry.explicit() {
+            HostSession::launch_admitting(config, prior, |generation| {
+                // Only a valid release can refuse a caller's URL. Loading
+                // damaged content must still count as a failed launch.
+                self.entry_plan(generation)
+                    .map_or(true, |plan| self.entry.check(&plan).is_ok())
+            })
+        } else {
+            HostSession::launch(config, prior)
+        }
+        .map_err(detail)?;
         if matches!(session.active_release(), ActiveRelease::Staged(_))
             && session.boot_id().is_none()
         {
@@ -258,7 +288,7 @@ impl Installation {
 
     fn load(&self, session: &HostSession) -> Result<Content, String> {
         #[cfg(feature = "signed-live")]
-        if self.presenter == api::Provider::Live {
+        if package::live_target(&self.config.envelope.target) {
             live::verify(session)?;
         }
         self.mounted(
@@ -304,7 +334,8 @@ mod tests;
 pub fn run_installed() -> Result<(), String> {
     use std::env;
     let args = env::args_os().skip(1).collect::<Vec<_>>();
-    let verify = match args.as_slice() {
+    let (entry, args) = LaunchUrl::split(&args)?;
+    let verify = match args {
         [arg] if arg == "--protocol" => {
             println!("{}", package::protocol());
             return Ok(());
@@ -317,7 +348,7 @@ pub fn run_installed() -> Result<(), String> {
         .map_err(|e| format!("Cannot read the installed image at /proc/self/exe: {e}"))?;
     let stamp = package::Stamp::read(image)?;
     let path = env::current_exe().map_err(detail)?;
-    let installation = Installation::inspect(
+    let mut installation = Installation::inspect(
         &serde_json::to_vec(&stamp.bootstrap).map_err(detail)?,
         stamp.embedded,
         path.parent()
@@ -326,6 +357,7 @@ pub fn run_installed() -> Result<(), String> {
     if verify {
         return Ok(());
     }
+    installation.entry = entry;
     installation.private()?.run_online()
 }
 

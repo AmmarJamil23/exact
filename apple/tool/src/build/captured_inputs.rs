@@ -25,10 +25,10 @@ impl CapturedInputs {
         clock: bool,
         scroll: bool,
         companion: bool,
-        dialogs: bool,
+        host_shown: bool,
     ) -> Option<Self> {
         use exact_plan::EventKind;
-        let shown = dialogs
+        let shown = host_shown
             || super::sharing::uses_share(plan)
             || crate::selection::alerts(plan)
             || crate::selection::hrefs(plan)
@@ -178,6 +178,12 @@ impl CapturedInputs {
         );
         emit(
             navigation && native,
+            "update_controller_chain",
+            "int32_t",
+            "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t",
+        );
+        emit(
+            navigation && native,
             "update_controller_regions",
             "int32_t",
             "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *",
@@ -290,25 +296,24 @@ impl CapturedInputs {
             "bool",
             "void *, ExactSceneNativeDecision *",
         );
-        emit(
-            native,
-            "resize_with_insets",
-            "int32_t",
-            "void *, float, float, float, ExactSafeAreaInsets",
-        );
-        emit(
-            native,
-            "resize_with_sample",
-            "int32_t",
-            "void *, const ExactViewportSample *",
-        );
-        emit(native, "keyboard_settled", "int32_t", "void *, float");
-        emit(
-            native,
-            "resize_placed",
-            "int32_t",
-            "void *, const ExactViewportSample *, float",
-        );
+        for (name, args) in [
+            (
+                "resize_with_insets",
+                "void *, float, float, float, ExactSafeAreaInsets",
+            ),
+            ("resize_with_sample", "void *, const ExactViewportSample *"),
+            ("keyboard_settled", "void *, float"),
+            (
+                "resize_placed",
+                "void *, const ExactViewportSample *, float",
+            ),
+            (
+                "resize_placed_chain",
+                "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t",
+            ),
+        ] {
+            emit(native, name, "int32_t", args);
+        }
         emit(
             native,
             "column_rects",
@@ -1228,7 +1233,7 @@ mod field_observation_selection {
                     );
                     if companion {
                         let (image_header, image_swift) =
-                            super::super::images::image_api().unwrap();
+                            super::super::images::image_api(false).unwrap();
                         header += &image_header;
                         swift += &image_swift;
                     }
@@ -1454,6 +1459,7 @@ mod turn_record_selection {
             "exact_session_update_owner_with_keyboard",
             "exact_session_update_controller",
             "exact_session_update_controller_regions",
+            "exact_session_update_controller_chain",
             "exact_session_scroll_terms",
             "exact_session_scroll_padding",
             "exact_session_scroll_clearance",

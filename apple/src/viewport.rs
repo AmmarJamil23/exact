@@ -232,8 +232,101 @@ pub unsafe extern "C" fn exact_session_viewport_layout_pass(raw: *mut c_void) ->
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! appkit_inset_entry {
+    ($prefix:literal, $session:ty) => {
+        /// # Safety
+        /// The session is live and exclusive.
+        #[export_name = concat!($prefix, "resize_with_window_insets")]
+        pub unsafe extern "C" fn exact_session_resize_with_window_insets(
+            raw: *mut c_void,
+            width: f32,
+            height: f32,
+            font: f32,
+            insets: SafeAreaInsets,
+            has_content: bool,
+            content: SafeAreaInsets,
+            has_screen: bool,
+            screen: SafeAreaInsets,
+            frames: *const exact_engine_api::WindowFrames,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            let window = exact_engine_api::WindowInsets {
+                content: has_content.then_some(content),
+                screen: has_screen.then_some(screen),
+                frames: frames.as_ref().copied(),
+            };
+            let result = s.engine().map(|e| {
+                e.engine.resize_with_window_insets(
+                    Viewport {
+                        width,
+                        height,
+                        font,
+                    },
+                    insets,
+                    window,
+                )
+            });
+            s.record_resize_with_insets(result)
+        }
+    };
+}
+
+#[cfg(all(exact_host_appkit, not(feature = "captured-archive")))]
+appkit_inset_entry!("exact_session_", Session);
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! document_chain_entry {
+    ($session:ty, $export:meta) => {
+        /// # Safety
+        /// The session is exclusive. The sample and all count entries are readable during the call.
+        #[$export]
+        pub unsafe extern "C" fn exact_session_resize_placed_chain(
+            raw: *mut c_void,
+            sample: *const $crate::ViewportSample,
+            gap: f32,
+            chain: *const $crate::NativeBand,
+            count: usize,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            let result = if sample.is_null()
+                || (count != 0 && chain.is_null())
+                || count > isize::MAX as usize / ::core::mem::size_of::<$crate::NativeBand>()
+            {
+                Err("supply a viewport sample and its document hierarchy".into())
+            } else {
+                let bands = if count == 0 {
+                    &[][..]
+                } else {
+                    ::core::slice::from_raw_parts(chain, count)
+                };
+                s.engine()
+                    .map(|e| e.engine.resize_placed_chain(*sample, gap, bands))
+            };
+            s.record_resize_with_insets(result)
+        }
+    };
+}
+
+document_chain_entry!(
+    Session,
+    cfg_attr(
+        any(not(feature = "captured-archive"), exact_apple_canvas),
+        no_mangle
+    )
+);
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! viewport_entries {
     ($prefix:literal, $engine:ty) => {
+        $crate::document_chain_entry!(
+            $crate::captured_session::Session<$engine>,
+            export_name = concat!($prefix, "resize_placed_chain")
+        );
+        #[cfg(exact_host_appkit)]
+        $crate::appkit_inset_entry!($prefix, $crate::captured_session::Session<$engine>);
+
         /// # Safety
         /// The session is live and exclusive.
         #[export_name = concat!($prefix, "resize_with_insets")]

@@ -178,7 +178,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
                 id.generation,
                 report.map(|s| s.safe_area.top)
             )),
-            WindowEvent::ResizeWithInsets(v, safe) => {
+            WindowEvent::ResizeWithInsets(v, safe, _) => {
                 probe.record(format!("insets {} {}", v.width, safe.top))
             }
             WindowEvent::PresentedDialogs(stack) => probe.record(format!("dialogs {stack:?}")),

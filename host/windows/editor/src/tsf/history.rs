@@ -89,18 +89,29 @@ impl History {
     // layout. Replaying an edit saves the other side for the return trip.
     pub fn remember(&mut self, old: &Rc<Layout>, next: &Layout) {
         let edited = old.revision != next.revision;
+        // A jump or resize can use the spare slot beside an undo view.
+        if let Some(undo) = self.saved[0]
+            .as_deref()
+            .filter(|l| !edited && l.revision != old.revision)
+        {
+            if old.can_save(next, self.saved[1].as_deref()) && old.fits_with(Some(undo)) {
+                self.saved[1] = Some(old.clone());
+            }
+            return;
+        }
         if edited && old.revision != self.keep {
-            // The second slot can follow typing for a quick Backspace.
-            // A view from before this group still belongs to Undo.
+            // A paste can still be waiting for layout when typing starts.
+            // Keep the previous keystroke even then, without evicting Undo.
             let spare = self.saved[1]
                 .as_ref()
                 .is_none_or(|l| l.revision > self.keep);
             if self.joining == Some(Kind::Typing)
+                && old.revision > self.keep
                 && spare
+                && old.can_save(next, None)
                 && self.saved[0]
                     .as_deref()
-                    .is_some_and(|start| start.revision == self.keep && old.fits_with(Some(start)))
-                && old.can_save(next, None)
+                    .is_none_or(|l| old.fits_with(Some(l)))
             {
                 self.saved[1] = Some(old.clone());
             }
