@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { getClient } from '@sentry/browser';
+import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
 import { withErrorReporting } from '../report.ts';
 
@@ -17,12 +17,13 @@ function receiver() {
   return { reporter, items };
 }
 
-const anonymous = { tags: [], breadcrumbs: [], userId: null };
+const anonymous = { tags: [], breadcrumbs: [], userId: null, trace: null };
 
 test('concurrent reports keep their own identity, breadcrumbs and deployment tags', async () => {
   const previous = getClient();
   const { reporter, items } = receiver();
   const details = {
+    trace: null,
     userId: 'user-7',
     tags: [{ key: 'ota_updates.channel', value: 'preview' }, { key: 'screen', value: 'cart' }],
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
@@ -46,6 +47,56 @@ test('concurrent reports keep their own identity, breadcrumbs and deployment tag
   expect(message.user?.id).toBeUndefined();
   expect(message.tags?.screen).toBeUndefined();
   expect(message.breadcrumbs ?? []).toHaveLength(0);
+});
+
+test('each trace binds only its own errors, logs and metrics across overlapping calls', async () => {
+  const client = getClient();
+  const previous = getActiveSpan();
+  const { reporter, items } = receiver();
+  const start = name => reporter.beginTrace({ name, operation: 'task' });
+  const [a, b] = await Promise.all([start('Checkout'), start('Search')]);
+  expect(a.traceId).not.toBe(b.traceId);
+  expect(getActiveSpan()).toBe(previous);
+  expect(getClient()).toBe(client);
+  const attributes = [{ key: 'reason', value: 'expired' }];
+  const first = await reporter.captureException({
+    name: 'CouponError', message: 'Expired', code: 42, frames: [],
+    details: { ...anonymous, trace: a, userId: 'customer' },
+  });
+  const second = await reporter.captureMessage({ message: 'Ready', details: { ...anonymous, trace: b } });
+  await reporter.log({ level: 'warn', message: 'Rejected', attributes, trace: a });
+  await reporter.metric({ kind: 'count', name: 'reject', value: 1, attributes, trace: a });
+  await reporter.finishTrace({ trace: b, failed: false, attributes: [] });
+  await reporter.finishTrace({ trace: a, failed: true, attributes });
+  await expect(reporter.finishTrace({ trace: a, failed: true, attributes })).rejects.toThrow();
+  await reporter.destroy();
+  expect(getActiveSpan()).toBe(previous);
+  expect(getClient()).toBe(client);
+  const eventTrace = id => items.find(([, item]) => item.event_id === id)[1].contexts.trace;
+  expect(eventTrace(first)).toMatchObject({ trace_id: a.traceId, span_id: a.spanId });
+  expect(eventTrace(second)).toMatchObject({ trace_id: b.traceId, span_id: b.spanId });
+  const batch = type => items.filter(([header]) => header.type === type).flatMap(([, d]) => d.items);
+  const spans = batch('span');
+  expect(spans).toHaveLength(2);
+  const checkout = spans.find(span => span.span_id === a.spanId);
+  expect(checkout).toMatchObject({ trace_id: a.traceId, status: 'error' });
+  expect(checkout.attributes.reason.value).toBe('expired');
+  for (const type of ['log', 'trace_metric']) {
+    const [entry] = batch(type);
+    expect(entry.trace_id).toBe(a.traceId);
+    expect(entry.attributes['user.id']).toBeUndefined();
+  }
+});
+
+test('unmounting one app closes its abandoned spans without affecting another app', async () => {
+  const left = receiver();
+  const right = receiver();
+  const trace = await left.reporter.beginTrace({ name: 'Checkout', operation: 'task' });
+  await expect(right.reporter.finishTrace({ trace, failed: false, attributes: [] })).rejects.toThrow();
+  await left.reporter.destroy();
+  await right.reporter.destroy();
+  expect(left.items.find(([item]) => item.type === 'span')[1].items[0].trace_id).toBe(trace.traceId);
+  expect(right.items).toHaveLength(0);
 });
 
 test('an application failure keeps its original stack and is rethrown unchanged', async () => {

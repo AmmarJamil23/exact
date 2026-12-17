@@ -5,6 +5,8 @@ import Foundation
 import struct ExactModules.CallContext
 
 final class ReporterModule: ExactModule {
+  private var active: [String: any Span] = [:]
+
   private func start() {
     guard !SentrySDK.isEnabled else { return }
     SentrySDK.start { options in
@@ -12,6 +14,9 @@ final class ReporterModule: ExactModule {
       options.environment = "development"
       options.enableAutoSessionTracking = false
       options.enableAutoBreadcrumbTracking = false
+      options.enableAutoPerformanceTracing = false
+      options.enableNetworkTracking = false
+      options.tracesSampleRate = 1
       options.sendDefaultPii = false
       // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
       options.initialScope = { scope in
@@ -26,6 +31,12 @@ final class ReporterModule: ExactModule {
       }
       options.beforeSendLog = { log in
         log.attributes["user.id"] = nil
+        if let trace = log.attributes.removeValue(forKey: "report.trace")?.value as? String,
+          let span = log.attributes.removeValue(forKey: "report.span")?.value as? String
+        {
+          log.traceId = SentryId(uuidString: trace)
+          log.spanId = SpanId(value: span)
+        }
         return log
       }
       options.beforeSendMetric = { metric in
@@ -36,9 +47,44 @@ final class ReporterModule: ExactModule {
     }
   }
 
-  private func scope(for details: ReportContext) -> Scope {
+  func beginTrace(context: CallContext, args: LocalReporter_BeginTraceArgs) async throws
+    -> ReportTrace
+  {
+    guard active.count < 64 else { throw ReportError.invalidTrace }
+    start()
+    let span = SentrySDK.startTransaction(
+      name: args.name, operation: args.operation, bindToScope: false)
+    let id = span.spanId.sentrySpanIdString
+    active[id] = span
+    return ReportTrace(
+      traceId: span.traceId.sentryIdString, spanId: id, name: args.name, operation: args.operation,
+      startedAt: Date().timeIntervalSince1970 * 1000)
+  }
+
+  private func running(_ trace: ReportTrace) throws -> any Span {
+    guard let span = active[trace.spanId], span.traceId.sentryIdString == trace.traceId else {
+      throw ReportError.invalidTrace
+    }
+    return span
+  }
+
+  func finishTrace(context: CallContext, args: LocalReporter_FinishTraceArgs) async throws {
+    let span = try running(args.trace)
+    active[args.trace.spanId] = nil
+    for field in args.attributes { span.setData(value: field.value, key: field.key) }
+    span.finish(status: args.failed ? .internalError : .ok)
+  }
+
+  override func destroy() {
+    for span in active.values { span.finish(status: .cancelled) }
+    active.removeAll()
+    super.destroy()
+  }
+
+  private func scope(for details: ReportContext) throws -> Scope {
     start()
     let scope = Scope()
+    if let trace = details.trace { scope.span = try running(trace) }
     if let id = details.userId, !id.isEmpty {
       scope.setUser(User(userId: id))
     } else {
@@ -61,7 +107,7 @@ final class ReporterModule: ExactModule {
   func captureException(context: CallContext, args: LocalReporter_CaptureExceptionArgs) async throws
     -> String
   {
-    let scope = scope(for: args.details)
+    let scope = try scope(for: args.details)
     if !args.frames.isEmpty {
       let frames = args.frames.map { item in
         let frame = Frame()
@@ -94,7 +140,12 @@ final class ReporterModule: ExactModule {
 
   func log(context: CallContext, args: LocalReporter_LogArgs) async throws {
     start()
-    let fields = args.attributes.reduce(into: [String: Any]()) { $0[$1.key] = $1.value }
+    var fields = args.attributes.reduce(into: [String: Any]()) { $0[$1.key] = $1.value }
+    if let trace = args.trace {
+      let span = try running(trace)
+      fields["report.trace"] = span.traceId.sentryIdString
+      fields["report.span"] = span.spanId.sentrySpanIdString
+    }
     let logger = SentrySDK.logger
     switch args.level {
     case "trace": logger.trace(args.message, attributes: fields)
@@ -111,6 +162,11 @@ final class ReporterModule: ExactModule {
     guard args.value.isFinite else { throw ReportError.invalidMetric }
     start()
     var options = SentryMetricOptions()
+    if let trace = args.trace {
+      let scope = Scope()
+      scope.span = try running(trace)
+      options.scope = scope
+    }
     for item in args.attributes { options.attributes[item.key] = item.value }
     switch args.kind {
     case "count":
@@ -137,6 +193,6 @@ final class ReporterModule: ExactModule {
   }
 
   private enum ReportError: Error {
-    case invalidLevel, invalidMetric, invalidFeedback
+    case invalidLevel, invalidMetric, invalidFeedback, invalidTrace
   }
 }

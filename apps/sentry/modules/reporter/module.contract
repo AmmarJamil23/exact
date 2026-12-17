@@ -15,15 +15,26 @@ type ReportFrame = {
   column: int,
 }
 
+type ReportTrace = {
+  traceId: string,
+  spanId: string,
+  name: string,
+  operation: string,
+  startedAt: number,
+}
+
 type ReportContext = {
   tags: ReportTag[],
   breadcrumbs: ReportBreadcrumb[],
   userId: string?,
+  trace: ReportTrace?,
 }
 
 module:
+  async beginTrace(name: string, operation: string) -> ReportTrace
+  async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[]) -> unit
   async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[]) -> string
   async captureMessage(message: string, details: ReportContext) -> string
-  async log(level: string, message: string, attributes: ReportTag[]) -> unit
-  async metric(kind: string, name: string, value: number, attributes: ReportTag[]) -> unit
+  async log(level: string, message: string, attributes: ReportTag[], trace: ReportTrace?) -> unit
+  async metric(kind: string, name: string, value: number, attributes: ReportTag[], trace: ReportTrace?) -> unit
   async feedback(eventId: string, message: string) -> unit

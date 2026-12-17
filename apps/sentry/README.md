@@ -136,7 +136,18 @@ Press **Send test error** and match the ID as on the web. Look for
 
 The test error also records a warning log and increments
 `checkout.coupon_rejected`. Both include `reason=expired`. Leave the app
-open for the SDK to flush these batches. The module accepts counters,
+open for the SDK to flush these batches. Match the error's
+`contexts.trace.trace_id` to the `Apply coupon` trace, log and metric.
+The browser sends a span. The native SDKs send a transaction.
+
+Start a trace with `beginTrace({ name, operation })`. Pass its return
+value as `details.trace` on errors or messages, or `trace` on logs and
+metrics. Always call `finishTrace({ trace, failed, attributes })` once
+in a `finally` block. Use `null` when a report is unrelated to a trace.
+The development sample records every manual trace. Choose a sampling
+policy before enabling tracing in a hosted project.
+
+The module accepts counters,
 gauges and distributions. Use a nonnegative whole number for a count.
 Keep customer IDs, free text and other high-cardinality values out of
 metric attributes.
@@ -150,7 +161,7 @@ report can still fail in transit.
 
 This optional test deliberately terminates the sample. Use only the
 temporary simulator copy. In `$reporter/apple/Reporter.swift`, insert this
-line immediately after `let scope = scope(for: args.details)` in
+line immediately after `let scope = try scope(for: args.details)` in
 `captureException`.
 
 ```swift
@@ -193,6 +204,7 @@ export async function submit(): Promise<string> {
     frames: locations,
     details: {
       userId: null,
+      trace: null,
       tags: [{ key: 'screen', value: 'checkout' }],
       breadcrumbs: [{ category: 'ui.action', message: 'Submit order' }],
     },

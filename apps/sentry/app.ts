@@ -1,4 +1,6 @@
-import { captureException, captureMessage, feedback, log, metric, type ReportContext } from 'local/reporter';
+import {
+  beginTrace, captureException, captureMessage, feedback, finishTrace, log, metric, type ReportContext,
+} from 'local/reporter';
 import { withErrorReporting } from './report';
 
 function rejectCoupon(): never {
@@ -6,23 +8,29 @@ function rejectCoupon(): never {
 }
 
 export async function applyCoupon(): Promise<string> {
+  const trace = await beginTrace({ name: 'Apply coupon', operation: 'checkout.coupon' });
   const details: ReportContext = {
+    trace,
     userId: 'demo-customer',
     tags: [{ key: 'screen', value: 'checkout' }],
     breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
   };
 
-  const eventId = await withErrorReporting(
-    rejectCoupon,
-    locations => captureException({
-      name: 'CheckoutError', code: 42, message: 'The coupon has expired.', details, frames: locations,
-    }),
-    id => id,
-  );
   const attributes = [{ key: 'reason', value: 'expired' }];
-  await log({ level: 'warn', message: 'Coupon rejected', attributes });
-  await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes });
-  return eventId;
+  try {
+    const eventId = await withErrorReporting(
+      rejectCoupon,
+      locations => captureException({
+        name: 'CheckoutError', code: 42, message: 'The coupon has expired.', details, frames: locations,
+      }),
+      id => id,
+    );
+    await log({ level: 'warn', message: 'Coupon rejected', attributes, trace });
+    await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes, trace });
+    return eventId;
+  } finally {
+    await finishTrace({ trace, failed: true, attributes });
+  }
 }
 
 export async function sendFeedback(eventId: string, message: string): Promise<string> {
@@ -33,6 +41,6 @@ export async function sendFeedback(eventId: string, message: string): Promise<st
 export async function sendMessage(): Promise<string> {
   return captureMessage({
     message: 'Checkout opened',
-    details: { userId: null, tags: [], breadcrumbs: [] },
+    details: { userId: null, tags: [], breadcrumbs: [], trace: null },
   });
 }

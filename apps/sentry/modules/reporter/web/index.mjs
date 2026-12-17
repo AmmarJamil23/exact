@@ -1,5 +1,6 @@
 import {
   BrowserClient, Scope, captureFeedback, defaultStackParser, logger, makeFetchTransport, metrics,
+  startInactiveSpan, withActiveSpan, withScope,
 } from '@sentry/browser';
 
 function fields(attributes) {
@@ -18,8 +19,10 @@ export function createReporter(transport) {
     stackParser: defaultStackParser,
     integrations: [],
     sendDefaultPii: false,
+    tracesSampleRate: 1,
   });
   client.init();
+  const active = new Map();
 
   function newScope() {
     const scope = new Scope();
@@ -27,18 +30,42 @@ export function createReporter(transport) {
     return scope;
   }
 
-  function scopeFor({ userId, tags, breadcrumbs }) {
-    const scope = newScope();
+  function inTrace(trace, callback) {
+    if (!trace) return callback(newScope());
+    const running = active.get(trace.spanId);
+    if (!running || running.traceId !== trace.traceId) throw new Error('Inactive trace');
+    // keep the sdk's ambient scope limited to the synchronous call that records the item.
+    return withScope(running.scope.clone(), () => withActiveSpan(running.span, callback));
+  }
+
+  function applyDetails(scope, { userId, tags, breadcrumbs }) {
     if (userId) scope.setUser({ id: userId });
     for (const { key, value } of tags) scope.setTag(key, value);
     for (const crumb of breadcrumbs) scope.addBreadcrumb(crumb);
-    return scope;
   }
 
   return {
+    async beginTrace({ name, operation }) {
+      if (active.size >= 64) throw new Error('Too many active traces');
+      const scope = newScope();
+      const startedAt = Date.now();
+      const span = withScope(scope, () => startInactiveSpan({
+        name, op: operation, scope, forceTransaction: true, parentSpan: null,
+      }));
+      const { traceId, spanId } = span.spanContext();
+      active.set(spanId, { span, scope, traceId });
+      return { name, operation, traceId, spanId, startedAt };
+    },
+    async finishTrace({ trace, failed, attributes }) {
+      inTrace(trace, () => {
+        const { span } = active.get(trace.spanId);
+        active.delete(trace.spanId);
+        span.setAttributes(fields(attributes));
+        span.setStatus(failed ? { code: 2, message: 'internal_error' } : { code: 1 });
+        span.end();
+      });
+    },
     async captureException({ name, message, code, details, frames }) {
-      const scope = scopeFor(details);
-      scope.setContext('error', { code });
       const value = { type: name, value: message };
       if (frames.length) {
         value.stacktrace = {
@@ -48,25 +75,32 @@ export function createReporter(transport) {
           })),
         };
       }
-      return scope.captureEvent({ level: 'error', exception: { values: [value] } });
+      return inTrace(details.trace, scope => {
+        applyDetails(scope, details);
+        scope.setContext('error', { code });
+        return scope.captureEvent({ level: 'error', exception: { values: [value] } });
+      });
     },
     async captureMessage({ message, details }) {
-      return scopeFor(details).captureEvent({ message, level: 'info' });
+      return inTrace(details.trace, scope => {
+        applyDetails(scope, details);
+        return scope.captureEvent({ message, level: 'info' });
+      });
     },
-    async log({ level, message, attributes }) {
+    async log({ level, message, attributes, trace }) {
       if (!['trace', 'debug', 'info', 'warn', 'error', 'fatal'].includes(level)) {
         throw new Error('Unknown log level');
       }
-      logger[level](message, fields(attributes), { scope: newScope() });
+      inTrace(trace, scope => logger[level](message, fields(attributes), { scope }));
     },
-    async metric({ kind, name, value, attributes }) {
+    async metric({ kind, name, value, attributes, trace }) {
       if (!['count', 'gauge', 'distribution'].includes(kind) || !Number.isFinite(value)) {
         throw new Error('Invalid metric');
       }
       if (kind === 'count' && (!Number.isSafeInteger(value) || value < 0)) {
         throw new Error('A count must be a nonnegative integer');
       }
-      metrics[kind](name, value, { attributes: fields(attributes), scope: newScope() });
+      inTrace(trace, scope => metrics[kind](name, value, { attributes: fields(attributes), scope }));
     },
     async feedback({ eventId, message }) {
       if (!/^[0-9a-f]{32}$/.test(eventId) || /^0+$/.test(eventId) || !message.trim()) {
@@ -75,6 +109,11 @@ export function createReporter(transport) {
       captureFeedback({ message, associatedEventId: eventId, source: 'custom' }, {}, newScope());
     },
     destroy() {
+      for (const { span, scope } of active.values()) {
+        span.setStatus({ code: 2, message: 'cancelled' });
+        withScope(scope, () => span.end());
+      }
+      active.clear();
       return client.close(2000);
     },
   };
