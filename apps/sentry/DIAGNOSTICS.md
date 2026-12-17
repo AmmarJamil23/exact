@@ -255,6 +255,31 @@ their own settings. Pass the quiet recorder to each nested operation.
 
 ## Measure work inside a trace
 
+Wrap an asynchronous [module operation](../../modules/AUTHORING.md)
+with `traceModule`. For example, the Shop sample's item code provider
+normalizes a submitted code. Measure the call from TypeScript like this.
+
+```ts
+import { normalize } from 'local/item-code';
+import { addBreadcrumb, beginTrace, captureException, finishTrace, getBreadcrumbs } from 'local/reporter';
+import { traceModule } from './report';
+
+export function normalizeCode(value: string) {
+  const recorder = { beginTrace, finishTrace, captureException, addBreadcrumb, getBreadcrumbs };
+  return traceModule(recorder, {
+    module: 'local/item-code', method: 'normalize', captureFailures: recorder,
+  }, () => normalize({ value }));
+}
+```
+
+Use a static package and method name. The `exact.module` span covers
+the round trip through the provider. Pass `parent` to nest it under
+the action. A rejected call keeps its original error. The optional
+`captureFailures` reports a `ModuleError` with the TypeScript caller,
+package and method. Omit it if an outer handler already reports the
+error. Arguments, results and provider error text stay out of the
+report. The helper skips calls to the reporter itself.
+
 Inside `withTrace`, check `trace?.sampled` before doing expensive work
 for a span. The SDK makes the sampling decision. To annotate just this
 span as work progresses, import `setSpanAttributes` from `local/reporter`.

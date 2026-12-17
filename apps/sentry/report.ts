@@ -250,6 +250,52 @@ export function traceNavigation<T>(
   });
 }
 
+// measure just the named invocation. arguments, results and provider error text stay with the app.
+export function traceModule<T>(
+  recorder: Tracing & Steps,
+  call: { module: string; method: string; parent?: ReportTrace | null; captureFailures?: Exceptions },
+  invoke: () => Promise<T>,
+): Promise<T> {
+  const { module, method, parent, captureFailures } = call;
+  if (typeof module !== 'string' || !/^(?:local|@exact)\/[a-z][a-z0-9-]{0,63}$/.test(module) ||
+      module === 'local/reporter' || typeof method !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(method)) {
+    return Promise.resolve().then(invoke);
+  }
+  const name = module + '.' + method;
+  // a synchronous wrapper contributes exactly one frame on both ibex and the browser.
+  const source = captureFailures ? new Error() : null;
+  const fields = reportFields({ module, method });
+  return withTrace(recorder, { name, operation: 'exact.module', parent }, async (trace, outcome) => {
+    outcome.attributes = reportFields({ 'code.namespace': module, 'code.function.name': method });
+    async function remember(level: string) {
+      if (recorder.addBreadcrumb) await recordBreadcrumb(recorder, {
+        category: 'exact.module', message: name, level, data: fields,
+      });
+    }
+    let value: T;
+    try {
+      value = await invoke();
+    } catch (original) {
+      await remember('error');
+      if (captureFailures && source) {
+        try {
+          await captureFailure(captureFailures, {
+            name: 'ModuleError', message: name + ' failed', code: 0,
+            request: null, frames: framesOf(source).slice(0, -1), causes: [], bundleDebugId,
+            details: context(captureFailures, {
+              trace, fingerprint: ['exact.module', module, method],
+              contexts: [{ name: 'exact_module', ...fields }],
+            }),
+          }, original);
+        } catch {}
+      }
+      throw original;
+    }
+    await remember('info');
+    return value;
+  });
+}
+
 function matchesStatus(config: FailedRequests, status: number): boolean {
   if (!config.statusCodes) return status >= 500;
   return config.statusCodes.some(code => typeof code === 'number'
