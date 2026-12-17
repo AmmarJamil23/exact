@@ -12,7 +12,7 @@ export function reportingOptions(
 ): ReportDeployment {
   const { androidAnr, ...settings } = options;
   return {
-    release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null,
+    release: null, dist: null, trackSessions: false, sessionTrackingIntervalMillis: null, shutdownTimeout: 2000,
     maxBreadcrumbs: 100, maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     sendClientReports: true, enableLogs: true, enableMetrics: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,

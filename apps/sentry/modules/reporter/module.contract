@@ -81,6 +81,7 @@ type ReportDeployment = {
   dist: string?,
   trackSessions: bool,
   sessionTrackingIntervalMillis: int?,
+  shutdownTimeout: int,
   maxBreadcrumbs: int,
   maxCacheItems: int?,
   maxQueueSize: int?,

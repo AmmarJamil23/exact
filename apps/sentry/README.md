@@ -632,6 +632,11 @@ the SDK. Native shutdown affects every window in the process. On the web
 it closes only that mount and removes its observers. Browser spans
 expose cancellation in `sentry.status.message`.
 
+The SDK gets 2,000 milliseconds by default to flush on shutdown.
+Set `shutdownTimeout` in `reportingOptions` to a whole number between
+1 and 10,000 milliseconds. This setting controls the SDK's wait.
+Ending spans, stopping recorders and other teardown can add time.
+
 Wait for shutdown to finish before calling `initialize` again. The new
 client needs its own deployment and fresh traces. Calls in between
 cannot restart reporting. Shutdown can wait on I/O. Keep it outside

@@ -124,6 +124,9 @@ final class ReporterModule: ExactModule {
         options: .regularExpression) != nil,
       let url = URLComponents(string: dsn), (url.port ?? 0) <= 65535
     else { throw ReportError.invalidDestination }
+    guard (1...10_000).contains(args.deployment.shutdownTimeout) else {
+      throw ReportError.invalidTimeout
+    }
     if let interval = args.deployment.sessionTrackingIntervalMillis,
       !(0...9_007_199_254_740_991).contains(interval)
     {
@@ -324,6 +327,7 @@ final class ReporterModule: ExactModule {
       if let release = deployment.release { options.releaseName = release }
       if let dist = deployment.dist { options.dist = dist }
       options.enableAutoSessionTracking = deployment.trackSessions
+      options.shutdownTimeInterval = Double(deployment.shutdownTimeout) / 1000
       if let limit = deployment.maxCacheItems { options.maxCacheItems = UInt(limit) }
       if let interval = deployment.sessionTrackingIntervalMillis {
         options.sessionTrackingIntervalMillis = UInt(interval)

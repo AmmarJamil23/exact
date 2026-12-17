@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { formatLog, reportingOptions, reportLog, reportMessage, reportMetric, withScope, withTrace } from '../report.ts';
 import { defaults, receiver } from './receiver.mjs';
+import { createReporter } from '../modules/reporter/web/index.mjs';
 
 test('collection switches are independent and take effect again after shutdown', async () => {
   const { reporter, items } = receiver();
@@ -136,4 +137,25 @@ test('startup snapshots settings and refuses a silent change to collection on th
   expect(items.map(([h]) => h.type)).toEqual(['event', 'log']);
   expect(items[0][1].contexts.stage.track).toBe('beta');
   expect(items[1][1].items.map(item => item.body)).toEqual(['accepted']);
+});
+
+test('shutdown and explicit flush use independent timeouts in milliseconds', async () => {
+  const waits = [];
+  const reporter = createReporter(() => ({
+    async send() { return { statusCode: 200 }; },
+    async flush(timeout) { waits.push(timeout); return true; },
+  }));
+  for (const timeout of [NaN, 0, -1, 1.5, 10_001]) {
+    await expect(reporter.initialize({ deployment: { ...defaults, shutdownTimeout: timeout } }))
+      .rejects.toThrow('Invalid shutdown timeout');
+    expect(await reporter.isEnabled()).toBe(false);
+  }
+  for (const shutdownTimeout of [1, 385, 10_000]) {
+    await reporter.initialize({ deployment: reportingOptions({ ...defaults, shutdownTimeout }) });
+    await reporter.flush({ timeoutMs: 405 });
+    await reporter.shutdown();
+  }
+  await reporter.initialize({ deployment: reportingOptions(defaults) });
+  await reporter.destroy();
+  expect(waits).toEqual([405, 1, 405, 385, 405, 10_000, 2000]);
 });

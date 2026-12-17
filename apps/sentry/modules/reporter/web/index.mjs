@@ -100,6 +100,8 @@ function validate(deployment) {
   if (deployment.trackSessions && !deployment.release) {
     throw new Error('Release health requires a release');
   }
+  const timeout = deployment.shutdownTimeout ?? 2000;
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 10_000) throw new Error('Invalid shutdown timeout');
   const interval = deployment.sessionTrackingIntervalMillis;
   if (interval != null && (!Number.isSafeInteger(interval) || interval < 0)) {
     throw new Error('Invalid session interval');
@@ -331,8 +333,9 @@ export function createReporter(transport, retryOffline = false, context) {
       session = undefined;
     }
     tags = undefined;
+    const timeout = settings.shutdownTimeout ?? 2000;
     settings = undefined;
-    return previous.close(2000);
+    return previous.close(timeout);
   }
 
   function close() {

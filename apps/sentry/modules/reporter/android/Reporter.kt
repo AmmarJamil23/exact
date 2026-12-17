@@ -60,6 +60,7 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     val dsn = deployment.dsn
     require(dsn.length <= 512 && destination.matches(dsn) && java.net.URI(dsn).port <= 65535)
     require(deployment.errorSampleRate in 0.0..1.0)
+    require(deployment.shutdownTimeout in 1L..10_000L)
     deployment.sessionTrackingIntervalMillis?.let { require(it in 0..9_007_199_254_740_991L) }
     require(deployment.maxBreadcrumbs in 0L..100L)
     deployment.maxCacheItems?.let { require(it in 1L..100L) }
@@ -250,6 +251,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.anrProfilingSampleRate = anr.profileSampleRate
                 }
                 options.isEnableAutoSessionTracking = deployment.trackSessions
+                options.shutdownTimeoutMillis = deployment.shutdownTimeout
                 options.maxBreadcrumbs = deployment.maxBreadcrumbs.toInt()
                 deployment.maxCacheItems?.let { options.maxCacheItems = it.toInt() }
                 deployment.maxQueueSize?.let { options.maxQueueSize = it.toInt() }
