@@ -53,6 +53,8 @@ pub enum WindowEvent {
     ResizeWithInsets(Viewport, SafeAreaInsets, Option<WindowInsets>),
     #[cfg(any(exact_host_appkit, test))]
     Owner(ContentOwnerId, Option<OwnerSample>),
+    #[cfg(any(exact_host_appkit, test))]
+    Sheet(ContentOwnerId, OwnerSample, Box<SheetGeometry>),
     #[cfg(exact_host_appkit)]
     TextScale(f32),
     PresentedDialogs(Vec<Node>),
@@ -608,6 +610,19 @@ where
     ) -> Result<Sequence, Verdict> {
         self.enqueue(
             Call::Window(WindowEvent::Owner(owner, sample)),
+            Admission::ReserveOrWake,
+        )
+    }
+
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn update_sheet(
+        &self,
+        owner: ContentOwnerId,
+        sample: OwnerSample,
+        geometry: SheetGeometry,
+    ) -> Result<Sequence, Verdict> {
+        self.enqueue(
+            Call::Window(WindowEvent::Sheet(owner, sample, Box::new(geometry))),
             Admission::ReserveOrWake,
         )
     }

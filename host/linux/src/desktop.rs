@@ -653,7 +653,7 @@ impl WindowState {
         ground.pending.replace(Some(frame.receipt.id));
         self.ground.queue_draw();
         if frame.activation {
-            native::draw_activation(&self.window);
+            native::draw_input(self.window.upcast_ref());
         }
         Ok(())
     }

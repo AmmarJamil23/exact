@@ -117,6 +117,13 @@ pub(crate) fn emit_optional_host_links(
                 "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
                 selected.window_content_insets, selected.screen_insets, selected.native_chain
             ));
+            if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
+                header.push_str(&format!(
+                    "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
+                     int32_t {prefix}update_sheet(void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *);\n"
+                ));
+                swift.push_str(&format!("private let reportSheet = {prefix}update_sheet\n"));
+            }
             swift.push_str(include_str!("../swift/WindowInsets.swift"));
         } else {
             swift.push_str(include_str!("../swift/ViewInsets.swift"));
@@ -626,6 +633,11 @@ fn emit_router_and_href_links(selected: &SelectedPlan, swift: &mut String) {
         );
     }
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
+        swift.push_str(if selected.native_chain {
+            include_str!("../swift/SheetChain.swift")
+        } else {
+            include_str!("../swift/PlainSheet.swift")
+        });
         swift.push_str(include_str!("../swift/RouteOwners.swift"));
         swift.push_str(include_str!("../swift/RoutePlacement.swift"));
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
