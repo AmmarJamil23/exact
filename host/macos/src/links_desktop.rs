@@ -1,8 +1,72 @@
 //! Opt-in macOS link emitters for native form controls (`Select`/`Checkbox`/`Switch`/`Range`),
-//! multi-layer `BoxShadow`, `Shortcut`s, `ContextMenu`s, `ExactApp` multi-window, and ordered
-//! `HostCommand`s (`LLP 1258.001` D1-D3, `LLP 1258.003` D2, `P9`).
+//! multi-layer `BoxShadow`, `Shortcut`s, `ContextMenu`s, `ExactApp` multi-window, ordered
+//! `HostCommand`s and text selection (`LLP 1258.001` D1-D3, `LLP 1258.003` D2, `P9`).
 
 use crate::build::SelectedPlan;
+
+pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
+    if selected.field_selection || selected.document_selection {
+        swift.push_str(include_str!("../swift/SelectionEvents.swift"));
+        if selected.field {
+            swift.push_str("extension SessionView { var selections: MacSelections { fieldViews.selections } }\n");
+        } else {
+            swift.push_str(
+                r#"
+extension SessionView {
+  var selections: MacSelections {
+    if let state = fieldStorage as? MacSelections { return state }
+    let state = MacSelections()
+    fieldStorage = state
+    return state
+  }
+}
+"#,
+            );
+        }
+        swift.push_str(&format!(
+            "let macMeasuresRanges = {}\n",
+            selected.range_frame
+        ));
+    } else {
+        swift.push_str("struct MacSelections {}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
+    }
+    if selected.field_selection {
+        swift.push_str(include_str!("../swift/SelectionCommands.swift"));
+    } else {
+        swift.push_str(r#"
+struct MacFieldSelection {
+  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}
+  @inline(__always) func reset() {}
+  @inline(__always) func refresh() {}
+}
+struct MacFieldCommandStub {
+  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }
+}
+typealias MacFieldCommand = MacFieldCommandStub
+"#);
+    }
+    if selected.document_selection {
+        swift.push_str(
+            r#"
+typealias MacDocumentSelection = MacSelectionWatch
+@MainActor func clearMacDocumentSelection(_ host: SessionView) {
+  for case let view as SceneTextView in host.views.values {
+    guard let reader = MacParagraph.reader(view), reader.selectedRange().length > 0,
+      reader.window === macInputWindow(host) else { continue }
+    reader.setSelectedRange(NSRange(location: 0, length: 0))
+  }
+}
+"#,
+        );
+    } else {
+        swift.push_str(r#"
+struct MacDocumentSelection {
+  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView, paragraph: Bool) {}
+}
+@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}
+"#);
+    }
+}
 
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     if selected.archive_plan.clipboard_writer {
