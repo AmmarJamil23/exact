@@ -800,7 +800,13 @@ in the same call to `reportingOptions`.
 
 ```ts
 mobileReplay: { sessionSampleRate: 0, onErrorSampleRate: 1 },
+replaysSessionQuality: 'medium',
 ```
+
+Choose `'low'`, `'medium'` (the default) or `'high'` for mobile video.
+Low reduces resolution. High lets the encoder use a higher bit rate.
+This choice leaves masking and sampling unchanged. The web recorder
+uses layout events and has no video quality setting.
 
 Rebuild on iOS or Android. On Android, include the optional recorder
 when preparing the copy. Use a new directory and keep the loopback

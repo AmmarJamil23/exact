@@ -88,6 +88,11 @@ final class ReporterModule: ExactModule {
       (0...1).contains(args.deployment.androidAnr?.profileSampleRate ?? 0),
       (0...1).contains(args.deployment.webProfile?.sampleRate ?? 0)
     else { throw ReportError.invalidSampleRate }
+    if let quality = args.deployment.replaysSessionQuality,
+      !["low", "medium", "high"].contains(quality)
+    {
+      throw ReportError.invalidReplayQuality
+    }
     for replay in [args.deployment.mobileReplay, args.deployment.webReplay].compactMap({ $0 }) {
       guard (0...1).contains(replay.sessionSampleRate), (0...1).contains(replay.onErrorSampleRate)
       else { throw ReportError.invalidSampleRate }
@@ -280,6 +285,11 @@ final class ReporterModule: ExactModule {
           options.screenshot.maskedViewClasses = customDrawingViews()
         }
         if let replay = deployment.mobileReplay {
+          switch deployment.replaysSessionQuality {
+          case "low": options.sessionReplay.quality = .low
+          case "high": options.sessionReplay.quality = .high
+          default: options.sessionReplay.quality = .medium
+          }
           options.sessionReplay.maskAllText = true
           options.sessionReplay.maskAllImages = true
           options.sessionReplay.maskedViewClasses = customDrawingViews()
@@ -719,6 +729,7 @@ final class ReporterModule: ExactModule {
   private enum ReportError: Error {
     case inactive, sdkInUse, invalidDestination, invalidLimit
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
-      replayRequiresSessions, invalidTimeout, invalidAttachment, invalidTimestamp
+      replayRequiresSessions, invalidReplayQuality, invalidTimeout, invalidAttachment,
+      invalidTimestamp
   }
 }

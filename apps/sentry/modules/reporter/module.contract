@@ -94,6 +94,7 @@ type ReportDeployment = {
   webProfile: ReportWebProfile?,
   webInteractions: bool,
   mobileReplay: ReportReplay?,
+  replaysSessionQuality: string?,
   webReplay: ReportReplay?,
   tags: ReportTag[],
   contexts: ReportSection[],

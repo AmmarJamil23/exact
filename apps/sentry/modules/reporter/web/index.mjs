@@ -111,6 +111,10 @@ function validate(deployment) {
   if (deployment.androidAnr) {
     rates.push(deployment.androidAnr.nonFatalSampleRate, deployment.androidAnr.profileSampleRate);
   }
+  const quality = deployment.replaysSessionQuality;
+  if (quality != null && !['low', 'medium', 'high'].includes(quality)) {
+    throw new Error('Invalid replay quality');
+  }
   for (const config of [deployment.mobileReplay, deployment.webReplay]) {
     if (config) rates.push(config.sessionSampleRate, config.onErrorSampleRate);
   }

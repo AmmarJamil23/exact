@@ -24,7 +24,8 @@ test('a minimal deployment records errors with fresh metadata and no optional te
     maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
-    webProfile: null, webInteractions: false, mobileReplay: null, webReplay: null, tags: [], contexts: [],
+    webProfile: null, webInteractions: false, mobileReplay: null, replaysSessionQuality: null, webReplay: null,
+    tags: [], contexts: [],
   });
   await reporter.initialize({ deployment });
   const action = { name: 'Sync', operation: 'sync' };
@@ -666,7 +667,7 @@ test('measurements belong to the root of the supplied span and metrics retain un
   expect(sent('trace_metric')[0]).toMatchObject({ trace_id: a.traceId, value: 997, unit: 'byte' });
 });
 
-test('mobile replay rates are validated without starting a browser recording', async () => {
+test('mobile replay settings are validated without starting a browser recording', async () => {
   const { reporter, items } = receiver();
   const deployment = {
     environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: true,
@@ -677,7 +678,12 @@ test('mobile replay rates are validated without starting a browser recording', a
     const mobileReplay = { ...deployment.mobileReplay, [key]: -1 };
     await expect(reporter.initialize({ deployment: { ...deployment, mobileReplay } })).rejects.toThrow();
   }
-  await reporter.initialize({ deployment });
+  for (const value of ['', 'MEDIUM', 0, true, 'ultra']) {
+    await expect(reporter.initialize({ deployment: { ...deployment, replaysSessionQuality: value } }))
+      .rejects.toThrow('Invalid replay quality');
+    expect(await reporter.isEnabled()).toBe(false);
+  }
+  await reporter.initialize({ deployment: { ...deployment, replaysSessionQuality: 'high' } });
   expect(await reporter.controlReplay({ action: 'start' })).toBe(false);
   expect(await reporter.controlReplay({ action: 'flush' })).toBe(false);
   expect(await reporter.replayId()).toBeNull();

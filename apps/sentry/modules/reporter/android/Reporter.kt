@@ -24,6 +24,7 @@ import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
 import io.sentry.SentryLongDate
+import io.sentry.SentryReplayOptions.SentryReplayQuality
 import io.sentry.SpanContext
 import io.sentry.SpanId
 import io.sentry.SpanStatus
@@ -66,6 +67,7 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     deployment.androidAnr?.let {
         require(it.nonFatalSampleRate in 0.0..1.0 && it.profileSampleRate in 0.0..1.0)
     }
+    deployment.replaysSessionQuality?.let { require(it in listOf("low", "medium", "high")) }
     for (replay in listOfNotNull(deployment.mobileReplay, deployment.webReplay)) {
         require(replay.sessionSampleRate in 0.0..1.0 && replay.onErrorSampleRate in 0.0..1.0)
     }
@@ -231,6 +233,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.sessionReplay.screenshotStrategy = ScreenshotStrategyType.CANVAS
                     options.sessionReplay.isNetworkCaptureBodies = false
                     options.sessionReplay.isCaptureSurfaceViews = false
+                    deployment.replaysSessionQuality?.let {
+                        options.sessionReplay.quality = SentryReplayQuality.valueOf(it.uppercase())
+                    }
                     options.sessionReplay.sessionSampleRate = replay.sessionSampleRate
                     options.sessionReplay.onErrorSampleRate = replay.onErrorSampleRate
                 }
