@@ -13,7 +13,7 @@ fn seeded_fence_edit_restores_multiline_emphasis_and_utf16_positions() {
     let src = "````\r\n\r\n🦊 *one\r\ntwo*\r\n\r\n```\n\n*three*\n";
     let mut doc = Document::new(FIELD, 1, src).unwrap().with_markdown();
     let mut old = doc.markdown().unwrap();
-    assert_eq!(old.context(6), 0..9);
+    assert_eq!(old.context(6), 6..7);
     assert!(!old.line(3).is_empty());
     assert!(!old.line(3).iter().any(|run| run.italic));
     doc.replace(0..4, "").unwrap();
@@ -28,7 +28,7 @@ fn seeded_fence_edit_restores_multiline_emphasis_and_utf16_positions() {
     assert_eq!(closed.line(3), old.line(3));
     assert!(doc.reconcile(FIELD, 2, doc.revision(), "before\n\n*after*"));
     assert_eq!(doc.markdown().unwrap().context(2), 2..3);
-    assert_eq!(old.context(6), 0..9);
+    assert_eq!(old.context(6), 6..7);
 }
 
 #[test]
@@ -189,7 +189,8 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("`` padded `` ", true),
         ("`line\nline` ", true),
         ("` unfinished", false),
-        ("```rust\n", false),
+        ("```rust\n", true),
+        ("~~~rust\r\n**raw**\r\n  ~~~\r\n", false),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),
@@ -245,4 +246,41 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
             offset += line.encode_utf16().count();
         }
     }
+}
+
+#[test]
+fn seeded_code_lines_stay_local_until_a_fence_changes() {
+    let mut doc = Document::new(
+        FIELD,
+        1,
+        "~~~rust\r\n😸\r\n\r\n~~\r\n*tail*\r\n~~~\r\n*after*",
+    )
+    .unwrap()
+    .with_markdown();
+    let mut original = doc.markdown().unwrap();
+    let code = original.line(4);
+    assert_eq!(code.len(), 1);
+    assert_eq!(code[0].rgba, 0x126553ff);
+    assert_eq!(code[0].range, 0..6);
+    assert_eq!(original.context(4), 4..5);
+    assert!(original.line(6).iter().any(|s| s.italic));
+    let at = "~~~rust\r\n😸".encode_utf16().count();
+    doc.replace(at..at, "\n*tail*").unwrap();
+    let mut split = doc.markdown().unwrap();
+    assert_eq!(split.context(2), 2..3);
+    assert_eq!(split.line(2), code);
+    assert_eq!(split.line(5), code);
+    doc.replace(at..at + 7, "").unwrap();
+    assert_eq!(doc.markdown().unwrap().line(4), code);
+    // Joining two code lines creates a closer. The old closer now opens a fence.
+    let end = at + "\r\n\r\n~~".len();
+    doc.replace(end..end, "\n~").unwrap();
+    assert_eq!(doc.markdown().unwrap().line(5), code);
+    doc.replace(end..end + 1, "").unwrap();
+    let mut closed = doc.markdown().unwrap();
+    assert!(closed.line(4).iter().any(|s| s.italic));
+    assert_eq!(closed.line(6).first().unwrap().rgba, code[0].rgba);
+    assert_eq!(original.line(4), code);
+    doc.replace(end..end + 1, "").unwrap();
+    assert_eq!(doc.markdown().unwrap().line(4), code);
 }

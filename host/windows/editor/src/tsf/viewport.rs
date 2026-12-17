@@ -1149,6 +1149,24 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
 impl Store {
     fn early_arrow(&self, at: usize, right: bool) -> Option<Hit> {
         let doc = self.document.borrow();
+        // Moving into the letter on this side of the caret cannot
+        // cross a wrap. The opposite key may enter another row or run.
+        let forward = !self.trailing.get();
+        let next = doc.adjacent(at, forward).ok()?;
+        if next != at {
+            let i = doc.text.utf16_cu_to_char(at.min(next));
+            let c = doc.text.char(i);
+            if at.abs_diff(next) == c.len_utf16()
+                && super::edge::letter_rtl(c) == Some(right != forward)
+                && doc.adjacent(next, !forward).ok() == Some(at)
+                && self.implicit(&doc)
+            {
+                return Some(Hit {
+                    at: next,
+                    trailing: forward,
+                });
+            }
+        }
         if self.multiline {
             let next = inward(&doc, at, right, false)?;
             return self.implicit(&doc).then_some(Hit {

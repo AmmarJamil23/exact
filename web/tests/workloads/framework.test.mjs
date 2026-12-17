@@ -116,6 +116,62 @@ test('spreadsheet recalculates a formula chain with 100 times as many retained c
   }, {dev: true});
 }, 30000);
 
+test('Back restores a keyed opener without copying all its siblings', async () => {
+  const transform = source => source.replace(
+    '      button press=open testId="open"\n        text "Open"',
+    '      scroll testId="master" height=120 width=480\n' +
+    '        for i in range(64) key=i\n' +
+    '          button press=open testId=`open-${i}` height=30 flex-shrink=0\n' +
+    '            text `Open item ${i}`');
+  await suite.run('routes', async ({evaluate, click, wait}) => {
+    const seed = await evaluate(`(() => {
+      const rows = node('master').children, from = Array.from;
+      globalThis.rowCopies = 0;
+      Array.from = function(items, ...args) {
+        if (items === rows) rowCopies++;
+        return from.call(this, items, ...args);
+      };
+      Array.from(rows);
+      return rowCopies;
+    })()`);
+    expect(seed).toBe(1);
+    for (const id of ['open-0', 'open-63']) {
+      await evaluate(`globalThis.openerNode=node('${id}');openerNode.scrollIntoView({block:'nearest'})`);
+      const top = await evaluate("node('master').scrollTop");
+      await click(id);
+      const saved = await evaluate('navigation.entries().at(-2).getState().scroll.nodes.map(row=>row[2])');
+      expect(saved).toEqual([top]);
+      await evaluate("node('draft').focus();rowCopies=0");
+      await click('close');
+      await wait("location.pathname==='/'&&!node('detail')");
+      expect(await evaluate('[document.activeElement===openerNode, rowCopies]')).toEqual([true, 0]);
+    }
+    return {seed};
+  }, {transform});
+}, 30000);
+
+test('history keeps independent offsets for repeated scrollers at one site', async () => {
+  const transform = source => source +
+    '      for i in range(3) key=i\n' +
+    '        scroll testId=`pane-${i}` height=60\n' +
+    '          text "Page" height=480 flex-shrink=0\n';
+  await suite.run('routes', async ({evaluate, click, wait}) => {
+    await evaluate(`{
+      node('pane-0').scrollTop = 75;
+      node('pane-1').scrollTop = 120;
+      node('pane-1').inert = true;
+      node('pane-2').scrollTop = 210;
+    }`);
+    await click('open');
+    const saved = await evaluate('navigation.entries().at(-2).getState().scroll.nodes.map(row=>row[2])');
+    expect(saved).toEqual([75, 210]);
+    await click('close');
+    await wait("location.pathname==='/'&&!node('detail')");
+    await wait("node('pane-0').scrollTop===75 && node('pane-2').scrollTop===210");
+    return {saved};
+  }, {transform});
+}, 30000);
+
 test('navigation pinball retires old screens and restores the URL and stack', async () => {
   await suite.run('routes', async ({call, evaluate, click, frame}) => {
     const rounds = full ? 1000 : 20;
