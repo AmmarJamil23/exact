@@ -129,8 +129,10 @@ bodies through the next-step marks. Disabling sleep keeps the contact
 island active. The high bit (`0x80`) of the rigid-body CCD byte records this
 permission, zero meaning sleep is allowed; the low bit remains the CCD mode.
 An earlier reader refused every CCD byte above one, so no row it admitted
-carries the bit, and an earlier planar row whose reserved bytes are not zero
-keeps sleeping as it did. The reserved bytes are not read.
+carries the bit. In both tiers a step with a body whose reserved bytes are
+not zero or whose velocity flags hold an unknown bit is refused
+(`reserved body flags`). The raw rows with nonzero reserved bytes pin
+that refusal on each of 90 attempted ticks.
 
 ### Rows and ownership
 

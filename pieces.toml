@@ -377,6 +377,7 @@ grow = [
   [3, "Keep native view margin bindings out of browser attributes and effects (LLP 1263.000 D5.2)."],
   [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
+  [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
 ]
 
 [[piece]]
@@ -3572,6 +3573,7 @@ grow = [
   [45, "Bound pending wheel runs while DirectWrite measures a Windows field (LLP 1197 D2)."],
   [27, "Reuse whole Windows font requests for more bilingual labels and Unicode separators (LLP 1197 D2)."],
   [32, "Save the final Windows text service selection and active end for Redo (LLP 1197 D2)."],
+  [20, "Track Windows composition endpoints through nearby edits and report only changed marked text to accessibility clients (LLP 1197 D2)."],
 ]
 
 [[piece]]
