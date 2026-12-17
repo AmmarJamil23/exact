@@ -62,10 +62,10 @@ final class AppViewport {
   func resize(_ view: SessionView, _ session: UnsafeMutableRawPointer) -> Int32 {
     let size = view.bounds.size
     guard !fitting, size.width > 0, size.height > 0 else { return 0 }
-    let safe = view.pageZoom.insets(view.safeAreaInsets)
+    let points = view.safeAreaInsets
     let next = Sample(
-      size: size, font: Float(NSFont.systemFontSize), insets: safe,
-      window: source.sample(view, view.pageZoom))
+      size: size, font: Float(NSFont.systemFontSize), insets: view.pageZoom.insets(points),
+      window: source.sample(view, safe: points, view.pageZoom))
     let changed = next != last
     if changed { view.updateWindowTextScale() }
     let result = changed ? report(next, session) : 0

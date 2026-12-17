@@ -8,5 +8,7 @@ private struct WindowSample: Equatable {
   }
 }
 private struct WindowSource {
-  func sample(_ view: SessionView, _ zoom: MacPageZoom) -> WindowSample { WindowSample() }
+  func sample(_ view: SessionView, safe: NSEdgeInsets, _ zoom: MacPageZoom) -> WindowSample {
+    WindowSample()
+  }
 }

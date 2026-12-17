@@ -1,7 +1,7 @@
 final class SessionView: NSView {
   var pageZoom = MacPageZoom()
   var views: [UInt32: NSView] = [:]
-  let popoverHostStorage: Any = MacPopoverHost()
+  let dialogHostStorage: AnyObject? = MacDialogHost()
   var changes = 0
   override func setBoundsSize(_ newSize: NSSize) {
     changes += 1
@@ -25,7 +25,10 @@ let macAccessory = false
 func showMacWindow(_ window: ExactWindow) {}
 func hideMacWindowIfKept(_ window: ExactWindow) -> Bool { false }
 @MainActor final class MacPopoverHost {
-  var popovers: [UInt32: NSPopover] = [:]
+  var popovers: [NSPopover] = []
+}
+@MainActor final class MacDialogHost {
+  let nativePopovers = MacPopoverHost()
 }
 
 struct ExactSafeAreaInsets { var top, right, bottom, left: Float }
@@ -82,11 +85,18 @@ MainActor.assumeIsolated {
   let controller = NSViewController()
   controller.view = macPopoverContent(view, panel, child)
   pop.contentViewController = controller
-  (view.popoverHostStorage as! MacPopoverHost).popovers[1] = pop
+  (view.dialogHostStorage as! MacDialogHost).nativePopovers.popovers.append(pop)
   precondition(macPopoverContent(view, panel, sibling) === panel)
   view.changes = 0
   view.zoom(1.25)
   precondition(pop.contentSize == NSMakeSize(250, 125))
+  precondition(panel.frame.size == NSMakeSize(200, 100))
+  // A resize reaches the container in window points and the content in session points.
+  let wrapper = controller.view
+  wrapper.setFrameSize(NSMakeSize(300, 150))
+  precondition(panel.frame.size == NSMakeSize(240, 120))
+  precondition(wrapper.convert(NSMakeRect(0, 0, 240, 120), to: nil).size == NSMakeSize(300, 150))
+  wrapper.frame = NSMakeRect(0, 0, 250, 125)
   precondition(panel.frame.size == NSMakeSize(200, 100))
   precondition(view.bounds.size == NSMakeSize(640, 480))
   precondition(view.pageZoom.insets(view.safeAreaInsets).top == top / 1.25)
@@ -127,10 +137,10 @@ MainActor.assumeIsolated {
       content.addSubview(view)
     }
     let source = WindowSource()
-    let plain = source.sample(view, view.pageZoom)
+    let plain = source.sample(view, safe: view.safeAreaInsets, view.pageZoom)
     precondition(plain.content!.x > 0 && plain.screen != nil)
     view.zoom(2)
-    let zoomed = source.sample(view, view.pageZoom)
+    let zoomed = source.sample(view, safe: view.safeAreaInsets, view.pageZoom)
     precondition(zoomed.content! == plain.content! / 2 && zoomed.screen! == plain.screen! / 2)
   }
 }

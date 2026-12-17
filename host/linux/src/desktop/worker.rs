@@ -26,76 +26,8 @@ pub(super) fn watch_parent(
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Target {
-    pub visit: u64,
-    pub node: u32,
-    pub generation: u32,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Receipt {
-    pub id: u64,
-    #[cfg(feature = "world-trial")]
-    pub canvas: Option<world::Key>,
-    hold: Option<(Target, u64)>,
-}
-
-impl Receipt {
-    pub fn accepts(self, target: Target, origin: u64) -> bool {
-        origin == self.id || self.hold == Some((target, origin))
-    }
-}
-
-pub(super) enum Action {
-    #[cfg(feature = "signed-live")]
-    Live(Update),
-    #[cfg(feature = "activities")]
-    Activity(activity::Event),
-    #[cfg(feature = "providers")]
-    Child(Target, views::Message),
-    #[cfg(feature = "drag-trial")]
-    Transfer(Box<drag::Event>),
-    #[cfg(feature = "world-trial")]
-    Canvas(world::Event),
-    #[cfg(feature = "reader-trial")]
-    Approve(Box<reader::Grant>, futures_channel::oneshot::Sender<bool>),
-    #[cfg(feature = "reader-trial")]
-    Measured(Box<reader::Measurement>),
-    #[cfg(feature = "guest-trial")]
-    Message(Box<reader::Message>),
-    #[cfg(feature = "commands")]
-    Active(bool),
-    #[cfg(feature = "commands")]
-    Open(String),
-    Presented(u64),
-    Appearance(appearance::System),
-    Image(String, u64, Option<api::Raster>),
-    Wake,
-    Size(i32, i32),
-    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    CanvasSize(canvas::WindowSample),
-    Back(u64),
-    Scroll(Target, exact_engine_api::ScrollPosition),
-    Press(Target),
-    Menu(Target, Box<layers::Command>),
-    Dismiss(u64, u64, usize),
-    #[cfg(feature = "commands")]
-    Choose(Target, u64, Box<exact_core_engine::forms::Choice>),
-    #[cfg(feature = "commands")]
-    Control(Target, exact_core_engine::forms::ControlEdit),
-    #[cfg(feature = "commands")]
-    Command(Target, Option<commands::Chord>),
-    Submit(Target),
-    Hover(Target, bool),
-    Height(Target, Box<height::Event>),
-    Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
-    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    FieldKey(Target, String),
-    Editor(Target, u64, bool),
-    Edit(Target, u64, String),
-    End,
-}
+mod input;
+pub(super) use input::{Action, Receipt, Target};
 
 pub(super) struct Port {
     pub extent: (i32, i32),
@@ -206,6 +138,8 @@ pub(super) struct Frame {
     pub screen: account::Screen,
     #[cfg(feature = "commands")]
     pub commands: commands::Bindings,
+    #[cfg(feature = "commands")]
+    pub epoch: u64,
     pub title: Option<String>,
     pub url: String,
     pub live: Vec<(Target, bool, String)>,
@@ -296,7 +230,7 @@ fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
     }
 }
 
-fn project(
+fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
@@ -322,7 +256,7 @@ fn project(
     let companion = host.view.companion;
     for meta in companion.nodes.values() {
         if let Some(data) = &meta.dataset {
-            api::check_dataset(data, meta.has_gesture)?;
+            api::check_dataset_for::<MOTION>(data, meta.has_gesture)?;
         }
     }
     let symbol_ink = images
@@ -826,6 +760,7 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub drain_on_close: bool,
     pub system: appearance::System,
     pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
@@ -881,6 +816,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     symbol_size: f32,
     origin: Instant,
     Channels {
+        drain_on_close,
         entry: _,
         mut system,
         input,
@@ -893,6 +829,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     }: Channels,
     #[cfg(feature = "signed-live")] mut update: Option<&mut DeliveryControl<'_, B>>,
 ) -> Result<(), String> {
+    #[cfg(feature = "commands")]
+    let ticket = windows::Ticket::for_port(port.as_ref());
     let mut live = LiveRegions::default();
     let symbols = vector::symbols(&images)?;
     let mut cache = raster::Cache::new(images, input);
@@ -921,6 +859,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
         let mut previous = None;
         let mut activated = false;
         let mut changed = false;
+        #[cfg(feature = "commands")]
+        let mut epoch = ticket.epoch();
         let mut draining = false;
         let mut flushing = false;
         #[cfg(feature = "account")]
@@ -937,7 +877,25 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             // A press with no revision must not advance a later background update.
             let activation = std::mem::take(&mut activated);
             #[cfg(feature = "commands")]
+            let Some(turn) = ticket.enter()?
+            else {
+                return Ok(());
+            };
+            #[cfg(feature = "commands")]
             if let Some(port) = &mut port {
+                if epoch != ticket.epoch() {
+                    epoch = ticket.epoch();
+                    queued.clear();
+                    pending = None;
+                    previous = None;
+                    hold = None;
+                    edit = 0;
+                    changed = true;
+                    resume_input = false;
+                    live = LiveRegions::default();
+                    cache.revoke();
+                    host.revoke()?;
+                }
                 host.report(port);
             }
             #[cfg(feature = "account")]
@@ -1011,6 +969,16 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             } else {
                 None
             };
+            #[cfg(feature = "commands")]
+            {
+                drop(turn);
+                if ticket.retired() {
+                    return Ok(());
+                }
+                if ticket.epoch() != epoch {
+                    continue;
+                }
+            }
             let surface = host.surface();
             let scope = (
                 surface.nav.visit,
@@ -1033,6 +1001,12 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.
             let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            // A reply can change a handler while its old scene waits for paint.
+            // Even a reply with identical pixels ends the contact.
+            if MOTION && receipt.deliveries != host.deliveries() {
+                changed = true;
+                hold = None;
+            }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
             {
@@ -1043,7 +1017,18 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     .media
                     .map(|(r, v)| (r.as_slice(), v.as_slice()))
                     .unwrap_or_default();
-                let (photos, sizes) = cache.resolve(host.provider(), scene, rows, symbol_size);
+                let (photos, sizes) = {
+                    #[cfg(feature = "commands")]
+                    let _images = if rows.is_empty() {
+                        None
+                    } else {
+                        let Some(turn) = ticket.enter()? else {
+                            return Ok(());
+                        };
+                        Some(turn)
+                    };
+                    cache.resolve(host.provider(), scene, rows, symbol_size)
+                };
                 #[cfg(feature = "canvas-trial")]
                 let photos = {
                     let mut photos = photos;
@@ -1080,7 +1065,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                 }
                 let mut fills = Vec::new();
-                let (staged, controls, dialog) = project(
+                let (staged, controls, dialog) = project::<MOTION>(
                     &mut fills,
                     &surface,
                     ground,
@@ -1105,6 +1090,9 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                if MOTION {
+                    receipt.deliveries = host.deliveries();
+                }
                 receipt.id += 1;
                 *serial = receipt.id;
                 receipt.hold = hold.take();
@@ -1114,6 +1102,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     reload: false,
                     activation,
+                    #[cfg(feature = "commands")]
+                    epoch,
                     #[cfg(feature = "account")]
                     screen: screen.clone(),
                     #[cfg(feature = "commands")]
@@ -1170,6 +1160,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 )) {
                     Ok(a) => a,
                     Err(RecvTimeoutError::Timeout) => {
+                        #[cfg(feature = "commands")]
+                        let Some(_turn) = ticket.enter()?
+                        else {
+                            return Ok(());
+                        };
                         host.wake(clock())?;
                         continue;
                     }
@@ -1177,6 +1172,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
             } else {
                 events.recv().unwrap_or(Action::End)
+            };
+            #[cfg(feature = "commands")]
+            let Some(_turn) = ticket.enter()?
+            else {
+                return Ok(());
             };
             // The worker must not wait on the frame clock. Hold only inputs that
             // might refer to the incoming frame until the display confirms it.
@@ -1208,7 +1208,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 // No more frames are guaranteed. Finish earlier user actions in order,
                 // still checking each against the displayed and mounted controls.
-                Action::End if host.durable() && !queued.is_empty() => {
+                Action::End if drain_on_close && !queued.is_empty() => {
                     draining = true;
                     continue;
                 }
@@ -1225,7 +1225,9 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     break;
                 }
                 #[cfg(feature = "commands")]
-                Action::Active(_) | Action::Open(_) => {
+                Action::Open(issuing, _) if issuing != epoch => continue,
+                #[cfg(feature = "commands")]
+                Action::Active(_) | Action::Open(..) => {
                     host.input(action)?;
                     continue;
                 }
@@ -1357,18 +1359,20 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
                 Action::Gesture(t, frame, kind)
-                    if t.visit == active && receipt.accepts(*t, *frame) =>
+                    if MOTION
+                        && live(*t)
+                        && !changed
+                        && !host.stale()
+                        && receipt.accepts(*t, *frame) =>
                 {
-                    use exact_motion::gesture::GestureCommitKind::{
-                        LongPress, PanRelease, TransformRelease,
-                    };
+                    use exact_motion::gesture::GestureCommitKind::{LongPress, PanRelease};
                     if *frame != receipt.id && !matches!(kind, PanRelease { .. }) {
                         continue;
                     }
                     if *kind == LongPress {
                         hold = Some((*t, *frame));
                     }
-                    changed |= matches!(kind, LongPress | TransformRelease { .. });
+                    changed = true;
                 }
                 Action::Dismiss(v, serial, depth)
                     if *v == active
@@ -1423,10 +1427,13 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                 }
                 #[cfg(feature = "commands")]
-                Action::Control(t, _)
+                Action::Control(t, edit)
                     if matches!(shown(*t), Some(Kind::Checkbox | Kind::Switch | Kind::Range)) =>
                 {
-                    changed = true;
+                    // An intermediate range sample with no input handler has
+                    // no revision. Restaging the old value would move the thumb.
+                    use exact_core_engine::forms::ControlEdit::Adjust;
+                    changed |= !matches!(edit, Adjust { commit: false, .. });
                 }
                 #[cfg(feature = "commands")]
                 Action::Choose(t, frame, _) => {
@@ -1437,11 +1444,20 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::FieldKey(t, _) if shown(*t) == Some(Kind::Field) => {}
+                Action::RefreshField(t) if live(*t) => {
+                    changed = true;
+                    continue;
+                }
                 Action::Editor(t, _, true) | Action::Submit(t)
                     if shown(*t) == Some(Kind::Field) => {}
                 Action::Editor(t, _, false) if live(*t) => {}
-                Action::Edit(t, n, _) if shown(*t) == Some(Kind::Field) => {
+                Action::Edit(t, n, _) if t.visit == active || t.visit == visits.page => {
+                    // A field may have become disabled or covered since GTK sent the edit.
                     edit = *n;
+                    changed = true;
+                    if shown(*t) != Some(Kind::Field) {
+                        continue;
+                    }
                 }
                 _ => continue,
             }
@@ -1474,6 +1490,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
         }
         break result;
     };
-    let finish = host.finish(&events);
+    let finish = host.finish(
+        &events,
+        #[cfg(feature = "commands")]
+        &ticket,
+    );
     result.and(finish)
 }

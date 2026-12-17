@@ -1,3 +1,31 @@
+private final class MeasuredContent: NSView {
+  var reads = 0
+  override var safeAreaInsets: NSEdgeInsets {
+    reads += 1
+    return NSEdgeInsets(top: 21, left: 8, bottom: 5, right: 13)
+  }
+}
+
+@MainActor private func checkWindowSample() {
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 360, height: 280),
+    styleMask: [.borderless], backing: .buffered, defer: false)
+  let content = MeasuredContent(frame: window.contentView!.bounds)
+  window.contentView = content
+  let source = WindowSource()
+  let safe = content.safeAreaInsets
+  let before = content.reads
+  let shared = source.sample(content, safe: safe)
+  precondition(shared.frames?.safe == SIMD4<Float>(21, 13, 5, 8))
+  precondition(content.reads == before, "read the content view again for the same sample")
+
+  let child = NSView(frame: content.bounds.insetBy(dx: 40, dy: 60))
+  content.addSubview(child)
+  let separate = source.sample(child, safe: NSEdgeInsets())
+  precondition(separate.frames?.safe == SIMD4<Float>(21, 13, 5, 8))
+  precondition(separate.frames?.content != separate.frames?.session)
+}
+
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -5,6 +33,7 @@ extension ExactMacAppDelegate {
       macCoreOffMain == expectsWorker
     else { fatalError("missing window or wrong owner") }
 
+    checkWindowSample()
     func find(_ name: String) -> UInt32? { host.testIds.first { $0.value == name }?.key }
     func height(_ name: String) -> Float {
       find(name).flatMap { host.snapshot?.node($0)?.height } ?? -1
@@ -53,6 +82,31 @@ extension ExactMacAppDelegate {
       guard let id = find("toggle"), host.performAccessiblePress(id) else { fatalError("toggle") }
     }
     verify(false)
+    guard let port = find("port").flatMap({ host.views[$0] as? SceneScrollView }),
+      let adjust = find("adjust")
+    else { fatalError("missing scroll settings") }
+    func measured() -> String { find("adjusted").flatMap { host.snapshot?.text($0) } ?? "" }
+    func native() -> String {
+      let edges = port.contentView.contentInsets
+      return [edges.top, edges.right, edges.bottom, edges.left].map { String(Int($0)) }.joined(
+        separator: ",")
+    }
+    for (index, active) in [false, true, false].enumerated() {
+      if index != 0 { precondition(host.performAccessiblePress(adjust)) }
+      let inset = active ? NSEdgeInsets(top: 12, left: 6, bottom: 14, right: 4) : NSEdgeInsets()
+      let track = active ? NSEdgeInsets(top: 6, left: 2, bottom: 3, right: 7) : NSEdgeInsets()
+      let deadline = Date().addingTimeInterval(5)
+      while !NSEdgeInsetsEqual(port.contentView.contentInsets, inset)
+        || !NSEdgeInsetsEqual(port.scrollerInsets, track) || measured() != native()
+      {
+        if Date() > deadline {
+          fatalError(
+            "scroll settings \(active), clip \(port.contentView.contentInsets), scrollers \(port.scrollerInsets), measured \(measured())"
+          )
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
     toggle()
     verify(true)
     let original = host.additionalSafeAreaInsets

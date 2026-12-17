@@ -318,6 +318,8 @@ pub(crate) struct OwnerPolicy {
     pub keep_height: bool,
     pub owner_keyboard: bool,
     pub chain: bool,
+    pub vertical_bar: bool,
+    pub view_geometry: bool,
     pub regions: bool,
     pub inspector: bool,
     pub search_detail: bool,
@@ -326,10 +328,20 @@ pub(crate) struct OwnerPolicy {
     pub scroll_credit: bool,
     pub reorder_credit: bool,
     pub element_scroll: bool,
+    pub scroll_policy: bool,
+    pub view_margins: bool,
+    pub controller_margins: bool,
     pub scroll_geometry: bool,
     pub scroll_indicators: bool,
     pub scroll_completion: bool,
     pub routed: bool,
+}
+
+fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_ {
+    specs
+        .iter()
+        .filter(|(_, stops)| stops.iter().any(|stop| stop == "fit-content"))
+        .map(|(route, _)| *route)
 }
 
 pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
@@ -408,17 +420,36 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
                         && b.id == exact_schema::StyleId::SafeArea as u16
                 }));
     let chain = crate::selection::native_chain(plan);
+    let vertical_bar = exact_core_plan::geometry_vertical_bar(plan);
+    let scroll_policy =
+        crate::selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
+        vertical_bar,
+        view_geometry: exact_core_plan::geometry_view(plan)
+            || crate::selection::view_region_styles(plan),
         arrangement,
+        scroll_policy,
+        controller_margins: crate::selection::native_property(
+            plan,
+            &[exact_schema::PropId::RespectsSystemMinimumLayoutMargins],
+        ),
+        view_margins: crate::selection::native_property(
+            plan,
+            &exact_schema::safe_area::MARGIN_PROPERTIES,
+        ),
         enabled: chain
+            || vertical_bar
+            || scroll_policy
             || arrangement
             || widget.is_some()
             || local
             || owner_keyboard
             || keyboard_reader
             || clear_scroll
-            || crate::selection::geometry_observations(plan, false),
+            || crate::selection::geometry_observations(plan, false)
+            // Fitted sheets need the controller's safe area before their content resizes.
+            || fitted_routes(&route_detent_specs(plan)).next().is_some(),
         regions,
         routed,
         owner_keyboard: owner_keyboard || keyboard_reader,
@@ -446,6 +477,22 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
+    if hooks.window_host && (hooks.owner.controller_margins || hooks.resident || hooks.development)
+    {
+        out.push_str(include_str!("../../../swift/ControllerMargins.swift"));
+    }
+    if hooks.owner.view_margins || hooks.resident || hooks.development {
+        out.push_str(include_str!("../../../swift/ViewMargins.swift"));
+    }
+    if hooks.owner.view_geometry && !hooks.canvas {
+        out.push_str(include_str!("../../../swift/ViewGeometry.swift"));
+    }
+    if hooks.owner.chain || hooks.owner.vertical_bar {
+        out.push_str(&format!(
+            "let readsNativeHierarchy = {}\nlet readsVerticalBarEdge = {}\n",
+            hooks.owner.chain, hooks.owner.vertical_bar
+        ));
+    }
     if !hooks.chrome_badges {
         no_chrome_badges(out);
     }
@@ -575,6 +622,12 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }
 "#);
     }
+    if hooks.scroll
+        && (hooks.owner.scroll_policy || hooks.resident || hooks.development)
+        && !hooks.canvas
+    {
+        out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
+    }
     if owner && hooks.scroll {
         out.push_str(r#"@MainActor func usesScrollTerms(_ view: SessionView) -> Bool { true }
 @MainActor func refreshScrollTerms(_ view: SessionView, within owner: UIView? = nil) {
@@ -601,16 +654,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.modal_sheets {
         out.push_str("@MainActor func scheduleModalBoundsSyncHook(_ view: SessionView) { view.scheduleModalBoundsSync() }\n");
     }
-    let fit: Vec<_> = hooks
-        .route_detents
-        .iter()
-        .filter_map(|(route, words)| {
-            words
-                .iter()
-                .any(|word| word == "fit-content")
-                .then_some(*route)
-        })
-        .collect();
+    let fit: Vec<_> = fitted_routes(&hooks.route_detents).collect();
     if !fit.is_empty() {
         if hooks.appearance {
             out.push_str(include_str!("../../../swift/FitSheet.swift"));
@@ -703,11 +747,11 @@ impl super::SwiftHooks {
         if self.grouped_rows {
             let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
             let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
-            // Only a scene with image records can name a leading symbol.
+            // Only a scene with image records can name a list symbol.
             out.push_str(if self.images {
                 include_str!("../../../image-pipeline/GroupedSymbol.swift")
             } else {
-                "@inline(__always) func groupedLeadingSymbol(_ snapshot: Snapshot, _ child: ExactSceneNode) -> Bool { false }\n"
+                "@inline(__always) func groupedSymbol(_ snapshot: Snapshot, _ child: ExactSceneNode) -> Bool { false }\n"
             });
             if !self.sidebar_lists() {
                 out.push_str("struct SidebarLists {}\n");
@@ -739,8 +783,7 @@ impl super::SwiftHooks {
         if self.fold_env {
             out.push_str(
                 "@MainActor func prepareFoldHost(_ view: SessionView) { FoldHost.ensure(on: view) }\n\
-                 @MainActor func foldSampleNeedsReport(_ view: SessionView) -> Bool { FoldHost.ensure(on: view).needsReport(for: view) }\n\
-                 @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets) -> Int32 { FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets) }\n\
+                 @MainActor func sendViewportSample(_ view: SessionView, _ session: UnsafeMutableRawPointer, _ size: CGSize, _ font: Float, _ insets: ExactSafeAreaInsets, _ changed: Bool) -> Int32? { FoldHost.ensure(on: view).sendSample(session: session, view: view, size: size, font: font, insets: insets, changed: changed) }\n\
                  @MainActor func engineSplitColumnFrames(_ view: SessionView, activeCols: [UInt32], height: CGFloat) -> [CGRect] { FoldHost.columnFrames(session: view.session, activeCols: activeCols, height: height) }\n\
                  @MainActor func closeFoldHost(_ view: SessionView) { FoldHost.detach(from: view) }\n",
             );
@@ -770,10 +813,10 @@ impl super::SwiftHooks {
 }
 
 pub const SCROLL_EDGE_HOOKS: &str = "\
-@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { view.syncScrollEdgeFace(id) }\n\
-@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { view.retireScrollEdge(id, child, keepingDisplay: departing) }\n\
-@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { view.resetRecycledScrollEdgeView(id, child) }\n\
-@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { view.detachScrollEdgeHost() }\n";
+@MainActor @inline(__always) func scrollEdgeFaceHook(_ view: SessionView, _ id: UInt32) { ScrollEdgeHost.sync(id, on: view) }\n\
+@MainActor @inline(__always) func retireScrollEdgeHook(_ view: SessionView, _ id: UInt32, _ child: UIView?, _ departing: Bool) { ScrollEdgeHost.attached(to: view)?.retire(id, child, keepingDisplay: departing) }\n\
+@MainActor @inline(__always) func resetRecycledScrollEdge(_ view: SessionView, _ id: UInt32, _ child: UIView) { ScrollEdgeHost.attached(to: view)?.resetRecycled(id, child) }\n\
+@MainActor @inline(__always) func closeScrollEdgeHost(_ view: SessionView) { ScrollEdgeHost.detach(from: view) }\n";
 
 pub(crate) fn attach_effect_hosts(
     plan: &exact_plan::Plan,

@@ -179,6 +179,7 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
     plan: crate::PlanRef,
     state: MountedState<SELECT>,
     mounted: Sites,
+    pending_views: Option<Box<geometry::PendingViews>>,
     journal: Vec<String>,
     now_ms: f64,
 }
@@ -197,7 +198,7 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-pub use geometry::{geometry_keyboard, NativeBand};
+pub use geometry::{geometry_keyboard, geometry_vertical_bar, geometry_view, NativeBand};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;

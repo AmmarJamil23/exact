@@ -106,6 +106,16 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+A text service can set the final selection after replacing text or
+ending composition. At the end of its write lock, save the range and
+active end for Redo on the last edit committed in that lock. A service
+can commit text it composed in an earlier lock without rewriting it.
+[Keep earlier undo steps intact](../host/windows/editor/tests/tsf.rs).
+A later move or rejected composition leaves Redo intact.
+[Replace 京 with 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note. Select both characters backwards and move away.
+Undo and redo the replacement. Shift+Right should leave 京 selected.
+
 A text service can replace just the base of an accented letter and
 leave the caret between the base and the accent. Keep that position
 until the next host edit. With no active composition, insert after
@@ -190,10 +200,12 @@ For the multiline comparison,
 start at the active selection end or the top visible paragraph when
 scrolling. Shape each visible paragraph in full. Keep one row of
 neighboring text on either side when available. Match
-unchanged paragraphs by position from either end of the file, checking
-text and decorations before reuse. Recompute UTF-16 offsets after each
-splice. Retain the visual side of a soft wrap for the caret and preserve
-the preferred column through short lines. Clip text extents to the field.
+unchanged paragraphs by position from either end of the file. If a
+long paragraph moved or was copied, also look for its complete text
+in the current and saved views. Check text and decorations before reuse.
+Recompute UTF-16 offsets after each splice. Retain the visual side
+of a soft wrap for the caret and preserve the preferred column through
+short lines. Clip text extents to the field.
 
 For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
 [limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
@@ -295,6 +307,52 @@ retire screen coordinates immediately. Keep the scroll position and
 reuse line layouts at the same width and scale. Publish the new TSF
 bounds after painting. The system caret moves independently. A change
 of height can require more paragraphs.
+
+When scrolling or an automation request takes the active end of the
+selection out of view, remember the document revision and the UTF-16
+position of the cluster at the upper left of the field. If wrapping,
+scale or fonts change, put the row containing that position at the
+top when space permits. Keep the original position through successive
+resizes to avoid drifting backward by part of a row each time.
+
+Keep wheel turns in order while waiting for new rows, including across
+a font change. Apply each turn once at the new line height. Limit each
+turn to one page and stop at the document edges before applying the
+next turn. A turn toward the start when already there must leave the
+next downward turn intact. Retain only the view and its row margins
+between steps. Paint and publish only the final view.
+
+Group equal turns in runs of up to eight. For equal step sizes a
+forward run, a retreat and another forward run can collapse into one
+when each forward run covers the retreat. This holds even at an edge
+and in either direction. Keep up to 64 runs so a repaint replays at
+most 512 pending turns. If another turn arrives with all 64 slots in
+use, finish synchronously. A repaint alone can still wait for the worker.
+
+On Windows 11 x64, change the width before each of 64 turns over
+65,536 UTF-16 units of mixed Latin, Hebrew and Arabic. With no layout
+ready, the median time to return from the last turn fell from 91.87 ms
+to 3.5 µs. Completing the paint still took 93.48 ms with the worker.
+These are ten warm trials after two practice runs at 96 DPI.
+
+Resolve pending scrolling before a pointer hit. A keyboard movement
+or edit needs the caret's rows and takes precedence over pending scroll.
+Leave the selection unchanged until the user or a service moves it.
+
+[Scroll twelve rows](../host/windows/tests/multiline/reflow/jumps.rs)
+and resize at 96, 144 and 120 DPI. Check the same text service hit
+on the first row. Return to the original dimensions and require the
+same pixels without measuring again. Invalidate fonts, type and check
+the original insertion point. At 150% text size keep an empty row
+after emoji and CRLF. Compare a wheel turn during reflow with one
+afterward, including visible ranges, pixels and a click in mixed text.
+Repeat with three turns spanning more than a page, full pages and
+reversals at each document edge. Compare bursts of 64 and 144 turns
+with separate paints. Force the bound with 65 distinct turns. Check
+[every six-turn sequence of one or two lines in either direction](../host/windows/editor/tests/document.rs)
+from each possible starting position in three small views.
+Click during reflow, type and undo at that hit.
+Without the click, typing must return to the original insertion point.
 
 In a focused plain field use the [system highlight and text colors](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolor).
 Draw the existing layouts once more in those colors for a visible
@@ -468,15 +526,35 @@ use it to save the start of a resize. Count both views against the
 same limits. Keep the original size through intermediate widths and
 scales. Swap views on return and reuse only matching paragraphs.
 
-At a fixed width and scale, use that slot for a long paragraph
-that leaves the view. Keep it through moves within the current
-paragraph and through short rows. Swap on a jump between distant
-paragraphs. A resize can replace this saved location. During a drag
-keep the original size. A saved undo or redo view takes precedence
-over both. If the rows before an edit were too short to save, keep
-a distant view from that revision. Locate the unchanged prefix or
-suffix again and check all its text before reuse. Only the current
-view supplies screen coordinates.
+At a fixed width and scale, use the free slots for up to two recent
+views of long paragraphs. Keep them through moves within a paragraph
+and through short rows. A jump to an identical copy can keep the same
+layout in view, leaving both slots free for other paragraphs. A resize
+can replace a saved location. During a drag keep the original size.
+A saved undo or redo view takes precedence over both. If the rows
+before an edit were too short to save, keep a distant view from
+that revision. Only the current view supplies screen coordinates.
+
+[Jump to copies](../host/windows/tests/multiline/reflow/jumps.rs)
+of a 65,536-unit paragraph separated by CRLF, 🦊 and LF. Check the
+new text service hit, the clipped old hit, caret and pixels. Require
+a new layout when only the last character changes outside the clip.
+Move the paragraph in a replacement and undo it without reshaping.
+Cycle among three distinct paragraphs of the same length, including a
+detour to a copy of the second. After the first visit to each, require
+zero new layouts. Add one unit to the first and check the evictions.
+
+On Windows 11 x64 at 96 DPI, start with four 65,536-unit paragraphs
+in a 406 × 110 field. The middle two are identical. Visit the second,
+third and fourth, then cycle twice through the first, second and
+fourth. Time selection and reveal at offset 2,050 through GDI flush.
+Run four pairs of optimized processes, reversing order in the middle
+two pairs. Discard the first of six documents per process.
+
+The median of process medians fell from 104 to 1.6 ms for the copy
+and from 101 to 1.4 ms in the cycle. The first visits to distinct text
+still took 89 ms. After the cycle, median process private commit rose
+from 14.2 to 18.2 MiB.
 
 [Jump between paragraphs](../host/windows/tests/multiline/reflow/jumps.rs)
 at 96 DPI in a 406 × 110 field. Separate two 65,527-unit paragraphs
@@ -564,6 +642,17 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   hits. Han and Hangul can touch within the same run. If Han and
   another label script occur together, also try the same rule with
   just the two Han ranges as labels. Keep the counts separate.
+  Also count halfwidth katakana and Hangul (U+FF66–FFDC) and the
+  [Unicode scripts](../text/tables/src/lib.rs) Bopomofo, Braille,
+  Canadian Aboriginal, Cherokee, Ethiopic, Han, Vai and Yi. This
+  includes compatibility ideographs. For Han outside the Basic
+  Multilingual Plane, sample runs of surrogate pairs separately.
+  Count a run if its first scalar is Han. Keep both units of every
+  pair in the key. All label samples also recognize a zero-width
+  space, line separator or paragraph separator before a label.
+  An ordinary space, digit or nonbreaking space alone does not
+  qualify. In numbered districts Windows can request a different
+  suffix for every character.
   Discard the samples before measurement. Only a matching whole request
   can supply a font.
 - On a worker, also reuse whole requests for recurring pairs of short
@@ -768,6 +857,23 @@ of four tab-terminated names (東京, 新宿, 品川, 北区), first paint fell
 from 22.75 to 10.21 ms and typing from 21.89 to 9.19 ms. Compare
 the caret, text service hit, selection and pixels with fresh layout
 after Undo and Redo. These times exclude presentation.
+
+[Compare both caret edges](../host/windows/editor/tests/shaping/reference.rs)
+at every UTF-16 position before and after inserting a letter and emoji.
+For numbered stations include U+200B, U+2028 and U+2029. Check
+ordinary spaces, nonbreaking spaces, distinct names and emoji as
+controls. Verify each reused face, length and scale against a direct
+system request in a separate run.
+
+In a 406 × 110 field, run the [two-keystroke check](../host/windows/tests/multiline/reflow/dense.rs)
+with 14 samples of 6,080 to 7,124 units at 96 and 192 DPI. Use four
+optimized build pairs and reverse order for the middle two. Discard
+one trial per sample, scale and build, then keep two. On Windows 11
+x64 the median through local flush across 224 pairs fell from 9.88
+to 6.01 ms. The 213th sorted time fell from 16.17 to 9.51 ms. With
+420 copies of three numbered stations separated from their numbers
+by U+200B, median time fell from 15.88 to 9.49 ms. These times
+exclude keyboard hardware and display refresh.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass only text and DirectWrite formatting. [Invalidate the
@@ -1217,8 +1323,21 @@ among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
 fields, placeholders and decorated layouts on software. If initialization
-or drawing fails, discard the device resources and repaint in software.
-Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
+or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
+and repaint the whole field in software before publishing geometry.
+A field holds only a weak reference to the target that painted its
+pixels. Reuse neither pixels nor selection layers across targets.
+If the target had completed a draw, allow one fresh attempt on the
+next paint. If creation or the first draw fails, stay on software.
+
+In the trial, [subscribe](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification)
+to connection changes for the window's session and unsubscribe before
+destroying the window. On a [console or remote disconnect](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change),
+release the target and suspend hardware draws. On either connection
+or a [display change](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange)
+while connected, retry hardware on demand. Invalidate screen geometry
+until repaint. Preserve the document, selection, Undo and reading
+position. Keep the software default. A [DC render target](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-and-gdi-interoperation-overview)
 still copies the result back to the window.
 
 [Compare](../host/windows/form/tests/desktop/device.rs) caret, selection,
@@ -1262,6 +1381,22 @@ screen rectangle and hit at each step. Repeat in a horizontally scrolled
 input after moving left from the end and selecting カ with Shift+Left.
 Keep the preceding word fixed and the field start clipped. One undo restores
 the selection and pixels. Redo restores か.
+
+Follow the [composition range](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-getrange)
+when a service [moves its start](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcomposition-shiftstart).
+Typing at either edge extends the mark. Adjacent replacements stay
+outside it. Move endpoints beyond a splice by its change in length.
+An endpoint inside the replaced text keeps its UTF-16 position up
+to the new end. Preserve that position across edits. If it splits
+a surrogate pair, expose only whole scalars inside the mark.
+[Check the offsets](../host/windows/editor/tests/document.rs) when an
+emoji covers an endpoint and when the next edit uncovers it.
+
+[Convert 京 to 東京](../host/windows/tests/multiline/reflow/composition.rs)
+in a wrapped note and narrow the mark to 京. Edit both neighbors,
+then replace text across the mark. Compare the range with Windows
+and hit the glyph. Ending the composition removes only its underline.
+One Undo restores the original note.
 
 After F7, focus a private input before Enter. End the mark, apply the private
 input guard and keep further typing out of the original field. On return
@@ -1524,7 +1659,9 @@ dismissal against the picker window itself.
     for the final marked text on Enter and an empty string after
     canceling new input or rejecting a commit. A reconversion that
     restores existing text reports that text on dismissal and adds no
-    Undo step. Exclude text outside the composition.
+    Undo step. Compare only the [marked parts of each splice](../host/windows/editor/tests/tsf.rs)
+    before and after the edit. Report a deletion as an empty change.
+    Send no composition event for a change outside the mark.
   - Keep [range endpoints](../host/windows/editor/src/tsf/span.rs) in
     UTF-16 units. Each splice updates live endpoints, including on undo.
     The document grows at either end. An insertion at the edge of other

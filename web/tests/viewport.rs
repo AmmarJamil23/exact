@@ -455,6 +455,28 @@ fn emit(name: &str, source: &str, development: bool) {
 }
 
 #[test]
+fn bottom_band_is_selected_only_by_a_live_safe_area_read() {
+    for development in [false, true] {
+        for field in ["width", "keyboardHeight", "safeAreaBottom"] {
+            let source = WIDTH_ONLY.replace("width", field);
+            let (temp, result) = publish("site", &source, false, development);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+            assert_eq!(
+                html.contains("env(safe-area-inset-bottom"),
+                field == "safeAreaBottom",
+                "{field}"
+            );
+            assert_eq!(
+                html.contains("keyboard?.boundingRect"),
+                field == "keyboardHeight",
+                "{field}"
+            );
+        }
+    }
+}
+
+#[test]
 fn viewport_without_reads_has_no_helper_or_listener() {
     let plain = "component App:\n  view:\n    text \"Hello\"\n";
     let unused = "type Window = {\n  width: number,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    text \"Hello\"\n";

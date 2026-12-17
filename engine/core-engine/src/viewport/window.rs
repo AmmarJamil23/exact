@@ -21,7 +21,8 @@ where
     }
 
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        if self.window.env.is_some() {
+        // An exactViewport resource can read the edges without any linked inset style.
+        if self.window.env.is_some() || self.window.points.is_some() {
             let mut next = self.viewport_sample();
             next.width = viewport.width;
             next.height = viewport.height;
@@ -88,6 +89,7 @@ pub(super) fn band(
     exact_core_plan::NativeBand {
         relation,
         kinds: 0,
+        vertical_bar_edge: 0,
         available: u32::from(insets.is_some()),
         frame: [rect.x, rect.y, rect.width, rect.height],
         insets: insets.unwrap_or_default(),

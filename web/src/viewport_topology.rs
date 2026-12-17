@@ -78,10 +78,7 @@ impl Field {
     }
 
     fn window(self) -> bool {
-        matches!(
-            self,
-            Self::DisplayMode | Self::KeyboardHeight | Self::SafeAreaBottom
-        )
+        matches!(self, Self::DisplayMode | Self::KeyboardHeight)
     }
 
     fn media_query(self) -> Option<&'static str> {
@@ -160,6 +157,9 @@ impl Watches {
                 .unwrap();
             } else if let Some(query) = field.media_query() {
                 write!(script, "const {watcher}=matchMedia('{query}');{watcher}.addEventListener('change',{changed});").unwrap();
+            } else if matches!(field, Field::SafeAreaBottom) {
+                script.push_str(include_str!("viewport-safe-area.js"));
+                write!(script, "const {watcher}=watchSafeAreaBottom({changed});").unwrap();
             } else if field.window() {
                 write!(
                     script,
