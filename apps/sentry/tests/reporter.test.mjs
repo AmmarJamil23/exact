@@ -19,6 +19,23 @@ function receiver() {
 
 const anonymous = { tags: [], contexts: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null };
 
+test('flushing drains buffered items and leaves the reporter available', async () => {
+  const { reporter, items } = receiver();
+  expect(await reporter.crashedLastRun()).toBeNull();
+  for (const timeoutMs of [NaN, 0, -1, 1.5, 10_001]) {
+    await expect(reporter.flush({ timeoutMs })).rejects.toThrow();
+  }
+  await reporter.flush({ timeoutMs: 500 });
+  expect(items).toHaveLength(0);
+  await reporter.log({ level: 'info', message: 'Before update', attributes: [], trace: null });
+  await reporter.metric({ kind: 'count', name: 'update', value: 1, attributes: [], trace: null });
+  await reporter.flush({ timeoutMs: 500 });
+  expect(items.map(([item]) => item.type).sort()).toEqual(['log', 'trace_metric']);
+  const id = await reporter.captureMessage({ message: 'Restart pending', details: anonymous });
+  await reporter.destroy();
+  expect(items.at(-1)[1].event_id).toBe(id);
+});
+
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
   const deployment = {

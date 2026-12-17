@@ -39,6 +39,14 @@ suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment
     start(context, deployment)
 }
 
+suspend fun crashedLastRun(context: ExactModuleContext): Boolean? =
+    if (Sentry.isEnabled()) Sentry.isCrashedLastRun() else null
+
+suspend fun flush(context: ExactModuleContext, timeoutMs: Long) {
+    require(timeoutMs in 1L..10_000L)
+    if (Sentry.isEnabled()) Sentry.flush(timeoutMs)
+}
+
 private fun ReportSection.values(): Map<String, Any> = buildMap {
     for (field in strings) put(field.key, field.value)
     for (field in flags) put(field.key, field.value)

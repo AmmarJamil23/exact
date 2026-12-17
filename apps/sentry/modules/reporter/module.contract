@@ -75,6 +75,8 @@ type ReportContext = {
 
 module:
   async initialize(deployment: ReportDeployment) -> unit
+  async crashedLastRun() -> bool?
+  async flush(timeoutMs: int) -> unit
   async beginTrace(name: string, operation: string, parent: ReportTrace?) -> ReportTrace
   async traceHeaders(trace: ReportTrace) -> ReportHeaders
   async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[], httpStatus: int?) -> unit

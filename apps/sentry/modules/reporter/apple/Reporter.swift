@@ -53,6 +53,24 @@ final class ReporterModule: ExactModule {
     start(args.deployment)
   }
 
+  func crashedLastRun(context: CallContext, args: LocalReporter_CrashedLastRunArgs) async throws
+    -> Bool?
+  {
+    guard SentrySDK.isEnabled else { return nil }
+    switch SentrySDK.lastRunStatus {
+    case .didCrash: return true
+    case .didNotCrash: return false
+    default: return nil
+    }
+  }
+
+  func flush(context: CallContext, args: LocalReporter_FlushArgs) async throws {
+    guard (1...10_000).contains(args.timeoutMs) else { throw ReportError.invalidTimeout }
+    guard SentrySDK.isEnabled else { return }
+    let seconds = Double(args.timeoutMs) / 1000
+    await Task.detached { SentrySDK.flush(timeout: seconds) }.value
+  }
+
   private func start(_ deployment: ReportDeployment? = nil) {
     if let deployment { self.deployment = deployment }
     guard !SentrySDK.isEnabled else { return }
@@ -329,6 +347,6 @@ final class ReporterModule: ExactModule {
 
   private enum ReportError: Error {
     case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
-      replayRequiresSessions
+      replayRequiresSessions, invalidTimeout
   }
 }

@@ -336,6 +336,22 @@ Closing a page mid-request, a full queue or blocked storage can lose a
 report. Feedback and customer IDs can remain on disk. To skip the web
 cache, remove the second argument to `createReporter` in `implementation`.
 
+### Before restarting for an update
+
+After initialization, call `await crashedLastRun()` from `local/reporter`
+to decide whether to offer recovery. The native SDKs return `true` or
+`false` for a known result. An unknown result, including on web, is
+`null`. This check covers crashes the SDK detects. A normal exit, an OS
+kill or a handled exception can leave no crash marker.
+
+Before replacing the running bundle, call
+`await flush({ timeoutMs: 2000 })` from the same module. The timeout
+accepts 1 through 10,000 milliseconds. This gives the SDK time to drain
+pending reports, including batched logs and metrics, and leaves it
+available for subsequent calls. Completion cannot guarantee delivery.
+Keep this wait out of interaction handlers and allow the update to
+proceed if reporting fails.
+
 ## Test crash reporting
 
 ### iOS Simulator

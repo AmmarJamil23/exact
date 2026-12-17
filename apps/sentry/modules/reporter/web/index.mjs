@@ -125,6 +125,15 @@ export function createReporter(transport, retryOffline = false) {
     async initialize({ deployment }) {
       start(deployment);
     },
+    async crashedLastRun() {
+      return null;
+    },
+    async flush({ timeoutMs }) {
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10_000) {
+        throw new Error('Invalid flush timeout');
+      }
+      await client?.flush(timeoutMs);
+    },
     async beginTrace({ name, operation, parent }) {
       if (active.size >= 64) throw new Error('Too many active traces');
       const parentSpan = parent ? running(parent).span : null;
