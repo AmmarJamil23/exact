@@ -78,7 +78,6 @@ use native::Native;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    io::Read,
     rc::Rc,
     sync::mpsc::{self, Sender},
     thread,
@@ -1213,13 +1212,11 @@ async fn session(
     let grouped = port.is_some();
     #[cfg(not(feature = "commands"))]
     let grouped = false;
-    if dev && !grouped {
-        let quit = close.clone();
-        thread::spawn(move || {
-            let _ = std::io::stdin().read(&mut [0]);
-            let _ = quit.unbounded_send(Ok(()));
-        });
-    }
+    let parent = (dev && !grouped).then(|| {
+        let source = worker::watch_parent(0, close.clone());
+        source.attach(None);
+        source
+    });
     #[cfg(feature = "commands")]
     if port.as_ref().is_some_and(|p| p.page) {
         let tx = input.clone();
@@ -1407,6 +1404,9 @@ async fn session(
             Either::Right((None, _)) => break Err("desktop worker closed".to_string()),
         }
     };
+    if let Some(parent) = parent {
+        parent.destroy();
+    }
     #[cfg(feature = "providers")]
     drop(presentation);
     let _ = state.input.send(Action::End);

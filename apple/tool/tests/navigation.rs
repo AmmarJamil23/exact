@@ -158,26 +158,30 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             "apple-navigation",
         )?;
         let mut reference_height = None;
-        // The reset runs as two sequences: one uncovers the window with no bar and then
-        // restores the bar, the other does both in one turn. The seed that drops the origin
-        // write is held on the first only: the direct reset makes no such write, so the seed
-        // changes nothing there, and a direct reset that comes to write one is a finding.
+        // On the pinned phone, uncovering first leaves the scroll at its
+        // origin. Restoring both in one turn needs one correction when
+        // UIKit moves the content under the returning bar.
         for (reset, seed, refusal) in [
             ("uncover", "control", ""),
             ("uncover", "href-lost", "href route URL"),
             ("uncover", "chrome-bar", "bar presence"),
             ("uncover", "chrome-scroll", "authored navigationScroll"),
             ("uncover", "chrome-large", "large title preference"),
+            (
+                "uncover",
+                "collapse-before-hide",
+                "stage 4 expanded title clearance",
+            ),
             ("uncover", "viewport-cover", "viewport frame"),
             (
                 "uncover",
                 "viewport-never-insets",
-                "automatic inset of 116 points",
+                "uncovered scroll returns to automatic insets at its origin",
             ),
             (
-                "uncover",
+                "direct",
                 "viewport-loses-scroll-origin",
-                "uncovered scroll returns to automatic insets at its origin",
+                "restored scroll starts at its origin under the bar",
             ),
             ("direct", "control", ""),
             ("uncover", "release", ""),
@@ -204,7 +208,11 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                     });
                 }
                 // Each of six stages also holds the two outlet comparisons.
-                let counts = if reset == "direct" { (69, 8) } else { (70, 9) };
+                let counts = if reset == "direct" {
+                    (72, 11)
+                } else {
+                    (73, 12)
+                };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
                     || row["geometryComparisons"] != counts.1
@@ -216,9 +224,10 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                         .rev()
                         .find_map(|row| row["originWrites"].as_u64())
                 });
-                if reset == "direct" && seed == "control" && writes != Some(0) {
+                let expected = u64::from(reset == "direct");
+                if seed == "control" && writes != Some(expected) {
                     findings.push(format!(
-                        "the direct reset writes a scroll origin; hold its seed there: {row}"
+                        "{reset} reset expected {expected} scroll origin writes: {row}"
                     ));
                 }
             } else if !f.iter().any(|entry| {
@@ -319,6 +328,18 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 "apple-navigation",
             )?;
             device.install(&product)?;
+            for (sample, count) in [
+                ("reader", 12),
+                ("near", 11),
+                ("end", 12),
+                ("sheet-reader", 22),
+                ("sheet-end", 23),
+            ] {
+                let row =
+                    read_navigation(&mut device, &product, &["--scroll-inset-limit", sample])?;
+                assert_eq!(row["comparisons"], count, "{sample}: {row}");
+                assert_eq!(row["failures"], serde_json::json!([]), "{sample}: {row}");
+            }
             let row = read_navigation(&mut device, &product, &["--scroll-inset-limit", "yes"])?;
             assert_eq!(row["comparisons"], 5, "{row}");
             assert_eq!(row["failures"], serde_json::json!([]), "{row}");

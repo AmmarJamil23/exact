@@ -9,7 +9,7 @@ mod services;
 use crate::delivery::{Event, Queue, Viewport, TURN};
 use button::PushButton;
 use display::Rect;
-use exact_windows_editor::Edit;
+use exact_windows_editor::{tsf::Contrast, Edit};
 use exact_windows_form::{Button, Face, FormPlan, Page};
 use field::Control;
 use std::{
@@ -23,12 +23,97 @@ use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{Controls::SetScrollInfo, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+use windows::{Foundation::TypedEventHandler, UI::ViewManagement::UISettings};
 use windows_core::{w, Error, Result};
 
 const READY: u32 = WM_APP + 1;
 const DONE: u32 = WM_APP + 2;
+const TEXT_SIZE: u32 = WM_APP + 3;
+
+struct TextSettings {
+    source: UISettings,
+    token: Option<i64>,
+}
+
+impl TextSettings {
+    fn watch(hwnd: HWND) -> Result<Self> {
+        use windows::Win32::System::WinRT::IActivationFactory;
+        use windows_core::{factory, Interface};
+
+        // UISettings::new caches the activation factory beyond OLE shutdown.
+        let activation = factory::<UISettings, IActivationFactory>()?;
+        let source: UISettings = unsafe { activation.ActivateInstance()?.cast()? };
+        // Windows can notify on another thread. Read the latest value
+        // on the owner thread even if several changes arrive together.
+        let handle = hwnd.0 as usize;
+        let token = source
+            .TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| unsafe {
+                PostMessageW(Some(HWND(handle as _)), TEXT_SIZE, WPARAM(0), LPARAM(0))
+            }))
+            .ok();
+        Ok(Self { source, token })
+    }
+}
+
+impl Drop for TextSettings {
+    fn drop(&mut self) {
+        if let Some(token) = self.token {
+            let _ = self.source.RemoveTextScaleFactorChanged(token);
+        }
+    }
+}
+
+unsafe fn contrast() -> Result<Option<Contrast>> {
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    let mut state = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    SystemParametersInfoW(
+        SPI_GETHIGHCONTRAST,
+        state.cbSize,
+        Some((&raw mut state).cast()),
+        Default::default(),
+    )?;
+    Ok(state
+        .dwFlags
+        .contains(HCF_HIGHCONTRASTON)
+        .then(|| Contrast {
+            paper: COLORREF(GetSysColor(COLOR_WINDOW)),
+            text: COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+        }))
+}
+
+const TEXT_SCALE: windows_core::PCWSTR = w!("Exact.Form.TextScale");
+
+unsafe fn scroll_info(hwnd: HWND) -> SCROLLINFO {
+    let mut info = SCROLLINFO {
+        cbSize: size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_ALL,
+        ..Default::default()
+    };
+    let _ = GetScrollInfo(hwnd, SB_VERT, &mut info);
+    info
+}
+
+unsafe fn wheel_lines(remainder: &Cell<i32>, w: WPARAM, page: i32) -> Result<i32> {
+    let units = remainder.get() - (w.0 >> 16) as i16 as i32;
+    remainder.set(units % WHEEL_DELTA as i32);
+    let steps = units / WHEEL_DELTA as i32;
+    if steps == 0 {
+        return Ok(0);
+    }
+    let mut lines = 0u32;
+    SystemParametersInfoW(
+        SPI_GETWHEELSCROLLLINES,
+        0,
+        Some((&raw mut lines).cast()),
+        Default::default(),
+    )?;
+    Ok(steps.saturating_mul(lines.min(page as u32) as i32))
+}
 
 impl Viewport {
     unsafe fn read(hwnd: HWND) -> Result<Self> {
@@ -37,6 +122,10 @@ impl Viewport {
         Ok(Self {
             pixels: (r.right, r.bottom),
             dpi: GetDpiForWindow(hwnd).max(1),
+            contrast: contrast()?,
+            // The presenter reads the same size preference without touching the window thread's fields.
+            text_scale: f32::from_bits(GetPropW(hwnd, TEXT_SCALE).0 as u32).max(1.),
+            offset: scroll_info(hwnd).nPos,
         })
     }
 
@@ -68,6 +157,7 @@ enum Redraw {
 }
 
 struct PaintReply {
+    content_height: i32,
     requested: bool,
     fields: Vec<Face>,
     buttons: Vec<Button>,
@@ -119,8 +209,8 @@ fn engine(
             }
             let mut requested = false;
             if let Some(size) = pending {
-                form.resize(size.size())?;
-                if form.size() == size.size() {
+                if form.resize_scaled(size.size(), size.text_scale)? {
+                    form.scroll_root(size.offset as u32)?;
                     requested = true;
                     view = size;
                     pending = None;
@@ -138,6 +228,7 @@ fn engine(
             if published
                 .send(PaintReply {
                     requested,
+                    content_height: page.content_height,
                     fields: page.fields,
                     buttons: page.buttons,
                     revision: page.revision,
@@ -173,6 +264,9 @@ struct Children {
 
 struct Window {
     hwnd: HWND,
+    settings: Option<TextSettings>,
+    shown: Cell<Option<Viewport>>,
+    wheel: Cell<i32>,
     routed: bool,
     outbox: RefCell<Queue>,
     received: Receiver<PaintReply>,
@@ -256,6 +350,72 @@ impl Window {
             .cloned()
     }
 
+    unsafe fn move_to(&self, offset: i32) -> Result<()> {
+        let mut bar = scroll_info(self.hwnd);
+        let old = bar.nPos;
+        if bar.nPage != 0 && old != offset {
+            bar.fMask = SIF_POS;
+            bar.nPos = offset;
+            if SetScrollInfo(self.hwnd, SB_VERT, &bar, true) != old {
+                self.request_paint()?;
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn scroll(&self, command: SCROLLBAR_COMMAND) -> Result<()> {
+        let bar = scroll_info(self.hwnd);
+        let position = match command {
+            SB_TOP => 0,
+            SB_BOTTOM => bar.nMax,
+            SB_LINEUP => bar.nPos.saturating_sub(22),
+            SB_LINEDOWN => bar.nPos.saturating_add(22),
+            SB_PAGEUP => bar.nPos.saturating_sub(bar.nPage as i32),
+            SB_PAGEDOWN => bar.nPos.saturating_add(bar.nPage as i32),
+            SB_THUMBTRACK | SB_THUMBPOSITION => bar.nTrackPos,
+            _ => return Ok(()),
+        };
+        self.move_to(position)
+    }
+
+    unsafe fn page_key(&self, msg: &MSG) -> Result<bool> {
+        if msg.message != WM_KEYDOWN
+            || msg.hwnd != GetFocus()
+            || GetKeyState(VK_CONTROL.0.into()) < 0
+        {
+            return Ok(false);
+        }
+        match VIRTUAL_KEY(msg.wParam.0 as u16) {
+            VK_PRIOR => self.scroll(SB_PAGEUP)?,
+            VK_NEXT => self.scroll(SB_PAGEDOWN)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    unsafe fn reveal(&self) -> Result<()> {
+        let Some(view) = self.shown.get() else {
+            return Ok(());
+        };
+        let focus = GetFocus();
+        if !self.children().order.contains(&focus) || scroll_info(self.hwnd).nPage == 0 {
+            return Ok(());
+        }
+        let mut r = RECT::default();
+        GetWindowRect(focus, &mut r)?;
+        let mut origin = POINT::default();
+        ClientToScreen(self.hwnd, &mut origin).ok()?;
+        // These coordinates belong to the installed frame, even with several tabs in flight.
+        let top = r.top - origin.y;
+        let bottom = r.bottom - origin.y - view.pixels.1;
+        let delta = if top < 0 {
+            (top as f32 / view.scale()).floor()
+        } else {
+            (bottom.max(0) as f32 / view.scale()).ceil()
+        };
+        self.move_to(view.offset.saturating_add(delta as i32))
+    }
+
     unsafe fn tab(&self, from: Option<HWND>, back: bool) -> Result<()> {
         let next = GetNextDlgTabItem(self.hwnd, from, back)?;
         let _ = SetFocus(Some(next));
@@ -296,6 +456,22 @@ impl Window {
         }
         if !current {
             return Ok(());
+        }
+        let mut bar = scroll_info(self.hwnd);
+        let height = view.size().1;
+        let max = page.content_height - 1;
+        if (page.content_height > height as i32 || bar.nPage != 0)
+            && (bar.nMax != max || bar.nPage != height)
+        {
+            bar.fMask = SIF_RANGE | SIF_PAGE;
+            bar.nMax = max;
+            bar.nPage = height;
+            SetScrollInfo(self.hwnd, SB_VERT, &bar, true);
+            // Showing the bar changes the client width. Shrinking the content
+            // can also clamp the scroll position without a size message.
+            if Viewport::read(self.hwnd)? != view {
+                return self.request_paint();
+            }
         }
         let old = self.children();
         let changed = old
@@ -342,10 +518,13 @@ impl Window {
                 DestroyWindow(hwnd)?;
             }
         }
+        let previous = self.shown.replace(Some(view));
         let children = self.children();
         for (field, face) in children.fields.iter().zip(page.fields) {
             let r = view.physical(face.area);
+            field.line.set_contrast(view.contrast);
             field.set_width(face.area.w)?;
+            field.fit_text(view.text_scale, view.dpi, r)?;
             field.set_limit(face.max_length);
             field.revision.set(page.revision);
             if field.area.replace(r) != r {
@@ -354,7 +533,7 @@ impl Window {
             }
         }
         for (button, face) in children.buttons.iter().zip(page.buttons) {
-            button.install(view, face.area, page.revision)?;
+            button.install(view, &face, page.revision)?;
         }
         if changed {
             // Tab and accessibility follow sibling order, including an insertion
@@ -375,6 +554,12 @@ impl Window {
             } else if GetFocus() == self.hwnd && !children.order.is_empty() {
                 self.tab(None, false)?;
             }
+        }
+        if changed
+            || previous
+                .is_none_or(|old| old.size() != view.size() || old.text_scale != view.text_scale)
+        {
+            self.reveal()?;
         }
         Ok(())
     }
@@ -409,6 +594,39 @@ impl Window {
         Ok(next)
     }
 
+    unsafe fn refresh_text_size(&self) -> Result<()> {
+        if let Some(settings) = &self.settings {
+            if let Ok(scale) = settings.source.TextScaleFactor() {
+                self.change_text_size(scale as f32)?;
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn change_text_size(&self, scale: f32) -> Result<()> {
+        if (1.0..=2.25).contains(&scale) && Viewport::read(self.hwnd)?.text_scale != scale {
+            SetPropW(
+                self.hwnd,
+                TEXT_SCALE,
+                Some(HANDLE(scale.to_bits() as usize as _)),
+            )?;
+            let dpi = GetDpiForWindow(self.hwnd);
+            for field in &self.children().fields {
+                field.fit_text(scale, dpi, field.area.get())?;
+            }
+            self.request_paint()?;
+        }
+        Ok(())
+    }
+
+    unsafe fn change_colors(&self, colors: Option<Contrast>) -> Result<()> {
+        for field in &self.children().fields {
+            field.line.set_contrast(colors);
+            InvalidateRect(Some(field.hwnd), None, false).ok()?;
+        }
+        self.request_paint()
+    }
+
     unsafe fn handle(&self, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Result<LRESULT> {
         if let Some(control) = self.field(hwnd) {
             let result = control.handle(self, msg, w, l)?;
@@ -422,6 +640,7 @@ impl Window {
         }
         match msg {
             READY => self.install()?,
+            TEXT_SIZE => self.refresh_text_size()?,
             DONE => PostQuitMessage(0),
             WM_QUERYENDSESSION => return Ok(LRESULT(1)),
             WM_CLOSE | WM_ENDSESSION if msg == WM_CLOSE || w.0 != 0 => {
@@ -431,6 +650,16 @@ impl Window {
                 let _ = EndMenu();
             }
             WM_COMMAND => self.command(w, l)?,
+            WM_VSCROLL if l.0 == 0 => self.scroll(SCROLLBAR_COMMAND(w.0 as u16 as i32))?,
+            WM_MOUSEWHEEL => {
+                let bar = scroll_info(hwnd);
+                let page = bar.nPage as i32;
+                let lines = wheel_lines(&self.wheel, w, (page + 21) / 22)?;
+                self.move_to(
+                    bar.nPos
+                        .saturating_add(lines.saturating_mul(22).clamp(-page, page)),
+                )?;
+            }
             WM_SETFOCUS if !self.last.get().is_invalid() => {
                 let _ = SetFocus(Some(self.last.get()));
             }
@@ -455,14 +684,29 @@ impl Window {
                     y: r.bottom - r.top,
                 };
             }
-            WM_MOVE | WM_FONTCHANGE | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
+                if msg == WM_SYSCOLORCHANGE {
+                    for button in &self.children().buttons {
+                        SendMessageW(button.hwnd, msg, Some(w), Some(l));
+                    }
+                }
+                self.change_colors(contrast()?)?;
+            }
+            WM_MOVE | WM_FONTCHANGE | WM_SETTINGCHANGE => {
                 if matches!(msg, WM_FONTCHANGE | WM_SETTINGCHANGE) {
                     for button in &self.children().buttons {
-                        button.set_font(GetDpiForWindow(hwnd))?;
+                        button.invalidate_font();
                     }
                 }
                 for field in &self.children().fields {
                     field.invalidate(msg)?;
+                }
+                if msg == WM_FONTCHANGE {
+                    self.request_paint()?;
+                }
+                if msg == WM_SETTINGCHANGE {
+                    self.refresh_text_size()?;
+                    self.change_colors(contrast()?)?;
                 }
             }
             WM_DPICHANGED => {
@@ -495,6 +739,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
+            let _ = RemovePropW(self.hwnd, TEXT_SCALE);
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             for field in &self.children().fields {
                 SetWindowLongPtrW(field.hwnd, GWLP_USERDATA, 0);
@@ -549,7 +794,7 @@ unsafe fn mount(window: &Window) -> Result<()> {
     }
     SetWindowTextW(window.hwnd, w!("Exact   ·   Form preview"))?;
     SetWindowLongPtrW(window.hwnd, GWLP_USERDATA, window as *const _ as isize);
-    Ok(())
+    window.refresh_text_size()
 }
 
 unsafe fn pump(window: &Window) -> Result<()> {
@@ -589,7 +834,7 @@ unsafe fn pump(window: &Window) -> Result<()> {
         } else if window.button_key(&msg)? {
             continue;
         }
-        if window.back_key(&msg)? {
+        if window.page_key(&msg)? || window.back_key(&msg)? {
             continue;
         }
         let _ = TranslateMessage(&msg);
@@ -605,6 +850,9 @@ pub(super) unsafe fn run(hwnd: HWND, plan: FormPlan) -> std::result::Result<(), 
     let window = Box::new(Window {
         hwnd,
         routed: plan.routed(),
+        settings: TextSettings::watch(hwnd).ok(),
+        shown: Cell::default(),
+        wheel: Cell::default(),
         outbox: RefCell::new(queue),
         received,
         children: RefCell::default(),

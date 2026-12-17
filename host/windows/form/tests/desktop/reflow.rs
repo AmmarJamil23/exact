@@ -1,9 +1,12 @@
 //! Compare keys sent during wrapping with the same keys on painted rows.
 #[path = "../../../tests/desktop/isolated.rs"]
 mod isolated;
+#[path = "../../../tests/field/readback.rs"]
+mod readback;
 use super::*;
 use exact_windows_editor::tsf::Motion;
 use std::time::Instant;
+use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::UI::Accessibility::*;
 
 #[test]
@@ -17,6 +20,309 @@ fn seeded_edit_keys_wait_for_wrapped_movement() -> Result<()> {
 fn seeded_read_only_permits_only_selection_and_copy() -> Result<()> {
     let source = include_str!("../../letter.contract").replace("input=edit", "readonly=true");
     run(&source, Trial::ReadOnly)
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_contrast_change_keeps_the_selection_and_replaces_saved_ink() -> Result<()> {
+    let source = include_str!("../../letter.contract").replace("Weekend plans", "");
+    run(&source, Trial::Contrast)
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_text_size_keeps_a_live_edit_and_fits_the_field() -> Result<()> {
+    for _ in 0..2 {
+        thread::spawn(|| run(include_str!("../../letter.contract"), Trial::TextSize))
+            .join()
+            .unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_scroll_reveals_keyboard_focus_at_large_text_sizes() -> Result<()> {
+    run(include_str!("../../contact.contract"), Trial::Scroll)
+}
+
+pub(super) unsafe fn check_scroll(
+    window: &Window,
+    form: &mut Form,
+    events: &Receiver<Event>,
+    reply: impl Fn(&mut Form, Page, Option<Viewport>, bool) -> bool,
+) -> Result<()> {
+    let hwnd = window.hwnd;
+    let settle = |form: &mut Form| -> Result<Viewport> {
+        for _ in 0..8 {
+            match events.try_recv() {
+                Ok(Event::Paint(view)) => {
+                    assert!(form.resize_scaled(view.size(), view.text_scale).unwrap());
+                    form.scroll_root(view.offset as u32).unwrap();
+                    let page = form.stage().unwrap();
+                    reply(form, page, Some(view), true);
+                }
+                Ok(Event::Edit(edit)) => {
+                    form.edit(edit).unwrap();
+                    let page = form.stage().unwrap();
+                    reply(form, page, window.shown.get(), false);
+                }
+                Ok(_) => panic!("unexpected action"),
+                Err(_) => {
+                    let view = Viewport::read(hwnd)?;
+                    assert!(window.shown.get() == Some(view));
+                    return Ok(view);
+                }
+            }
+        }
+        panic!("scrollbar and layout did not settle");
+    };
+    let mut outer = RECT::default();
+    GetWindowRect(hwnd, &mut outer)?;
+    let view = Viewport::read(hwnd)?;
+    let px = |n: f32| (n * view.scale()).round() as i32;
+    SetWindowPos(
+        hwnd,
+        None,
+        0,
+        0,
+        outer.right - outer.left - view.pixels.0
+            + px(420.)
+            + GetSystemMetricsForDpi(SM_CXVSCROLL, view.dpi),
+        outer.bottom - outer.top - view.pixels.1 + px(446.),
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+    )?;
+    window.change_text_size(1.)?;
+    let initial = settle(form)?;
+    assert_eq!(initial.size().1, 446);
+    let children = window.children();
+    let email = &children.fields[0];
+    let review = children.buttons[0].hwnd;
+    let font_height = || {
+        let font = SendMessageW(review, WM_GETFONT, None, None);
+        let mut face = LOGFONTW::default();
+        let bytes = size_of::<LOGFONTW>() as i32;
+        assert_eq!(
+            GetObjectW(HGDIOBJ(font.0 as _), bytes, Some((&raw mut face).cast())),
+            bytes
+        );
+        face.lfHeight.abs()
+    };
+    let normal = font_height();
+    window.activate(0);
+    let store = email.store();
+    store.insert("draft")?;
+    store.select_span(1..4)?;
+    let original = email.area.get();
+    let (old, displayed) = held::frame(hwnd, form.stage().unwrap(), initial, || {
+        window.change_text_size(2.)
+    })?;
+    assert!(displayed.is_none());
+    reply(form, old, displayed, false);
+    let visible = |target: HWND, view: Viewport| -> Result<()> {
+        assert_eq!(GetFocus(), target);
+        let mut bounds = RECT::default();
+        GetWindowRect(target, &mut bounds)?;
+        let mut start = POINT::default();
+        ClientToScreen(hwnd, &mut start).ok()?;
+        assert!(
+            bounds.top >= start.y && bounds.bottom <= start.y + view.pixels.1,
+            "{bounds:?} outside {:?}",
+            view.pixels
+        );
+        Ok(())
+    };
+    for scale in [2., 2.25] {
+        window.change_text_size(scale)?;
+        let top = settle(form)?;
+        assert_eq!(top.size(), (420, 446));
+        // The enlarged notice can push the active field below the first page.
+        assert!(top.offset == 0 || email.area.get().bottom >= top.pixels.1 - px(1.));
+        assert_eq!(store.selection(), 1..4);
+        assert!(email.area.get().bottom - email.area.get().top >= px(scale * 22.) + 4);
+        visible(email.hwnd, top)?;
+        let large = font_height();
+        assert!(large >= px(12. * scale));
+        // Change one dimension at a time without changing DPI or text size.
+        let page = form.stage().unwrap();
+        let mut face = page.buttons.into_iter().next().unwrap();
+        let full = face.area;
+        for (w, h) in [(60, full.h), (full.w, 26)] {
+            face.area = Rect { w, h, ..full };
+            children.buttons[0].install(top, &face, page.revision)?;
+            let fitted = font_height();
+            assert!(fitted >= normal && (normal == large || fitted < large));
+            face.area = full;
+            children.buttons[0].install(top, &face, page.revision)?;
+            assert_eq!(font_height(), large);
+        }
+        for pair in children.order.windows(2) {
+            window.tab(Some(pair[0]), false)?;
+            visible(pair[1], settle(form)?)?;
+        }
+        let bar = scroll_info(hwnd);
+        assert!(bar.nPos > 0);
+        let step = bar.nPage as i32;
+        let up = (bar.nPos - step).max(0);
+        let down = (up + step).min(bar.nMax + 1 - step);
+        for (key, offset) in [(VK_PRIOR, up), (VK_NEXT, down)] {
+            assert!(window.page_key(&MSG {
+                hwnd: review,
+                message: WM_KEYDOWN,
+                wParam: WPARAM(key.0 as usize),
+                ..Default::default()
+            })?);
+            assert_eq!(settle(form)?.offset, offset);
+        }
+        let wheel = WPARAM((WHEEL_DELTA as usize / 2) << 16);
+        let bottom = Viewport::read(hwnd)?;
+        let (old, displayed) = held::frame(hwnd, form.stage().unwrap(), bottom, || {
+            SendMessageW(hwnd, WM_MOUSEWHEEL, Some(wheel), None);
+            assert_eq!(scroll_info(hwnd).nPos, bottom.offset);
+            SendMessageW(hwnd, WM_MOUSEWHEEL, Some(wheel), None);
+            let lines = wheel_lines(&Cell::new(0), WPARAM((WHEEL_DELTA as usize) << 16), 21)?;
+            assert_eq!(scroll_info(hwnd).nPos, (bottom.offset + lines * 22).max(0));
+            SendMessageW(hwnd, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
+            Ok(())
+        })?;
+        assert!(displayed.is_none());
+        reply(form, old, displayed, false);
+        assert_eq!(settle(form)?.offset, 0);
+        SendMessageW(hwnd, WM_VSCROLL, Some(WPARAM(SB_BOTTOM.0 as usize)), None);
+        visible(review, settle(form)?)?;
+        for pair in children.order.windows(2).rev() {
+            window.tab(Some(pair[1]), true)?;
+            visible(pair[0], settle(form)?)?;
+        }
+        SendMessageW(hwnd, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
+        settle(form)?;
+    }
+    window.change_text_size(1.)?;
+    assert!(settle(form)? == initial);
+    assert_eq!(email.area.get(), original);
+    assert_eq!(font_height(), normal);
+    assert_eq!(store.value()?, "draft");
+    assert_eq!(store.selection(), 1..4);
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, "");
+    Ok(())
+}
+
+pub(super) unsafe fn check_text_size(window: &Window) -> Result<()> {
+    let settings = window.settings.as_ref().unwrap();
+    assert!(settings.token.is_some(), "missing text size subscription");
+    let actual = settings.source.TextScaleFactor()? as f32;
+    assert_eq!(Viewport::read(window.hwnd)?.text_scale, actual);
+    let fields = &window.children().fields;
+    let (subject, message) = (&fields[0], &fields[1]);
+    window.change_text_size(1.)?;
+    window.activate(1);
+    let store = message.store();
+    let start = store.value()?;
+    store.select_span(0..0)?;
+    store.insert("Hi ")?;
+    store.select_span(0..3)?;
+    UpdateWindow(message.hwnd).ok()?;
+    let original = store.selection_bounds()?;
+    for scale in [2., 2.25, 1.] {
+        window.change_text_size(scale)?;
+        assert!(store.selection_bounds().is_err(), "stale text bounds");
+        UpdateWindow(message.hwnd).ok()?;
+        assert_eq!(GetFocus(), message.hwnd);
+        assert_eq!(store.selection(), 0..3);
+        assert_eq!(store.value()?, format!("Hi {start}"));
+        let bounds = store.selection_bounds()?;
+        let height = bounds.bottom - bounds.top;
+        let expected = ((original.bottom - original.top) as f32 * scale).round();
+        assert!((height as f32 - expected).abs() <= 2.);
+        if scale == 1. {
+            assert_eq!(bounds, original);
+        }
+    }
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, start);
+
+    window.activate(0);
+    UpdateWindow(subject.hwnd).ok()?;
+    let before = caret(subject.hwnd)?;
+    window.change_text_size(2.25)?;
+    UpdateWindow(subject.hwnd).ok()?;
+    let after = caret(subject.hwnd)?;
+    let field = subject.area.get();
+    assert!(after.bottom - after.top > before.bottom - before.top);
+    assert!(after.top >= 2 && after.bottom <= field.bottom - field.top - 2);
+    SendMessageW(window.hwnd, TEXT_SIZE, None, None);
+    assert_eq!(Viewport::read(window.hwnd)?.text_scale, actual);
+    Ok(())
+}
+
+pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
+    let mut stale = Viewport::read(window.hwnd)?;
+    stale.contrast = if stale.contrast.is_some() {
+        None
+    } else {
+        Some(Contrast {
+            paper: COLORREF(0),
+            text: COLORREF(0xffffff),
+        })
+    };
+    let (_, shown) = held::frame(window.hwnd, page, stale, || Ok(()))?;
+    assert!(shown.is_none());
+    let fields = &window.children().fields;
+    let (hint, note) = (&fields[0], &fields[1]);
+    let pixels = |field: &Control| -> Result<(usize, Vec<u32>)> {
+        let mut area = RECT::default();
+        GetClientRect(field.hwnd, &mut area)?;
+        UpdateWindow(field.hwnd).ok()?;
+        Ok((
+            area.right as usize,
+            readback::pixels_across(field.hwnd, area, area.right)?,
+        ))
+    };
+    window.activate(1);
+    let store = note.store();
+    let original = store.value()?;
+    let select = |range| -> Result<_> {
+        store.select_span(range)?;
+        InvalidateRect(Some(note.hwnd), None, false).ok()?;
+        pixels(note)
+    };
+    let original_hint = pixels(hint)?;
+    let before = select(0..6)?;
+    let bounds = store.selection_bounds()?;
+    for (paper, text) in [(0x26170c, 0xaaeaff), (0xb9f4ff, 0x421006)] {
+        let colors = Contrast {
+            paper: COLORREF(paper),
+            text: COLORREF(text),
+        };
+        window.change_colors(Some(colors))?;
+        assert_eq!(store.selection_bounds()?, bounds);
+        let selected = pixels(note)?;
+        assert_eq!(store.selection(), 0..6);
+        assert_eq!(store.selection_bounds()?, bounds);
+        assert_eq!(GetFocus(), note.hwnd);
+        assert!(selected.1.contains(&GetSysColor(COLOR_HIGHLIGHT)));
+        let hint_ink = pixels(hint)?;
+        assert_eq!(hint_ink.1[1 + hint_ink.0], paper, "single border");
+        assert_eq!(selected.1[1 + selected.0], text, "double focus border");
+        for (width, image) in [&hint_ink, &selected, &select(0..2)?, &select(2..2)?] {
+            assert_eq!(image[0], text, "field border");
+            let rows = image.chunks_exact(*width);
+            let inside = rows.len() - 6;
+            let mut content = rows.skip(3).take(inside).flat_map(|row| &row[3..width - 3]);
+            assert!(content.clone().filter(|&&p| p == paper).count() > image.len() / 2);
+            assert!(
+                content.any(|&p| p == text),
+                "missing text inside the border"
+            );
+        }
+        assert!(select(0..6)? == selected);
+    }
+    SendMessageW(window.hwnd, WM_SYSCOLORCHANGE, None, None);
+    assert!(pixels(hint)? == original_hint);
+    assert!(pixels(note)? == before);
+    assert_eq!(store.value()?, original);
+    Ok(())
 }
 
 fn run(source: &str, trial: Trial<'_>) -> Result<()> {

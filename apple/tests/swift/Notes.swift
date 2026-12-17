@@ -129,10 +129,13 @@ final class NotesDrive {
       ["label": $0["label"]!, "traits": $0["traits"]!]
     }
     let expected = snapshot.order.filter { snapshot.role($0) != .none }.map {
-      let kind = snapshot.node($0)?.kind
-      var traits = snapshot.role($0).traits(for: kind)
-      if kind == SceneKind.field.rawValue { traits.formUnion(UITextField().accessibilityTraits) }
-      return ["label": snapshot.name($0), "traits": traits.rawValue] as [String: Any]
+      [
+        "label": snapshot.name($0),
+        "traits": snapshot.role($0).traits(for: snapshot.node($0)?.kind).union(
+          snapshot.node($0)?.kind == SceneKind.field.rawValue
+            ? UITextField().accessibilityTraits : []
+        ).rawValue,
+      ] as [String: Any]
     }
     records.append([
       "step": at + 1, "delivery": result["delivery"] ?? NSNull(),

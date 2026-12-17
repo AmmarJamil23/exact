@@ -364,7 +364,8 @@ impl Layout {
         let trailing = store.trailing.get();
         let width = (bounds.right - bounds.left) as f32;
         let height = (bounds.bottom - bounds.top) as f32;
-        let scale = dpi as f32 / 96.;
+        let display = dpi as f32 / 96.;
+        let scale = display * store.text_scale.get();
         let pitch = (22. * scale).round();
         let last = source.len_lines() - 1;
         require(store.multiline || last == 0)?;
@@ -394,7 +395,7 @@ impl Layout {
         // two window edges can otherwise move a word to another line.
         let wrap_width = store.multiline.then(|| {
             store.wrap_dips.get().map_or(width, |dips| {
-                (dips as f32 + exact_layout_unit::FIT_ALLOWANCE as f32) * scale
+                (dips as f32 + exact_layout_unit::FIT_ALLOWANCE as f32) * display
             })
         });
         // A leading-aligned, unwrapped line scrolls inside the viewport.

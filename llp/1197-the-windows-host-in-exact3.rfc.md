@@ -214,6 +214,13 @@ rows. In the middle, time 21 requests for visible spans, document
 rectangles and selection bounds. Report observations 11 and 20 in
 ascending order.
 
+Give the [live store](../host/windows/editor/src/tsf.rs) a text scale
+independent of monitor DPI. Scale the DirectWrite font, baseline and
+line spacing together. Changing scale retires screen coordinates,
+saved layouts and pending paragraph measurements. Preserve the
+document, selection, composition and undo groups. Use the same scale
+for hints and for each new password mask.
+
 In a multiline form, subtract the two 10 DIP insets from the field's
 logical width. Add the [line fit allowance](../layout/unit/src/lib.rs)
 before scaling the result for DirectWrite. Use that width for both the
@@ -300,20 +307,24 @@ preserves its ink, line breaks and surrounding text.
 While the field has focus, a change of selection alone can reuse the
 ordinary and highlighted pixels. Require the same positioned layouts,
 size, DPI and drawing target. Exclude composition and decorated fields.
-Keep at most two 1 MiB layers. On the first selection, try to [copy the
-previous plain pixels](https://github.com/microsoft/WindowsAppSDK/blob/main/specs/dwritecore/DWriteCore.md)
-before painting. Otherwise draw the text and [copy the result](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1bitmap-copyfromrendertarget)
-before applying the highlight. Redraw if neither copy succeeds. Keep
-both layers when Shift crosses the anchor. Check the two system colors
-before reusing the highlight. Recompute the rectangles every time.
+Keep at most two 1 MiB [memory bitmaps](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritebitmaprendertarget-getmemorydc).
+On the first visible selection, save the plain field before copying
+any highlight rectangles. On each change, [restore the plain pixels](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
+and copy the new rectangles from the highlight. Keep both layers when
+Shift crosses the anchor. Check both system colors before reusing the
+highlight. Redraw the plain field if the saved copy is unavailable.
 
 [Compare each selection](../host/windows/form/tests/desktop/device.rs)
 with a fresh field on the same painter at 96, 120, 144 and 192 DPI.
-Check the caret, bounds and every pixel through both ends of the
-paragraph. Repeat with both copies forced to fail.
+Check the caret, bounds and every pixel through a reversal in a short
+mixed-direction line and at both ends of a wrapped paragraph. Repeat
+with the save and restore operations forced to fail in turn.
 
-When the original pixels are available, [paint the missing parts](../host/windows/editor/src/tsf/line/bounds.rs)
-of the highlight in [one clip](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1rendertarget-pushaxisalignedclip%28constd2d1_rect_f__d2d1_antialias_mode%29).
+[Bind Direct2D](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1dcrendertarget-binddc)
+only to the [missing strip](../host/windows/editor/src/tsf/line/bounds.rs).
+Use [grayscale text smoothing](https://learn.microsoft.com/en-us/windows/win32/direct2d/supported-pixel-formats-and-alpha-modes#cleartype-and-alpha-modes)
+for the highlight. Restore the shared target's text mode even on failure.
+When both layers cover the selection, skip Direct2D and its readback.
 Use the whole field if the run visitor ruled out color glyphs. For
 color or unknown ink, start with 24 extra pixels on each side of a
 selected box. On a row that already has a touching or overlapping
@@ -347,6 +358,27 @@ The slowest of 384 presses in the first row took 12.28 ms with partial
 painting. The joined emoji still miss 16 ms on first use. Repeated
 walks can cost more in total for a single repeated glyph. Prefer
 the shorter wait for the first selection.
+
+Measure the same 32 presses with Direct2D composition and with memory
+copies. Alternate software and hardware for four sequences each per
+build. Reverse build order in the middle two of four pairs. Report the
+median total per build, then the median across pairs, in milliseconds
+through the local window copy. Use 406 × 38 for the single line and
+406 × 110 otherwise.
+
+| Windows 11 x64 at 96 DPI | Software, draw → copy | Hardware, draw → copy |
+|---|---:|---:|
+| Single line | 9.06 → 1.46 | 37.41 → 3.10 |
+| Wrapped note | 9.78 → 1.72 | 36.12 → 3.77 |
+| Latin, Hebrew and Arabic | 10.50 → 1.80 | 37.52 → 2.83 |
+| Scientist emoji with combining marks | 15.34 → 7.10 | 43.95 → 11.12 |
+| Korean and emoji | 29.32 → 20.83 | 56.14 → 26.02 |
+| Firefighter and family emoji | 36.43 → 29.13 | 60.58 → 35.50 |
+
+Each total improved in every pair. A missing strip still costs a draw.
+For Korean and emoji on hardware the median slowest press after the
+first took 8.05 ms, up from 7.65 ms. For the scientist emoji in software,
+the median first press took 1.59 ms, up from 1.42 ms.
 
 A font or system setting change retires every cached layout. Advance
 the font generation to reject outstanding worker replies.
@@ -2161,6 +2193,104 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
    - **Tier 2 (post-gate, consumer-driven):** Integrated title bar with Snap Layouts, `NavigationView` adaptive pane, declared menu bar row, and Fluent date/time picker zoom animations.
 3. **Pay for what you use (P9):** Tray icon, global shortcuts, WebView2 hosting, and heavy text-editor services link only when the app's **generated reachability set** (plan, data code, and declared update envelope; `LLP 1172.006` E8, `LLP 1172.014` E7) reaches them.
 4. **Incremental scene-fed UI Automation:** UI Automation updates derive from `exact3`'s scene change receipts, item-keyed identities (`LLP 1172.015` E3, E6, E7), the window-thread live editing store (`D2`), and the displayed scroll offset (`D4`). Conformance is checked semantically against a hand-built Fluent screen and ARIA-AT (internal scene layout nodes and UIA elements are not 1:1). Whether M3 Windows keeps `accesskit-windows` directly (dropping `accesskit_winit`) or writes a direct on-demand UIA provider over `Snapshot` is Open Question 1.
+
+Use [TextScaleFactor](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactor)
+for form editors. Subscribe to [size changes](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactorchanged)
+per window. Acquire a fresh [activation factory](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-rogetactivationfactory)
+for that window. Release the factory and subscription before OLE
+shuts down on its thread. A new window on another thread must be
+able to subscribe after the first exits. Read the latest value on
+the window thread. Keep it through page stalls and use it when
+installing a delayed field.
+
+In the fixed layouts, reduce vertical padding first. Reserve four
+physical pixels for the focus borders and fit one 22 DIP row. Stop
+enlarging the text if the next size would clip that row. Keep at least
+the original font size. This fallback leaves the 200% gate open.
+
+Scale the root font in shared layout independently of display DPI.
+Use `rem` for field minima. In the [reservation](../host/windows/form/contact.contract),
+give each paired column a minimum of eight `rem` so the longer label fits.
+Wrap the columns in reading order when they no longer fit side by side.
+Check the [layout](../host/windows/form/tests/plans.rs) at 145% with 403
+DIPs left after the scrollbar appears. Keep the draft out of the
+calculation. Let layout move the backgrounds, labels and native
+controls by the same offset.
+
+Allow one vertical scroll area covering the client. Reject overlapping
+controls and controls that scrolling cannot fully reveal. Give the
+[Windows scrollbar](https://learn.microsoft.com/en-us/windows/desktop/api/Winuser/nf-winuser-getscrollinfo)
+the content and page heights in DIPs. Use the full tracking position
+while dragging. When focus moves, measure from the displayed offset.
+A pending scroll may still be waiting for its frame. Leave motion
+within a multiline field to the editor.
+
+Check the scale and scroll position with the client size and DPI before
+copying pixels and again before placing children. A scrollbar can change
+the client width. Reflow at the new width before installing controls.
+[Traverse the reservation](../host/windows/form/tests/desktop/reflow.rs)
+at 420 by 446 DIPs through 100%, 200%, 225% and back, including a
+stalled frame. Give the field labels room to grow in `rem`. Reserve
+nine `rem` for the guest prompt and let **Review** move to the next line.
+Give the title and notice a minimum height and prevent the column
+from shrinking either paragraph. With `white-space="pre-wrap"`,
+use the [D3 measurement](../host/windows/src/labels.rs) and the same
+DirectWrite format on the presenter. Keep the line width in DIPs
+when snapping the origin to a physical pixel. [Check](../host/windows/form/tests/desktop/labels.rs)
+the measured heights and ink on every line with 225% text at 125%
+display scaling. Keep live summaries on one line so typing cannot
+move the active control. When the form spans more than two screens,
+Page Up and Page Down move by one client height within the scroll range.
+
+Apply the same sizing to the other five [form previews](../host/windows/form/).
+At 100% keep all fields on one page at 420 by 446 DIPs. At 200% and
+225% check the initial label widths with DirectWrite. Include both
+states of Packing and repeat at 225% with only 403 DIPs available.
+In Profile, move the code field below the name before the longer
+label runs out of room. Keep the password mount through reflow.
+In Letter, start the subject preview at 1.375 `rem` so the example
+fits at 225%. Keep both editors in place through an 80-character
+subject edit. [Restore the original size](../host/windows/form/tests/plans.rs)
+and require the same control identities and rectangles.
+
+Use the [system message font](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfofordpi)
+for native buttons. For larger text, target a nine-point caption scaled
+by the preference and DPI. Keep the system size as a minimum so a font
+the system already enlarged does not scale twice. [Measure the caption](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gettextextentpoint32w)
+in the candidate font and reduce the increase until it fits with four
+DIPs on each side. Check both dimensions again when the box changes.
+The plan must provide room for at least the system font.
+
+[Change size with a selection](../host/windows/form/tests/desktop/reflow.rs)
+and undo the edit. [Compare each painter](../host/windows/form/tests/desktop/device.rs)
+with a fresh field at the same effective font size. Match the pixels,
+system caret, selection, range bounds and pointer hits while keeping
+the original physical wrap width.
+
+For forms, read the [Windows high contrast setting](https://learn.microsoft.com/en-us/windows/win32/winauto/high-contrast-parameter)
+at startup and on color, theme and settings changes. While active,
+use `COLOR_WINDOW` for the page and fields. Use `COLOR_WINDOWTEXT` for
+labels, hints, text, password bullets, composition marks and borders.
+Keep a double border on the focused field and the system highlight
+pair on selected text. Preserve color emoji and fully transparent
+labels and hints. Leave button painting to Windows and forward
+[system color changes](https://learn.microsoft.com/en-us/windows/win32/sysinfo/wm-syscolorchange).
+
+The [page presenter](../host/windows/form/src/desktop/paint.rs) checks
+the contrast pair alongside size and DPI before copying a frame.
+[Live fields](../host/windows/editor/src/tsf/line.rs) discard ordinary
+and selected pixels on a palette change. A color change alone leaves
+the text, layout, focus and selection in place. Restore the authored
+colors when contrast mode ends.
+
+[Hold a frame](../host/windows/form/tests/desktop/reflow.rs) with the
+right size and scale but a different palette. Require no window copy.
+Switch between two contrast pairs with a selection and a visible hint.
+Shrink, collapse and restore the selection, deliver a system color
+change and compare both fields with their original pixels.
+[Check page colors](../host/windows/form/tests/desktop/labels.rs)
+including a transparent label. Qualify real theme switches and the
+general display separately.
 
 The minimum external-client example uses the guide in step 3. On Windows 11
 x64 the bitmap runner exposes no descendants. A separate

@@ -2,14 +2,14 @@ import AppKit
 import QuartzCore
 
 @MainActor func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize,
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
   place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  scroll.updateExtent(extent(), place: place)
+  scroll.updateExtent(extent(), paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -675,6 +675,13 @@ final class SceneScrollView: NSScrollView {
         knobShownAtEnd = m.maximum > 0 && m.offset >= m.maximum - 1.0
       }
     }
+    // Pixel alignment can notify before the first scroll. The viewport
+    // measurement below requests its own report when the engine needs one.
+    if adjustingGeometry, !isLiveScrolling, reportedRange == nil,
+      lastClipOffset == .zero, mainAxis().position == .zero
+    {
+      return
+    }
     host?.enqueueMacScroll(
       self, allowQuiet: isLiveScrolling || revealing, interactive: isLiveScrolling)
   }
@@ -815,7 +822,7 @@ final class SceneScrollView: NSScrollView {
     reflectScrolledClipView(contentView)
   }
 
-  func updateExtent(_ size: CGSize, place: () -> Void = {}) {
+  func updateExtent(_ size: CGSize, paneSize: CGSize? = nil, place: () -> Void = {}) {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
@@ -870,17 +877,22 @@ final class SceneScrollView: NSScrollView {
     let correction = isLiveScrolling ? 0 : pendingShift
     if prev != target || correction != 0 || paddingChanged {
       let position = contentView.scrollPosition
+      // A shorter document can clamp a live reader just like a smaller inset.
+      if isLiveScrolling, sameCount, target.height < prev.height, pendingPosition == nil {
+        pendingPosition = listPosition(sameCount: true, mayClamp: true)
+      }
       // Only an opted-in list follows a changed row count or its first overflow.
-      // Sample the clip before the document grows, including native insets.
       let growingList = continued && target.height > prev.height
       let end = growingList && (sameCount || follows) ? listPosition(sameCount: sameCount) : nil
       if primary && !isLiveScrolling {
         beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
       }
-      // Preserve the reader through mixed resizes. A temporary short document
-      // lets AppKit clamp the clip before the new rows or cards are visible.
-      let expanded = CGSize(
-        width: max(prev.width, target.width), height: max(prev.height, target.height))
+      // Grow first to protect an offset from a temporary clamp. At the origin,
+      // size the pane first so pixel alignment cannot scroll a taller document.
+      let expanded =
+        position == .zero
+        ? prev
+        : CGSize(width: max(prev.width, target.width), height: max(prev.height, target.height))
       if expanded != prev { flippedDoc.frame.size = expanded }
       place()
       if target != expanded { flippedDoc.frame.size = target }
@@ -911,6 +923,13 @@ final class SceneScrollView: NSScrollView {
         host?.enqueueMacScroll(self, allowQuiet: false, interactive: false)
       }
     } else {
+      // A fit change can resize just the pane. Save the old range before
+      // AppKit constrains the clip with the previous content insets.
+      if primary, !isLiveScrolling, let paneSize, paneSize != bounds.size,
+        !automaticallyAdjustsContentInsets
+      {
+        beforeResize = ClipPosition(self)
+      }
       place()
     }
     if prev != target || (previous == nil) != (listAnchor == nil) {

@@ -8,9 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const CONTRACT: &str = "evolution.json";
-/// The live GTK profile permits no persistent stores or migrations. Include
-/// these exact bytes in the embedded package and every signed generation.
-pub const EVOLUTION: &[u8] = br#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}"#;
 
 pub(super) fn embedded(
     presenter: api::Provider,
@@ -18,10 +15,7 @@ pub(super) fn embedded(
     mut assets: BTreeMap<String, Blob>,
 ) -> Result<BTreeMap<String, Blob>, String> {
     if presenter == api::Provider::Live {
-        let receipt = Blob {
-            sha256: Sha256::digest(EVOLUTION).into(),
-            bytes: EVOLUTION.len() as u64,
-        };
+        let receipt = package::blob(EVOLUTION);
         let file = fs::File::open(directory.join(CONTRACT)).map_err(detail)?;
         exact_delivery::verify_blob(file.take(receipt.bytes + 1), receipt).map_err(detail)?;
         assets.insert(CONTRACT.into(), receipt);

@@ -326,6 +326,33 @@ words with **Ctrl**. In Notes, undo once to restore the deleted text.
 Selected text uses the Windows highlight colors. Color emoji keep their
 original colors inside the selection.
 
+To try larger text, select a few words in **Notes** and change **Text
+size** in Windows accessibility settings. Check that the lines wrap
+earlier and the same words stay selected. Return to the original size
+and undo your edit. The preview scales field text, hints and password
+bullets. Give a single-line field a minimum height in `rem` so it can
+grow with the text. A fixed box limits growth to keep one line visible.
+
+All six form examples enlarge their labels with the editors. In
+**Profile**, **Private demo code** moves below **Display name** when
+the fields no longer fit side by side. Tab into the code field to
+bring it into view. In **Letter**, a long subject stays on one line
+in the preview. The editor keeps the full draft.
+
+Use `white-space="pre-wrap"` with `flex-shrink=0` and a minimum
+height for paragraphs that need more lines. Use `rem` for the font
+size and allow the page to scroll. Labels with a fixed font size
+keep their original size. Native buttons use the system font and
+limit enlargement to the available space.
+
+The form preview follows [Windows contrast themes](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes).
+The page, field backgrounds, text, hints and borders use the window
+and window text colors. A double border identifies the focused field.
+To check a live switch, select part of a note, change contrast themes
+and return to the field. Check that the draft and selection survive.
+This support covers forms. The general display still needs separate
+contrast work.
+
 In the name and notes fields, use **Ctrl+Z** to undo and **Ctrl+Y** or
 **Ctrl+Shift+Z** to redo. Consecutive typing and repeated deletions in one
 direction form groups. A committed IME conversion is one change.
@@ -405,13 +432,20 @@ to return to 4. Type **2** and click **Review**. The heading now shows
 42. To review from the keyboard, tab from **Guests** through **Budget
 per guest** to **Review** and press **Space** or **Enter**.
 
+Try the smallest window with **Text size** at 225%. **Guests** and
+**Budget per guest** stack. Tab through **Review** and back with
+**Shift+Tab**. The page scrolls to keep the focused control in view.
+Use the wheel, the vertical scrollbar or **Page Up** and **Page Down**
+to move the page without moving focus. A multiline field handles its
+own scrolling. Restore your original text size when done.
+
 The `submit` handler on a single-line input and the `press` handler
 on a button can use the same action. Give the button a short,
 constant caption and room for the system font. Windows draws it
 and uses the caption as its accessible name.
 
 ```contract
-button "Review" press=review width="6rem" height=30
+button "Review" press=review width="6rem" height="1.875rem"
 ```
 
 Use actions without arguments. They can read all the fields and
@@ -445,8 +479,10 @@ other controls, services and password fields in supplied plans.
 To try hardware Direct2D for ordinary editable fields, run
 `cargo run -p exact-windows-form --features gpu-fields` on Windows.
 The form still copies the pixels to each child window through GDI.
-Password fields use the software painter. Omit the feature for the
-default software build.
+For a focused plain field, both painters can save up to 1 MiB each
+of ordinary and highlighted pixels. Moving a selection within the
+painted area only copies pixels. Password fields use software.
+Omit the feature for the default software build.
 
 Run each comparison alone in a signed-in session. Each uses a separate
 desktop. The first two compare each edit with a fresh paint on the
@@ -488,6 +524,14 @@ the same edits on painted lines, then checks Undo, Tab and a length limit.
 
 ```powershell
 cargo test -p exact-windows-form --bin exact-windows-form seeded_edit_keys_wait -- --ignored --nocapture
+```
+
+The contrast test runs on the same kind of isolated desktop. It uses
+two test palettes and restores the live palette through a system color
+notification. It leaves the Windows settings alone.
+
+```powershell
+cargo test -p exact-windows-form --bin exact-windows-form seeded_contrast_change -- --ignored
 ```
 
 On a dedicated, unlocked Windows desktop, leave the keyboard and mouse idle

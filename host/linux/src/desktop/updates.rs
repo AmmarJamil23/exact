@@ -1,13 +1,15 @@
 //! Signed content for Linux GTK (LLP 1231.000 D30).
 use super::*;
+use api::delivery::package::{self, SCHEMA};
 use exact_core_plan::host_facts::DeliveryFacts;
 use exact_delivery::{
     encode_hex,
     host::{HostConfig, HostSession, SignedUpdateMetadata, BUNDLE_JSON_LIMIT, METADATA_JSON_LIMIT},
     ActiveRelease, Blob, BundleManifest, Delivery, DeliveryBootstrap, EmbeddedBundle,
-    PriorTermination, ReleaseId, Schema, SignedUpdate,
+    PriorTermination, ReleaseId, SignedUpdate,
 };
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::{
     fs,
     os::unix::fs::MetadataExt,
@@ -21,16 +23,11 @@ mod health;
 pub(in crate::desktop) mod live;
 #[cfg(feature = "signed-network")]
 mod online;
-pub(super) use health::Witness;
 #[cfg(feature = "signed-live")]
-pub use live::EVOLUTION;
+pub use api::delivery::package::EVOLUTION;
+pub(super) use health::Witness;
 
 const ASSET: &str = "app.exact";
-const SCHEMA: Schema = Schema {
-    min_read: 1,
-    max_read: 1,
-    writes: 1,
-};
 
 /// A launcher supplies its own baked bootstrap and embedded file receipt.
 /// An update changes neither the presenter nor the installed binary identity.
@@ -55,15 +52,7 @@ struct Content {
 }
 
 fn decode(bytes: &[u8], presenter: api::Provider, id: &str) -> Result<Content, String> {
-    let (app, plan) = match presenter {
-        api::Provider::Plain => api::decode_desktop::<false, false>(bytes)?,
-        #[cfg(feature = "signed-live")]
-        api::Provider::Live => api::delivery::decode_live(bytes)?,
-        _ => api::delivery::decode_for(bytes, presenter)?,
-    };
-    if app.id != id || app.dev || app.provider(&plan) != presenter {
-        return Err("Rebuild a Linux release for the installed application and presenter.".into());
-    }
+    let (app, plan) = package::decode(bytes, presenter, id)?;
     let catalogue = vector::decode(&app)?;
     vector::symbols(&app.images)?;
     let facts = api::delivery::installed(&app)
@@ -96,27 +85,10 @@ impl Installation {
         directory: &Path,
         private: &Path,
     ) -> Result<Self, String> {
-        let (boot, _) = DeliveryBootstrap::parse_for_launch(bootstrap).map_err(detail)?;
-        let presenter = [
-            api::Provider::Plain,
-            api::Provider::Facts,
-            #[cfg(feature = "signed-live")]
-            api::Provider::Live,
-        ]
-        .into_iter()
-        .find(|p| p.protocol() == boot.target)
-        .ok_or("Use a supported signed Linux presenter protocol.")?;
-        if boot.runtime_abi != 1
-            || boot.plan_format != exact_plan::FORMAT_VERSION
-            || boot.schema_version != SCHEMA.writes
-            || boot.min_schema_version.unwrap_or(SCHEMA.writes) != SCHEMA.writes
-            || !boot.grants.is_empty()
-            || !boot.linked_capabilities.is_empty()
-            || boot.embedded_bundle_id.as_deref() != Some(&encode_hex(embedded.sha256))
-            || embedded.bytes > BUNDLE_JSON_LIMIT as u64
-        {
-            return Err("Rebuild the Linux launcher with the embedded package receipt and matching update profile.".into());
-        }
+        Self::inspect(bootstrap, embedded, directory)?.bind(private)
+    }
+
+    fn bind(mut self, private: &Path) -> Result<Self, String> {
         let meta = private.symlink_metadata().map_err(detail)?;
         if !meta.is_dir()
             || meta.uid() != rustix::process::geteuid().as_raw()
@@ -127,9 +99,16 @@ impl Installation {
                 "Use an absolute, private Linux update directory owned by the current user.".into(),
             );
         }
+        self.config.store_root = private.join(&self.config.store_root);
+        Ok(self)
+    }
+
+    fn inspect(bootstrap: &[u8], embedded: Blob, directory: &Path) -> Result<Self, String> {
+        let (boot, _) = DeliveryBootstrap::parse_for_launch(bootstrap).map_err(detail)?;
+        let presenter = package::installed_profile(&boot, embedded)?;
         let scope =
             serde_json::to_vec(&(&boot.domain, &boot.channel, &boot.target)).map_err(detail)?;
-        let root = private.join(encode_hex(Sha256::digest(scope).into()));
+        let root = std::path::PathBuf::from(encode_hex(Sha256::digest(scope).into()));
         let assets = [(ASSET.into(), embedded)].into();
         #[cfg(feature = "signed-live")]
         let assets = live::embedded(presenter, directory, assets)?;
@@ -294,3 +273,50 @@ fn read_embedded(config: &HostConfig) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 #[path = "../../tests/desktop/updates.rs"]
 mod tests;
+
+/// The installed image is the authority for the bootstrap, including its origin.
+#[cfg(all(feature = "signed-live", feature = "signed-network"))]
+pub fn run_installed() -> Result<(), String> {
+    use std::{env, os::unix::fs::DirBuilderExt, path::PathBuf};
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let verify = match args.as_slice() {
+        [arg] if arg == "--protocol" => {
+            println!("{}", package::protocol());
+            return Ok(());
+        }
+        [arg] if arg == "--verify" => true,
+        [] => false,
+        _ => return Err("Launch the installed app without arguments.".into()),
+    };
+    let image = fs::File::open("/proc/self/exe")
+        .map_err(|e| format!("Cannot read the installed image at /proc/self/exe: {e}"))?;
+    let stamp = package::Stamp::read(image)?;
+    let path = env::current_exe().map_err(detail)?;
+    let installation = Installation::inspect(
+        &serde_json::to_vec(&stamp.bootstrap).map_err(detail)?,
+        stamp.embedded,
+        path.parent()
+            .ok_or("Missing Linux installation directory.")?,
+    )?;
+    if verify {
+        return Ok(());
+    }
+    let absolute = |key| {
+        env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let state = absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|p| p.join(".local/state")))
+        .ok_or("Set an absolute XDG_STATE_HOME or HOME for Linux updates.")?;
+    // A replacement package must never boot a selection for a different fallback.
+    let private = state
+        .join("exact/updates")
+        .join(encode_hex(stamp.embedded.sha256));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&private)
+        .map_err(detail)?;
+    installation.bind(&private)?.run_online()
+}

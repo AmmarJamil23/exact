@@ -7,6 +7,25 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+// A drawing reload opens another session in the same process. Retire this
+// window's pipe watch with it so no reader waits on behalf of a closed window.
+pub(super) fn watch_parent(
+    fd: std::os::fd::RawFd,
+    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
+) -> glib::Source {
+    use glib::IOCondition;
+    glib::source::unix_fd_source_new(
+        fd,
+        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+        None,
+        glib::Priority::DEFAULT,
+        move |_, _| {
+            let _ = quit.unbounded_send(Ok(()));
+            glib::ControlFlow::Break
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Target {
     pub visit: u64,

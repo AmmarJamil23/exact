@@ -266,6 +266,7 @@ fn field_slot(
 ) -> Result<Option<SlotsId>, String> {
     let field = match NodeType::from_wire(node.node_type) {
         Some(NodeType::View | NodeType::Text) if node.handlers.is_empty() => false,
+        Some(NodeType::ScrollView) if node.parent.is_none() && node.handlers.is_empty() => false,
         Some(NodeType::TextInput) => true,
         _ => return Err("use only views, text labels, text fields and plain buttons".into()),
     };
