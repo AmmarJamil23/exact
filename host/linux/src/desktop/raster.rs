@@ -71,6 +71,14 @@ impl Cache {
         }
     }
 
+    #[cfg(feature = "commands")]
+    pub fn revoke(&mut self) {
+        // Keep serials and the in-flight count until old callbacks retire.
+        self.current.clear();
+        self.notified.clear();
+        self.displayed.clear();
+    }
+
     pub fn outcomes(
         &mut self,
         scene: &exact_scene::Snapshot,
@@ -259,6 +267,34 @@ impl AsRef<[u8]> for Pixels {
 }
 struct Pixels(Arc<api::Raster>);
 
+// The pattern holds pixels in image coordinates. Each draw sets its own transform.
+fn paint_pixels(
+    cr: &cairo::Context,
+    source: &std::cell::OnceCell<cairo::Pattern>,
+    p: &Arc<api::Raster>,
+) -> Result<(), cairo::Error> {
+    if let Some(pattern) = source.get() {
+        cr.set_source(pattern)?;
+    } else {
+        let pixbuf = gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(Pixels(p.clone())),
+            gtk4::gdk_pixbuf::Colorspace::Rgb,
+            true,
+            8,
+            p.width as i32,
+            p.height as i32,
+            (4 * p.width) as i32,
+        );
+        cr.set_source_pixbuf(&pixbuf, 0., 0.);
+        cr.status()?;
+        let pattern = cr.source();
+        pattern.set_extend(cairo::Extend::Pad);
+        pattern.status()?;
+        let _ = source.set(pattern);
+    }
+    cr.paint()
+}
+
 impl Photo {
     #[cfg(feature = "canvas-trial")]
     pub(super) fn canvas(bitmap: Option<Arc<api::Raster>>) -> Self {
@@ -272,18 +308,7 @@ impl Photo {
     pub fn apply(&self, widget: &Widget, dark: bool) {
         let area = super::drawing_area(widget);
         let asset = self.asset.clone();
-        let pixbuf = match &asset {
-            Some(Asset::Pixels(p)) => Some(gtk4::gdk_pixbuf::Pixbuf::from_bytes(
-                &glib::Bytes::from_owned(Pixels(p.clone())),
-                gtk4::gdk_pixbuf::Colorspace::Rgb,
-                true,
-                8,
-                p.width as i32,
-                p.height as i32,
-                (4 * p.width) as i32,
-            )),
-            _ => None,
-        };
+        let source = std::cell::OnceCell::new();
         let (fit, failed) = (self.fit, self.failed);
         area.set_draw_func(move |area, cr, w, h| {
             let Some(image) = &asset else {
@@ -303,10 +328,8 @@ impl Photo {
             cr.scale(width / iw, height / ih);
             cr.rectangle(0., 0., iw, ih);
             cr.clip();
-            if let Some(image) = &pixbuf {
-                cr.set_source_pixbuf(image, 0., 0.);
-                cr.source().set_extend(cairo::Extend::Pad);
-                let _ = cr.paint();
+            if let Asset::Pixels(p) = image {
+                let _ = paint_pixels(cr, &source, p);
             } else if let Asset::Illustration(_, graphic) = image {
                 let _ = graphic.draw(cr, iw, ih, dark, area.color());
             }

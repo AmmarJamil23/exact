@@ -313,9 +313,9 @@ impl Images {
                 illustration(data).map_err(|e| format!("{name}: {e}"))?;
                 continue;
             }
-            let decoded = png(data).map_err(|e| format!("{name}: {e}"))?;
+            let count = check_png(data).map_err(|e| format!("{name}: {e}"))?;
             pixels = pixels
-                .checked_sub(decoded.rgba.len() / 4)
+                .checked_sub(count)
                 .ok_or("bundled images exceed 8 megapixels")?;
         }
         Ok(())
@@ -399,37 +399,52 @@ fn valid_dimensions(width: u32, height: u32) -> bool {
     (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 4 * MIB as u32
 }
 
-pub fn png(bytes: &[u8]) -> Result<Raster, String> {
-    use png::ColorType::*;
+fn png_reader(bytes: &[u8]) -> Result<png::Reader<std::io::Cursor<&[u8]>>, String> {
     if bytes.len() > 8 * MIB {
         return Err("PNG exceeds 8 MiB".into());
     }
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_limits(png::Limits { bytes: 32 * MIB });
     decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
     if info.animation_control.is_some() || !valid_dimensions(info.width, info.height) {
         return Err("expected a static PNG within 8192 pixels per side and 4 megapixels".into());
     }
+    Ok(reader)
+}
+
+fn check_png(bytes: &[u8]) -> Result<usize, String> {
+    let mut reader = png_reader(bytes)?;
+    let pixels = reader.info().width * reader.info().height;
+    // Admission must decompress every scanline, including all interlace passes.
+    while reader.next_row().map_err(|e| e.to_string())?.is_some() {}
+    reader.finish().map_err(|e| e.to_string())?;
+    Ok(pixels as usize)
+}
+
+fn expand<const N: usize>(bytes: &[u8], pixel: impl Fn([u8; N]) -> [u8; 4]) -> Vec<u8> {
+    bytes
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .copied()
+        .map(pixel)
+        .collect::<Vec<_>>()
+        .into_flattened()
+}
+
+pub fn png(bytes: &[u8]) -> Result<Raster, String> {
+    use png::ColorType::*;
+    let mut reader = png_reader(bytes)?;
     let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
     let frame = reader.next_frame(&mut data).map_err(|e| e.to_string())?;
     reader.finish().map_err(|e| e.to_string())?;
     let rgba = match frame.color_type {
         Rgba => data,
-        Rgb => data
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|&[r, g, b]| [r, g, b, 255])
-            .collect(),
-        Grayscale => data.into_iter().flat_map(|v| [v, v, v, 255]).collect(),
-        GrayscaleAlpha => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|&[gray, a]| [gray, gray, gray, a])
-            .collect(),
+        Rgb => expand(&data, |[r, g, b]| [r, g, b, 255]),
+        Grayscale => expand(&data, |[v]| [v, v, v, 255]),
+        GrayscaleAlpha => expand(&data, |[v, a]| [v, v, v, a]),
         Indexed => return Err("PNG palette was not expanded".into()),
     };
     Ok(Raster {

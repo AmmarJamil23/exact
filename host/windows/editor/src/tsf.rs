@@ -12,6 +12,7 @@ mod scope;
 mod span;
 pub use span::{Span, SpanUnit};
 mod viewport;
+mod wheel;
 mod word;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
@@ -127,7 +128,7 @@ mod object {
         pub(super) trailing: Cell<bool>,
         pub(super) reveal: Cell<Reveal>,
         pub(super) waiting: Cell<bool>,
-        pub(super) wheel: Cell<Vec<i32>>,
+        pub(super) wheel: Cell<wheel::Wheel>,
         pub(super) ready_rows: RefCell<Option<Rc<viewport::Layout>>>,
         pub(super) moved: Cell<bool>,
         pub(super) font_epoch: Cell<u64>,
