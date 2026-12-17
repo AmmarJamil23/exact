@@ -88,8 +88,17 @@ try {
       const player = new Replayer(events, { root: document.querySelector('aside') });
       const counts = [];
       for (const time of [0, events.at(-1).timestamp - events[0].timestamp + 50]) {
-        player.pause(time);
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        // rrweb builds its first snapshot on a timer, and can seek synchronously afterwards.
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Replay snapshot did not load')), 5000);
+          function rebuilt() {
+            clearTimeout(timeout);
+            player.off('fullsnapshot-rebuilded', rebuilt);
+            resolve();
+          }
+          player.on('fullsnapshot-rebuilded', rebuilt);
+          player.pause(time);
+        });
         const body = document.querySelector('iframe').contentDocument.body;
         if (body.textContent) throw new Error('replay contains text');
         counts.push(body.children.length);
