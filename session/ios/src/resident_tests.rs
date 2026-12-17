@@ -664,8 +664,8 @@ fn style_preparation_accepts_held_design_and_the_import_spelling_it_reads() {
     exact_session::edit::mapped_with_design(&edit, Some((&beside, &held))).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-#[cfg_attr(not(target_os = "macos"), ignore = "requires Xcode")]
 fn replacement_compile_refusal_leaves_no_output() {
     let scratch = caltrain::Scratch::at(
         std::env::temp_dir().join(format!("ex-ios-compile-replace-{}", std::process::id())),
