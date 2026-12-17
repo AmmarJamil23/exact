@@ -915,8 +915,8 @@
         "chrome-scroll"
       ],
       "infrastructure": false,
-      "find": "          c.setContentScrollView(scroll, for: .top)\n",
-      "replace": "          c.setContentScrollView(seeded(\"chrome-scroll\") ? nil : scroll, for: .top)\n"
+      "find": "$0.scroll != 0 || zeroIsView",
+      "replace": "($0.scroll != 0 || zeroIsView) && !seeded(\"chrome-scroll\")"
     },
     {
       "file": "Chrome.swift",
