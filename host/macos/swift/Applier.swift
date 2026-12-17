@@ -636,7 +636,6 @@ extension SessionView {
         spacing: clampInfo.spacing, lineHeight: lh, clamp: effectiveClamp,
         ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace, paint: paint)
       linkText.paint = nil
-      linkText.hasAuthoredPaint = false
       linkText.pointerEventsNone = pointerNone
       linkText.isDisabled = disabled || inert
       linkText.isPressable = pressable
@@ -712,7 +711,6 @@ extension SessionView {
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
       box.paint = paint
-      box.hasAuthoredPaint = paint != nil
       box.pointerEventsNone = pointerNone
       box.isDisabled = disabled || inert
       box.isPressable = pressable
