@@ -29,8 +29,7 @@ fn only_the_ios_simulator_builder_can_reach_the_build_driver() {
         .map(|p| (p["name"].as_str().unwrap(), p))
         .collect();
     for (root, reaches_contract) in [
-        // The development simulator builds app.ts through exact-apple-tool.
-        // Check the actual device libraries independently of that host tool.
+        ("exact-apple-tool", true),
         ("exact-session-ios", true),
         ("exact-apple-session", true),
         ("exact-apple-images", true),
@@ -61,6 +60,12 @@ fn only_the_ios_simulator_builder_can_reach_the_build_driver() {
                                 }
                             }),
                     );
+                    // Check the simulator builder separately. No other session
+                    // dependency may reach the driver, even through the web builder.
+                    if root == "exact-session-ios" && name == root {
+                        assert!(pending.contains(&"exact-apple-tool"));
+                        pending.retain(|dep| *dep != "exact-apple-tool");
+                    }
                 }
             }
         }
@@ -69,8 +74,9 @@ fn only_the_ios_simulator_builder_can_reach_the_build_driver() {
             reaches_contract,
             "{root} compiler dependency reachability changed"
         );
-        let expected_users = if root == "exact-session-ios" {
-            BTreeSet::from(["exact-apple-tool"])
+        let expected_users = if root == "exact-apple-tool" {
+            // The simulator builder uses the web builder for fixed source answers.
+            BTreeSet::from(["exact-apple-tool", "exact-static-web"])
         } else {
             BTreeSet::new()
         };
