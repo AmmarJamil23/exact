@@ -20,6 +20,7 @@ export type AIUsage = {
   responseModel?: string;
   inputTokens?: number;
   outputTokens?: number;
+  totalTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   reasoningTokens?: number;
@@ -60,9 +61,12 @@ function usageAttributes(usage: AIUsage): Attributes {
     if (count(reasoningTokens) && reasoningTokens <= outputTokens) {
       fields['gen_ai.usage.reasoning.output_tokens'] = reasoningTokens;
     }
-    if (count(inputTokens) && count(inputTokens + outputTokens)) {
-      fields['gen_ai.usage.total_tokens'] = inputTokens + outputTokens;
-    }
+  }
+  const known = (count(inputTokens) ? inputTokens : 0) + (count(outputTokens) ? outputTokens : 0);
+  if (count(usage.totalTokens) && usage.totalTokens >= known) {
+    fields['gen_ai.usage.total_tokens'] = usage.totalTokens;
+  } else if (count(inputTokens) && count(outputTokens) && count(known)) {
+    fields['gen_ai.usage.total_tokens'] = known;
   }
   const { streaming, firstChunkMs } = usage;
   if (typeof streaming === 'boolean') fields['gen_ai.response.streaming'] = streaming;
@@ -118,4 +122,80 @@ export async function traceAI<T>(
     }
     return result;
   });
+}
+
+type InputDetails = { cached_tokens?: number; cache_write_tokens?: number };
+type OutputDetails = { reasoning_tokens?: number };
+type TokenCounts = { input_tokens?: number; output_tokens?: number; total_tokens?: number };
+
+// read only accounting fields from final responses. never enumerate a provider's response.
+export function openAIUsage(response: {
+  model?: string;
+  usage?: TokenCounts & {
+    input_tokens_details?: InputDetails | null;
+    output_tokens_details?: OutputDetails | null;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    prompt_tokens_details?: InputDetails | null;
+    completion_tokens_details?: OutputDetails | null;
+  } | null;
+}): AIUsage {
+  const { model, usage } = response;
+  const input = usage?.input_tokens_details ?? usage?.prompt_tokens_details;
+  const output = usage?.output_tokens_details ?? usage?.completion_tokens_details;
+  return {
+    responseModel: model, inputTokens: usage?.input_tokens ?? usage?.prompt_tokens,
+    outputTokens: usage?.output_tokens ?? usage?.completion_tokens, totalTokens: usage?.total_tokens,
+    cacheReadTokens: input?.cached_tokens, cacheWriteTokens: input?.cache_write_tokens,
+    reasoningTokens: output?.reasoning_tokens,
+  };
+}
+
+export function anthropicUsage(response: {
+  model?: string;
+  usage?: TokenCounts & { cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
+}): AIUsage {
+  const { model, usage } = response;
+  const read = usage?.cache_read_input_tokens ?? undefined;
+  const written = usage?.cache_creation_input_tokens ?? undefined;
+  const input = usage?.input_tokens;
+  return {
+    responseModel: model,
+    inputTokens: count(input) && count(read ?? 0) && count(written ?? 0) ? input + (read ?? 0) + (written ?? 0) : undefined,
+    cacheReadTokens: read, cacheWriteTokens: written, outputTokens: usage?.output_tokens,
+  };
+}
+
+export function googleGenAIUsage(response: {
+  modelVersion?: string;
+  usageMetadata?: {
+    promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number;
+    thoughtsTokenCount?: number; cachedContentTokenCount?: number;
+  };
+}): AIUsage {
+  const { modelVersion, usageMetadata: usage } = response;
+  const text = usage?.candidatesTokenCount;
+  const thoughts = usage?.thoughtsTokenCount;
+  const hasOutput = text !== undefined || thoughts !== undefined;
+  return {
+    responseModel: modelVersion, inputTokens: usage?.promptTokenCount, totalTokens: usage?.totalTokenCount,
+    outputTokens: hasOutput && count(text ?? 0) && count(thoughts ?? 0) ? (text ?? 0) + (thoughts ?? 0) : undefined,
+    reasoningTokens: thoughts, cacheReadTokens: usage?.cachedContentTokenCount,
+  };
+}
+
+export function langChainUsage(message: {
+  usage_metadata?: TokenCounts & {
+    input_token_details?: { cache_read?: number; cache_creation?: number };
+    output_token_details?: { reasoning?: number };
+  };
+  response_metadata?: { model_name?: string; model?: string };
+}): AIUsage {
+  const { usage_metadata: usage, response_metadata: metadata } = message;
+  return {
+    responseModel: metadata?.model_name ?? metadata?.model,
+    inputTokens: usage?.input_tokens, outputTokens: usage?.output_tokens, totalTokens: usage?.total_tokens,
+    cacheReadTokens: usage?.input_token_details?.cache_read, cacheWriteTokens: usage?.input_token_details?.cache_creation,
+    reasoningTokens: usage?.output_token_details?.reasoning,
+  };
 }

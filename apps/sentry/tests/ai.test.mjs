@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { traceAI } from '../report-ai.ts';
+import { anthropicUsage, googleGenAIUsage, langChainUsage, openAIUsage, traceAI } from '../report-ai.ts';
 import { suppressTracing } from '../report.ts';
 import { readyReceiver } from './receiver.mjs';
 
@@ -87,4 +87,69 @@ test('unsampled requests skip the usage reader and inconsistent counts stay out 
   expect(counts['gen_ai.usage.total_tokens']).toBe(9);
   expect(JSON.stringify(counts)).not.toMatch(/usage.cache|usage.reasoning/);
   expect(JSON.stringify(missing)).not.toMatch(/gen_ai.usage|time_to_first_chunk/);
+});
+
+test('final responses from different providers agree on inclusive counts without touching content', async () => {
+  const { reporter, items } = await readyReceiver();
+  let reads = 0;
+  const model = 'shop-2';
+  const tokens = { input_tokens: 90, output_tokens: 24 };
+  const input = { cached_tokens: 25 };
+  const output = { reasoning_tokens: 6 };
+  const cases = [
+    [openAIUsage, { model, usage: { ...tokens, input_tokens_details: input, output_tokens_details: output } }],
+    [openAIUsage, { model, usage: {
+      prompt_tokens: 90, completion_tokens: 24, prompt_tokens_details: input, completion_tokens_details: output,
+    } }],
+    [anthropicUsage, { model, usage: {
+      input_tokens: 55, cache_read_input_tokens: 25, cache_creation_input_tokens: 10, output_tokens: 24,
+    } }],
+    [googleGenAIUsage, { modelVersion: model, usageMetadata: {
+      promptTokenCount: 90, cachedContentTokenCount: 25, candidatesTokenCount: 18, thoughtsTokenCount: 6, totalTokenCount: 114,
+    } }],
+    [langChainUsage, { response_metadata: { model_name: model }, usage_metadata: {
+      ...tokens, total_tokens: 114, input_token_details: { cache_read: 25 }, output_token_details: { reasoning: 6 },
+    } }],
+  ];
+  for (const [read, result] of cases) {
+    const response = { ...result, get content() { reads++; throw new Error('private'); } };
+    expect(await traceAI(reporter, chat, () => response, read)).toBe(response);
+  }
+  await reporter.destroy();
+  expect(reads).toBe(0);
+  const data = spans(items).map(fields);
+  expect(data).toHaveLength(cases.length);
+  for (const [index, counts] of data.entries()) {
+    expect(counts).toMatchObject({
+      'gen_ai.response.model': model, 'gen_ai.usage.input_tokens': 90, 'gen_ai.usage.output_tokens': 24,
+      'gen_ai.usage.total_tokens': 114, 'gen_ai.usage.cache_read.input_tokens': 25,
+    });
+    if (cases[index][0] === anthropicUsage) {
+      expect(counts['gen_ai.usage.cache_creation.input_tokens']).toBe(10);
+      expect(counts['gen_ai.usage.reasoning.output_tokens']).toBeUndefined();
+    } else {
+      expect(counts['gen_ai.usage.reasoning.output_tokens']).toBe(6);
+    }
+  }
+});
+
+test('usage readers keep zeros, preserve provider totals and distinguish missing or malformed counts', async () => {
+  const { reporter, items } = await readyReceiver();
+  await traceAI(reporter, chat, () => ({ usageMetadata: {
+    promptTokenCount: 20, candidatesTokenCount: 0, thoughtsTokenCount: 3, totalTokenCount: 31,
+  } }), googleGenAIUsage);
+  await traceAI(reporter, chat, () => ({ usage: {
+    input_tokens: 0, cache_creation_input_tokens: null, cache_read_input_tokens: 0, output_tokens: 0,
+  } }), anthropicUsage);
+  await traceAI(reporter, chat, () => ({ usage: null }), openAIUsage);
+  await traceAI(reporter, chat, () => ({ usage: { input_tokens: 10, cache_read_input_tokens: -3 } }), anthropicUsage);
+  await traceAI(reporter, chat, () => ({ usageMetadata: { candidatesTokenCount: 9, thoughtsTokenCount: -2 } }), googleGenAIUsage);
+  await reporter.destroy();
+  const [google, zero, ...missing] = spans(items).map(fields);
+  expect(google['gen_ai.usage.total_tokens']).toBe(31);
+  expect(google['gen_ai.usage.output_tokens']).toBe(3);
+  expect(zero['gen_ai.usage.total_tokens']).toBe(0);
+  expect(zero['gen_ai.usage.cache_read.input_tokens']).toBe(0);
+  expect(zero['gen_ai.usage.cache_creation.input_tokens']).toBeUndefined();
+  expect(JSON.stringify(missing)).not.toContain('gen_ai.usage');
 });

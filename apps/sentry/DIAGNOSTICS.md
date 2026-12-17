@@ -363,6 +363,19 @@ omit prompts, responses, tool arguments and results. They can show
 timings and usage without a transcript. The app supplies the metadata
 explicitly and chooses which calls to trace.
 
+For final provider responses you can import a reader alongside
+`traceAI`. For example, use `traceAI(recorder, request, ask, openAIUsage)`
+if `ask` returns an OpenAI Responses or Chat Completions result. Use
+`anthropicUsage` for Anthropic Messages, `googleGenAIUsage` for Gemini
+GenerateContent, and `langChainUsage` for a LangChain message with
+`usage_metadata`. Each reader selects the model name and usage fields
+without reading message content. Anthropic reports
+[cache hits and writes separately](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
+so its reader adds both to the input count. Gemini includes cache hits
+in the [prompt count](https://ai.google.dev/api/generate-content#UsageMetadata).
+Its reader adds thinking tokens to the output count and keeps the
+provider's total when it includes additional work such as tool use.
+
 ## Logs, metrics and feedback
 
 The sample explicitly calls `log` and `metric` when the coupon fails.
