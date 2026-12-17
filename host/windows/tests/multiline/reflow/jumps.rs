@@ -407,3 +407,46 @@ fn seeded_two_undo_groups_share_the_layout_budget() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_history_counts_both_views_at_the_paragraph_limit() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    unsafe {
+        SetWindowPos(hwnd, None, 40, 40, 540, 800, SWP_NOZORDER | SWP_NOACTIVATE)?;
+    }
+    show(hwnd)?;
+    let prefix = "x\r\n".repeat(50);
+    let at = prefix.len() + 2;
+    let text = prefix + &"Latin עברית كتب ".repeat(512);
+    // The view includes the line above the clip. Only the first
+    // view changes height, so the pair totals 64 or 65 paragraphs.
+    for first in [32, 33] {
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(at..at).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        store.enable_history();
+        let _binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        let paint = |rows| {
+            let area = RECT {
+                bottom: RECTANGLE.top + 22 * rows,
+                ..RECTANGLE
+            };
+            draw_at(hwnd, &line, &store, area, 96)
+        };
+        assert_eq!(paint(first - 1)?, first as usize);
+        for edit in ["W", "X"] {
+            store.insert(edit)?;
+            assert_eq!(paint(31)?, 1);
+        }
+        assert!(store.undo()?);
+        assert_eq!(paint(31)?, 0);
+        assert!(store.undo()?);
+        assert_eq!(paint(31)?, usize::from(first == 33));
+        assert_eq!(store.selection(), at..at);
+    }
+    Ok(())
+}

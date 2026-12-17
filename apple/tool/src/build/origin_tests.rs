@@ -725,25 +725,42 @@ fn ios_rejects_stale_or_competing_duo_lab_answers() {
 }
 
 #[test]
-fn duo_lab_only_omits_menu_requirements_for_proven_inactive_arms() {
+fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
     let dir = root().join("apps/duo-lab");
     let contract::PortCompiled::Ordinary(live, _) =
         contract::compile_path_ported_for_target(&dir.join("app.contract"), "ios").unwrap()
     else {
         panic!("expected ordinary Duo Lab plan");
     };
-    let check = |plan: &exact_plan::Plan| {
-        let errors = crate::admit::admit_ios_plan(plan, &dir, false).unwrap_err();
-        for expected in ["position_area", "menuitemradio", "popover"] {
-            assert!(
-                errors.iter().any(|error| error.message.contains(expected)),
-                "missing {expected}: {errors:?}"
-            );
-        }
-    };
-    check(&live);
+    crate::admit::admit_ios_plan(&live, &dir, false).unwrap();
     let mut fixed = origin::fixed_answers(&dir, live).unwrap();
     crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
+    // A broken submenu target can be ignored only while its branch cannot mount.
+    let mut broken = fixed.clone();
+    let groups = fixed
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.bindings.iter().any(|i| {
+                let b = fixed.binding(i);
+                b.kind == exact_plan::BindingKind::Style
+                    && b.id == exact_schema::StyleId::PositionArea as u16
+            })
+        })
+        .map(|n| {
+            n.bindings
+                .iter()
+                .find(|&i| {
+                    let b = fixed.binding(i);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == exact_schema::PropId::Id as u16
+                })
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(groups.len(), 4);
+    broken.bindings.to_mut()[groups[0].0 as usize].expr = fixed.binding(groups[1]).expr;
+    crate::admit::admit_ios_plan(&broken, &dir, false).unwrap();
     let guard = fixed
         .derives
         .iter()
@@ -751,7 +768,16 @@ fn duo_lab_only_omits_menu_requirements_for_proven_inactive_arms() {
         .unwrap();
     let offset = guard.body.offset as usize;
     assert_eq!(fixed.code[offset], exact_plan::Opcode::Bool as u8);
+    broken.code.to_mut()[offset + 1] = 1;
+    broken.validate().unwrap();
+    let errors = crate::admit::admit_ios_plan(&broken, &dir, false).unwrap_err();
+    for expected in ["position_area", "menuitemradio", "popover"] {
+        assert!(
+            errors.iter().any(|e| e.message.contains(expected)),
+            "{expected}"
+        );
+    }
     fixed.code.to_mut()[offset + 1] = 1;
     fixed.validate().unwrap();
-    check(&fixed);
+    crate::admit::admit_ios_plan(&fixed, &dir, false).unwrap();
 }

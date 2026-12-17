@@ -913,6 +913,8 @@ struct ExactSceneNode { var node: UInt32, generation: UInt32 = 1, flags: UInt32 
 final class Snapshot {
   var header = (session: 1, generation: 1, revision: 1)
   var submenu: UInt32 = 4
+  var menuParent: Int64 = 1
+  var groupParent: Int64 = 2
   var destination = "/lake"
   var enabled = true
   var checked = false
@@ -921,7 +923,11 @@ final class Snapshot {
     ExactSceneNode(node: id, flags: id == 3 && !enabled ? 1 : 0)
   }
   func children(_ id: UInt32) -> [UInt32] { id == 2 ? [3, 4] : [5] }
-  func parent(_ id: UInt32) -> Int64 { id == 5 ? 4 : 2 }
+  func parent(_ id: UInt32) -> Int64 {
+    if id == 2 { return menuParent }
+    if id == 4 { return groupParent }
+    return id == 5 ? 4 : 2
+  }
   func name(_ id: UInt32) -> String { id == 3 ? "Collections" : "Trip" }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { generation == 1 }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
@@ -961,6 +967,23 @@ final class SessionView: UIView {
     let scene = Snapshot()
     host.snapshot = scene
     window.addSubview(host)
+    // Bar groups are sibling popovers. A stale selection must not cross visits.
+    scene.groupParent = 1
+    let groups = menuElements(host, scene, scene.node(2)!) { _ in true }
+    precondition(groups.first is UIMenu, "a sibling popover must open a submenu")
+    let group = groups.first as! UIMenu
+    let choice = UIButton(primaryAction: group.children.first as! UIAction)
+    scene.groupParent = 9
+    choice.sendActions(for: .primaryActionTriggered)
+    scene.groupParent = 1
+    scene.menuParent = 9
+    choice.sendActions(for: .primaryActionTriggered)
+    precondition(host.presses.isEmpty, "a stale group must not activate another visit")
+    scene.menuParent = 1
+    choice.sendActions(for: .primaryActionTriggered)
+    precondition(host.presses == [5])
+    host.presses = []
+    scene.groupParent = 2
     func prepare(_ id: UInt32) -> LinkMenu.Provider {
       let control = UIButton(frame: host.bounds)
       host.views[id] = control

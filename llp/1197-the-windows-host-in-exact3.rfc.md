@@ -372,6 +372,13 @@ extra unit in the original, require a new layout on the second Undo
 and second Redo. Invalidate fonts and require fresh layouts for both
 Undo steps.
 
+[Check the paragraph limit](../host/windows/tests/multiline/reflow/jumps.rs)
+with 50 short lines before a long paragraph. Place the caret two units
+into that paragraph. Show 31 rows at 96 DPI. Count the extra paragraph
+above the clip. Insert W and X as separate edits. Undo twice without
+new layout. Repeat with one extra row in the initial view only. At
+65 paragraphs the second Undo must measure the long paragraph again.
+
 On Windows 11 x64, run four pairs of optimized builds at 96 DPI,
 reversing order in the middle two. In each process discard two cycles
 and time ten more from each history command through GDI flush. For
