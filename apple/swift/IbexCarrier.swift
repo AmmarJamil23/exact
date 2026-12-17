@@ -25,9 +25,7 @@ public final class IbexCarrierHost: @unchecked Sendable {
   }
 
   public static func detach(from owner: AnyObject) {
-    guard let host = attached(to: owner) else { return }
-    host.close()
-    objc_setAssociatedObject(owner, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    attach(nil, to: owner)
   }
 
   public func pumpSession(_ session: UnsafeMutableRawPointer?) -> Bool {
@@ -39,16 +37,7 @@ public final class IbexCarrierHost: @unchecked Sendable {
   }
 
   public init(plan: Data, ibc: Data) {
-    raw = plan.withUnsafeBytes { p in
-      ibc.withUnsafeBytes { b in
-        exact_ibex_carrier_create(
-          p.bindMemory(to: UInt8.self).baseAddress,
-          p.count,
-          b.bindMemory(to: UInt8.self).baseAddress,
-          b.count
-        )
-      }
-    }
+    reload(plan: plan, ibc: ibc)
   }
 
   public static func loadBundled(plan: Data) -> IbexCarrierHost? {
@@ -62,18 +51,12 @@ public final class IbexCarrierHost: @unchecked Sendable {
   /// (e.g. after a delivery generation rollback), closing the previous handle first.
   public func reload(plan: Data, ibc: Data) {
     queue.sync {
-      if let handle = raw {
-        raw = nil
-        exact_ibex_carrier_free(handle)
-      }
+      retire()
       raw = plan.withUnsafeBytes { p in
         ibc.withUnsafeBytes { b in
           exact_ibex_carrier_create(
-            p.bindMemory(to: UInt8.self).baseAddress,
-            p.count,
-            b.bindMemory(to: UInt8.self).baseAddress,
-            b.count
-          )
+            p.bindMemory(to: UInt8.self).baseAddress, p.count,
+            b.bindMemory(to: UInt8.self).baseAddress, b.count)
         }
       }
     }
@@ -94,13 +77,13 @@ public final class IbexCarrierHost: @unchecked Sendable {
     }
   }
 
-  public func close() {
-    queue.sync {
-      guard let handle = raw else { return }
-      raw = nil
-      exact_ibex_carrier_free(handle)
-    }
+  private func retire() {
+    guard let handle = raw else { return }
+    raw = nil
+    exact_ibex_carrier_free(handle)
   }
+
+  public func close() { queue.sync { retire() } }
 
   deinit { close() }
 
@@ -108,9 +91,7 @@ public final class IbexCarrierHost: @unchecked Sendable {
     guard let handle = raw else {
       throw NSError(
         domain: "ExactIbexCarrier", code: 1,
-        userInfo: [
-          NSLocalizedDescriptionKey: "ibex carrier is closed"
-        ])
+        userInfo: [NSLocalizedDescriptionKey: "ibex carrier is closed"])
     }
     var outPtr: UnsafePointer<UInt8>?
     var outLen = 0
@@ -137,10 +118,6 @@ public final class IbexCarrierHost: @unchecked Sendable {
     let msg =
       errPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: errLen), as: UTF8.self) }
       ?? "ibex carrier call failed"
-    throw NSError(
-      domain: "ExactIbexCarrier", code: 2,
-      userInfo: [
-        NSLocalizedDescriptionKey: msg
-      ])
+    throw NSError(domain: "ExactIbexCarrier", code: 2, userInfo: [NSLocalizedDescriptionKey: msg])
   }
 }
