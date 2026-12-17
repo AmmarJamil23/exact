@@ -199,8 +199,8 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 options.isTombstoneEnabled = true
                 options.isAttachRawTombstone = false
                 options.isAttachAnrThreadDump = false
-                // prefer the message caller over a stack of the provider's worker.
-                options.isAttachStacktrace = false
+                options.isAttachThreads = deployment.attachThreads
+                options.isAttachStacktrace = deployment.attachThreads
                 // the sdk's screenshot masks do not cover text drawn on the exact canvas.
                 options.isAttachScreenshot = false
                 options.isAttachViewHierarchy = deployment.mobileViewHierarchy
@@ -263,6 +263,17 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                 // the android event processor adds an installation id to events without a user.
                 options.setBeforeSend { event, hint ->
                     restoreUpdate(event)
+                    if (hint.get("report.handled") == true) {
+                        val caller = hint.get("report.caller") as? SentryThread
+                        val host = event.threads.orEmpty()
+                        for (thread in host) {
+                            // the reporter worker did not crash. these are snapshots of the host.
+                            thread.isCrashed = false
+                            if (caller != null) thread.isCurrent = false
+                            thread.stacktrace?.frames?.forEach { if (it.platform == null) it.platform = "java" }
+                        }
+                        if (caller != null) event.threads = listOf(caller) + host
+                    }
                     event.user = hint.get("report.user") as? User
                     event.contexts.device?.id = null
                     event
@@ -563,13 +574,18 @@ private fun ReportBreadcrumb.breadcrumb(): Breadcrumb {
     return item
 }
 
-private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {
+private fun capture(
+    context: ExactModuleContext, details: ReportContext, event: SentryEvent, caller: SentryThread? = null
+): String {
     val reporter = context.reporter()
     check(reporter.enabled)
     details.level?.let { event.level = severity(it) }
     for (item in details.breadcrumbs.takeLast(reporter.maxBreadcrumbs)) event.addBreadcrumb(item.breadcrumb())
     val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
     val hint = Hint()
+    // supplying threads on the event would prevent the sdk from collecting host threads.
+    hint.set("report.handled", true)
+    if (caller != null) hint.set("report.caller", caller)
     details.user?.let { subject ->
         val user = User().apply {
             id = subject.id?.ifEmpty { null }
@@ -659,21 +675,23 @@ suspend fun captureException(
 
 suspend fun captureMessage(
     context: ExactModuleContext, message: String, details: ReportContext, frames: List<ReportFrame>, bundleDebugId: String?
-): String = capture(context, details, SentryEvent().apply {
-    level = SentryLevel.INFO
-    this.message = Message().apply { formatted = message }
-    if (frames.isNotEmpty()) {
-        platform = "javascript"
-        val image = linkSourceMap(bundleDebugId)
-        threads = listOf(SentryThread().apply {
-            id = 0L
-            name = "Ibex"
-            isCurrent = true
-            isCrashed = false
-            stacktrace = scriptStack(frames, image)
-        })
+): String {
+    val event = SentryEvent().apply {
+        level = SentryLevel.INFO
+        this.message = Message().apply { formatted = message }
     }
-})
+    if (frames.isEmpty()) return capture(context, details, event)
+    event.platform = "javascript"
+    val image = event.linkSourceMap(bundleDebugId)
+    val caller = SentryThread().apply {
+        id = 0L
+        name = "Ibex"
+        isCurrent = true
+        isCrashed = false
+        stacktrace = scriptStack(frames, image)
+    }
+    return capture(context, details, event, caller)
+}
 
 private fun ExactModuleContext.fields(attributes: ReportFields?, trace: ReportTrace?): SentryAttributes {
     val fields = attributes.telemetry()

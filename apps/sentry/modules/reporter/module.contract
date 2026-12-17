@@ -92,6 +92,8 @@ type ReportDeployment = {
   mobileViewHierarchy: bool,
   iosScreenshots: bool,
   appleMetricKit: bool,
+  attachThreads: bool,
+  attachAllThreads: bool,
   enableAppHangTracking: bool,
   appHangTimeoutInterval: number?,
   enableWatchdogTerminationTracking: bool,

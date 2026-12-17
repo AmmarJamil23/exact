@@ -56,6 +56,26 @@ private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
   }
 }
 
+// the sdk only collects host stacks and debug images when the corresponding fields are empty.
+private final class ScriptEvent: Event {
+  var sourceMap: DebugMeta?
+  var caller: SentryStacktrace?
+
+  func attachScript() {
+    if let sourceMap { debugMeta = (debugMeta ?? []) + [sourceMap] }
+    guard let caller else { return }
+    let host = threads ?? []
+    for thread in host { thread.current = false }
+    let id = (host.compactMap { $0.threadId?.intValue }.max() ?? -1) + 1
+    let thread = SentryThread(threadId: NSNumber(value: id))
+    thread.name = "Ibex"
+    thread.current = true
+    thread.crashed = false
+    thread.stacktrace = caller
+    threads = [thread] + host
+  }
+}
+
 final class ReporterModule: ExactModule {
   private var active: [String: any Span] = [:]
   private var deployment: ReportDeployment?
@@ -287,8 +307,8 @@ final class ReporterModule: ExactModule {
       }
       options.enableAutoBreadcrumbTracking = false
       options.maxBreadcrumbs = UInt(deployment.maxBreadcrumbs)
-      // a host message stack points to this provider after the javascript call has returned.
-      options.attachStacktrace = false
+      options.attachStacktrace = deployment.attachAllThreads
+      options.attachAllThreads = deployment.attachAllThreads
       options.enableAutoPerformanceTracing = false
       options.enableNetworkTracking = false
       options.enableNetworkBreadcrumbs = false
@@ -338,6 +358,7 @@ final class ReporterModule: ExactModule {
       options.enableLogs = true
       options.enableMetrics = true
       options.beforeSend = { event in
+        (event as? ScriptEvent)?.attachScript()
         if let user = event.user, user.userId == nil, user.username == nil, user.email == nil,
           user.ipAddress == nil
         {
@@ -608,7 +629,7 @@ final class ReporterModule: ExactModule {
     return id.sentryIdString
   }
 
-  private func linkSourceMap(_ event: Event, _ debugID: String?) -> DebugMeta? {
+  private func linkSourceMap(_ event: ScriptEvent, _ debugID: String?) -> DebugMeta? {
     let image = debugID.map { id in
       let info = DebugMeta()
       info.type = "sourcemap"
@@ -616,7 +637,7 @@ final class ReporterModule: ExactModule {
       info.debugID = id
       return info
     }
-    if let image { event.debugMeta = [image] }
+    event.sourceMap = image
     return image
   }
 
@@ -648,7 +669,7 @@ final class ReporterModule: ExactModule {
   {
     let scope = try scope(for: args.details)
     // nserror capture replaces a stackless javascript exception's description with its code.
-    let event = Event(level: .error)
+    let event = ScriptEvent(level: .error)
     let image = linkSourceMap(event, args.bundleDebugId)
     let failure = exception(args.name, args.message, args.frames, image)
     let mechanism = Mechanism(type: args.request == nil ? "generic" : "auto.http.client.exact")
@@ -671,15 +692,10 @@ final class ReporterModule: ExactModule {
   func captureMessage(context: CallContext, args: LocalReporter_CaptureMessageArgs) async throws
     -> String
   {
-    let event = Event(level: .info)
+    let event = ScriptEvent(level: .info)
     event.message = SentryMessage(formatted: args.message)
     if !args.frames.isEmpty {
-      let thread = SentryThread(threadId: 0)
-      thread.name = "Ibex"
-      thread.current = true
-      thread.crashed = false
-      thread.stacktrace = stacktrace(args.frames, linkSourceMap(event, args.bundleDebugId))
-      event.threads = [thread]
+      event.caller = stacktrace(args.frames, linkSourceMap(event, args.bundleDebugId))
     }
     return try eventId(SentrySDK.capture(event: event, block: scope(for: args.details)))
   }

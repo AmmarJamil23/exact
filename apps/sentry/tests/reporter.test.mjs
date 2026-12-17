@@ -24,6 +24,7 @@ test('a minimal deployment records errors with fresh metadata and no optional te
     maxBreadcrumbs: 100, maxCacheItems: null, maxQueueSize: null, webOfflineCache: true,
     errorSampleRate: 1, tracesSampleRate: 0, nativeProfileSampleRate: 0, manualProfiling: false,
     mobileViewHierarchy: false, iosScreenshots: false, appleMetricKit: false, androidAnr: null,
+    attachThreads: false, attachAllThreads: false,
     enableAppHangTracking: true, appHangTimeoutInterval: null, enableWatchdogTerminationTracking: true,
     enableAnrFingerprinting: true,
     webProfile: null, webInteractions: false, mobileReplay: null, replaysSessionQuality: null, webReplay: null,

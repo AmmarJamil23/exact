@@ -546,6 +546,15 @@ To include the TypeScript caller, pass `attachStacktrace: true` next to
 same private maps as errors. An informational message leaves the session
 error count unchanged. A filter can remove the stack by clearing `frames`.
 
+To inspect the host at capture time, set `attachThreads: true` for
+Android or `attachAllThreads: true` for iOS and macOS in `reportingOptions`.
+Both default to false. The SDK takes a snapshot of host threads for
+errors and messages. With `attachStacktrace` the message also keeps its
+Ibex caller and private source map reference. Look for one current
+thread named `Ibex` and separate host stacks. The snapshot can pause
+other work and includes thread names. Review it locally before enabling
+it in a release. The browser ignores these two native options.
+
 This filter runs in the app before the module call. Direct SDK calls,
 deployment context, traces, logs, feedback, replay and native crashes
 have their own collection settings. Review those independently.
