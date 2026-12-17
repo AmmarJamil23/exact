@@ -25,6 +25,11 @@ type ReportBreadcrumb = {
   message: string,
 }
 
+type ReportReplay = {
+  sessionSampleRate: number,
+  onErrorSampleRate: number,
+}
+
 type ReportDeployment = {
   environment: string,
   release: string?,
@@ -32,6 +37,7 @@ type ReportDeployment = {
   trackSessions: bool,
   tracesSampleRate: number,
   nativeProfileSampleRate: number,
+  mobileReplay: ReportReplay?,
   tags: ReportTag[],
   contexts: ReportSection[],
 }

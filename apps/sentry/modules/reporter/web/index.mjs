@@ -48,7 +48,10 @@ export function createReporter(transport, retryOffline = false) {
       throw new Error('Release health requires a release');
     }
     if (deployment) {
-      for (const rate of [deployment.tracesSampleRate, deployment.nativeProfileSampleRate]) {
+      const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
+      const replay = deployment.mobileReplay;
+      if (replay) rates.push(replay.sessionSampleRate, replay.onErrorSampleRate);
+      for (const rate of rates) {
         if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error('Invalid sample rate');
       }
     }

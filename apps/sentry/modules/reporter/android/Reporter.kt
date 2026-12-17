@@ -6,6 +6,7 @@ import io.sentry.ITransaction
 import io.sentry.ProfileLifecycle
 import io.sentry.PropagationContext
 import io.sentry.ScopeType
+import io.sentry.ScreenshotStrategyType
 import io.sentry.Sentry
 import io.sentry.SentryAttributes
 import io.sentry.SentryEvent
@@ -28,6 +29,10 @@ import io.sentry.protocol.User
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
     require(deployment.tracesSampleRate in 0.0..1.0 && deployment.nativeProfileSampleRate in 0.0..1.0)
+    deployment.mobileReplay?.let { replay ->
+        require(replay.sessionSampleRate in 0.0..1.0 && replay.onErrorSampleRate in 0.0..1.0)
+        Class.forName("io.sentry.android.replay.ReplayIntegration", false, ReportReplay::class.java.classLoader)
+    }
     start(context, deployment)
 }
 
@@ -89,6 +94,19 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isEnableAppLifecycleBreadcrumbs = false
                 options.isEnableAppComponentBreadcrumbs = false
                 options.isEnableNetworkEventBreadcrumbs = false
+                deployment?.mobileReplay?.let { replay ->
+                    // exact draws text on a canvas. a view-only mask cannot see those glyphs.
+                    options.sessionReplay.screenshotStrategy = ScreenshotStrategyType.CANVAS
+                    options.sessionReplay.isNetworkCaptureBodies = false
+                    options.sessionReplay.isCaptureSurfaceViews = false
+                    options.sessionReplay.sessionSampleRate = replay.sessionSampleRate
+                    options.sessionReplay.onErrorSampleRate = replay.onErrorSampleRate
+                }
+                options.setBeforeSendReplay { event, _ ->
+                    event.user = null
+                    event.contexts.device?.id = null
+                    event
+                }
                 options.logs.isEnabled = true
                 options.metrics.isEnabled = true
                 options.tracesSampleRate = deployment?.tracesSampleRate ?: 1.0
@@ -211,12 +229,10 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     val span = details.trace?.let { context.traces().running(it) }
     val id = Sentry.captureEvent(event) { scope ->
         if (span != null) {
-            val trace = span.spanContext
+            // the sdk writes a newly buffered replay id into the current transaction's baggage.
+            scope.setTransaction(span)
             event.transaction = span.name
-            event.contexts.setTrace(SpanContext(trace))
-            scope.setPropagationContext(
-                PropagationContext(trace.traceId, trace.spanId, trace.parentSpanId, null, span.isSampled)
-            )
+            event.contexts.setTrace(SpanContext(span.spanContext))
         } else {
             scope.setPropagationContext(PropagationContext())
         }

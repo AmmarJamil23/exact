@@ -10,6 +10,7 @@ export async function startReporting(): Promise<boolean> {
       trackSessions: false,
       tracesSampleRate: 1,
       nativeProfileSampleRate: 0,
+      mobileReplay: null,
       tags: [{ key: 'example', value: 'checkout' }],
       contexts: [],
     },

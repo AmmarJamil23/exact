@@ -62,6 +62,7 @@ and forward the emulator's loopback port to the receiver.
 
 ```sh
 rustup target add aarch64-linux-android
+(cd apps/sentry && uv run --no-project python -B -m unittest discover -s tests)
 uv run --no-project python apps/sentry/prepare_android.py "$work/android"
 android/hybrid/build.sh "$work/android" --core --profile host-dev --allow-cleartext --out "$work/sentry.apk"
 adb -e reverse tcp:48761 tcp:48761
@@ -251,6 +252,43 @@ and [macOS](https://docs.sentry.io/platforms/apple/guides/macos/profiling/).
 These profiles show native stacks. They do not attribute samples to
 individual TypeScript functions running in Ibex. Use action traces
 for time spent inside a specific application operation.
+
+### Record a masked mobile replay
+
+The sample leaves recording off. To try it with synthetic data, set
+`trackSessions: true` in [app.ts](app.ts) and replace `mobileReplay: null`
+with the following setting.
+
+```ts
+mobileReplay: { sessionSampleRate: 0, onErrorSampleRate: 1 },
+```
+
+Rebuild on iOS or Android. On Android, include the optional recorder
+when preparing the copy. Use a new directory and keep the loopback
+forwarding from the Android setup.
+
+```sh
+uv run --no-project python apps/sentry/prepare_android.py "$work/replay" --replay
+android/hybrid/build.sh "$work/replay" --core --profile host-dev --allow-cleartext --out "$work/replay.apk"
+adb -e install -r "$work/replay.apk"
+```
+
+Leave the screen open for a few seconds, then press **Send test error**.
+The SDK buffers recent activity before the error. To record a full
+session from the start, set `sessionSampleRate: 1`. Look for a
+`replay_video` item on a receiver that accepts binary envelopes.
+Compare its replay ID with `contexts.replay.replay_id` on the iOS
+error or `trace.replay_id` in the Android envelope header.
+
+On iOS, session tracking starts the recording. The provider masks
+text, images and Exact's custom glyph and canvas views. On Android it
+uses Sentry's experimental canvas recorder to mask drawn text and
+bitmaps. Replays can show touch positions, colors, controls and custom
+drawing. Check actual recordings of every sensitive screen and review
+consent and retention before enabling this in a real app. See the
+[iOS](https://docs.sentry.io/platforms/apple/guides/ios/session-replay/)
+and [Android](https://docs.sentry.io/platforms/android/session-replay/)
+replay guides.
 
 ### Retry an offline report
 

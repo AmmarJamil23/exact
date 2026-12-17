@@ -65,6 +65,22 @@ test('sampling out a trace keeps the error and forwards the sampling decision', 
   expect(items.filter(([header]) => header.type === 'span')).toHaveLength(0);
 });
 
+test('mobile replay rates are validated without starting a browser recording', async () => {
+  const { reporter, items } = receiver();
+  const deployment = {
+    environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: true,
+    tracesSampleRate: 1, nativeProfileSampleRate: 0,
+    mobileReplay: { sessionSampleRate: 0, onErrorSampleRate: 1 },
+  };
+  for (const key of ['sessionSampleRate', 'onErrorSampleRate']) {
+    const mobileReplay = { ...deployment.mobileReplay, [key]: -1 };
+    await expect(reporter.initialize({ deployment: { ...deployment, mobileReplay } })).rejects.toThrow();
+  }
+  await reporter.initialize({ deployment });
+  await reporter.destroy();
+  expect(items.map(([item]) => item.type)).toEqual(['session', 'session']);
+});
+
 test('update context describes the loaded code without changing the binary release', async () => {
   const base = {
     tracesSampleRate: 1, nativeProfileSampleRate: 0,

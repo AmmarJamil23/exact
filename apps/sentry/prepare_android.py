@@ -1,10 +1,10 @@
 """Stage the sample's manual-init Android libraries in a temporary app copy."""
 
+import argparse
 import hashlib
 from io import BytesIO
 from pathlib import Path
 import shutil
-import sys
 from urllib.request import urlopen
 from xml.etree import ElementTree
 from zipfile import ZipFile, ZipInfo
@@ -13,6 +13,7 @@ from zipfile import ZipFile, ZipInfo
 MAVEN = "https://repo.maven.apache.org/maven2"
 ANDROIDX = "https://dl.google.com/dl/android/maven2/androidx"
 CORE = "sentry-android-core-8.69.0.aar"
+REPLAY = "sentry-android-replay-8.69.0.aar"
 LIBRARIES = {
     f"{MAVEN}/io/sentry/sentry-android-core/8.69.0/{CORE}":
         "9cd117fdbc0f16e63f14c944a6b73bb9f5afffdd58e552d056b8c9bdb5e31501",
@@ -37,30 +38,37 @@ def download(url, digest):
     return data
 
 
-def manual_init(data):
+def stage_library(data, *, replay=False):
     result = BytesIO()
     with ZipFile(BytesIO(data)) as sdk, ZipFile(result, "w") as output:
         # keep permissions and sdk requirements. only the module can start the sdk.
         manifest = ElementTree.fromstring(sdk.read("AndroidManifest.xml"))
         app = manifest.find("application")
         name = "{http://schemas.android.com/apk/res/android}name"
-        if app is None or app.attrib or [(node.tag, node.get(name)) for node in app] != [
-            ("provider", "io.sentry.android.core.SentryInitProvider"),
-            ("provider", "io.sentry.android.core.SentryPerformanceProvider"),
-        ]:
-            raise ValueError("unexpected SDK startup components")
-        manifest.remove(app)
         # r8 reads embedded rules from the jar that the android builder stages.
-        # the sdk checks these three optional classes at runtime. the sample
-        # does not use process lifecycle tracking, frame metrics or gestures.
-        rules = sdk.read("proguard.txt") + b"""
+        rules = sdk.read("proguard.txt")
+        if replay:
+            if app is not None:
+                raise ValueError("unexpected replay startup components")
+            # the canvas recorder never enters the optional compose view walker.
+            rules += b"\n-dontwarn androidx.compose.**\n"
+        else:
+            if app is None or app.attrib or [(node.tag, node.get(name)) for node in app] != [
+                ("provider", "io.sentry.android.core.SentryInitProvider"),
+                ("provider", "io.sentry.android.core.SentryPerformanceProvider"),
+            ]:
+                raise ValueError("unexpected SDK startup components")
+            manifest.remove(app)
+            # the sdk checks these optional classes at runtime.
+            rules += b"""
 -dontwarn androidx.lifecycle.ProcessLifecycleOwner
 -dontwarn androidx.core.app.FrameMetricsAggregator
 -dontwarn androidx.core.view.ScrollingView
 """
         classes = BytesIO(sdk.read("classes.jar"))
         with ZipFile(classes, "a") as jar:
-            jar.writestr(ZipInfo("META-INF/com.android.tools/r8/sentry.pro"), rules)
+            filename = "replay.pro" if replay else "sentry.pro"
+            jar.writestr(ZipInfo("META-INF/com.android.tools/r8/" + filename), rules)
         for entry in sdk.infolist():
             if entry.filename == "AndroidManifest.xml":
                 output.writestr(entry, ElementTree.tostring(manifest))
@@ -71,10 +79,16 @@ def manual_init(data):
     return result.getvalue()
 
 
-def prepare(destination):
+def prepare(destination, *, replay=False):
     source = Path(__file__).parent
     files = {Path(url).name: download(url, sha) for url, sha in LIBRARIES.items()}
-    files[CORE] = manual_init(files[CORE])
+    files[CORE] = stage_library(files[CORE])
+    if replay:
+        data = download(
+            f"{MAVEN}/io/sentry/sentry-android-replay/8.69.0/{REPLAY}",
+            "e389d3374101b0fd0f4d753f2d1c12a2039d167e27fbecd8923f18f349730f5b",
+        )
+        files[REPLAY] = stage_library(data, replay=True)
     destination.mkdir()
     for name in ("app.contract", "app.json", "app.ts", "report.ts"):
         shutil.copyfile(source / name, destination / name)
@@ -86,4 +100,8 @@ def prepare(destination):
 
 
 if __name__ == "__main__":
-    prepare(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--replay", action="store_true", help="include the optional replay recorder")
+    args = parser.parse_args()
+    prepare(args.destination, replay=args.replay)

@@ -4,6 +4,27 @@ import Foundation
 
 import struct ExactModules.CallContext
 
+#if os(iOS)
+  // include the app's custom drawing surfaces when the builder links them.
+  private func customDrawingViews() -> [AnyClass] {
+    var count: UInt32 = 0
+    guard let path = Bundle.main.executablePath,
+      let classes = objc_copyClassNamesForImage(path, &count)
+    else { return [] }
+    defer { free(classes) }
+    var result: [AnyClass] = []
+    for index in 0..<Int(count) {
+      let name = String(cString: classes[index])
+      if name.hasSuffix(".GlyphTextView") || name.hasSuffix(".CanvasView"),
+        let view = NSClassFromString(name)
+      {
+        result.append(view)
+      }
+    }
+    return result
+  }
+#endif
+
 private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
   for section in sections {
     var values: [String: Any] = [:]
@@ -22,6 +43,13 @@ final class ReporterModule: ExactModule {
     guard (0...1).contains(args.deployment.tracesSampleRate),
       (0...1).contains(args.deployment.nativeProfileSampleRate)
     else { throw ReportError.invalidSampleRate }
+    if let replay = args.deployment.mobileReplay {
+      guard (0...1).contains(replay.sessionSampleRate), (0...1).contains(replay.onErrorSampleRate)
+      else { throw ReportError.invalidSampleRate }
+      #if os(iOS)
+        guard args.deployment.trackSessions else { throw ReportError.replayRequiresSessions }
+      #endif
+    }
     start(args.deployment)
   }
 
@@ -40,6 +68,16 @@ final class ReporterModule: ExactModule {
       options.enableNetworkBreadcrumbs = false
       options.enableCaptureFailedRequests = false
       options.tracePropagationTargets = []
+      #if os(iOS)
+        if let replay = deployment?.mobileReplay {
+          options.sessionReplay.maskAllText = true
+          options.sessionReplay.maskAllImages = true
+          options.sessionReplay.maskedViewClasses = customDrawingViews()
+          options.sessionReplay.networkCaptureBodies = false
+          options.sessionReplay.sessionSampleRate = Float(replay.sessionSampleRate)
+          options.sessionReplay.onErrorSampleRate = Float(replay.onErrorSampleRate)
+        }
+      #endif
       let rate = deployment?.tracesSampleRate ?? 1
       options.tracesSampleRate = NSNumber(value: rate)
       if let profileRate = deployment?.nativeProfileSampleRate, profileRate > 0, rate > 0 {
@@ -264,6 +302,7 @@ final class ReporterModule: ExactModule {
   }
 
   private enum ReportError: Error {
-    case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate
+    case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
+      replayRequiresSessions
   }
 }
