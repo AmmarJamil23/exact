@@ -111,7 +111,9 @@ Use the same ids in each entity's `Solid::new(deck, teal)` look. A fixed palette
 
 ## Cull static scenery per view
 
-This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
+For a moving camera or irregular terrain, try `Solids::cull()` before `renderer.add(solids)` to skip chunks outside the view. Run `./game inspect --shot wide:60 --report` before and after the change. A draw can submit fewer instances, so `direct indices` can fall even when `draws` stays the same.
+
+For a fixed camera and a regular row, you can select the visible instances yourself. This viaduct has 129 piers over a kilometre. The portrait view below needs nine. Keep the total for the HUD in `present.global` and choose which piers to draw in `Game::view`. The session calls it when a view attaches or changes size, even while paused. Key each pier by its permanent position in the row so it keeps its identity as neighbours enter and leave.
 
 The camera looks down −Z with a 90° vertical field of view. At depth `d` the picture extends `d × width / height` metres to either side. Use the far face of the pier and add its half-width so a corner can enter before the centre. Dividing by the spacing gives the last index on either side without scanning the row.
 
@@ -255,7 +257,7 @@ To check a native game, save these lines as `resize.script` in its directory.
 
 Run `cargo run -- --held --ticks 0 --input resize.script --screenshot resized.png`. The explicit draw renders the portrait view offscreen. The final draw captures the panorama at the same tick. Compare it with a fresh draw from `cargo run -- --held --ticks 0 --size 3200x720 --screenshot wide.png`.
 
-Use this shortcut for a fixed camera and a regular row. For a moving camera or irregular terrain, try `Solids::cull()` for chunk culling. If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
+If you select chunks yourself, include geometry needed during interpolation and any offscreen shadow casters or reflections. Each view owns a separate set of these records. Keep shared scenery in `present` when all views need it.
 
 ## Lower the world resolution and keep the HUD sharp
 
@@ -403,27 +405,33 @@ Every lit-3D feature is opt-in so a game pays only for what it enables:
 
 ```rust
 use exact_game_3d::{
-    Emitter3D, Glow, Lamp, Material, ParticleBlend, ParticleShape, Particles3D, Shape, Solids,
-    SpawnShape, Spot, SurfaceEffect, SurfacePattern,
+    Emitter3D, Glow, Lamp, Lighting, Material, ParticleBlend, ParticleShape, Particles3D, Shape,
+    Solid, Solids, SpawnShape, Spot, SurfaceEffect, SurfacePattern,
 };
-use exact_game_core::{math::Vec3, Curve, Phase, Tick, Track};
-use exact_game_render_core::Renderer;
+use exact_game_core::math::{Pose, Vec3};
+use exact_game_core::{Curve, GlobalOut, Phase, Tick, Track};
+use exact_game_render_core::{Place, Renderer};
 
-fn register_rich_scene(renderer: &mut Renderer) {
+fn ground(x: f32, z: f32) -> f32 {
+    0.02 * (x * x + z * z).min(40.0)
+}
+
+fn register_rich_scene(renderer: &mut Renderer) -> (Solid, Solid) {
     let mut solids = Solids::new();
     solids.effects();
     solids.translucency();
     solids.dither_discard(false);
     solids.lamps();
     solids.glows();
-    let _terrain = solids.shape(Shape::heightfield(16, 16, 40.0, 40.0, |x, z| {
-        0.02 * (x * x + z * z).min(40.0)
-    }));
+    let terrain = solids.shape(Shape::heightfield(16, 16, 40.0, 40.0, ground));
     let _wall = solids.shape(Shape::beveled_cuboid(Vec3::new(2.0, 1.0, 0.3), 0.06));
     let _arch = solids.shape(Shape::arch(2.0, 2.8, 0.35, 0.5, 16));
     let _roof = solids.shape(Shape::gable_roof(1.2, 1.1, 1.4, 0.2));
     let _pedestal = solids.shape(Shape::lathe(&[[0.4, 0.0], [0.25, 0.6], [0.38, 0.85]], 16));
-    let _tuft = solids.shape(Shape::grass_tuft(8, 0.32, 0.48));
+    let grass = Shape::grass_tuft(8, 0.32, 0.48);
+    let root = grass.vertices.iter().map(|v| v.position.y).reduce(f32::min);
+    assert_eq!(root, Some(0.0));
+    let tuft = solids.shape(grass);
     let _boulder = solids.shape(Shape::boulder(1.15, 2, 17));
     let _canopy = solids.shape(Shape::canopy(1.8, 2.2, 5, 42));
     let _stream = solids.shape(Shape::ribbon(
@@ -435,7 +443,7 @@ fn register_rich_scene(renderer: &mut Renderer) {
         0.55,
         0.08,
     ));
-    let _stone = solids.material(
+    let stone = solids.material(
         Material::new([0.66, 0.60, 0.51])
             .roughness(0.84)
             .pattern(SurfacePattern::Stone, 1.25, 0.75),
@@ -446,7 +454,7 @@ fn register_rich_scene(renderer: &mut Renderer) {
             .clearcoat(0.92)
             .pattern(SurfacePattern::Water, 1.0, 0.90),
     );
-    let _foliage = solids.material(
+    let foliage = solids.material(
         Material::new([0.22, 0.44, 0.14])
             .roughness(0.74)
             .sway(0.10)
@@ -479,8 +487,34 @@ fn register_rich_scene(renderer: &mut Renderer) {
         .size(0.10, 0.02)
         .shape(ParticleShape::Sparkle)
         .blend(ParticleBlend::Additive);
+    (Solid::new(terrain, stone), Solid::new(tuft, foliage))
 }
+
+fn clumps() -> [(&'static str, Place); 2] {
+    [("low", 0.0), ("high", 5.0)].map(|(key, x)| {
+        let translation = Vec3::new(x, ground(x, 0.0), 0.0);
+        (key, Place(Pose { translation, ..Pose::IDENTITY }))
+    })
+}
+
+fn present_grass(out: &mut GlobalOut<'_>, terrain: &Solid, tuft: &Solid) {
+    Lighting::day().shadows(false).present_with_atmosphere(out);
+    out.instance("slope").look(terrain.clone());
+    for (key, place) in clumps() {
+        out.instance(key).look(place).look(tuft.clone());
+    }
+}
+
+let mut renderer = Renderer::for_post(Default::default(), 1, 1);
+let (terrain, tuft) = register_rich_scene(&mut renderer);
+assert_eq!(clumps().map(|(_, place)| place.0.translation.y), [0.0, 0.5]);
 ```
+
+To keep grass rooted on a slope, place each clump at ground level. The two clumps above sit on grid vertices at heights 0 and 0.5 m. Between vertices, use the height of the terrain triangle because the mesh can sit above or below the curve returned by `ground`. Both have roots at local Y = 0, where wind has no effect. Keep clumps small on steep ground because each has a flat base.
+
+Register `exact_game_3d::list()`, `exact_game_3d::effects_list()` and `exact_game_render_core::list()` for the solids and lighting, atmosphere and placement. Call `present_grass(out, &terrain, &tuft)` in the global presentation scope.
+
+Wind uses the instance origin’s X and Z for phase. Bend grows with positive local height as `y * sqrt(y)`. Baking the whole hillside into one mesh gives every blade the same phase and makes uphill roots bend. A shorter `Shape::grass_tuft` bends less. Shrinking a tuft with `Place` leaves the wind offset unchanged, so reduce `Material::sway` if needed.
 
 To iterate visually without opening a window, run `cargo run -- --held --ticks 60 --screenshot frame.png` and inspect the rendered PNG directly.
 

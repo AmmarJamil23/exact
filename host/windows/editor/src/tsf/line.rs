@@ -157,7 +157,16 @@ impl FieldDevice {
     }
 }
 
+/// The window and window text colors of an active Windows contrast theme.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Contrast {
+    pub paper: COLORREF,
+    pub text: COLORREF,
+}
+
 pub struct Line {
+    contrast: Cell<Option<Contrast>>,
+    clip: Cell<Option<(i32, i32)>>,
     #[cfg(feature = "gpu-fields")]
     device: Option<FieldDevice>,
     pub(super) factory: IDWriteFactory,
@@ -182,6 +191,33 @@ unsafe fn caret_width(available: i32) -> Result<i32> {
 }
 
 impl Line {
+    pub fn contrast(&self) -> Option<Contrast> {
+        self.contrast.get()
+    }
+
+    fn paper(&self) -> u32 {
+        self.contrast().map_or(0xffffff, |c| c.paper.0)
+    }
+
+    /// Return whether the visible slice in child coordinates changed.
+    pub fn set_vertical_clip(&self, field: RECT, page_height: i32) -> bool {
+        let height = field.bottom - field.top;
+        let clip = (field.top < 0 || field.bottom > page_height).then(|| {
+            (
+                (-field.top).clamp(0, height),
+                (page_height - field.top).clamp(0, height),
+            )
+        });
+        self.clip.replace(clip) != clip
+    }
+
+    pub fn set_contrast(&self, colors: Option<Contrast>) {
+        if self.contrast.replace(colors) != colors {
+            // The layout and caret stay valid. No pixel from the old palette does.
+            self.rendered.take();
+        }
+    }
+
     pub fn new() -> Result<Self> {
         Self::decorated(|_, _| Vec::new())
     }
@@ -247,6 +283,8 @@ impl Line {
                 None,
             )?;
             Ok(Self {
+                contrast: Cell::default(),
+                clip: Cell::default(),
                 #[cfg(feature = "gpu-fields")]
                 device: None,
                 factory,
@@ -276,7 +314,15 @@ impl Line {
             self.bitmap.Resize(width as u32, height as u32)?;
         }
         let memory = self.bitmap.GetMemoryDC();
+        let contrast = self.contrast();
+        let foreground = contrast.map_or(COLORREF(0), |c| c.text);
         if let Some((text, brush)) = placeholder {
+            let brush = if contrast.is_some() && brush.GetColor().a > 0. {
+                self.ink.SetColor(&color(foreground.0));
+                &self.ink
+            } else {
+                brush
+            };
             self.target.BindDC(memory, &field)?;
             let row = view.paragraphs.front().ok_or(E_FAIL)?;
             let bounds = D2D_RECT_F {
@@ -286,7 +332,7 @@ impl Line {
                 bottom: height as f32,
             };
             self.target.BeginDraw();
-            self.target.Clear(Some(&color(0xffffff)));
+            self.target.Clear(Some(&color(self.paper())));
             self.target.DrawText(
                 text,
                 &row.layout,
@@ -300,6 +346,7 @@ impl Line {
         }
         let mut paint =
             |target: &ID2D1DCRenderTarget, ink: &ID2D1SolidColorBrush| -> Result<bool> {
+                ink.SetColor(&color(foreground.0));
                 self.paint_text(target, ink, view, field, local, frame)
             };
         #[cfg(feature = "gpu-fields")]
@@ -314,17 +361,12 @@ impl Line {
             None => paint(&self.target, &self.ink)?,
         };
         if let Some(mark) = &frame.marked {
+            let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
+            SetDCBrushColor(memory, foreground);
             let underline = |range: &Range<usize>, height| -> Result<()> {
-                for b in view.boxes(range.clone())? {
-                    PatBlt(
-                        memory,
-                        b.left,
-                        b.bottom - height,
-                        b.right - b.left,
-                        height,
-                        BLACKNESS,
-                    )
-                    .ok()?;
+                for mut b in view.boxes(range.clone())? {
+                    b.top = b.bottom - height;
+                    require(FillRect(memory, &b, brush) != 0)?;
                 }
                 Ok(())
             };
@@ -420,7 +462,7 @@ impl Line {
                 }
                 frame.colored
             }
-            _ => draw(memory, ink, 0xffffff, local)?,
+            _ => draw(memory, ink, self.paper(), local)?,
         };
         if let Some(selection) = &frame.selected {
             let mut boxes = view.boxes(selection.range.clone())?;
@@ -547,11 +589,27 @@ impl Line {
             ClientToScreen(store.hwnd, &mut origin).ok()?;
             let mut bounds = rect;
             OffsetRect(&mut bounds, origin.x, origin.y).ok()?;
+            let mut visible = bounds;
+            if let Some((top, bottom)) = self.clip.get() {
+                visible.top = visible.top.max(origin.y + top);
+                visible.bottom = visible.bottom.min(origin.y + bottom);
+                if visible.top >= visible.bottom {
+                    visible = RECT::default();
+                }
+            }
             let cursor = caret_width(width)?;
             require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
             let scroll = scroll.saturating_add(store.waiting.get().unwrap_or_default());
             store.ready_rows.take();
-            let view = match Layout::build(self, store, bounds, dpi, scroll, cursor, navigation) {
+            let view = match Layout::build(
+                self,
+                store,
+                (bounds, visible),
+                dpi,
+                scroll,
+                cursor,
+                navigation,
+            ) {
                 Err(e) if e.code() == TS_E_NOLAYOUT => {
                     store.waiting.set(Some(scroll));
                     store.clear_caret()?;
@@ -660,6 +718,11 @@ impl Line {
                     bottom: (rect.top + (y + h).ceil() as i32).clamp(top + 1, rect.bottom),
                 }
             });
+            let position = position.and_then(|mut r| {
+                r.top = r.top.max(visible.top - origin.y);
+                r.bottom = r.bottom.min(visible.bottom - origin.y);
+                (r.top < r.bottom).then_some(r)
+            });
             caret::paint(store.hwnd, position, || {
                 let dc = GetDC(Some(store.hwnd));
                 if dc.is_invalid() {
@@ -709,6 +772,31 @@ impl Line {
             }
         }
         previous
+    }
+}
+
+fn visible_root(hwnd: HWND) -> Option<HWND> {
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        (IsWindowVisible(hwnd).as_bool() && !IsIconic(root).as_bool()).then_some(root)
+    }
+}
+
+/// Field visibility includes the border and padding, even before the
+/// first text layout or when the only visible part contains no text.
+pub fn field_offscreen(hwnd: HWND) -> Result<bool> {
+    let Some(root) = visible_root(hwnd) else {
+        return Ok(true);
+    };
+    unsafe {
+        let mut field = RECT::default();
+        GetWindowRect(hwnd, &mut field)?;
+        let mut page = RECT::default();
+        GetClientRect(root, &mut page)?;
+        let mut origin = POINT::default();
+        ClientToScreen(root, &mut origin).ok()?;
+        OffsetRect(&mut page, origin.x, origin.y).ok()?;
+        Ok(!IntersectRect(&mut RECT::default(), &page, &field).as_bool())
     }
 }
 
@@ -773,6 +861,6 @@ impl Store {
     }
 
     pub(super) fn visible(&self) -> bool {
-        unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
+        visible_root(self.hwnd).is_some()
     }
 }

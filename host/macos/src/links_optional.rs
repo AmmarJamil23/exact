@@ -133,6 +133,27 @@ pub(crate) fn emit_optional_host_links(
         swift.push_str(&format!(
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
+        if selected.window_content_insets || selected.screen_insets {
+            let prefix = if selected.worker_engine {
+                "exact_worker_"
+            } else {
+                selected.captured.map_or("exact_session_", |c| c.prefix())
+            };
+            header.push_str(
+                "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
+                 typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"
+            );
+            header.push_str(&format!(
+                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *);\n"
+            ));
+            swift.push_str(&format!(
+                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
+                selected.window_content_insets, selected.screen_insets, selected.native_chain
+            ));
+            swift.push_str(include_str!("../swift/WindowInsets.swift"));
+        } else {
+            swift.push_str(include_str!("../swift/ViewInsets.swift"));
+        }
         swift.push_str(include_str!("../swift/Viewport.swift"));
     } else {
         swift.push_str(
@@ -596,7 +617,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func deferAppScrollOrder(_ parent: NSView, _ desired: [NSView]) -> Bool { false }
 @inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
 @inline(__always) func updateAppScrollExtent(
-  _ view: NSView, _ extent: @autoclosure () -> CGSize,
+  _ view: NSView, _ extent: @autoclosure () -> CGSize, paneSize: CGSize? = nil,
   place: () -> Void = {}
 ) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
@@ -654,11 +675,13 @@ fn emit_router_and_href_links(selected: &SelectedPlan, swift: &mut String) {
   @inline(__always) func deferTake() -> Bool { false }
   @MainActor @inline(__always) func settle(_ host: SessionView) { host.routeRoots.restoreFocus(host) }
   @inline(__always) func changedChrome() {}
+  @inline(__always) func fitChanged() {}
   @inline(__always) func retire() {}
 }
 struct AppRouteOwners {
   @inline(__always) var hasMounts: Bool { false }
   @inline(__always) func pane(_ id: UInt32, _ generation: UInt32) -> NSView? { nil }
+  @inline(__always) func localOrigin(_ id: UInt32, _ generation: UInt32, _ origin: CGPoint) -> CGPoint { .zero }
   @inline(__always) func retainMounted(_ snapshot: Snapshot) {}
   @inline(__always) func retry(_ host: SessionView) {}
 }

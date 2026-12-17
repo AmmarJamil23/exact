@@ -223,7 +223,62 @@ fn seeded_hardware_repaint_matches_a_fresh_field() -> Result<()> {
     Ok(())
 }
 
+fn compare_text_sizes(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
+    let field = Field {
+        session: 4,
+        generation: 1,
+        node: 1,
+    };
+    let text = "One two three four five six seven eight";
+    for wrap in [true, false] {
+        let document = || Document::new(field, 1, text).unwrap();
+        let store = Store::open(hwnd, document(), wrap, None);
+        store.enable_history();
+        store.select_span(0..0)?;
+        store.insert("A")?;
+        sample(hwnd, &store, line, 96)?;
+        for (dpi, scale) in [(96, 2.), (96, 2.25), (192, 1.5), (96, 1.)] {
+            if wrap {
+                store.set_wrap_width((AREA.right - AREA.left) * 96 / dpi as i32)?;
+            }
+            store.set_text_scale(scale)?;
+            assert!(store.selection_bounds().is_err());
+            assert!(store.undo()?);
+            // The reference fits to the physical clip, without an authored
+            // wrap width. Only its font and line metrics should grow.
+            let reference = Store::open(hwnd, document(), wrap, None);
+            let effective = (dpi as f32 * scale) as u32;
+            for range in [0..0, 0..5] {
+                store.select_span(range.clone())?;
+                reference.select_span(range)?;
+                let (caret, bounds, image) = sample(hwnd, &store, line, dpi)?;
+                let (cursor, expected, ink) = sample(hwnd, &reference, full, effective)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, expected);
+                assert!(image == ink, "field pixels at {dpi} DPI, scale {scale}");
+                let rows = store.span_rects(0..text.len())?;
+                assert_eq!(rows, reference.span_rects(0..text.len())?);
+                if wrap && dpi == 96 {
+                    assert_eq!(rows.len() > 1, scale > 1.);
+                }
+                let point = POINT {
+                    x: rows[0].left + 13,
+                    y: rows[0].top + 8,
+                };
+                assert_eq!(store.span_at(point)?, reference.span_at(point)?);
+                store.set_text_scale(scale)?;
+                assert_eq!(store.selection_bounds()?, bounds);
+            }
+            assert!(store.redo()?);
+            sample(hwnd, &store, line, dpi)?;
+            assert_eq!(store.selection(), 1..1);
+        }
+    }
+    Ok(())
+}
+
 fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
+    compare_text_sizes(hwnd, &line, &full)?;
     compare_selections(hwnd, &line, &full)?;
     let end = [
         "a",

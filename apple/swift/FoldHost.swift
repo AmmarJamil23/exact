@@ -15,6 +15,7 @@ final class FoldHost {
   private weak var view: SessionView?
   private var installedInteraction: UIInteraction?
   private var last: (sample: ExactViewportSample, keyboardGap: Float, barEdge: Int)?
+  private var lastDocument: [ExactNativeBand]?
   private var hinge = Hinge()
   private var retryPending = false
 
@@ -235,9 +236,11 @@ final class FoldHost {
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
     let barEdge = Self.verticalBarEdgeRaw(of: view)
-    return (viewportPreferences(view) | arrangementCapability(view)) != last.sample.preferences
+    return (viewportPreferences(view) | arrangementCapability(view) | splitPreference(view))
+      != last.sample.preferences
       || !Self.sameRegions(regions, last.sample.regions) || !Self.sameFold(fold, last.sample.fold)
       || kb != last.sample.keyboard_height || gap != last.keyboardGap || barEdge != last.barEdge
+      || documentBands(view, matching: lastDocument) != nil
   }
 
   func sendSample(
@@ -260,10 +263,19 @@ final class FoldHost {
       regions: regions,
       keyboard_height: kb,
       fold: fold,
-      preferences: viewportPreferences(view) | arrangementCapability(view)
+      preferences: viewportPreferences(view) | arrangementCapability(view) | splitPreference(view)
     )
-    let result = exact_session_resize_placed(session, &sample, gap)
+    let document = documentBands(view, matching: nil)
+    let result: Int32
+    if let document {
+      result = document.withUnsafeBufferPointer { entries in
+        exact_session_resize_placed_chain(session, &sample, gap, entries.baseAddress, entries.count)
+      }
+    } else {
+      result = exact_session_resize_placed(session, &sample, gap)
+    }
     if result >= 0 {
+      lastDocument = document
       if kb != (last?.sample.keyboard_height ?? 0) || gap != (last?.keyboardGap ?? 0) {
         refreshOwnerKeyboards(view)
       }
@@ -300,4 +312,11 @@ final class FoldHost {
 @inline(__always) private func viewportPreferences<T: UIView>(_: T) -> UInt32 { 0 }
 @inline(__always) private func observeViewportPreferences<T: UIView>(_: T, active: Bool) {}
 
+@inline(__always) private func splitPreference<T: UIView>(_: T) -> UInt32 { 0 }
+
 @inline(__always) private func arrangementCapability<T: UIView>(_: T) -> UInt32 { 0 }
+
+@inline(__always)
+private func documentBands<T: UIView>(_ view: T, matching previous: [ExactNativeBand]?)
+  -> [ExactNativeBand]?
+{ nil }

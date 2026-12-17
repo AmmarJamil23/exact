@@ -841,23 +841,62 @@ A paragraph's artifacts are items, bidi levels with their checkpoints, break opp
 
 **Locating a preparation window.** A paragraph can contain the same words at several offsets. A host that stores resolved faces by source position can use [`ParagraphState::apply_located`](../text/engine/src/edit.rs). Before preparing each window, including a wider retry, it reports the UTF-8 byte range in the edited source. Whitespace processing can change offsets within that range. Add the start directly to a fallback target only if the bytes correspond one to one. The host still has to establish that fallback outside the replacement is unchanged before claiming edit locality.
 
-**Bounding retries.** Start with three old lines of lookahead beyond the
-affected range and extend to a certified boundary. If the lines have
-yet to converge, request at least four times as many source bytes in
-the edited document, or the rest of the paragraph. Advancing the end
-by three times the current length works in old or new offsets because
-both ends of that advance lie after the edit. Round up to the next
-certified boundary. Keep the original restart point.
+**Break storage.** As the [CSS breaker](../text/engine/src/linebreak/css.rs)
+emits each break, [store its byte offset and kind](../text/engine/src/lines/prepare.rs).
+For an editable paragraph append the restart states before and after
+lookahead at the same index. Where paint positions were removed, restore
+the original offsets first. Scheduled preparation gathers compact points
+in bounded steps. For synchronous preparation with one style and emergency
+wrapping, reserve one entry per grapheme. One more letter can otherwise
+double the space for restart states.
 
-Together, partial attempts may cover at most the bytes from that
-restart point to the end of the edited paragraph. If the next partial
-attempt would exceed this allowance, prepare the rest in one pass.
-Even if no lines converge, the sum of the window lengths is at most
-twice that span. The bound counts source bytes before whitespace
-processing. It does not bound the cost of shaping or painting.
-[Check a paste](../text/engine/tests/streaming_edits.rs) that shifts
-all later wraps, a short tail and a nearby line that restores the
-old breaks. Compare every resulting line with fresh layout.
+[Measure the peak Rust heap](../text/engine/tests/prepared_footprint.rs)
+during editable preparation with preserved spaces and emergency wrapping.
+Use 256 copies of `Latin עברית كتب ` with and without a final `x`.
+Allow 216 bytes per scalar above the live heap before preparation.
+On arm64 macOS with the deterministic shaper, peaks fell from 982,764
+to 736,496 bytes at 4,096 scalars and from 983,045 to 736,781 at 4,097.
+A second list of full break records would exceed both limits. Compare
+every offset, kind and pair of states with the public CSS break result.
+
+**Restarting after a numbered word.** A line can start after
+`L0042 ` even when the last bidi checkpoint is just after `L`.
+[UAX #9 W7](https://www.unicode.org/reports/tr9/#W7) resolves
+adjacent ASCII digits after a strong left-to-right character to
+the same class. Require at least one separating space and a strong
+successor with a known script. [Keep the other restart checks](../text/engine/src/edit.rs),
+including empty bidi stacks, matching levels, committed script and
+a safe shaping boundary. [Reject](../text/engine/src/edit/tests.rs)
+a right-to-left prefix, intervening marks or punctuation, and
+digits outside ASCII. Scan back from the boundary so an unclosed
+bracket cannot make every line scan a long numeric prefix.
+
+**Bounding retries.** Start with three old lines of lookahead beyond the
+affected range and extend to a certified boundary. Count UTF-8 bytes
+after the edit and before whitespace processing, including pasted text.
+Keep the restart point fixed. On each of the first two retries, request
+four times the current span. Double it on later retries. Round the end
+up to a certified line boundary. Advancing the end uses the same byte
+distance in either revision because both positions follow the edit.
+
+The tail runs from the restart point to the end of the edited paragraph.
+Allow the first two partial attempts together to cover its length.
+After two or more failed attempts, divide that length by the number
+of failures. If the sum of partial attempts including the proposed one
+would exceed this budget, prepare the full tail. The third attempt can
+therefore recover the old wraps within half the tail. A shorter step
+can still fit a fourth attempt into a third of the tail. If the wraps
+return just outside the budget, preparing the full tail can cost more.
+Stop emitting lines at the first compatible restart in either case.
+
+Even when no lines converge, the total length of all windows is at most
+twice the tail. This bound excludes shaping and painting. [Check](../text/engine/tests/streaming_edits.rs)
+a long paste, a short tail and a one-word edit that shifts every later
+wrap. Insert one word among 200 short words followed by 490 words that
+each fill a line. The first three windows cover 133, 532 and 2,139 bytes.
+They recover the old wraps without preparing the full 7,959-byte tail.
+Require recovery on the fourth attempt with 600 short words followed
+by 1,400 wide ones. Compare every line with fresh layout.
 
 **The streaming case** is the special case the replay exercises, and its bound holds only under its conditions: the append is at the paragraph's end and starts at a break opportunity; it adds no paired bracket, no European or Arabic digit or terminator, no strong class absent from the paragraph's last level run and no bidi control; the paragraph has no unclosed bracket and is not balanced; the append leaves the existing lines' metrics unchanged; and no exclusion band is in force. At most two retained lines are revisited per append in the single-paragraph fixture. The preparation-window law counts scalars included in each window, including lookahead and each retry, with a cap of 40 retained scalars per append and newly included scalars bounded by the token length. The host probe independently caps scalars sent for shaping at 40 plus the token length. A seed that prepares from paragraph start exceeds the same bounds. Adversarial edit fixtures compare the result with fresh layout. The paragraph's box then takes a new epoch: its fragment is recomputed from its lines, its ancestors re-place it, and everything else comes back (§2.2).
 

@@ -317,6 +317,46 @@ MainActor.assumeIsolated {
   }
 }
 
+// Growing a quiet strip at rest must not create vertical travel while
+// AppKit aligns it to a fractionally scrolled parent.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 580, 420)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let page = SceneScrollView(nodeId: 4, frame: frame)
+  window.contentView?.addSubview(page)
+  page.updateExtent(CGSize(width: 580, height: 1528.21875))
+  for id: UInt32 in [33, 5] {
+    let owner = SessionView()
+    let strip = SceneScrollView(nodeId: id, frame: NSMakeRect(0, 1200, 580, 140))
+    owner.views[id] = strip
+    strip.host = owner
+    page.flippedDoc.addSubview(strip)
+    defer { strip.removeFromSuperview() }
+    strip.updateExtent(strip.frame.size)
+    window.contentView?.layoutSubtreeIfNeeded()
+    page.contentView.scrollToPosition(CGPoint(x: 0, y: 1108.21875))
+    page.reflectScrolledClipView(page.contentView)
+    owner.flushMacScrollReports()
+    let initial = owner.scrollReports.postedCount
+    let next = CGSize(width: 930, height: 192)
+    updateAppScrollExtent(strip, next) {
+      precondition(strip.contentView.scrollRange.height == 0, "temporary vertical travel")
+      strip.frame.size = next
+      // Pixel alignment can notify even when the legal position stays at zero.
+      NotificationCenter.default.post(
+        name: NSView.boundsDidChangeNotification, object: strip.contentView)
+    }
+    window.contentView?.layoutSubtreeIfNeeded()
+    owner.flushMacScrollReports()
+    precondition(strip.contentView.scrollPosition == .zero)
+    // Only node 5 needs a viewport report from the host.
+    precondition(
+      owner.scrollReports.postedCount == initial + (id == 5 ? 1 : 0),
+      "unexpected viewport report count for strip \(id)")
+    precondition(owner.ends.isEmpty)
+  }
+}
+
 // Neither a whole-frame nor a whole-document update can go first here.
 // One axis would temporarily allow just 20 or 30 points of travel.
 MainActor.assumeIsolated {
@@ -442,5 +482,57 @@ MainActor.assumeIsolated {
         list.mainAxis().offset == expected,
         "padding round trip settled at \(list.mainAxis().offset) instead of \(expected)")
     }
+  }
+}
+
+// A relative scroll starts at the live clip, including a previous command.
+// Only the part of a safe edge left to AppKit extends the native range.
+MainActor.assumeIsolated {
+  let rect = NSMakeRect(0, 0, 400, 300)
+  let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: rect)
+  window.contentView = pane
+  let scroll = SceneScrollView(nodeId: 7, frame: rect)
+  pane.addSubview(scroll)
+  scroll.updateExtent(CGSize(width: 900, height: 700))
+  let host = SessionView()
+  host.window = window
+  host.views[7] = scroll
+  host.snapshot?.frames[7] = rect
+  let clip = scroll.contentView
+  var commands = MacReveal()
+  @MainActor func move(_ x: Float, _ y: Float, id: UInt32 = 7) {
+    commands.apply(host, id, 54)
+    commands.apply(host, x.bitPattern, 55)
+    commands.apply(host, y.bitPattern, 56)
+  }
+  let safe = NSEdgeInsets(top: 40, left: 20, bottom: 30, right: 10)
+  pane.additionalSafeAreaInsets = safe
+  for paid in [false, true] {
+    let credit = paid ? NSEdgeInsets(top: 12, left: 4, bottom: 8, right: 6) : NSEdgeInsets()
+    scroll.setNavigationInsets(
+      primary: true, creditLimit: credit, padding: credit, readsInset: paid)
+    pane.layoutSubtreeIfNeeded()
+    precondition(scroll.automaticallyAdjustsContentInsets == !paid)
+    let rest = CGPoint(x: credit.left - safe.left, y: credit.top - safe.top)
+    let end = CGPoint(x: 500 + safe.right - credit.right, y: 400 + safe.bottom - credit.bottom)
+    clip.scroll(to: CGPoint(x: 90, y: 70))
+    move(18, -24)
+    move(-8, 36)
+    precondition(clip.bounds.origin == CGPoint(x: 100, y: 82), "lost relative movement")
+    move(3000, 3000)
+    precondition(clip.bounds.origin == end, "trailing clearance counted twice")
+    move(-3000, -3000)
+    precondition(clip.bounds.origin == rest, "leading clearance lost")
+    move(100, .nan)
+    move(.infinity, 100)
+    move(30, 40, id: 8)
+    commands.apply(host, 7, 54)
+    commands.apply(host, Float(40).bitPattern, 56)
+    scroll.isHidden = true
+    move(40, 40)
+    scroll.isHidden = false
+    precondition(clip.bounds.origin == rest, "an invalid command moved the document")
+    precondition(NSEdgeInsetsEqual(scroll.scrollerInsets, credit))
   }
 }
