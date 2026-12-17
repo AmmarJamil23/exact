@@ -1006,7 +1006,10 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             let mut meta = session.meta.0.lock().unwrap();
             let frame = meta.appkit.visible.as_ref().unwrap();
             assert!(frame.shown.is_some());
-            assert!(frame.quiet.is_empty(), "static text has no scroll interval");
+            assert!(
+                frame.quiet().is_empty(),
+                "static text has no scroll interval"
+            );
             // A newer, empty frame must not leak into the current projection.
             meta.appkit.pending = Some(Arc::new(mac::Frame::default()));
         }
@@ -1023,6 +1026,9 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
         assert!(names.is_empty(), "repeated an unchanged projection");
     }
 }
+
+#[path = "worker_projection_tests.rs"]
+mod projection_tests;
 
 #[test]
 fn published_identifiers_follow_names_across_display_updates() {
@@ -1126,7 +1132,7 @@ fn worker_scroll_nodes_follow_replacements_and_flag_changes() {
         };
         let rev = producer.walked(tables).unwrap().unwrap();
         assert_eq!(rev.header.whole != 0, whole);
-        WorkerCore::record_scroll_nodes_from(&mut live, &rev);
+        assert!(WorkerCore::record_scroll_nodes_from(&mut live, &rev));
         producer.acknowledge(&receipt(&rev)).unwrap();
         assert_eq!(live.iter().copied().collect::<Vec<_>>(), expected);
     };
