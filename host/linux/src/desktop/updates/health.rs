@@ -24,28 +24,34 @@ impl Witness {
         if self.events.send(Event::First(first, close)).is_err() {
             return;
         }
-        let weak = ground.downgrade();
         let events = self.events;
-        self.timer
-            .set(Some(glib::MainContext::default().spawn_local(async move {
-                glib::timeout_future(Duration::from_millis(STABILITY_MS)).await;
-                let Some(ground) = weak.upgrade() else { return };
-                if !ground.is_mapped() {
-                    let (send, wait) = oneshot::channel();
-                    let send = Cell::new(Some(send));
-                    let handler = ground.connect_map(move |_| {
-                        if let Some(send) = send.take() {
-                            let _ = send.send(());
-                        }
-                    });
-                    let _ = wait.await;
-                    ground.disconnect(handler);
-                }
-                if ground.is_mapped() {
-                    let _ = events.send(Event::Stable(Instant::now()));
-                }
-            })));
+        self.timer.set(Some(after_stability(ground, move |at| {
+            let _ = events.send(Event::Stable(at));
+        })));
     }
+}
+
+pub(super) fn after_stability(
+    ground: &Ground,
+    report: impl FnOnce(Instant) + 'static,
+) -> glib::JoinHandle<()> {
+    let weak = ground.downgrade();
+    glib::spawn_future_local(async move {
+        glib::timeout_future(Duration::from_millis(STABILITY_MS)).await;
+        let Some(ground) = weak.upgrade() else { return };
+        while !ground.is_mapped() {
+            let (tx, rx) = oneshot::channel();
+            let tx = Cell::new(Some(tx));
+            let handler = ground.connect_map(move |_| {
+                if let Some(send) = tx.take() {
+                    let _ = send.send(());
+                }
+            });
+            let _ = rx.await;
+            ground.disconnect(handler);
+        }
+        report(Instant::now());
+    })
 }
 
 pub(super) fn observe(
@@ -117,6 +123,10 @@ impl Installation {
     /// Open one selected generation, retaining the read pin until GTK and
     /// the app worker have closed. Run on the main thread.
     pub fn run(self) -> Result<(), String> {
+        #[cfg(feature = "signed-live")]
+        if self.presenter == api::Provider::Live {
+            return self.run_live();
+        }
         gtk4::init().map_err(detail)?;
         let (send, ready) = oneshot::channel();
         let (events, rx) = mpsc::channel();
