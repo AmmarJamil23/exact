@@ -18,7 +18,7 @@ use crate::{
     Session, AX_VALUE_MAX, AX_VALUE_TAIL_MAGIC, FLAG_AX_CHECKED, FLAG_AX_COLLAPSED,
     FLAG_AX_EXPANDED, FLAG_AX_HIDDEN, FLAG_AX_INVALID, FLAG_AX_LIVE_ASSERTIVE, FLAG_AX_LIVE_OFF,
     FLAG_AX_LIVE_POLITE, FLAG_AX_PRESSED, FLAG_AX_SELECTED, FLAG_AX_VALUED, FLAG_COVERED,
-    FLAG_DIALOG_ROOT, MAX_SCENE_DEPTH, NODE_WIRE_FLAGS_MASK,
+    FLAG_DIALOG_ROOT, FLAG_FIELD_BARE, MAX_SCENE_DEPTH, NODE_WIRE_FLAGS_MASK,
 };
 
 pub(crate) const MASK_GEOM: u8 = 1 << 0;
@@ -774,7 +774,9 @@ impl Session {
                 let is_dialog_root = false;
                 let covered = self.cover_roots.contains(&id) || ax & state::DISPLAYNONE != 0;
                 let valued = ax & state::VALUED != 0;
-                let mut wire_flags = (n.flags & NODE_WIRE_FLAGS_MASK)
+                let bare = n.flags & flag::FIELDBARE != 0;
+                let mut wire_flags = (n.flags & (NODE_WIRE_FLAGS_MASK & !FLAG_FIELD_BARE))
+                    | if bare { FLAG_FIELD_BARE } else { 0 }
                     | if covered { FLAG_COVERED } else { 0 }
                     | if is_dialog_root { FLAG_DIALOG_ROOT } else { 0 };
                 for &(src_bit, dst_bit) in &[
@@ -916,7 +918,8 @@ impl Session {
                         &mut bl,
                     );
                 }
-                if (bg & 0xFF) == 0 && n.kind == Kind::Field as u32 {
+                let default_field = n.kind == Kind::Field as u32 && n.flags & flag::FIELDBARE == 0;
+                if (bg & 0xFF) == 0 && default_field {
                     #[cfg(exact_dynamic_colours)]
                     let fallback = self.dynamic_colours.palette.map(|p| {
                         dynamic_colours::argb_to_rgba(

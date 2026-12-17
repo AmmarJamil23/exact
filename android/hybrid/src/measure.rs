@@ -82,29 +82,27 @@ impl AndroidMeasure for FixedMeasure {
         max_width: f32,
     ) -> Metrics {
         let natural = text.chars().count() as f32 * font_size * 0.55;
-        let line_h = if line_height > 0.0 {
-            line_height
+        let explicit = line_height.is_finite() && line_height > 0.0;
+        let line_h = explicit.then_some(line_height).unwrap_or(font_size * 1.25);
+        let (width, height) = if max_width.is_finite() && max_width > 0.0 && natural > max_width {
+            (max_width, (natural / max_width).ceil().max(1.0) * line_h)
+        } else if max_width.is_finite() {
+            (natural.min(max_width.max(0.0)), line_h)
         } else {
-            font_size * 1.25
+            (natural, line_h)
         };
-        if max_width.is_finite() && max_width > 0.0 && natural > max_width {
-            let lines = (natural / max_width).ceil().max(1.0);
-            Metrics {
-                width: max_width,
-                height: lines * line_h,
-                baseline: font_size,
-            }
+        let raw = font_size
+            + if explicit {
+                (line_h - font_size * 1.25) * 0.5
+            } else {
+                0.0
+            };
+        let baseline = if raw.is_finite() && height.is_finite() && height > 0.0 {
+            raw.clamp(0.0, height)
         } else {
-            Metrics {
-                width: if max_width.is_finite() {
-                    natural.min(max_width.max(0.0))
-                } else {
-                    natural
-                },
-                height: line_h,
-                baseline: font_size,
-            }
-        }
+            0.0
+        };
+        Metrics::new(width, height, baseline)
     }
 }
 
