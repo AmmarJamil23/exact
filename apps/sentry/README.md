@@ -494,9 +494,39 @@ for [Android](https://docs.sentry.io/platforms/android/profiling/),
 [iOS](https://docs.sentry.io/platforms/apple/guides/ios/profiling/)
 and [macOS](https://docs.sentry.io/platforms/apple/guides/macos/profiling/).
 
-These profiles show native stacks. They do not attribute samples to
-individual TypeScript functions running in Ibex. Use action traces
-for time spent inside a specific application operation.
+These profiles show native stacks. Use action traces for the duration
+of a specific application operation.
+
+### Profile a TypeScript call in Ibex
+
+To see the functions behind an action, run its compiled bytecode locally
+with [sample replies](tests/checkout.json). The [runner](../../js/ibex/examples/profile_call.rs)
+calls `applyCoupon` without contacting any native provider. It checks the
+order and shapes of the replies. These timings describe the local run.
+They exclude the UI, startup and waits for the provider.
+
+```sh
+mkdir "$work/checkout"
+contract build apps/sentry/app.contract --target android --map -o "$work/checkout/app.plan"
+cargo run --locked -p exact-js-ibex --example profile_call -- "$work/checkout" < apps/sentry/tests/checkout.json > "$work/checkout/call.cpuprofile"
+bun apps/sentry/ibex-profile.mjs "$work/checkout" "$work/checkout/call.cpuprofile" "$work/recording"
+```
+
+Keep the original CPU profile and build directory private. The
+[exporter](ibex-profile.mjs) verifies the bytecode and map, resolves the
+samples to their TypeScript files and writes a development transaction
+and profile with a shared `profiler_id`. It uses the bytecode hash for
+the local release. Look for `rejectCoupon` in `app.ts` in
+`profile.envelope`. The exporter omits directories, source text and
+native function names. It makes no network requests.
+
+With Sentry Local running, send the two files to the local receiver.
+
+```sh
+for item in profile transaction; do
+  curl -fsS -H 'Content-Type: application/x-sentry-envelope' --data-binary "@$work/recording/$item.envelope" http://127.0.0.1:48761/api/1/envelope/
+done
+```
 
 ### Check rendering during a trace
 

@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test';
+import { parseEnvelope } from '@sentry/core';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBuildId, nativeSymbols, stageNative, stageWeb, webSymbols } from '../symbols.mjs';
+import { profileEnvelopes } from '../ibex-profile.mjs';
 
 function fixture(run) {
   const directory = mkdtempSync(join(tmpdir(), 'reporter-symbols-'));
@@ -88,5 +90,42 @@ test('native symbols require the matching bundle, bytecode and map', () => {
       expect(() => nativeSymbols(directory, bytecode)).toThrow(/does not match/);
       writeFileSync(path, original);
     }
+  });
+});
+
+test('a local ibex profile and transaction share one recording and reject a mismatched build', () => {
+  fixture(({ directory, bytecode, map }) => {
+    const raw = {
+      exact: {
+        source: 'checkout', started_us: 1_740_000_000_000_000,
+        bytecode_sha256: createHash('sha256').update(readFileSync(bytecode)).digest('hex'),
+      },
+      startTime: 0, endTime: 2000, samples: [2, 2], timeDeltas: [0, 1000],
+      nodes: [
+        { id: 1, callFrame: { url: '' }, children: [2] },
+        { id: 2, callFrame: { functionName: 'apply', lineNumber: 0, columnNumber: 0, url: 'app.bundle.mjs' } },
+      ],
+    };
+    writeFileSync(join(directory, 'app.ibc'), readFileSync(bytecode));
+    const pair = profileEnvelopes(raw, directory);
+    const [[header, chunk]] = parseEnvelope(pair.profile)[1];
+    const [[meta, trace]] = parseEnvelope(pair.transaction)[1];
+    expect(header).toMatchObject({ type: 'profile_chunk', platform: 'javascript' });
+    expect(meta.type).toBe('transaction');
+    expect(chunk.profiler_id).toBe(trace.contexts.profile.profiler_id);
+    expect(chunk.version).toBe('2');
+    expect(chunk.release).toBe(trace.release);
+    expect(trace.environment).toBe('development');
+    expect(trace.transaction).toBe('checkout');
+    expect(trace.start_timestamp).toBe(1740000000);
+    expect(trace.timestamp).toBe(1740000000.002);
+    expect(chunk.profile.frames[0].filename).toBe(JSON.parse(map).sources[0]);
+    for (const sample of chunk.profile.samples) {
+      expect(sample.thread_id).toBe(trace.contexts.trace.data['thread.id']);
+      expect(sample.timestamp).toBeGreaterThanOrEqual(trace.start_timestamp);
+      expect(sample.timestamp).toBeLessThan(trace.timestamp);
+    }
+    raw.exact.bytecode_sha256 = 'a'.repeat(64);
+    expect(() => profileEnvelopes(raw, directory)).toThrow(/different build/);
   });
 });

@@ -1,0 +1,29 @@
+{
+  "source": "applyCoupon",
+  "args": [],
+  "replies": [
+    {
+      "operation": "local/reporter#beginTrace",
+      "result": {
+        "traceId": "abcdef0012345678abcdef0012345678",
+        "spanId": "12345678abcdef00"
+      }
+    },
+    {
+      "operation": "local/reporter#captureException",
+      "result": "54321000abcdef0054321000abcdef00"
+    },
+    {
+      "operation": "local/reporter#log",
+      "result": null
+    },
+    {
+      "operation": "local/reporter#metric",
+      "result": null
+    },
+    {
+      "operation": "local/reporter#finishTrace",
+      "result": null
+    }
+  ]
+}

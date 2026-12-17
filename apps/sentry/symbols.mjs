@@ -19,8 +19,11 @@ export function webSymbols(report, asset) {
   return { bundle: verified(asset, record.sha256).toString(), map: record.map };
 }
 
-export function nativeSymbols(directory, bytecode) {
+export function nativeSymbols(directory, bytecode, recordedDigest) {
   const manifest = JSON.parse(readFileSync(join(directory, 'app.bundle.json'), 'utf8'));
+  if (recordedDigest !== undefined && manifest.bytecode_sha256 !== recordedDigest) {
+    throw new Error('The recording is from a different build. Use the matching bytecode and map.');
+  }
   verified(bytecode, manifest.bytecode_sha256);
   const bundle = verified(join(directory, 'app.bundle.mjs'), manifest.bundle_sha256);
   const map = verified(join(directory, 'app.bundle.mjs.map'), manifest.source_map_sha256);
