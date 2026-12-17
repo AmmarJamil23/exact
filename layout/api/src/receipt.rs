@@ -103,9 +103,21 @@ impl Default for Unmatched {
 impl Unmatched {
     const LIMIT: usize = 32;
 
+    // At the first growth of the vector, one shared page already gives
+    // direct lookup. Keep the buffer for keys spread across pages.
+    fn compact(entries: &[(SceneKey, Edge)], key: SceneKey) -> bool {
+        use crate::pages::PageKey;
+        entries.len() < Self::LIMIT
+            && (entries.len() != 4
+                || entries
+                    .iter()
+                    .any(|(k, _)| k.slot() >> 8 != key.slot() >> 8))
+    }
+
+    #[inline(always)]
     fn insert(&mut self, key: SceneKey, edge: Edge) {
         match self {
-            Self::Small(entries) if entries.len() < Self::LIMIT => entries.push((key, edge)),
+            Self::Small(entries) if Self::compact(entries, key) => entries.push((key, edge)),
             Self::Small(entries) => {
                 let mut pages = Pages::default();
                 for (k, v) in entries.drain(..) {
@@ -125,6 +137,7 @@ impl Unmatched {
         }
     }
 
+    #[inline(always)]
     fn take(&mut self, key: SceneKey, expected: Option<FragmentId>) -> Option<Pair> {
         let matches = |edge: &Edge| expected.is_none_or(|id| edge.visit.id == id);
         let edge = match self {
@@ -899,6 +912,28 @@ mod tests {
             apply_receipt(&mut scene, &receipt).unwrap();
             assert_eq!(scene, fresh_walk(&arena, new));
         }
+    }
+
+    #[test]
+    fn neighboring_edges_share_one_page_at_the_first_growth() {
+        let arena = FragmentArena::default();
+        let mut table = Unmatched::default();
+        for index in 0..5 {
+            let id = arena.insert(Fragment {
+                node: NodeKey {
+                    index,
+                    generation: 1,
+                },
+                ..Default::default()
+            });
+            let visit = Visit {
+                id,
+                place: Placement::default(),
+            };
+            table.insert(arena.with(id, key), Edge { visit, old: true });
+        }
+        assert_eq!(table.take_page_changes(), 1);
+        table.retire(&arena);
     }
 
     #[test]
