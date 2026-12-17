@@ -31,6 +31,47 @@ fn ask(cache: &CachedMeasure<Calls>, runs: &[TextRun<'_>], width: f32) -> Metric
 }
 
 #[test]
+fn one_natural_line_fits_each_offer_without_changing_normal_wraps() {
+    let cache = CachedMeasure::new(Calls::default());
+    let style = ResolvedStyle {
+        line_height: Some(24.0),
+        ..ResolvedStyle::initial()
+    };
+    let runs = [TextRun::new("Several words", style)];
+    let measure = |white_space, line_clamp, width| {
+        cache.measure(&Measurement {
+            runs: &runs,
+            paragraph: Paragraph {
+                white_space,
+                line_clamp,
+                ..Paragraph::initial(style)
+            },
+            width,
+            height: AxisOffer::MaxContent,
+            exclusions: &[],
+            atoms: Default::default(),
+        })
+    };
+    let narrow = AxisOffer::Definite(48.0);
+    let wrapped = measure(WhiteSpace::Normal, 0, narrow);
+    assert_eq!(wrapped.height, 72.0);
+    let nowrap = measure(WhiteSpace::Nowrap, 0, narrow);
+    assert_eq!((nowrap.width, nowrap.height), (48.0, 24.0));
+    let clamped = measure(WhiteSpace::Normal, 1, AxisOffer::Definite(34.0));
+    assert_eq!((clamped.width, clamped.height), (34.0, 24.0));
+    let natural = measure(WhiteSpace::Nowrap, 0, AxisOffer::MinContent);
+    assert!(natural.width > 48.0);
+    let minimum = measure(WhiteSpace::Normal, 0, AxisOffer::MinContent);
+    assert!(minimum.width < natural.width);
+    assert_eq!(
+        measure(WhiteSpace::Normal, 1, AxisOffer::MinContent),
+        minimum
+    );
+    assert_eq!(measure(WhiteSpace::Normal, 0, narrow), wrapped);
+    assert_eq!(cache.inner.0.get(), 3);
+}
+
+#[test]
 fn keep_a_recurring_label_when_a_long_list_fills_the_cache() {
     let cache = CachedMeasure::new(Calls::default());
     let style = ResolvedStyle::initial();

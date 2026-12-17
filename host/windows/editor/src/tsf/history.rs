@@ -120,7 +120,14 @@ impl History {
         if old.can_save(next, self.saved[0].as_deref()) {
             // On undo the view we just restored can give up its slot.
             let mut views = self.saved.iter().flatten();
-            let spare = views.find(|l| edited && !l.same_ink(next) && old.fits_with(Some(l)));
+            let spare = views.find(|l| {
+                let useful = if edited {
+                    !l.same_ink(next)
+                } else {
+                    l.revision == old.revision && l.can_save(next, None)
+                };
+                useful && old.fits_with(Some(l))
+            });
             self.saved = [Some(old.clone()), spare.cloned()];
         } else if edited {
             // Short rows can move a distant paragraph without changing it.

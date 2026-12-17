@@ -635,3 +635,87 @@ fn seeded_backspace_after_typing_before_the_paste_is_drawn() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_copies_reuse_only_whole_paragraphs() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4096);
+    let other = format!("{}Z", body.trim_end());
+    let gap = "\r\n🦊\n";
+    let step = body.encode_utf16().count() + gap.encode_utf16().count();
+    let text = format!("{body}{gap}{body}{gap}{other}{gap}{body}");
+    let (store, binding, line) = shown(hwnd, &text)?;
+    let visit = |start: usize, expected| -> Result<_> {
+        let at = start + 2050;
+        store.select_span(at..at)?;
+        store.reveal_span(at..at, true)?;
+        assert_eq!(draw(hwnd, &line, &store)?, expected);
+        assert_eq!(store.painted_selection(), Some((at..at, at)));
+        let (rect, clipped, hit) = query(&binding, at as i32)?;
+        assert!(!clipped);
+        assert_eq!(hit, Some(at as i32));
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        Ok((caret, rect, pixels_across(hwnd, RECTANGLE, 406)?))
+    };
+    let original = visit(0, 0)?;
+    assert!(visit(step, 0)? == original);
+    assert_eq!(query(&binding, 2050)?, (RECT::default(), true, None));
+    // Only the last character differs, well outside the clip.
+    visit(2 * step, 1)?;
+    assert!(visit(3 * step, 0)? == original);
+    store.invalidate_layout();
+    assert!(visit(0, 1)? == original);
+
+    // A replacement can move the same text away from both ends.
+    store.select_span(0..text.encode_utf16().count())?;
+    store.insert(&format!("x\n{body}\ny"))?;
+    assert!(visit(2, 0)? == original);
+    assert!(store.undo()?);
+    assert_eq!(store.value()?, text);
+    assert!(visit(0, 0)? == original);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_three_way_jumps_respect_the_shared_limit() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let body = "Latin עברית كتب ".repeat(4096);
+    let b = body.replace("Latin", "Black");
+    let c = body.replace("Latin", "Cloud");
+    for extra in ["", "X"] {
+        let text = format!("{body}{extra}\n{b}\n{b}\n{c}");
+        let (store, binding, line) = shown(hwnd, &text)?;
+        let visit = |number: usize, expected| -> Result<()> {
+            let offset = if number == 0 { 0 } else { extra.len() };
+            let at = number * 65_537 + offset + 2050;
+            store.select_span(at..at)?;
+            store.reveal_span(at..at, true)?;
+            assert_eq!(
+                draw(hwnd, &line, &store)?,
+                expected,
+                "paragraph {number}, extra {extra:?}"
+            );
+            assert_eq!(query(&binding, at as i32)?.2, Some(at as i32));
+            Ok(())
+        };
+        // With X, the first paragraph cannot share the two saved views.
+        let miss = usize::from(!extra.is_empty());
+        visit(1, 1)?;
+        visit(3, 1)?;
+        visit(0, miss)?;
+        visit(1, 0)?;
+        visit(2, 0)?;
+        visit(3, miss)?;
+        visit(0, miss)?;
+    }
+    Ok(())
+}

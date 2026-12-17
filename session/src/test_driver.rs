@@ -667,21 +667,18 @@ fn run_lines(
                 }
             }
             _ => {
-                if has_request_assertions
-                    && matches!(
-                        step,
-                        Step::Tap { .. } | Step::Type { .. } | Step::Back { .. }
-                    )
+                let target = match step {
+                    Step::Tap { target, .. }
+                    | Step::TapRefusal { target, .. }
+                    | Step::Type { target, .. }
+                    | Step::TypeRefusal { target, .. } => Some(target.as_str()),
+                    _ => None,
+                };
+                if has_request_assertions && (target.is_some() || matches!(step, Step::Back { .. }))
                 {
                     let _ = take_requests(client)?;
                 }
                 if let Err(err) = run_step(client, step) {
-                    let target = match step {
-                        Step::Tap { target, .. } | Step::Type { target, .. } => {
-                            Some(target.as_str())
-                        }
-                        _ => None,
-                    };
                     let hint = target
                         .filter(|_| {
                             err.contains("found no control") || err.contains("found no field")
@@ -763,28 +760,37 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         },
         Step::Resize { width, height, .. } => return resize(client, *width, *height),
         Step::Tap {
-            form: TapForm::Contextmenu,
+            form,
             target,
             modifiers,
             ..
-        } if modifiers.is_empty() => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no context target {target:?}"))?;
-            Event::ContextMenu { node }
         }
-        Step::Tap {
-            form: TapForm::Press,
+        | Step::TapRefusal {
+            form,
             target,
             modifiers,
             ..
-        } if modifiers.is_empty() => {
-            let node = match find(client, target)? {
-                Some(node) => node,
-                None => named(client, target)?,
-            };
-            Event::Press { node }
+        } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
+            if *form == TapForm::Contextmenu {
+                let node = find(client, target)?.ok_or_else(|| {
+                    format!("the Contract test found no context target {target:?}")
+                })?;
+                Event::ContextMenu { node }
+            } else {
+                let node = match find(client, target)? {
+                    Some(node) => node,
+                    None => named(client, target)?,
+                };
+                Event::Press { node }
+            }
         }
         Step::Type {
+            target,
+            text,
+            append,
+            ..
+        }
+        | Step::TypeRefusal {
             target,
             text,
             append,
@@ -834,9 +840,26 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
 fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
     use exact_core_plan::TIMER_FIRE_LIMIT;
 
+    let expected_refusal = match step {
+        Step::TapRefusal { .. } => Some("Tap"),
+        Step::TypeRefusal { .. } => Some("Type"),
+        _ => None,
+    };
     let before = matches!(event, Event::Clock { .. }).then(|| client.checkpoint());
+    let answer = call(client, Op::Input(event))?;
+    if let Some(kind) = expected_refusal {
+        return match answer {
+            Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped) => Ok(()),
+            Answer::Verdict(Verdict::Accepted) => Err(format!(
+                "the Contract test expected {kind} to be refused, but it was accepted"
+            )),
+            other => Err(format!(
+                "the Contract test expected {kind} to be refused, got {other:?}"
+            )),
+        };
+    }
     let refused = || format!("the Contract test's {} was refused", step.kind());
-    let since = match (call(client, Op::Input(event))?, before) {
+    let since = match (answer, before) {
         (Answer::Verdict(Verdict::Accepted), _) => return Ok(()),
         (Answer::Verdict(Verdict::CommitRefused), Some(id)) => Range::Since(Some(id)),
         _ => return Err(refused()),
