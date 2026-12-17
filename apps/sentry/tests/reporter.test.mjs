@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
-import { reportAction, traceRequest, withErrorReporting, withExpoUpdate, withTrace } from '../report.ts';
+import { reportAction, reportMessage, traceRequest, withErrorReporting, withExpoUpdate, withTrace } from '../report.ts';
 
 function receiver() {
   const items = [];
@@ -28,6 +28,54 @@ async function readyReceiver() {
 const anonymous = {
   tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [], breadcrumbs: [], userId: null, trace: null,
 };
+
+test('beforeSend can redact the final report without transmitting the original error', async () => {
+  const { reporter, items } = await readyReceiver();
+  const original = new Error('private error');
+  const action = { name: 'Save', operation: 'save', details: { userId: 'private user' } };
+  const recorder = {
+    ...reporter,
+    async beforeSend(event, thrown) {
+      expect(thrown).toBe(original);
+      expect(event.details.breadcrumbs.at(-1).message).toBe('Save');
+      return { ...event, message: 'Retry', details: { ...event.details, userId: null, breadcrumbs: [] } };
+    },
+  };
+  const id = await reportAction(recorder, action, () => { throw original; }, id => id);
+  await reportMessage({
+    ...reporter, beforeSend: event => ({ ...event, message: 'Public message' }),
+  }, 'private message', { level: 'warning' });
+  await reporter.destroy();
+  const events = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
+  expect(events).toHaveLength(2);
+  expect(events[0].event_id).toBe(id);
+  expect(events[0].exception.values.at(-1).value).toBe('Retry');
+  expect(events[0].breadcrumbs ?? []).toHaveLength(0);
+  expect(events[1]).toMatchObject({ level: 'warning', message: 'Public message' });
+  expect(JSON.stringify(items)).not.toContain('private');
+});
+
+test('a dropped report or a broken filter cannot trigger recovery or change the original result', async () => {
+  const { reporter, items } = await readyReceiver();
+  const failure = new Error('original');
+  let recovered = false;
+  const response = { status: 503 };
+  for (const beforeSend of [() => null, async () => { throw new Error('filter'); }]) {
+    const recorder = { ...reporter, beforeSend };
+    const action = { name: 'Save', operation: 'save' };
+    await expect(reportAction(recorder, action, () => { throw failure; }, () => { recovered = true; }))
+      .rejects.toBe(failure);
+    await expect(reportMessage(recorder, 'skip')).rejects.toThrow();
+    const request = {
+      method: 'GET', url: 'https://api.test/orders', trustedOrigins: ['https://api.test'], route: '/orders',
+      captureFailures: recorder,
+    };
+    expect(await traceRequest(recorder, request, async () => response)).toBe(response);
+  }
+  await reporter.destroy();
+  expect(recovered).toBe(false);
+  expect(items.map(([h]) => h.type)).toEqual(['span', 'span', 'span', 'span']);
+});
 
 test('severity overrides apply only to a single error or message', async () => {
   const { reporter, items } = await readyReceiver();

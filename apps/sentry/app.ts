@@ -2,7 +2,7 @@ import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
   reportDisplay,
 } from 'local/reporter';
-import { reportAction, webProfile } from './report';
+import { reportAction, reportMessage, webProfile } from './report';
 
 export async function startReporting(): Promise<boolean> {
   await initialize({
@@ -68,11 +68,5 @@ export async function sendFeedback(eventId: string, message: string): Promise<st
 }
 
 export async function sendMessage(): Promise<string> {
-  return captureMessage({
-    message: 'Checkout opened',
-    details: {
-      level: null, userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
-      fingerprint: [], breadcrumbs: [], trace: null,
-    },
-  });
+  return reportMessage({ captureMessage }, 'Checkout opened');
 }

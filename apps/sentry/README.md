@@ -886,6 +886,39 @@ Pass the boolean experiments that affected the action in
 on the action span. The anonymous message has neither. The reporter
 does not store these flags on the installation or infer them at crash time.
 
+### Filter reports before capture
+
+Add a `beforeSend` function to the recorder passed to `reportAction`.
+It receives the prepared report and the value the app threw. Use
+the original only to decide what to send. It can contain private data.
+
+```ts
+import { beginTrace, captureException, finishTrace } from 'local/reporter';
+import { type ExceptionReport, reportAction } from './report';
+
+const recorder = {
+  beginTrace, captureException, finishTrace,
+  beforeSend(event: ExceptionReport, original: unknown) {
+    if (original instanceof Error && original.name === 'AbortError') return null;
+    return { ...event, details: { ...event.details, userId: null, attachments: [], layout: null } };
+  },
+};
+```
+
+The filter can also return a promise. Returning `null` or throwing skips
+the report. The action rethrows its original failure and skips recovery.
+You can pass the same recorder as `captureFailures` for HTTP status
+reports. There the second argument is `undefined` and the app still
+receives its response.
+
+Use `reportMessage({ captureMessage, beforeSend }, message, details)` for
+messages. Its filter accepts a `MessageReport` and a dropped message
+rejects without an ID. Omit `details` for an anonymous message.
+
+This filter runs in the app before the module call. Direct SDK calls,
+deployment context, traces, logs, feedback, replay and native crashes
+have their own collection settings. Review those independently.
+
 ### Attach a diagnostic file
 
 Pass bytes you have reviewed in `details.attachments` on the error or

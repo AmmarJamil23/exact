@@ -69,14 +69,14 @@ export function traceRequest<T extends { status: number }>(
     if (source && captureFailures && matchesStatus(captureFailures, response.status)) {
       const code = response.status;
       try {
-        await captureFailures.captureException({
+        await captureFailure(captureFailures, {
           name: 'HttpClientError', message: 'HTTP ' + code + ' for ' + name, code,
           request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
-          details: {
-            trace, level: null, userId: null, tags: [], featureFlags: [], attachments: [], layout: null, breadcrumbs: [],
+          details: context({
+            trace,
             fingerprint: ['http.client', method, route, String(code)],
             contexts: [{ name: 'response', strings: [], flags: [], numbers: [{ key: 'status_code', value: code }] }],
-          },
+          }),
         });
       } catch {}
     }
@@ -179,7 +179,7 @@ function causesOf(error: unknown): ReportCause[] {
 // report before exact converts a thrown error into a failed mutation or resource.
 export async function withErrorReporting<T>(
   operation: () => T | Promise<T>,
-  capture: (locations: ReportFrame[], causes: ReportCause[]) => Promise<string>,
+  capture: (locations: ReportFrame[], causes: ReportCause[], original: unknown) => Promise<string>,
   recover?: (eventId: string) => T | Promise<T>,
 ): Promise<T> {
   try {
@@ -187,7 +187,7 @@ export async function withErrorReporting<T>(
   } catch (error) {
     let id: string;
     try {
-      id = await capture(framesOf(error), causesOf(error));
+      id = await capture(framesOf(error), causesOf(error), error);
     } catch {
       throw error;
     }
@@ -197,12 +197,39 @@ export async function withErrorReporting<T>(
 }
 
 type Description = { name: string; message: string; code: number };
-type Exceptions = {
-  captureException(input: Description & {
-    details: ReportContext; frames: ReportFrame[]; causes: ReportCause[]; bundleDebugId: string | null;
-    request: ReportRequest | null;
-  }): Promise<string>;
+export type MessageReport = { message: string; details: ReportContext };
+export type ExceptionReport = MessageReport & Description & {
+  frames: ReportFrame[]; causes: ReportCause[]; bundleDebugId: string | null; request: ReportRequest | null;
 };
+type Filter<T> = (event: T, original: unknown) => T | null | Promise<T | null>;
+type Exceptions = {
+  captureException(input: ExceptionReport): Promise<string>;
+  beforeSend?: Filter<ExceptionReport>;
+};
+
+function context(details?: Partial<ReportContext>): ReportContext {
+  return {
+    level: null, userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
+    fingerprint: [], breadcrumbs: [], trace: null, ...details,
+  };
+}
+
+// keep the original thrown value inside the app. only the approved report crosses the module boundary.
+async function captureFailure(recorder: Exceptions, event: ExceptionReport, original?: unknown): Promise<string> {
+  const approved = recorder.beforeSend ? await recorder.beforeSend(event, original) : event;
+  if (!approved) throw new Error('Report filtered');
+  return recorder.captureException(approved);
+}
+
+export async function reportMessage(
+  recorder: { captureMessage(event: MessageReport): Promise<string>; beforeSend?: Filter<MessageReport> },
+  message: string, details?: Partial<ReportContext>,
+): Promise<string> {
+  const event = { message, details: context(details) };
+  const approved = recorder.beforeSend ? await recorder.beforeSend(event, undefined) : event;
+  if (!approved) throw new Error('Report filtered');
+  return recorder.captureMessage(approved);
+}
 
 export function reportAction<T>(
   recorder: Tracing & Exceptions,
@@ -216,17 +243,16 @@ export function reportAction<T>(
       result.attributes = action.attributes ?? [];
       return run(trace);
     },
-    (locations, causes) => {
+    (locations, causes, original) => {
       result.failed = true;
       const failure = action.error ?? { name: 'ActionError', message: name, code: 0 };
-      return recorder.captureException({
+      return captureFailure(recorder, {
         ...failure, frames: locations, causes, bundleDebugId, request: null,
-        details: {
-          level: null, userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null, fingerprint: [],
+        details: context({
           ...details, trace,
           breadcrumbs: [...(details?.breadcrumbs ?? []), { category: 'ui.action', message: name }],
-        },
-      });
+        }),
+      }, original);
     },
     recover ? id => recover(id, trace) : undefined,
   ));
