@@ -181,12 +181,17 @@ pub(super) fn apply_window(
             }
         }
         #[cfg(exact_native)]
-        WindowEvent::Owner(id, sample) => {
-            // A pop or reuse can commit while this report waits in the queue.
-            if core.loaded.engine.node_generation(id.node) != Some(id.generation) {
-                return Verdict::StaleGeneration;
-            }
-            core.loaded.engine.update_owner(id, sample)
+        // A pop or reuse can commit while this report waits in the queue.
+        WindowEvent::Owner(id, _) | WindowEvent::Sheet(id, _, _)
+            if core.loaded.engine.node_generation(id.node) != Some(id.generation) =>
+        {
+            return Verdict::StaleGeneration;
+        }
+        #[cfg(exact_native)]
+        WindowEvent::Owner(id, sample) => core.loaded.engine.update_owner(id, sample),
+        #[cfg(exact_native)]
+        WindowEvent::Sheet(id, sample, geometry) => {
+            core.loaded.engine.update_sheet(id, sample, *geometry)
         }
         WindowEvent::TextScale(scale) => core.loaded.engine.set_text_scale(scale),
         WindowEvent::Page {
@@ -1350,5 +1355,24 @@ pub unsafe extern "C" fn exact_worker_update_owner(
     let session = &mut *raw.cast::<WorkerSession>();
     session.post_window("owner update", (-1, -2), |worker| {
         worker.update_owner(owner, sample.as_ref().copied())
+    })
+}
+
+/// # Safety
+/// The caller owns the live AppKit worker. Both reports are readable for this call.
+#[cfg(all(exact_native, exact_host_appkit))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_update_sheet(
+    raw: *mut c_void,
+    owner: ContentOwnerId,
+    report: *const OwnerSample,
+    geometry: *const exact_engine_api::SheetGeometry,
+) -> i32 {
+    let (Some(&report), Some(&geometry)) = (report.as_ref(), geometry.as_ref()) else {
+        return -1;
+    };
+    let session = &mut *raw.cast::<WorkerSession>();
+    session.post_window("sheet update", (-1, -2), |worker| {
+        worker.update_sheet(owner, report, geometry)
     })
 }

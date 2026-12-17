@@ -77,18 +77,24 @@ impl WindowState {
     }
 }
 
+pub(super) fn band(
+    relation: u32,
+    rect: SegmentRect,
+    insets: Option<[f32; 4]>,
+) -> exact_core_plan::NativeBand {
+    exact_core_plan::NativeBand {
+        relation,
+        kinds: 0,
+        available: u32::from(insets.is_some()),
+        frame: [rect.x, rect.y, rect.width, rect.height],
+        insets: insets.unwrap_or_default(),
+    }
+}
+
 pub(super) fn appkit_bands(
     frames: WindowFrames,
     env: &exact_core::layout_seam::LayoutEnv,
 ) -> [exact_core_plan::NativeBand; 6] {
-    let band =
-        |relation, rect: SegmentRect, insets: Option<[f32; 4]>| exact_core_plan::NativeBand {
-            relation,
-            kinds: 0,
-            available: u32::from(insets.is_some()),
-            frame: [rect.x, rect.y, rect.width, rect.height],
-            insets: insets.unwrap_or_default(),
-        };
     // The content view is the AppKit window's root. Its own safe area
     // may differ from the clearance supplied by contentLayoutRect.
     let s = frames.content_safe;

@@ -387,6 +387,52 @@ fn native_chain_requires_an_actual_report() {
 }
 
 #[test]
+fn native_chain_sheet_changes_and_withdrawal_are_atomic() {
+    let plan = compile(CHAIN);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let sample = OwnerSample {
+        width: 320.,
+        height: 400.,
+        cover: 0,
+        safe_area: insets(31.),
+    };
+    let mut geometry = exact_engine_api::SheetGeometry {
+        pane: exact_engine_api::SegmentRect::new(0., 28., 320., 400.),
+        session_safe: insets(74.),
+        ..Default::default()
+    };
+    for top in [23., 42.] {
+        geometry.presenter_safe = insets(top);
+        assert_eq!(
+            engine.update_sheet(owner, sample, geometry),
+            Verdict::Accepted
+        );
+        // The AppKit worker prepares virtualized lists before taking the scene.
+        engine.prepare_list_viewports().unwrap();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(node_text(&mut engine, &scene, "answer"), "true 31");
+        assert_eq!(
+            node_text(&mut engine, &scene, "chain"),
+            format!("28 -1 -2 -2 31 {top}")
+        );
+        let pass = engine.viewport_layout_pass();
+        assert_eq!(engine.update_sheet(owner, sample, geometry), Verdict::Idle);
+        let mut bad = geometry;
+        bad.presenter.x = f32::NAN;
+        assert_eq!(engine.update_sheet(owner, sample, bad), Verdict::AppRefused);
+        assert!(engine.take_revision().unwrap().is_none());
+        assert_eq!(engine.viewport_layout_pass(), pass);
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "false -3");
+}
+
+#[test]
 fn native_chain_tracks_raw_parents_without_reusing_layout_clearance() {
     use exact_core_plan::NativeBand;
     let plan = compile(CHAIN);

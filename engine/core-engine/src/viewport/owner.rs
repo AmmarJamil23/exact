@@ -10,6 +10,32 @@ where
         self.report_owner(owner, report, None, None, None, &[])
     }
 
+    /// Accept a sheet's allocation and its presentation hierarchy together.
+    pub fn update_sheet(
+        &mut self,
+        owner: ContentOwnerId,
+        report: OwnerSample,
+        g: exact_engine_api::SheetGeometry,
+    ) -> Verdict {
+        use super::window::band;
+        let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
+        // The sheet's pane is also its content view and window root.
+        let pane = Some(edges(report.safe_area));
+        let chain = [
+            band(0, g.pane, pane),
+            band(1, g.presenter, Some(edges(g.presenter_safe))),
+            band(2, g.session, Some(edges(g.session_safe))),
+            band(3, g.pane, pane),
+            band(4, g.pane, pane),
+            band(6, g.pane, Some(edges(g.content))),
+            band(7, g.display, (g.has_screen == 1).then_some(edges(g.screen))),
+        ];
+        if g.has_screen > 1 || !exact_core_plan::NativeBand::valid_chain(&chain) {
+            return Verdict::AppRefused;
+        }
+        self.report_owner(owner, Some(report), None, None, None, &chain)
+    }
+
     /// Report physical occupancy in the mounted controller's own coordinates.
     pub fn update_owner_with_keyboard(
         &mut self,

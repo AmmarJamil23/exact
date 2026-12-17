@@ -1317,6 +1317,7 @@ grow = [
   [25, "Select viewport and controller observations from geometry fields (LLP 1263.000 D5)."],
   [158, "Read loaded controller parents and related views with the mounted allocation (LLP 1263.000 D6)."],
   [112, "Observe session, root and window changes together with the UIKit viewport (LLP 1263.000 D6)."],
+  [38, "Deliver the sheet hierarchy and allocation in the same direct or queued call (LLP 1263.000 D6)."],
 ]
 
 [[piece]]
@@ -2053,6 +2054,7 @@ grow = [
   [10, "Compile the neutral color resolver only with the scene color table (LLP 1231.000 D30)."],
   [324, "Project raw owner and document reports with their committed geometry (LLP 1263.000 D6)."],
   [35, "Retain the native document hierarchy across viewport changes and owner withdrawal (LLP 1263.000 D6)."],
+  [55, "Validate the mounted sheet hierarchy and publish it with the live owner (LLP 1263.000 D6)."],
 ]
 
 [[piece]]
@@ -3125,6 +3127,7 @@ grow = [
   [3, "Expose pending and in-flight scene changes for update waits (LLP 1258.003 D3)."],
   [-2, "Keep the resolved label colour and stop inheritance at the native control in one step (LLP 1190 C10)."],
   [12, "Validate the two optional window and screen edge reports in the layout environment (LLP 1263.000 D2)."],
+  [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
 ]
 
 [[piece]]
@@ -4087,6 +4090,7 @@ grow = [
   [26, "Apply ordered relative motion to the live AppKit clip with its remaining safe insets (LLP 1258.001 D3)."],
   [113, "Observe AppKit content layout and display changes only for styles that read them (LLP 1263.000 D2)."],
   [42, "Sample window-relative frames and content view insets for hierarchy readers (LLP 1263.000 D6)."],
+  [91, "Observe sheet window, presenter and session measurements for hierarchy readers (LLP 1263.000 D6)."],
 ]
 
 [[piece]]

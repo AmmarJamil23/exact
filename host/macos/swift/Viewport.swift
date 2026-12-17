@@ -73,6 +73,7 @@ final class AppViewport {
       return 0
     }
     guard result >= 0 else { return result }
+    if changed && readsNativeChain { view.routeSheets.fitChanged() }
     if opening {
       // Opening can first reveal cover during this layout. Sample again
       // before returning because AppKit can clear needsLayout on exit.
