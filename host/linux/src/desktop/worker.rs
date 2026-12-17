@@ -826,6 +826,7 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub drain_on_close: bool,
     pub system: appearance::System,
     pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
@@ -881,6 +882,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     symbol_size: f32,
     origin: Instant,
     Channels {
+        drain_on_close,
         entry: _,
         mut system,
         input,
@@ -1208,7 +1210,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 // No more frames are guaranteed. Finish earlier user actions in order,
                 // still checking each against the displayed and mounted controls.
-                Action::End if host.durable() && !queued.is_empty() => {
+                Action::End if drain_on_close && !queued.is_empty() => {
                     draining = true;
                     continue;
                 }

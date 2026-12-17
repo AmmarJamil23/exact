@@ -715,7 +715,16 @@ pub fn run_origin() -> Result<(), String> {
 
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
-    let provider = api::Provider::Sends;
+    start_sends(api::Provider::Sends)
+}
+
+#[cfg(all(feature = "sends", feature = "commands"))]
+pub fn run_sends_commands() -> Result<(), String> {
+    start_sends(api::Provider::SendsCommands)
+}
+
+#[cfg(feature = "sends")]
+fn start_sends(provider: api::Provider) -> Result<(), String> {
     let Some((bytes, dev, entry)) = package(provider)? else {
         return Ok(());
     };
@@ -725,17 +734,8 @@ pub fn run_sends() -> Result<(), String> {
         return Err("wrong Linux host or launch mode".into());
     }
     let catalogue = vector::decode(&app)?;
-    with_sends(
-        app,
-        plan,
-        (),
-        catalogue,
-        Options {
-            entry,
-            dev,
-            ..Default::default()
-        },
-    )
+    let options = Options::single(&app, &plan, entry, dev);
+    with_sends(app, plan, (), catalogue, options)
 }
 
 #[cfg(feature = "sends")]
@@ -926,14 +926,9 @@ fn show<const MOTION: bool, H: Http + 'static>(
     window(
         app.name.clone(),
         Options {
-            entry,
-            dev,
             gesture,
             reorder,
-            #[cfg(feature = "commands")]
-            commands: (app.provider(&plan) == api::Provider::Commands)
-                .then(|| commands::Policy::read(&plan)),
-            ..Default::default()
+            ..Options::single(&app, &plan, entry, dev)
         },
         move |font, channels| {
             let http = open(&app)?;
@@ -989,6 +984,22 @@ struct Options {
     game: Option<(world::Transport, Sender<world::Prompt>)>,
     #[cfg(feature = "commands")]
     commands: Option<commands::Policy>,
+}
+
+impl Options {
+    fn single(app: &api::App, _plan: &exact_plan::Plan, entry: LaunchUrl, dev: bool) -> Self {
+        #[cfg(feature = "commands")]
+        let provider = app.provider(_plan);
+        Self {
+            entry,
+            dev,
+            drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
+            #[cfg(feature = "commands")]
+            commands: (provider == api::Provider::Commands || provider.data_commands())
+                .then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
 }
 
 fn window(
@@ -1228,6 +1239,7 @@ async fn session(
     let system = appearance::current(&window);
     let observer = std::cell::OnceCell::new();
     let channels = worker::Channels {
+        drain_on_close,
         system,
         entry,
         #[cfg(feature = "commands")]
