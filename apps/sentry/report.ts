@@ -65,16 +65,20 @@ export async function withTrace<T>(
 }
 
 type FailedRequests = Exceptions & { statusCodes?: (number | [number, number])[]; networkErrors?: boolean };
+type Steps = { addBreadcrumb?(input: { item: ReportBreadcrumb }): Promise<void> };
+
+async function remember(recorder: Steps, step: Breadcrumb) {
+  try { await recorder.addBreadcrumb?.({ item: reportBreadcrumb(step) }); } catch {}
+}
 
 function matchesStatus(config: FailedRequests, status: number): boolean {
-  if (!Number.isInteger(status) || status < 100 || status > 599) return false;
   if (!config.statusCodes) return status >= 500;
   return config.statusCodes.some(code => typeof code === 'number'
     ? status === code : status >= code[0] && status <= code[1]);
 }
 
 export function traceRequest<T extends { status: number }>(
-  recorder: Tracing & { traceHeaders(input: { trace: ReportTrace }): Promise<ReportHeaders> },
+  recorder: Tracing & Steps & { traceHeaders(input: { trace: ReportTrace }): Promise<ReportHeaders> },
   request: ReportRequest & {
     url: string; trustedOrigins: string[]; parent?: ReportTrace | null; captureFailures?: FailedRequests;
   },
@@ -87,8 +91,9 @@ export function traceRequest<T extends { status: number }>(
   // match a complete authority. the transport must refuse redirects to another origin.
   const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
   const trusted = origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1]);
+  const observe = trusted && valid && (captureFailures || recorder.addBreadcrumb);
   // capture the caller while it is still on the ibex stack.
-  const source = captureFailures && trusted && valid ? new Error() : null;
+  const source = observe && captureFailures ? new Error() : null;
   return withTrace(recorder, span, async (trace, result) => {
     if (valid) result.attributes = reportFields({ 'http.request.method': method });
     let headers: ReportHeaders | null = null;
@@ -96,6 +101,14 @@ export function traceRequest<T extends { status: number }>(
       try { headers = await recorder.traceHeaders({ trace }); } catch {}
     }
     async function report(code: number | null, original?: unknown) {
+      if (code !== null && (!Number.isInteger(code) || code < 100 || code > 599)) return;
+      if (recorder.addBreadcrumb) {
+        await remember(recorder, {
+          category: 'http', kind: 'http', message: name,
+          level: code === null || code >= 500 ? 'error' : code >= 400 ? 'warning' : 'info',
+          data: reportFields(code === null ? { method, url: route } : { method, url: route, status_code: code }),
+        });
+      }
       if (!source || !captureFailures) return;
       if (code === null ? !captureFailures.networkErrors : !matchesStatus(captureFailures, code)) return;
       try {
@@ -115,12 +128,13 @@ export function traceRequest<T extends { status: number }>(
     try {
       response = await send(url, headers);
     } catch (error) {
-      if (source) await report(null, error);
+      if (observe) await report(null, error);
       throw error;
     }
-    result.httpStatus = response.status === 0 ? null : response.status;
-    result.failed = response.status < 100 || response.status >= 400;
-    if (source) await report(result.httpStatus);
+    const { status } = response;
+    result.httpStatus = status === 0 ? null : status;
+    result.failed = status < 100 || status >= 400;
+    if (observe) await report(result.httpStatus);
     return response;
   });
 }
@@ -324,7 +338,7 @@ export async function reportMessage(
 }
 
 export function reportAction<T>(
-  recorder: Tracing & Exceptions & { addBreadcrumb?(input: { item: ReportBreadcrumb }): Promise<void> },
+  recorder: Tracing & Exceptions & Steps,
   action: Span & { error?: Description; details?: ReportDetails; attributes?: ReportFields },
   run: (trace: ReportTrace | null) => T | Promise<T>,
   recover?: (eventId: string, trace: ReportTrace | null) => T | Promise<T>,
@@ -334,10 +348,7 @@ export function reportAction<T>(
     async () => {
       result.attributes = action.attributes ?? null;
       const value = await run(trace);
-      if (recorder.addBreadcrumb) {
-        try { await recorder.addBreadcrumb({ item: reportBreadcrumb({ category: operation, message: name }) }); }
-        catch {}
-      }
+      if (recorder.addBreadcrumb) await remember(recorder, { category: operation, message: name });
       return value;
     },
     (locations, causes, original) => {

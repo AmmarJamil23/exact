@@ -152,3 +152,30 @@ test('filtering or failing to capture a rejection keeps the original value', asy
   expect(attempts).toBe(1);
   expect(items.some(([h]) => h.type === 'event')).toBe(false);
 });
+
+test('request history only includes safe templates from trusted origins and explicit recorders', async () => {
+  const { reporter, items } = await readyReceiver();
+  const origin = 'https://api.example.test';
+  const request = { method: 'GET', route: '/cart/:id', url: origin + '/cart/218?private', trustedOrigins: [origin] };
+  const send = async () => ({ status: 200 });
+  await traceRequest({ ...reporter, addBreadcrumb: undefined }, request, send);
+  await traceRequest(reporter, { ...request, trustedOrigins: [] }, send);
+  await traceRequest(reporter, { ...request, route: '/cart?private' }, send);
+  expect(await reporter.getBreadcrumbs()).toEqual([]);
+  await traceRequest(reporter, request, send);
+  await traceRequest(reporter, request, async () => ({ status: 404 }));
+  const error = new Error('private');
+  await expect(traceRequest(reporter, request, async () => { throw error; })).rejects.toBe(error);
+  await traceRequest(reporter, { ...request, captureFailures: reporter }, async () => ({ status: 503 }));
+  await reporter.destroy();
+  const event = items.find(([h]) => h.type === 'event')[1];
+  expect(event.breadcrumbs.map(b => [b.level, b.data.status_code])).toEqual([
+    ['info', 200], ['warning', 404], ['error', undefined], ['error', 503],
+  ]);
+  for (const step of event.breadcrumbs) {
+    expect(step).toMatchObject({
+      category: 'http', type: 'http', message: 'GET /cart/:id', data: { method: 'GET', url: '/cart/:id' },
+    });
+  }
+  expect(JSON.stringify(items)).not.toMatch(/private|api\.example|cart\/218/);
+});

@@ -430,6 +430,11 @@ Use an uppercase method and a stable path beginning with a single slash.
 Keep the origin, query, fragments, raw IDs and credentials out of the
 template. Headers and body data stay with the HTTP provider.
 
+Pass `addBreadcrumb` with `traceHeaders` to remember trusted requests in
+completion order. Each step has a method, route template and the status
+when available. Pass `getBreadcrumbs` in `captureFailures` to include
+those steps in the HTTP error itself. The two choices are independent.
+
 ### Continue a trusted upstream trace
 
 If an authenticated host or queue supplies a `sentry-trace` or version
