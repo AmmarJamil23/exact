@@ -615,6 +615,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [9, "Distinguish added content from safe-area padding before restoring the UIKit scroll origin (LLP 1245.000 S3)."],
   [111, "Bind each arrangement visit to its own navigation item and live pane scrollers (LLP 1245.000 S4)."],
   [307, "Host retained pane controllers, measure their safe areas and follow their visibility on iOS (LLP 1245.000 S4)."],
   [83, "Check guarded bar menus and present sibling groups with live radio choices (LLP 1245.000 S4)."],
