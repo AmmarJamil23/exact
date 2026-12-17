@@ -362,6 +362,17 @@ and repaint on [system color changes](https://learn.microsoft.com/en-us/windows/
 Check that [selecting a color emoji](../host/windows/tests/multiline.rs)
 preserves its ink, line breaks and surrounding text.
 
+A [DirectWrite drawing effect](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-setdrawingeffect)
+can give a span its own brush. Keep the brush and authored color
+with the layout. Use the system highlight text color on the selection
+layer and the contrast theme's text color on the ordinary layer while
+the theme is active. Otherwise restore the authored color. Leave fully
+transparent spans transparent. Preserve italics and glyph positions.
+[Select across overlapping spans](../host/windows/tests/multiline.rs)
+whose colors match the highlight and contrast backgrounds. Switch
+contrast on, collapse the selection and switch it off. Check the
+pixels after each change and require zero new paragraph layouts.
+
 While the field has focus, a change of selection alone can reuse the
 ordinary and highlighted pixels. Require the same positioned layouts,
 size, DPI and drawing target. Exclude composition and decorated fields.
