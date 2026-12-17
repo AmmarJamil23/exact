@@ -6,7 +6,8 @@ app host have separate release criteria.
 
 For remote checks, [reuse one SSH connection](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
 for the build, tests and file transfers. Wait on Windows. Interactive
-tests need the signed-in desktop and run one at a time.
+tests need the signed-in desktop and run one at a time. Record
+[private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
 ## Open a form and a routed app with one executable
 
@@ -449,10 +450,11 @@ default software build.
 
 Run each comparison alone in a signed-in session. Each uses a separate
 desktop. The first two compare each edit with a fresh paint on the
-same renderer. They cover the last line and a middle line above text
-that crosses the edited columns. They also check each new row of the
-highlight as the selection grows over color emoji and right-to-left
-text, shrinks, crosses the anchor and switches ends of the paragraph.
+same renderer. The tests edit beside emoji in a single line and a short
+paragraph, at the end of a note and above a line that crosses the
+edited columns. The tests also check each row of the highlight as
+the selection grows over color emoji and right-to-left text, shrinks,
+crosses the anchor and switches ends of the paragraph.
 The third compares software and hardware pixels, selection and
 accessibility geometry. The fourth times local editing through the
 window copy in a single line and a five-line note. All except the first
@@ -489,10 +491,16 @@ cargo test -p exact-windows-form --bin exact-windows-form seeded_edit_keys_wait 
 ```
 
 On a dedicated, unlocked Windows desktop, leave the keyboard and mouse idle
-and run the following test by itself. A separate process opens the draft
-from a Unicode path, edits both fields and checks undo. It tracks text
-and selection events, compares the visible lines with the field bounds
-and checks a held text range after the window closes. In a second draft,
+and run the following test by itself. It sends system input. If it stops
+at `waiting for Subject focus`, check that the draft can reach the
+foreground before investigating UI Automation. The first focus check
+uses Win32 alone. A hosted runner can pass the editing key test above
+and still lack foreground access.
+
+A separate process opens the draft from a Unicode path, edits both
+fields and checks undo. It tracks text and selection events, compares
+the visible lines with the field bounds and checks a held text range
+after the window closes. In a second draft,
 it jumps to the end of a long paragraph, types a letter and undoes the
 edit. At each selection event it checks the system caret before reading
 the visible text. It also verifies the error for a truncated plan.

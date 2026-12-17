@@ -384,6 +384,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [10, "Check the same fixed iOS queries as the build and report stale answers before admission (LLP 1245.000 S4)."],
   [81, "Expose signed set comparison and local publication on push (LLP 1265.006 D4)."],
   [73, "Resolve installed Android and macOS host parts and prepare AppDrop APKs (LLP 1172.008.002)."],
   [41, "Build local Swift providers and device IPAs from installed parts (LLP 1242)."],
@@ -614,6 +615,13 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [6, "Size growing card strips before widening the UIKit pane and share the navigation guard selection (LLP 1245.000 S3)."],
+  [9, "Distinguish added content from safe-area padding before restoring the UIKit scroll origin (LLP 1245.000 S3)."],
+  [111, "Bind each arrangement visit to its own navigation item and live pane scrollers (LLP 1245.000 S4)."],
+  [307, "Host retained pane controllers, measure their safe areas and follow their visibility on iOS (LLP 1245.000 S4)."],
+  [83, "Check guarded bar menus and present sibling groups with live radio choices (LLP 1245.000 S4)."],
+  [20, "Publish native controls beside the selected tab without duplicating the page (LLP 1172.007 E7)."],
+  [29, "Load fixed Rust answers for Duo Lab and retain UIKit checks on all potentially active arms (LLP 1245.000 S4)."],
   [3, "Use dynamic Core links in the AppKit module preview archive (LLP 1172.008.002 D5)."],
   [3, "Resolve macOS host sources from the installed compiler core (LLP 1172.008.002 D5)."],
   [3, "Keep Swift provider source lines in device dSYMs (LLP 1265.000 D1)."],
@@ -1345,6 +1353,9 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [2, "Carry bar settings with the selected pane layout (LLP 1245.000 S4)."],
+  [47, "Bind a measured scroll pair to the current pane controller and publish its layout (LLP 1245.000 S4)."],
+  [26, "Resolve sibling menu groups and their closing actions within one mounted visit (LLP 1245.000 S4)."],
   [35, "Keep typed provider delivery and conditional clipboard admission alongside native list feedback and its checks (LLP 1172.008.003 D4)."],
   [120, "Select development evaluation while preserving platform-specific admission, settings and measurements (LLP 1172.008.002 D1)."],
   [2, "Guard the terminal wake and dispose of caught callback payloads."],
@@ -1985,6 +1996,8 @@ grow = [
   [9, "Resolve keyboard policy once per published plan and check the number of scans (LLP 1263.002 D2)."],
   [2, "Read current card frames before dispatching a companion action (LLPs 1211 D3 and 1263.003 D1)."],
   [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
+  [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
+  [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3295,6 +3308,9 @@ grow = [
   [-53, "Move the Android SDK platform resolver into the toolchain API for use by setup and build."],
   [162, "Check unsigned content and stage the same signed pair using the delivery verifier (LLP 1209.002.000)."],
   [53, "Restore the delivery lines deducted for the Android SDK resolver. That move removed no delivery code."],
+  [1, "Expose the shared stability interval to the GTK host (LLP 1172.014 E4)."],
+  [35, "Inspect an unclaimed release and transfer the retired file pin with the old session (LLP 1231.000 D30)."],
+  [74, "Bind selection to the observed activation and admit verified staged data before publication (LLP 1172.014 E3 and E5)."],
 ]
 
 [[piece]]
@@ -3387,6 +3403,8 @@ grow = [
   [63, "Open routed forms at a deep link and queue Back alongside native edits without replacing field mounts (LLP 1197 D2)."],
   [171, "Reconcile conditional Windows fields and buttons, discard retired input and disconnect old providers (LLP 1197 D2)."],
   [33, "Check initial text in hidden single-line inputs before a Windows draft can be edited (LLP 1197 D2)."],
+  [5, "Let the desktop test call a mounted field’s UI Automation provider during a key notification (LLP 1197 D2)."],
+  [8, "Match native focus and caret activity in Windows UI Automation when the field’s window is in the background (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3413,6 +3431,7 @@ grow = [
   [102, "Reuse normal and highlighted field pixels as a Windows selection crosses its anchor (LLP 1197 D2)."],
   [99, "Paint missing Windows highlight pixels in one clip and retain coverage across rows (LLP 1197 D2)."],
   [41, "Allow text services to select read-only text and reject writes and composition (LLP 1197 D2)."],
+  [4, "Detect UI Automation selection and value changes during keyboard replay with the same check as TSF writes (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3580,6 +3599,12 @@ grow = [
   [9, "Pin one executable worker across session reloads and upgrades (LLP 1231.000 D30)."],
   [3, "Read computed root strings at startup to validate hidden Windows inputs (LLP 1197 D2)."],
   [-1, "Run the Markdown and snapshot tests on the same GTK thread."],
+  [345, "Bake the Vulkan painter and share a readback device across Linux canvases (LLP 1231.000 D30)."],
+  [4, "Start the installed page edition after checking its WebKit process (LLP 1231.000 D30)."],
+  [10, "Allow software Vulkan to prepare the painter on first use (LLP 1231.000 D30)."],
+  [401, "Verify signed GTK content, pin the selected files and report health for the window that painted (LLP 1231.000 D30)."],
+  [763, "Drain input before a signed GTK update and retain the previous mount through the new health window (LLP 1231.000 D30)."],
+  [373, "Check the signed origin after paint and keep network waits off the GTK and app threads (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3609,6 +3634,8 @@ grow = [
   [24, "Refuse a missing timed query presenter and exercise both builds (LLP 1231.000 D30)."],
   [11, "Match local activities to the drawing plan before launch (LLP 1231.000 D30)."],
   [136, "Bind drawer and projector roles to the installed activity and query package (LLP 1231.000 D30)."],
+  [270, "Check and seal selected web files for the installed drawing presenter (LLP 1231.000 D30)."],
+  [159, "Bind state meanings to the signed GTK package and check compatibility in both directions (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3623,6 +3650,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [-3, "Share AppKit document and pane placement across both scroll axes (LLP 1252 D3)."],
   [86, "Match installed development and release archives to the native recipe (LLP 1172.008.002 D5)."],
   [5, "Bind delivery to the compiled local providers (LLP 1172.008.003 D6)."],
   [2, "Link the clipboard adapter separately from the reusable host (LLP 1172.008.002 D5)."],

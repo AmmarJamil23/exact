@@ -8,6 +8,9 @@ component App:
   state guarded = true
   state allow = false
   state calls = 0
+  state tapped = false
+  action mark:
+    tapped = true
   action openDetail:
     nav = push(nav, "/detail")
   action openHidden:
@@ -39,6 +42,9 @@ component App:
             button "Open hidden" press=openHidden
           if entry.name == "hidden":
             text "Hidden detail"
+            button "Check tap" press=mark
+            if tapped:
+              text "Tap received"
           if entry.name == "detail":
             column position="absolute" inset=0 background-color="#cc2030"
             header:

@@ -63,12 +63,12 @@ extension SessionView {
     guard bounds.width > 0, bounds.height > 0, rect.width > 0, rect.height > 0 else { return }
     guard let controller = content.next as? UIViewController, controller.viewIfLoaded === content
     else { return }
-    // A presented sheet owns its safe area independently of the window's viewport-fit.
-    // Report the full band so route-level safe-area ignores can opt out per edge.
+    // UIKit can supply sheet configuration before anything is presented.
+    let nav = controller.navigationController
     let sheet =
-      controller.navigationController?.presentationController is UISheetPresentationController
+      nav?.presentingViewController?.presentedViewController === nav
+      && nav?.presentationController is UISheetPresentationController
     let useControllerInsets = self.viewportCover || rect == bounds
-    let cover = !sheet && useControllerInsets
     let safe =
       useControllerInsets
       ? content.safeAreaInsets
@@ -83,7 +83,7 @@ extension SessionView {
       width: Float(bounds.width), height: Float(bounds.height),
       safe_area: ExactSafeAreaInsets(
         top: Float(safe.top), right: Float(safe.right), bottom: Float(safe.bottom),
-        left: Float(safe.left)), cover: cover ? 1 : 0)
+        left: Float(safe.left)), cover: useControllerInsets && !sheet ? 1 : 0)
     // The root view’s layout margins already include safe-area clearance.
     let minimum =
       controller.viewRespectsSystemMinimumLayoutMargins

@@ -23,6 +23,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "vulkan-canvas")]
+#[path = "../../src/desktop/vulkan.rs"]
+mod vulkan;
+
+type Factory = Box<dyn FnMut([u32; 2]) -> Result<Render, String>>;
+
 /// One recorder's painter. Each call applies the next lists and returns
 /// the entire backing as straight RGBA pixels.
 pub type Render = Box<dyn FnMut(&CanvasDrawing) -> Result<api::Raster, String>>;
@@ -63,7 +69,7 @@ struct Session<P> {
     worker: DrawCarrier<DrawingCapability>,
     retire: VecDeque<u64>,
     results: mpsc::Receiver<(DrawingCapability, Reply)>,
-    painter: Box<dyn FnMut([u32; 2]) -> Result<Render, String>>,
+    painter: Factory,
     backings: Backings,
     scene: exact_scene::Snapshot,
     display: TerminalCompanion,
@@ -240,7 +246,7 @@ fn launch<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         #[cfg(feature = "drawing-activities")]
         commands: None,
     };
-    present(ready, data, scale, painter, projector)
+    present(ready, data, scale, move || Ok(Box::new(painter)), projector)
 }
 
 struct Ready {
@@ -267,6 +273,62 @@ pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
     painter: fn([u32; 2]) -> Result<Render, String>,
 ) -> Result<(), String> {
+    installed_with(
+        checksum,
+        scale,
+        make,
+        api::activity::Drawing::decode,
+        move || Ok(Box::new(painter)),
+    )
+}
+
+/// Use one offscreen Vulkan device for the session's Canvas 2D recordings.
+#[cfg(feature = "vulkan-canvas")]
+pub fn installed_vulkan<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+) -> Result<(), String> {
+    vulkan::verify()?;
+    installed_with(
+        checksum,
+        scale,
+        make,
+        api::activity::Drawing::decode,
+        vulkan::factory,
+    )
+}
+
+/// The page edition needs its own linked package and an available WebKit process.
+#[cfg(feature = "page-activities")]
+pub fn installed_vulkan_page<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+) -> Result<(), String> {
+    vulkan::verify()?;
+    installed_with(
+        checksum,
+        scale,
+        make,
+        api::activity::Drawing::decode_page,
+        vulkan::factory,
+    )
+}
+
+#[cfg(feature = "drawing-activities")]
+fn installed_with<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
+    checksum: &[u8; 32],
+    scale: f64,
+    make: impl Fn() -> (D, Option<Box<dyn Projector<P>>>),
+    decode: fn(
+        &api::activity::Drawing,
+        &[u8],
+        &[u8; 32],
+        &std::path::Path,
+    ) -> Result<api::activity::Local, String>,
+    painter: impl Fn() -> Result<Factory, String> + Send + Copy + 'static,
+) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let verify = match args.as_slice() {
         [] => false,
@@ -289,13 +351,26 @@ pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 (name.to_owned(), arity)
             }),
         };
-        let local = drawing.decode(&bytes, checksum, &file)?;
+        let local = decode(&drawing, &bytes, checksum, &file)?;
         if local.plan.app_id != data.app_id() {
             return Err("the drawing source belongs to another app".into());
         }
         if verify {
             return Ok(());
         }
+        #[cfg(feature = "page-activities")]
+        let pages = match local.page {
+            Some(page) => {
+                let documents = reader::Documents::admitted(page)?;
+                reader::check_process()?;
+                Pages {
+                    documents: Some(documents),
+                }
+            }
+            None => Pages::default(),
+        };
+        #[cfg(not(feature = "page-activities"))]
+        let pages = Pages::default();
         let ready = Ready {
             commands: Some(commands::Policy::read(&local.plan)),
             name: local.name,
@@ -307,7 +382,7 @@ pub fn installed<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect(),
-            pages: Pages::default(),
+            pages,
             placements: Some(local.placements),
             installed: local.installed,
         };
@@ -321,7 +396,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
     ready: Ready,
     data: D,
     scale: f64,
-    painter: impl FnMut([u32; 2]) -> Result<Render, String> + Send + 'static,
+    painter: impl FnOnce() -> Result<Factory, String> + Send + 'static,
     projector: Option<Box<dyn Projector<P>>>,
 ) -> Result<Exit, String> {
     let Ready {
@@ -424,7 +499,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             mail,
             worker,
             results,
-            painter: Box::new(painter),
+            painter: painter()?,
             pending: HashMap::new(),
             retire: VecDeque::new(),
             backings: HashMap::new(),
