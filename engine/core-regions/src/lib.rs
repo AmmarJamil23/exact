@@ -21,8 +21,8 @@ pub mod template;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{Plan, Value};
 struct Region {
-    subject: Vec<Step>,
-    key: Option<Vec<Step>>,
+    subject: template::Body,
+    key: Option<template::Body>,
     /// The subject is computed in place, where no slot or derive has refused a number
     /// that is not finite: its NaNs are made the one NaN before its items are retained.
     computed: bool,
@@ -221,7 +221,7 @@ impl Scope for Item<'_> {
 pub(crate) enum Props<'a> {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
-        args: &'a [Vec<Step>],
+        args: &'a [template::Body],
         cache: Vec<Option<(Value, BTreeSet<usize>)>>,
     },
 }
@@ -265,9 +265,10 @@ impl Scope for ComponentFrame<'_> {
                 if depth >= 64 {
                     return Err(Trap::CallDepth { pc });
                 }
+                let steps = args[index].steps(plan)?;
                 let prior = self.outer.reads().map(core::mem::take);
                 let value = exact_core_eval::run_at_depth(
-                    &args[index],
+                    steps,
                     plan,
                     &mut Item::inputs(&self.context, self.outer, None),
                     depth + 1,
@@ -394,7 +395,7 @@ fn text(
 impl Region {
     /// The subject as its items and payload are retained (LLP 1190 C10).
     fn subject(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-        let subject = run(&self.subject, p, scope)?;
+        let subject = run(self.subject.steps(p)?, p, scope)?;
         Ok(if self.computed {
             exact_core_eval::one_nan(subject)
         } else {
@@ -418,7 +419,7 @@ impl Region {
     ) -> Result<(), Trap> {
         let subject = self.subject(p, scope)?;
         let mismatch = Trap::TypeMismatch {
-            pc: self.subject.last().map_or(0, |s| s.pc),
+            pc: self.subject.steps(p)?.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
         let Some(key) = &self.key else {
@@ -449,6 +450,7 @@ impl Region {
         let Value::List(items) = subject else {
             return Err(mismatch);
         };
+        let key = key.steps(p)?;
         // Every key is validated before any row is initialized, as the kept rows and the
         // current engine validate them: a later row's refused key is the turn's refusal.
         let mut repeats = BTreeMap::new();
@@ -506,12 +508,13 @@ impl Region {
     ) -> Result<template::Occurrences, Trap> {
         let subject = self.subject(p, scope)?;
         let mismatch = Trap::TypeMismatch {
-            pc: self.subject.last().map_or(0, |s| s.pc),
+            pc: self.subject.steps(p)?.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
         let (Value::List(items), Some(key)) = (subject, &self.key) else {
             return Err(mismatch);
         };
+        let key = key.steps(p)?;
         if let Some(old_len) = kept.unique_len(false) {
             if old_len > 0
                 && items.len() != old_len

@@ -17,7 +17,21 @@ mod components;
 mod leaves;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
 
-type Body = Vec<Step>;
+pub(crate) type Body = Rc<Program>;
+pub(crate) struct Program {
+    code: exact_plan::Code,
+    lower: Lower,
+    steps: core::cell::OnceCell<Box<[Step]>>,
+}
+impl Program {
+    pub(crate) fn steps(&self, p: &Plan) -> Result<&[Step], Trap> {
+        if let Some(steps) = self.steps.get() {
+            return Ok(steps);
+        }
+        let steps = (self.lower)(p.code(self.code)).map_err(|_| Trap::Malformed { pc: 0 })?;
+        Ok(self.steps.get_or_init(|| steps.into_boxed_slice()))
+    }
+}
 pub struct Template {
     tree: Topology,
     nodes: Declarations<BindingsId>,
@@ -45,7 +59,7 @@ pub struct Forest {
     stateful: bool,
     fill_callers: Vec<bool>,
 }
-type Lower = fn(&[u8]) -> Result<Body, String>;
+type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 /// Where a branch renders: its region, which arm, the path of its site and its key.
 #[derive(Clone, Copy)]
 struct Arm<'a> {
@@ -501,7 +515,7 @@ impl RowStyle {
             track_owned: true,
             ..super::Item::row(scope, Some(site.region), item, index)
         };
-        let value = run(body, p, &mut frame);
+        let value = body.steps(p).and_then(|steps| run(steps, p, &mut frame));
         let reads = scope.reads().unwrap();
         let same = *reads == self.reads;
         *reads = earlier;
@@ -598,46 +612,29 @@ impl Template {
         if root.arm.is_some() || !kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
             return Err("regions.container");
         }
-        let places = p
-            .nodes
-            .iter()
-            .map(|n| Place {
-                arm: n.arm.map(|id| id.0),
-                parent: n.parent.map(|id| id.0),
-                order: n.order,
-            })
-            .collect::<Vec<_>>();
-        let regions = p
-            .regions
-            .iter()
-            .map(|r| Place {
-                arm: r.arm.map(|id| id.0),
-                parent: r.parent.map(|id| id.0),
-                order: r.order,
-            })
-            .collect::<Vec<_>>();
+        macro_rules! places {
+            ($rows:expr) => {
+                $rows
+                    .iter()
+                    .map(|row| Place {
+                        arm: row.arm.map(|id| id.0),
+                        parent: row.parent.map(|id| id.0),
+                        order: row.order,
+                    })
+                    .collect::<Vec<_>>()
+            };
+        }
         let skip_regions = (0..p.regions.len())
             .map(|i| p.is_component_region(exact_plan::RegionsId(i as u32)))
             .collect::<Vec<_>>();
-        let uses = p
-            .component_uses
-            .iter()
-            .map(|u| Place {
-                arm: u.arm.map(|id| id.0),
-                parent: u.parent.map(|id| id.0),
-                order: u.order,
-            })
-            .collect::<Vec<_>>();
-        let slots = p
-            .component_slots
-            .iter()
-            .map(|sl| Place {
-                arm: sl.arm.map(|id| id.0),
-                parent: sl.parent.map(|id| id.0),
-                order: sl.order,
-            })
-            .collect::<Vec<_>>();
-        let tree = Topology::with_uses(span, &places, &regions, &uses, &slots, &skip_regions)?;
+        let tree = Topology::with_uses(
+            span,
+            &places!(p.nodes),
+            &places!(p.regions),
+            &places!(p.component_uses),
+            &places!(p.component_slots),
+            &skip_regions,
+        )?;
         if p.regions.iter().enumerate().any(|(i, r)| {
             !skip_regions[i]
                 && !matches!(
@@ -679,9 +676,26 @@ impl Template {
         })
     }
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
+        // Validate every distinct expression, including hidden arms. Keep its
+        // executable steps only when a mount first reads it.
+        let mut programs = alloc::collections::BTreeMap::<&[u8], Body>::new();
+        let mut checked = |code| {
+            let bytes = p.code(code);
+            if let Some(body) = programs.get(bytes) {
+                return Ok::<_, String>(body.clone());
+            }
+            lower(bytes)?;
+            let body = Rc::new(Program {
+                code,
+                lower,
+                steps: Default::default(),
+            });
+            programs.insert(bytes, body.clone());
+            Ok(body)
+        };
         let nodes = self
             .nodes
-            .compile(|id| lower(p.code(p.binding(id).expr)).map(|body| (id, body)))?;
+            .compile(|id| checked(p.binding(id).expr).map(|body| (id, body)))?;
         let regions = p
             .regions
             .iter()
@@ -698,9 +712,9 @@ impl Template {
                 };
                 Ok(Region {
                     computed: !held,
-                    subject: lower(p.code(r.subject))?,
+                    subject: checked(r.subject)?,
                     key: (r.kind == RegionKind::Each)
-                        .then(|| lower(p.code(r.key)))
+                        .then(|| checked(r.key))
                         .transpose()?,
                 })
             })
@@ -708,10 +722,10 @@ impl Template {
         let mut initializers = vec![Vec::new(); p.arms.len()];
         for (i, s) in p.slots.iter().enumerate() {
             if let Some(arm) = s.owner {
-                initializers[arm.0 as usize].push((SlotsId(i as u32), lower(p.code(s.init))?));
+                initializers[arm.0 as usize].push((SlotsId(i as u32), checked(s.init)?));
             }
         }
-        let calls = components::lower_calls(p, lower, &self.scopes)?;
+        let calls = components::lower_calls(p, &mut checked, &self.scopes)?;
         let stateful = initializers.iter().any(|v| !v.is_empty())
             || p.nodes
                 .iter()
@@ -808,7 +822,7 @@ impl Forest {
             return Ok(());
         };
         let prefix = address(at.path, at.key);
-        budget.charge(prefix.len(), &self.regions[i].subject)?;
+        budget.charge(prefix.len(), self.regions[i].subject.steps(p)?)?;
         if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, prefix.len())?;
         }
@@ -824,7 +838,7 @@ impl Forest {
                 Some(at.region),
                 || {
                     for (slot, body) in &self.initializers[next] {
-                        let value = exact_core_eval::run(body, p, frame)?;
+                        let value = exact_core_eval::run(body.steps(p)?, p, frame)?;
                         let ty = p.slot(*slot).ty;
                         if !value.conforms(p, ty) {
                             return Err(Trap::SlotValue {
@@ -922,7 +936,7 @@ impl Forest {
         program
             .append_keys(
                 suffix,
-                key,
+                key.steps(p)?,
                 p,
                 scope,
                 region,
@@ -1054,7 +1068,7 @@ impl Forest {
                     }
                 }
                 let v = exact_core_eval::one_nan(
-                    run(body, p, scope).map_err(|e| e.at(ReadSite::Binding(*bid)))?,
+                    run(body.steps(p)?, p, scope).map_err(|e| e.at(ReadSite::Binding(*bid)))?,
                 );
                 emit(*field, &v)?;
                 last_expr = Some((expr, v));
@@ -1199,6 +1213,7 @@ impl Forest {
                     let mut node =
                         self.nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
+                                let body = body.steps(p)?;
                                 let expr = p.binding(*id).expr;
                                 let value = if !field.unsets_on_refusal()
                                     && last_expr.as_ref().is_some_and(|(e, _)| *e == expr)

@@ -178,7 +178,7 @@ impl Forest {
         let Ok(Value::List(items)) = scope.resource(resource, ResourcePart::Value, 0) else {
             return None;
         };
-        let key = self.regions[region as usize].key.as_ref()?;
+        let key = self.regions[region as usize].key.as_ref()?.steps(p).ok()?;
         match &landing[..] {
             [Value::List(reply), Value::List(places), _, _, Value::List(raw_runs)] => {
                 let row = &p.regions[region as usize];

@@ -6,22 +6,30 @@ use super::{
 };
 use crate::scene_delta::Field;
 
-/// A node's bindings before and after its selected bodies have been lowered.
-pub struct Declaration<T> {
+/// Sparse declaration ids index contiguous runs of fields in plan order.
+struct Declaration {
+    id: u32,
     kind: LayoutKind,
-    fields: Vec<(Field, T)>,
+    fields: core::ops::Range<usize>,
     stored: usize,
 }
-pub struct Declarations<T>(alloc::collections::BTreeMap<u32, Declaration<T>>);
+pub struct Declarations<T> {
+    nodes: Vec<Declaration>,
+    fields: Vec<(Field, T)>,
+}
 impl<T> Declarations<T> {
     pub fn new<E>(
         sites: Vec<u32>,
         mut read: impl FnMut(u32) -> Result<(LayoutKind, Vec<(Field, T)>), E>,
     ) -> Result<Self, E> {
-        let mut nodes = alloc::collections::BTreeMap::new();
+        let mut ordered = alloc::collections::BTreeMap::new();
         for id in sites {
-            let (kind, fields) = read(id)?;
-            let stored = fields
+            ordered.insert(id, read(id)?);
+        }
+        let mut nodes = Vec::with_capacity(ordered.len());
+        let mut fields = Vec::with_capacity(ordered.values().map(|(_, row)| row.len()).sum());
+        for (id, (kind, row)) in ordered {
+            let stored = row
                 .iter()
                 .filter(|(field, _)| {
                     !matches!(
@@ -30,41 +38,38 @@ impl<T> Declarations<T> {
                     )
                 })
                 .count();
-            nodes.insert(
+            let start = fields.len();
+            fields.extend(row);
+            nodes.push(Declaration {
                 id,
-                Declaration {
-                    kind,
-                    fields,
-                    stored,
-                },
-            );
+                kind,
+                fields: start..fields.len(),
+                stored,
+            });
         }
-        Ok(Self(nodes))
+        Ok(Self { nodes, fields })
     }
     pub fn compile<B, E>(
         self,
         mut lower: impl FnMut(T) -> Result<B, E>,
     ) -> Result<Declarations<B>, E> {
-        let mut nodes = alloc::collections::BTreeMap::new();
-        for (id, n) in self.0 {
-            let fields = n
-                .fields
-                .into_iter()
-                .map(|(f, arg)| Ok((f, lower(arg)?)))
-                .collect::<Result<_, E>>()?;
-            nodes.insert(
-                id,
-                Declaration {
-                    kind: n.kind,
-                    fields,
-                    stored: n.stored,
-                },
-            );
+        let mut fields = Vec::with_capacity(self.fields.len());
+        for (field, arg) in self.fields {
+            fields.push((field, lower(arg)?));
         }
-        Ok(Declarations(nodes))
+        Ok(Declarations {
+            nodes: self.nodes,
+            fields,
+        })
+    }
+    fn node(&self, id: u32) -> Option<&Declaration> {
+        self.nodes
+            .binary_search_by_key(&id, |n| n.id)
+            .ok()
+            .map(|i| &self.nodes[i])
     }
     pub fn fields(&self, id: u32) -> Option<&[(Field, T)]> {
-        self.0.get(&id).map(|n| n.fields.as_slice())
+        Some(&self.fields[self.node(id)?.fields.clone()])
     }
     pub fn evaluate<V, E>(
         &self,
@@ -72,14 +77,14 @@ impl<T> Declarations<T> {
         key: String,
         mut evaluate: impl FnMut(Field, &T) -> Result<Option<V>, E>,
     ) -> Result<Node<V>, E> {
-        let n = &self.0[&id];
+        let n = self.node(id).expect("declared node");
         let mut row = Row {
             key,
             text: None,
             test_id: None,
         };
         let mut fields = Vec::with_capacity(n.stored);
-        for (f, body) in &n.fields {
+        for (f, body) in &self.fields[n.fields.clone()] {
             let value = evaluate(*f, body)?;
             match f {
                 Field::Text => row.text = value,

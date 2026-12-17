@@ -212,7 +212,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             return Ok(());
         };
         let prefix = format!("{path}:{}:{key}", key.len());
-        self.outer(prefix.len(), &self.forest.regions[i].subject)?;
+        self.outer(prefix.len(), self.forest.regions[i].subject.steps(self.p)?)?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
             let (p, previous, writes) = (self.p, self.previous, self.writes);
@@ -238,7 +238,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                                 gate: PhantomData,
                             };
                             for (slot, body) in initializers {
-                                let value = run(body, p, &mut init)?;
+                                let value = run(body.steps(p)?, p, &mut init)?;
                                 let ty = p.slot(*slot).ty;
                                 if !value.conforms(p, ty) {
                                     return Err(Trap::SlotValue {
@@ -309,6 +309,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                         forest
                             .nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
+                                let body = body.steps(p)?;
                                 let value = if field.unsets_on_refusal() {
                                     self.text(body, scope)
                                 } else {
@@ -409,6 +410,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             // Every key is charged to the shared budget before any item renders, as
             // `Region::visit` charges them.
             let (forest, p) = (self.forest, self.p);
+            let key = key.steps(p)?;
             let charge = |bytes| self.outer(bytes, key);
             let items = forest.charged_occurrences(region, p, scope, &Fresh, charge)?;
             for (index, keyed) in items.keyed {
@@ -424,9 +426,10 @@ impl<G: Gate> Walk<'_, '_, G> {
             }
             return Ok(());
         }
-        let subject = run(&row.subject, self.p, scope)?;
+        let steps = row.subject.steps(self.p)?;
+        let subject = run(steps, self.p, scope)?;
         let mismatch = Trap::TypeMismatch {
-            pc: row.subject.last().map_or(0, |s| s.pc),
+            pc: steps.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
         let (branch, value) = match self.p.regions[region as usize].kind {

@@ -78,7 +78,8 @@ impl Styles<'_> {
             .iter()
             .filter_map(|&i| {
                 let (id, body) = &self.fields[i].1;
-                let number = exact_core_eval::row_number(p.code(p.binding(*id).expr), body)?;
+                let number =
+                    exact_core_eval::row_number(p.code(p.binding(*id).expr), body.steps(p).ok()?)?;
                 Some((*id, number))
             })
             .collect()
@@ -107,7 +108,7 @@ impl Styles<'_> {
             }
             let value = match numbers.iter().find(|(id, _)| id == bid) {
                 Some((_, number)) => number(p, &mut frame, item),
-                None => self.scratch.run(body, p, &mut frame),
+                None => self.scratch.run(body.steps(p)?, p, &mut frame),
             }
             .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
             let Value::Number(number) = exact_core_eval::one_nan(value) else {

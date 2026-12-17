@@ -109,16 +109,16 @@ pub fn component_fills(
         .filter_map(|(frame, caller)| Some((caller, frame.slot_arm?)))
 }
 
-/// Lowered once per call site and shared by the frames a window keeps.
+/// Shared by the frames a window keeps.
 pub struct Call {
     scope: ComponentScope,
     start: u32,
-    args: Vec<Body>,
+    args: Box<[Body]>,
 }
 
 pub(super) fn lower_calls(
     p: &Plan,
-    lower: Lower,
+    checked: &mut impl FnMut(exact_plan::Code) -> Result<Body, String>,
     scopes: &[ComponentScope],
 ) -> Result<Vec<Rc<Call>>, String> {
     p.component_uses
@@ -128,7 +128,7 @@ pub(super) fn lower_calls(
             let args = u
                 .args
                 .iter()
-                .map(|id| lower(p.code(p.arg(id).expr)))
+                .map(|id| checked(p.arg(id).expr))
                 .collect::<Result<_, _>>()?;
             Ok(Rc::new(Call {
                 scope,
@@ -188,7 +188,7 @@ impl Forest {
             .then(|| {
                 call.args
                     .iter()
-                    .map(|body| run(body, p, caller.base))
+                    .map(|body| run(body.steps(p)?, p, caller.base))
                     .collect::<Result<Rc<[Value]>, _>>()
             })
             .transpose()?;
@@ -211,7 +211,7 @@ impl Forest {
                 props,
                 || {
                     for (slot, body) in &self.initializers[def.arm.0 as usize] {
-                        let value = run(body, p, &mut frame)?;
+                        let value = run(body.steps(p)?, p, &mut frame)?;
                         let ty = p.slot(*slot).ty;
                         if !value.conforms(p, ty) {
                             return Err(Trap::SlotValue {
