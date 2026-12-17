@@ -48,7 +48,7 @@ fn main() {
         fs::write(output.join(format!("apple-form-{name}.rs")), links).unwrap();
     }
 
-    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n");
+    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n      text (n == 0 ? \"Zero\" : n.toString())\n");
     for i in (0..320).rev().chain([42, 42]) {
         writeln!(source, "      button \"Pick\" press=pick({i})").unwrap();
     }

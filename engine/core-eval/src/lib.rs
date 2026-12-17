@@ -963,42 +963,90 @@ fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Ste
     let mut steps = Vec::new();
     let mut jumps = Vec::new();
     while !r.is_empty() {
-        let pc = r.position();
-        let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
-        let ((run, name), operand) = if op == Opcode::Call {
-            let roster =
-                exact_plan::Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?;
-            (
-                calls::resolve_call(roster).ok_or_else(|| format!("stdlib.{}", roster.name()))?,
-                roster.arity() as u64,
-            )
-        } else {
-            (select(op).ok_or_else(|| format!("opcode.{op:?}"))?, args[0])
-        };
-        if matches!(
-            op,
-            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
-        ) {
-            jumps.push(steps.len());
-        }
-        let operand = match op {
-            Opcode::Ne => 1,
-            Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
-                (args[0] << 40) | (args[1] << 16) | args[2]
-            }
-            Opcode::Send => return Err("send.operand-range".into()),
-            Opcode::Command => (args[0] << 16) | (args[1] & 0xffff),
-            _ => operand,
-        };
-        symbol(name);
-        steps.push(Step { run, pc, operand });
+        push_step(&mut r, &mut steps, &mut jumps, |op, call| {
+            let (run, name) = linked_handler(op, call)?;
+            symbol(name);
+            Some(run)
+        })?;
     }
+    finish_steps(steps, jumps, bytes.len())
+}
+
+/// Lookup for the linker and dynamic loader. Generated products only name
+/// the handlers their plan selected.
+pub fn linked_handler(
+    op: Opcode,
+    call: Option<exact_plan::Stdlib>,
+) -> Option<(Handler, &'static str)> {
+    match call {
+        Some(f) => calls::resolve_call(f),
+        None => select(op),
+    }
+}
+
+/// Lower an admitted body using just the handlers selected for its product.
+pub fn lower_selected(
+    bytes: &[u8],
+    mut choose: impl FnMut(Opcode, Option<exact_plan::Stdlib>) -> Option<Handler>,
+) -> Result<Vec<Step>, String> {
+    let mut r = Reader::new(bytes);
+    let mut steps = Vec::new();
+    let mut jumps = Vec::new();
+    while !r.is_empty() {
+        push_step(&mut r, &mut steps, &mut jumps, &mut choose)?;
+    }
+    let mut steps = finish_steps(steps, jumps, bytes.len())?;
+    steps.shrink_to_fit();
+    Ok(steps)
+}
+
+fn push_step(
+    r: &mut Reader<'_>,
+    steps: &mut Vec<Step>,
+    jumps: &mut Vec<usize>,
+    mut choose: impl FnMut(Opcode, Option<exact_plan::Stdlib>) -> Option<Handler>,
+) -> Result<(), String> {
+    let pc = r.position();
+    let (op, args) = instruction(r).map_err(|e| format!("{e:?}"))?;
+    let (run, operand) = if op == Opcode::Call {
+        let roster =
+            exact_plan::Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?;
+        (
+            choose(op, Some(roster)).ok_or_else(|| format!("stdlib.{}", roster.name()))?,
+            roster.arity() as u64,
+        )
+    } else {
+        (
+            choose(op, None).ok_or_else(|| format!("opcode.{op:?}"))?,
+            args[0],
+        )
+    };
+    if matches!(
+        op,
+        Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
+    ) {
+        jumps.push(steps.len());
+    }
+    let operand = match op {
+        Opcode::Ne => 1,
+        Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
+            (args[0] << 40) | (args[1] << 16) | args[2]
+        }
+        Opcode::Send => return Err("send.operand-range".into()),
+        Opcode::Command => (args[0] << 16) | (args[1] & 0xffff),
+        _ => operand,
+    };
+    steps.push(Step { run, pc, operand });
+    Ok(())
+}
+
+fn finish_steps(mut steps: Vec<Step>, jumps: Vec<usize>, end: usize) -> Result<Vec<Step>, String> {
     for index in jumps {
         let target = steps[index].operand as usize;
         if target <= steps[index].pc {
             return Err(format!("backward jump at {}", steps[index].pc));
         }
-        let next = if target == bytes.len() {
+        let next = if target == end {
             steps.len()
         } else {
             steps
