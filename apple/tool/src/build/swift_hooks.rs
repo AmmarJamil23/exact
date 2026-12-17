@@ -866,7 +866,7 @@ impl SwiftHooks {
                     "@available(iOS 17.0, *) extension UIView {\n  func rootAutomationList(_ elements: [Any]) -> [Any] { automationList(elements) }\n}\n@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }\n",
                 );
                 out.push_str(if self.scroll {
-                    include_str!("../../../swift/AutomationScroll.swift")
+                    include_str!("../../tests/accessibility/AutomationScroll.swift")
                 } else {
                     "@available(iOS 17.0, *) extension UIView {\n  @inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }\n}\n"
                 });

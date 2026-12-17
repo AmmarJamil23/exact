@@ -873,12 +873,10 @@ struct ProbeMain {
         );
         args.push(test_ids_file.display().to_string());
         args.push(auto_list_file.display().to_string());
-        args.push(
-            root()
-                .join("apple/swift/AutomationScroll.swift")
-                .display()
-                .to_string(),
-        );
+        if extra_defines.contains(&"SEED_SCENE_SCROLL_ONLY") {
+            let seed = root().join("apple/tool/tests/accessibility/AutomationScroll.swift");
+            args.push(seed.display().to_string());
+        }
         args.push(dir.join("Harness.swift").display().to_string());
         args.push(stub_obj.display().to_string());
         args.push("-o".into());
