@@ -815,11 +815,17 @@ immediately after the slot read with its original value. Keep the
 read, trap site, evaluation order and numeric results of the ordinary
 binding. Discard the prepared bindings with the projection.
 
+When every dynamic binding is prepared, each reads the same single slot
+before any branch. Projection setup already checked the numeric fields
+and the subscription of every row. Read the slot on each evaluation and
+record it directly in the enclosing read set. A mixed group still checks
+prior fields and tracks reads separately for each row.
+
 The core unit compares numeric results at signed zero, nonfinite values
 and finite extremes. It rejects a substituted handler, an altered
 operand and conflicting stack types at a join. A projection test
-compares a fractional change and the following turn against ordinary
-layout (`seeded_projection_prepares_only_pure_arithmetic_and_drops_it_on_relayout`).
+compares mixed and fully prepared axes with ordinary layout on a
+fractional change and the following turn (`seeded_projection_prepares_only_pure_arithmetic_and_drops_it_on_relayout`).
 
 Stage one number per dynamic binding in row order. Keep an independent
 read set for a row only if its subscriptions change. An empty set may

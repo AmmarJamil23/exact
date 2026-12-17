@@ -261,6 +261,16 @@ pub(super) fn populate_all_sides_for_node(
         sides
             .menu_commands
             .insert(key, (MenuCommand { node, ..Default::default() }, format!("command-{node}")));
+        sides.system_bars.insert(key, (SystemBars::new(node, 1, 0, 1), String::new()));
+        sides.scroll_policies.insert(
+            key,
+            (ScrollPolicy { node, content_top: 12., ..Default::default() }, String::new()),
+        );
+        sides.view_margins.insert(
+            key,
+            (ViewMargins { node, mode: 1, top: 8., ..Default::default() }, String::new()),
+        );
+        sides.controller_margins.insert(key, (ControllerMargins::new(node, 1), String::new()));
         sides
             .field_insets
             .insert(key, (FieldInsets { node, top: 4., ..Default::default() }, String::new()));

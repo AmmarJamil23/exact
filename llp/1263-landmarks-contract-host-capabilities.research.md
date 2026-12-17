@@ -458,6 +458,14 @@ With the navigation refresh first, a reader at (91, 91) jumped to (122, 122). Wi
 
 Use the mounted view's safe area while the original position is still available. Keep an attached end through a clearance change. Growing the document by another 90 points on each axis without changing clearance must leave that reader at (122, 122). Check the native clip and the report delivered to the app (LLP 1252 D3).
 
+### R68. A header search field already has a keyboard
+
+On the expanded Duo simulator, typing `e` in the original Landmarks search showed a magnifying glass. The port showed an arrow, a period key and suggestions. The field already belonged to a search controller. Applying the resolved hints for a generic search input overwrote the editor's own keyboard and correction settings. An explicit request for the search keyboard and an omitted input mode resolve to the same hint. Preserve the presence of each override independently (LLP 1263.002 D1).
+
+With the app source unchanged, the magnifying glass returned on the Duo and the compact phone. On the phone the search field and first result had the same frames as the reference. On the Duo, after a 240-point drag, Clear and a second query, the first result started 40⅓ points below the list top, as it did for the first query in both builds. The port reported 323 points of list height up to the keyboard. The reference reported 553 including the covered region. The visible rows agreed.
+
+Back from Info returned to the gallery. Choosing Activities on one landmark and opening the next retained the selection. The 44-point control puts the list at 81 points instead of 71⅓ under the reference's 31-point control (LLP 1263.001 D1). These simulator interactions exercise the native controls. The isolated Contract test can find the shared Activities control but cannot address its native replacement.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.
