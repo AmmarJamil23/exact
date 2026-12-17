@@ -962,13 +962,14 @@ fn scroll_coalesce_keeps_publication_generations_apart() {
 }
 
 fn held_clock_worker(
+    capacity: usize,
     times: impl Iterator<Item = f64> + Send + 'static,
 ) -> (Worker<Probe>, mpsc::Sender<()>, Receiver<String>) {
     let (release, wait) = channel();
     let (tx, log) = channel();
     let times = Mutex::new(times);
     let worker = Worker::start_with_clock(
-        2,
+        capacity,
         move || {
             wait.recv_timeout(Duration::from_secs(2)).unwrap();
             Probe {
@@ -993,7 +994,7 @@ fn held_clock_worker(
 
 #[test]
 fn scroll_coalesce_refused_time_keeps_the_last_accepted_sample() {
-    let (worker, release, log) = held_clock_worker([10., 11., f64::NAN].into_iter());
+    let (worker, release, log) = held_clock_worker(2, [10., 11., f64::NAN].into_iter());
     let first = worker.post_scroll_coalesced(motion(1, 1, 10.)).unwrap();
     let newer = worker.post_scroll_coalesced(motion(1, 2, 20.)).unwrap();
     let refused = worker.post_scroll_coalesced(motion(1, 3, 300.));
@@ -1347,7 +1348,7 @@ mod wheel {
 
     fn check_burst(fields: &str) {
         let times = (1..=256).map(f64::from).chain([f64::NAN]);
-        let (worker, release, log) = held_clock_worker(times);
+        let (worker, release, log) = held_clock_worker(2, times);
         let tick = |n| {
             wheel(
                 Target::new(n, 7, 1),
@@ -1392,14 +1393,12 @@ mod wheel {
             inputs.extend([edge.clone(), edge, changed.clone()]);
         }
         for boundary in [
-            wheel(Target::new(4, 8, 1), 0, tick),
             wheel(Target::new(4, 7, 2), 0, tick),
             wheel(t, 1, tick),
             wheel(t, 0, "1,2,-3,4,0,0,changed,1"),
             wheel(t, 0, "1,2,-3,4,1,0,changed,0"),
             wheel(t, 0, "1,2,-3,4,0,1,changed,0"),
             wheel(t, 0, "1,2,NaN,4,0,0,changed,0"),
-            moved(7, 0),
             native(t, NativeEvent::Key, 1, "a"),
             Event::Press { node: 7 },
         ] {
@@ -1414,7 +1413,6 @@ mod wheel {
             wheel(t, 1, mouse),
             wheel(t, 0, "1,2,-3,4,1,0,changed,0"),
             native(t, NativeEvent::Key, 1, "a"),
-            moved(7, 0),
         ] {
             inputs.extend([boundary, discrete.clone()]);
         }
@@ -1439,3 +1437,6 @@ mod wheel {
         assert!(h.log.try_iter().eq(expected));
     }
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+mod interleaved;

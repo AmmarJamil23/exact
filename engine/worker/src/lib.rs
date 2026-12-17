@@ -2,7 +2,10 @@
 #![forbid(unsafe_code)]
 use exact_engine_api::*;
 #[cfg(exact_native)]
-use exact_scene::{NativeEvent, Target};
+use exact_scene::{
+    wheel_payload::{accumulate_wheel, WheelRun},
+    NativeEvent, Target,
+};
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -107,7 +110,7 @@ impl<C> Call<C> {
     }
 
     #[cfg(exact_native)]
-    fn shown_native(&mut self) -> Option<(Target, NativeEvent, u64, &mut String)> {
+    fn pointer(&mut self, run: &mut WheelRun) -> Option<(Target, NativeEvent, &mut String)> {
         let Self::Post(
             Event::Shown {
                 revision,
@@ -128,32 +131,65 @@ impl<C> Call<C> {
         else {
             return None;
         };
-        (*revision == target.revision && *generation == target.generation)
-            .then_some((*target, *kind, *request, value))
-    }
-
-    #[cfg(exact_native)]
-    fn coalesce_pointer(&mut self, tail: &mut Self) -> bool {
-        let Some((held, kind, run, previous)) = tail.shown_native() else {
-            return false;
-        };
-        let Some((next, event, request, value)) = self.shown_native() else {
-            return false;
-        };
-        if held.node != next.node
-            || held.generation != next.generation
-            || held.revision > next.revision
-            || kind != event
-        {
-            return false;
+        if *revision != target.revision || *generation != target.generation {
+            return None;
         }
         match kind {
-            NativeEvent::PointerMove => true,
-            NativeEvent::Wheel if cfg!(exact_host_appkit) && run == request => {
-                exact_scene::wheel_payload::accumulate_wheel(previous, value)
-            }
-            _ => false,
+            NativeEvent::PointerMove => {}
+            NativeEvent::Wheel if cfg!(exact_host_appkit) => run.include(*request, value)?,
+            _ => return None,
         }
+        Some((*target, *kind, value))
+    }
+
+    // The first non-motion call or incompatible wheel ends the search.
+    // A stale sample must never reach past a newer one for the same node.
+    fn replacement(
+        &mut self,
+        admission: &Admission,
+        queue: &mut VecDeque<(Sequence, Self)>,
+    ) -> Option<usize> {
+        #[cfg(exact_native)]
+        let mut run = WheelRun::default();
+        #[cfg(exact_native)]
+        let mut pointer = None;
+        let scroll = match admission {
+            Admission::CoalesceScroll | Admission::ReserveOrWake => {
+                Some(self.changed_scroll()?.node)
+            }
+            #[cfg(exact_native)]
+            Admission::CoalescePointer => {
+                pointer = Some(self.pointer(&mut run)?);
+                None
+            }
+            _ => return None,
+        };
+        for (i, (_, held)) in queue.iter_mut().enumerate().rev() {
+            if let Some(record) = held.changed_scroll() {
+                if scroll == Some(record.node) {
+                    return self.follows_scroll(Some(record)).then_some(i);
+                }
+                continue;
+            }
+            #[cfg(not(exact_native))]
+            return None;
+            #[cfg(exact_native)]
+            {
+                let (target, kind, previous) = held.pointer(&mut run)?;
+                let Some((next, event, value)) = &mut pointer else {
+                    continue;
+                };
+                if kind != *event || target.node != next.node {
+                    continue;
+                }
+                let compatible =
+                    target.generation == next.generation && target.revision <= next.revision;
+                return (compatible
+                    && (kind == NativeEvent::PointerMove || accumulate_wheel(previous, value)))
+                .then_some(i);
+            }
+        }
+        None
     }
 }
 
@@ -531,15 +567,8 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
-        let replace = s.queue.back_mut().is_some_and(|(_, tail)| match admission {
-            Admission::CoalesceScroll | Admission::ReserveOrWake => {
-                call.follows_scroll(tail.changed_scroll())
-            }
-            #[cfg(exact_native)]
-            Admission::CoalescePointer => call.coalesce_pointer(tail),
-            _ => false,
-        });
-        if !synchronous && !replace && s.full(reserve) {
+        let replace = call.replacement(&admission, &mut s.queue);
+        if !synchronous && replace.is_none() && s.full(reserve) {
             // A resting offset cannot be superseded. Keep its sequence here so
             // later presses and acknowledgements cannot pass it during a drain.
             // The reserve is bounded to one queue's worth of completions.
@@ -565,9 +594,9 @@ where
                 *arrival = Some(Arrival::try_from(sample()).map_err(|_| Verdict::AppRefused)?);
             }
         }
-        if replace {
+        if let Some(i) = replace {
             // Only replace after validating the clock. The queued call already has a wake.
-            let (seq, tail) = s.queue.back_mut().unwrap();
+            let (seq, tail) = &mut s.queue[i];
             *tail = call;
             return Ok((*seq, true));
         }
@@ -594,12 +623,12 @@ where
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
     }
-    /// Reserve settlement and report whether an adjacent move or wheel tick
-    /// for the same shown target reused the tail's sequence and wake.
+    /// Reserve settlement and report whether a move or wheel tick reused a
+    /// sequence in the contiguous motion tail for the same shown target.
     pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, bool), Verdict> {
         self.enqueue_replacing(Call::Post(event, None), Admission::CoalescePointer)
     }
-    /// Only the contiguous tail for the same scroll target may be replaced.
+    /// Replace a changed offset for the same target in the motion tail.
     /// A completion keeps its own sequence even under pressure (LLP 1250.001 D2).
     pub fn post_scroll_coalesced(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::CoalesceScroll)

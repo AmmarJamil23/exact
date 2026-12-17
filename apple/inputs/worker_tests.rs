@@ -1398,7 +1398,10 @@ fn wheel_queue(
         let drained = session.pending_shown.lock().unwrap().is_empty();
         exact_worker_free(raw);
         assert!(accepted && error.is_empty(), "{error}");
-        assert_eq!(pending, vec![shown; expected]);
+        assert_eq!(
+            pending.into_values().collect::<Vec<_>>(),
+            vec![shown; expected]
+        );
         assert!(drained);
         frame.unwrap()
     }
@@ -1449,7 +1452,7 @@ fn discrete_wheel_burst_delivers_all_256_ticks_without_refusal() {
 #[cfg(all(exact_native, exact_host_appkit))]
 #[test]
 fn discrete_wheel_keeps_separate_identities_across_input_boundaries() {
-    wheel_queue(9, |raw, target, shown| unsafe {
+    wheel_queue(8, |raw, target, shown| unsafe {
         let mut queued = false;
         let wheel = |t: Target, fields: &str| {
             let value = format!("1,2,3,4,{fields},0");
@@ -1481,3 +1484,7 @@ fn discrete_wheel_keeps_separate_identities_across_input_boundaries() {
             && tick()
     });
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[path = "worker_motion_tests.rs"]
+mod motion;
