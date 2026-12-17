@@ -1426,6 +1426,7 @@ grow = [
   [37, "Read live lift styles independently of the offered item and share native background roles (LLP 1263.003)."],
   [100, "Carry a local drag only to the visit opened by a live spring link and read that visit without cloning the router (LLP 1263.003)."],
   [33, "Keep overlapping mounted rows after a jump to either list edge and check slot and render counts through a source change (LLP 1270.002)."],
+  [20, "Retain the loaded rows through AppKit bottom padding and check geometry and replacement (LLP 1270.003)."],
   [33, "Project the public card or ordered files separately from a frozen private drag item (LLP 1231.000 D21)."],
   [11, "Freeze public text at lift and check the live receiver before claiming a local release (LLP 1231.000 D21)."],
   [46, "Match stable list windows with two ordered cursors and size placement buffers from the surviving and rendered children (LLP 1190 C3)."],
@@ -3603,6 +3604,7 @@ grow = [
   [7, "Keep Markdown edits local around paired backticks and exclude padding from the marker count (LLP 1197 D2)."],
   [23, "Resolve Windows selections before layout and distinguish line breaks from font changes on painted rows (LLP 1197 D2)."],
   [24, "Follow the leading or trailing edge of a letter during Windows arrow movement before layout (LLP 1197 D2)."],
+  [32, "Retain fenced code styles across local Windows edits and recheck possible closing fences (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3646,6 +3648,7 @@ grow = [
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
   [24, "Launch Linux transfer windows with the selected data service (LLP 1231.000 D21)."],
   [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
+  [134, "Soften the opaque section behind a native sticky heading in the Linux GTK trial (LLP 1231.000 D3)."],
   [253, "Observe drag hover, open live Linux links and refresh stationary drops after navigation (LLP 1231.000 D21)."],
   [576, "Deliver HTML and named photos on request and keep completed Linux exports readable after exit (LLP 1231.000 D21)."],
   [84, "Ship the Linux transfer presenter, recheck stationary previews and expire unclaimed releases (LLP 1231.000 D21)."],
@@ -4215,6 +4218,7 @@ grow = [
   [4, "Preserve covered AppKit edges when negative content margins shorten clip insets (LLP 1263.000 D5.1)."],
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
+  [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
 ]
 
 [[piece]]

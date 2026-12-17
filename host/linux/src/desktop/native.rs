@@ -7,6 +7,9 @@ use gtk4::{
 };
 use std::fmt::Write;
 
+#[cfg(feature = "glass-trial")]
+mod glass;
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -304,6 +307,8 @@ glib::wrapper! {
 
 #[derive(Default)]
 struct GroupData {
+    #[cfg(feature = "glass-trial")]
+    surface: Cell<glass::Surface>,
     passive: Cell<bool>,
 }
 
@@ -317,6 +322,13 @@ impl ObjectSubclass for GroupData {
 impl ObjectImpl for GroupData {}
 impl FixedImpl for GroupData {}
 impl WidgetImpl for GroupData {
+    #[cfg(feature = "glass-trial")]
+    fn snapshot(&self, frame: &gtk4::Snapshot) {
+        if glass::snapshot(&self.obj(), frame).is_none() {
+            self.parent_snapshot(frame);
+        }
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         !self.passive.get() && self.parent_contains(x, y)
     }
@@ -1007,6 +1019,8 @@ impl Native {
             mount.displayed.set((handle.height, handle.deliveries));
         }
         if let Some(group) = w.downcast_ref::<Group>() {
+            #[cfg(feature = "glass-trial")]
+            glass::apply(group, c);
             group.imp().passive.set(c.passive);
             // Fixed clips by default, including a child's shadow and focus ring.
             w.set_overflow(if c.passive && !c.meta.height_owner {

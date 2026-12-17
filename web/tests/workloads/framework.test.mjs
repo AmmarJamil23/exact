@@ -150,6 +150,37 @@ test('Back restores a keyed opener without copying all its siblings', async () =
   }, {transform});
 }, 30000);
 
+test('Back restores the opener pane before the next frame and honours intervening scroll input', async () => {
+  const transform = source => source +
+    '      scroll testId="pane" width=120 height=80\n' +
+    '        text "Page" height=640 width=840 flex-shrink=0\n';
+  await suite.run('routes', async ({evaluate, click, wait, frame}) => {
+    await evaluate(`{
+      history.scrollRestoration = 'manual';
+      globalThis.placements = [];
+      navigation.addEventListener('currententrychange', event => {
+        if (event.navigationType !== 'traverse') return;
+        const pane = node('pane');
+        placements.push([pane.scrollLeft, pane.scrollTop]);
+        pane.scrollTo(24, 32);
+        if (nextInput) pane.dispatchEvent(new Event(nextInput, {bubbles:true}));
+      });
+    }`);
+    for (const input of [null, 'wheel', 'touchmove']) {
+      await evaluate(`globalThis.nextInput=${JSON.stringify(input)};node('pane').scrollTo(50,340)`);
+      await click('open');
+      await wait("node('pane').scrollTop===0");
+      await click('close');
+      await wait("location.pathname==='/'&&!node('detail')");
+      expect(await evaluate('placements.at(-1)')).toEqual([50, 340]);
+      await frame();
+      expect(await evaluate("[node('pane').scrollLeft,node('pane').scrollTop]"))
+        .toEqual(input ? [24, 32] : [50, 340]);
+    }
+    return {placements: await evaluate('placements')};
+  }, {transform});
+}, 30000);
+
 test('history keeps independent offsets for repeated scrollers at one site', async () => {
   const transform = source => source +
     '      for i in range(3) key=i\n' +
