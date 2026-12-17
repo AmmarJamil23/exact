@@ -1309,6 +1309,7 @@ dependencies = [
  "exact-kernel-style",
  "exact-loader",
  "exact-module-schema",
+ "exact-native-cache",
  "exact-op",
  "exact-origin-state",
  "exact-partition-writer",

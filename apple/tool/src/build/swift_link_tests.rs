@@ -526,7 +526,8 @@ fn simulator_edits_keep_one_object_per_source_and_reset_on_replacement() {
     let mut sources = vec![out.join("A.swift"), out.join("B.swift"), out.join("Core.a")];
     let prepare = |sources: &[std::path::PathBuf]| {
         let mut args = vec!["-Osize".into(), "-whole-module-optimization".into()];
-        super::incremental_jobs(out, sources, &mut args).unwrap();
+        args.extend(sources.iter().map(|s| s.display().to_string()));
+        super::incremental_jobs(out, out, 2..args.len(), &mut args).unwrap();
         assert!(args.iter().any(|a| a == "-Osize"));
         assert!(!args.iter().any(|a| a == "-whole-module-optimization"));
         let map = args.iter().position(|a| a == "-output-file-map").unwrap();
@@ -557,8 +558,73 @@ fn simulator_edits_keep_one_object_per_source_and_reset_on_replacement() {
     assert!(!Path::new(object).exists());
     assert!(Path::new(other).exists());
     fs::write(object, "second").unwrap();
+    fs::write(out.join("Bridge.h"), "#define KEY 45").unwrap();
+    prepare(&sources);
+    fs::write(object, "second").unwrap();
+    let header = out.join("Bridge.h");
+    let time = fs::metadata(&header).unwrap().modified().unwrap();
+    fs::write(&header, "#define KEY 42").unwrap();
+    fs::File::open(&header).unwrap().set_modified(time).unwrap();
+    prepare(&sources);
+    assert!(!Path::new(object).exists());
+    fs::write(object, "second").unwrap();
     sources[0] = out.join("Other.swift");
     fs::write(&sources[0], "other").unwrap();
     assert_ne!(prepare(&sources), first);
     assert!(!Path::new(object).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn simulator_worktrees_rebuild_private_sources_and_link_into_the_active_product() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let prepare = |name: &str| {
+        let out = root.join("build").join(name);
+        fs::create_dir_all(&out).unwrap();
+        let modules = root.join(name).join("modules/apple");
+        fs::create_dir_all(&modules).unwrap();
+        let modules = modules.canonicalize().unwrap();
+        let host = out.join("Host.swift");
+        let app = modules.join("Provider.swift");
+        for path in [&host, &app] {
+            fs::write(path, "let location = #filePath").unwrap();
+        }
+        let mut args = [host, app, out.join("Hello.app/Hello")]
+            .map(|p| p.display().to_string())
+            .to_vec();
+        fs::write(out.join("Scene.h"), "#pragma once").unwrap();
+        let lease = super::SimulatorJobs::share(root, "dev.exact.test", &modules, &out).unwrap();
+        lease.remap(&out, &mut args);
+        super::incremental_jobs(&lease.dir, &out, 0..2, &mut args).unwrap();
+        let map: serde_json::Value =
+            serde_json::from_slice(&fs::read(lease.dir.join("swift-jobs/outputs.json")).unwrap())
+                .unwrap();
+        assert_eq!(fs::read_link(lease.dir.join("product")).unwrap(), out);
+        assert_eq!(
+            fs::canonicalize(&args[1]).unwrap(),
+            modules.join("Provider.swift").canonicalize().unwrap()
+        );
+        assert_eq!(
+            Path::new(&args[2]),
+            lease.dir.join("product/Hello.app/Hello")
+        );
+        [0, 1].map(|i| std::path::PathBuf::from(map[&args[i]]["object"].as_str().unwrap()))
+    };
+    let objects = prepare("one");
+    for path in &objects {
+        fs::write(path, "compiled").unwrap();
+    }
+    assert_eq!(objects, prepare("one"));
+    assert!(objects.iter().all(|p| p.exists()));
+    assert_eq!(objects, prepare("two"));
+    assert!(objects[0].exists());
+    assert!(!objects[1].exists());
+    assert!(!objects[0]
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("product")
+        .is_symlink());
 }

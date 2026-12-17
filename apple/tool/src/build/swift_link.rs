@@ -281,6 +281,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub triple: &'a str,
     pub minimum_os: &'a str,
     pub combined_simulator: bool,
+    pub jobs: Option<&'a SimulatorJobs>,
     pub swift_cache_root: &'a Path,
     pub archive_root: &'a Path,
     pub options: Options,
@@ -377,23 +378,133 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub request_catalogue: bool,
 }
 
+// Swift drops the graph when a source or link argument moves. Give the driver
+// stable paths while the workspace is leased. The frontend needs the real
+// provider path for diagnostics and #filePath.
+pub(super) struct SimulatorJobs {
+    dir: PathBuf,
+    pub(super) transport: PathBuf,
+    modules: PathBuf,
+    _lease: fs::File,
+}
+
+impl SimulatorJobs {
+    #[cfg(unix)]
+    pub(super) fn share(
+        cache: &Path,
+        id: &str,
+        modules: &Path,
+        out: &Path,
+    ) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        let (dir, _lease) = exact_native_cache::workspace(
+            &cache.join("simulator-jobs"),
+            Sha256::digest(id).into(),
+            4,
+        )?;
+        // The serialized transport module records the path and timestamp of
+        // its bridging header. A new path invalidates every importing job.
+        let transport = dir.join("transport");
+        fs::create_dir_all(&transport)?;
+        let scene = fs::read(out.join("Scene.h"))?;
+        let header = transport.join("Scene.h");
+        if fs::read(&header).as_deref().ok() != Some(&scene) {
+            fs::write(header, scene)?;
+        }
+        let jobs = Self {
+            dir,
+            transport,
+            modules: modules.canonicalize()?,
+            _lease,
+        };
+        for (root, name) in [(out, "product"), (&jobs.modules, "provider")] {
+            let alias = jobs.dir.join(name);
+            if alias.is_symlink() {
+                fs::remove_file(&alias)?;
+            }
+            std::os::unix::fs::symlink(root, &alias)?;
+        }
+        let overlay = serde_json::json!({
+            "version": 0,
+            "use-external-names": true,
+            "roots": [{
+                "type": "directory-remap",
+                "name": jobs.dir.join("provider"),
+                "external-contents": jobs.modules
+            }]
+        });
+        fs::write(jobs.dir.join("sources.json"), overlay.to_string())?;
+        Ok(jobs)
+    }
+
+    fn remap(&self, out: &Path, args: &mut Vec<String>) {
+        for arg in &mut *args {
+            for (root, name) in [(out, "product"), (&self.modules, "provider")] {
+                if let Ok(relative) = Path::new(arg).strip_prefix(root) {
+                    *arg = self.dir.join(name).join(relative).display().to_string();
+                    break;
+                }
+            }
+        }
+        args.extend([
+            "-vfsoverlay".into(),
+            self.dir.join("sources.json").display().to_string(),
+        ]);
+    }
+}
+
+impl Drop for SimulatorJobs {
+    fn drop(&mut self) {
+        for alias in ["product", "provider"] {
+            let _ = fs::remove_file(self.dir.join(alias));
+        }
+    }
+}
+
 // Swift owns the dependency graph. Keep one set of objects and retire the
 // graph when a slot would name a different input, including a different app.
-fn incremental_jobs(out: &Path, sources: &[PathBuf], args: &mut Vec<String>) -> Result<()> {
+fn incremental_jobs(
+    out: &Path,
+    product: &Path,
+    sources: std::ops::Range<usize>,
+    args: &mut Vec<String>,
+) -> Result<()> {
     let dir = out.join("swift-jobs");
     let path = dir.join("outputs.json");
     let stamps = dir.join("inputs");
     let previous = fs::read_to_string(&stamps).unwrap_or_default();
     let mut old = previous.lines();
-    let mut hashes = Vec::new();
+    // A generated header can change under the same alias and timestamp.
+    // In that case Swift can skip every importing source.
+    let mut headers = BTreeMap::new();
+    for entry in fs::read_dir(product).map_err(|e| e.to_string())? {
+        let file = entry.map_err(|e| e.to_string())?;
+        if file.path().extension().is_some_and(|e| e == "h") {
+            let bytes = fs::read(file.path()).map_err(|e| e.to_string())?;
+            headers.insert(
+                file.file_name().to_string_lossy().into_owned(),
+                prebuilt::digest(&bytes),
+            );
+        }
+    }
+    let header_stamp = serde_json::to_string(&headers).map_err(|e| e.to_string())?;
+    let changed = old.next() != Some(&header_stamp);
+    let mut hashes = vec![header_stamp];
     let mut map = serde_json::json!({"": {"swift-dependencies": dir.join("master.swiftdeps")}});
-    for (i, source) in sources
+    let provider = out.join("provider");
+    for (i, source) in args[sources]
         .iter()
+        .map(Path::new)
         .filter(|p| p.extension().is_some_and(|e| e == "swift"))
         .enumerate()
     {
         // Swift can skip hashing a file whose timestamp was restored.
-        let hash = prebuilt::digest(&fs::read(source).map_err(|e| e.to_string())?);
+        let mut hash = prebuilt::digest(&fs::read(source).map_err(|e| e.to_string())?);
+        if source.starts_with(&provider) {
+            // The same bytes in another checkout may expand #filePath differently.
+            let location = source.canonicalize().map_err(|e| e.to_string())?;
+            hash.push_str(&prebuilt::digest(location.as_os_str().as_encoded_bytes()));
+        }
         let object = dir.join(format!("{i}.o"));
         if old.next() != Some(hash.as_str()) && object.try_exists().map_err(|e| e.to_string())? {
             fs::remove_file(&object).map_err(|e| e.to_string())?;
@@ -405,7 +516,7 @@ fn incremental_jobs(out: &Path, sources: &[PathBuf], args: &mut Vec<String>) -> 
         });
     }
     let bytes = map.to_string();
-    if fs::read_to_string(&path).as_ref().ok() != Some(&bytes) {
+    if changed || fs::read_to_string(&path).as_ref().ok() != Some(&bytes) {
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
         }
@@ -520,9 +631,9 @@ pub(super) fn compile_and_link(
         if simulator && !ctx.compile_only {
             if ctx.combined_simulator {
                 let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
-                incremental = help
-                    .split_whitespace()
-                    .any(|f| f == "-enable-incremental-file-hashing");
+                let supports = |flag| help.split_whitespace().any(|f| f == flag);
+                incremental = supports("-enable-incremental-file-hashing")
+                    && (ctx.jobs.is_none() || supports("-vfsoverlay"));
             } else if ctx.own.is_core() {
                 args.extend(native_views::reuse::cache_flags(ctx.out)?);
             }
@@ -555,6 +666,11 @@ pub(super) fn compile_and_link(
         );
     } else {
         args.extend(ctx.own.packages.attach(&package_build, &mut sources)?);
+    }
+    if let Some(jobs) = ctx.jobs {
+        if sources.contains(&jobs.transport.join("libExactTransport.a")) {
+            args.extend(["-I".into(), jobs.transport.display().to_string()]);
+        }
     }
     for directory in [ctx.out.to_path_buf(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
@@ -751,9 +867,7 @@ pub(super) fn compile_and_link(
     }
     prebuilt::status_observation(simulator, ctx.app, ctx.app_dir, &mut sources, &mut args);
     seed_patches::stage_development_sources(development, &mut sources, ctx.out)?;
-    if incremental {
-        incremental_jobs(ctx.out, &sources, &mut args)?;
-    }
+    let start = args.len();
     if separate {
         let (swift, libraries): (Vec<_>, Vec<_>) = sources
             .into_iter()
@@ -782,7 +896,8 @@ pub(super) fn compile_and_link(
         run_swift(&args, ctx.swift_cache_root)?;
         return Ok(None);
     }
-    link_and_finalize(ctx, piece, args, action)
+    let jobs = incremental.then_some(start..args.len());
+    link_and_finalize(ctx, piece, args, action, jobs)
 }
 
 fn select_piece(ctx: &SwiftLinkInputs<'_>) -> &'static str {
@@ -819,6 +934,7 @@ fn link_and_finalize(
     piece: &str,
     mut args: Vec<String>,
     action: BuildAction<'_>,
+    incremental: Option<std::ops::Range<usize>>,
 ) -> Result<Option<Product>> {
     let Options {
         simulator,
@@ -959,6 +1075,15 @@ fn link_and_finalize(
     #[cfg(test)]
     if let BuildAction::OriginLinkSeed { edit, .. } = &action {
         edit(&mut args)?;
+    }
+    if let Some(sources) = incremental {
+        let dir = if let Some(jobs) = ctx.jobs {
+            jobs.remap(ctx.out, &mut args);
+            &jobs.dir
+        } else {
+            ctx.out
+        };
+        incremental_jobs(dir, ctx.out, sources, &mut args)?;
     }
     world::link_swift_product(
         &mut args,

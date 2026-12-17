@@ -1,4 +1,5 @@
 //! App-owned Swift packages (LLP 1172.008.003 D2–D5).
+use crate::build::swift_link::SimulatorJobs;
 use crate::{root, run_swift, strings};
 use exact_module_schema::{codegen, local, BundleContribution, Target};
 use exact_plan::Plan;
@@ -464,6 +465,25 @@ impl Packages {
         sources: &mut Vec<PathBuf>,
     ) -> Result<Vec<String>, String> {
         self.attach_swift(ctx, sources, None)
+    }
+
+    pub(in crate::build) fn simulator_jobs(
+        &self,
+        out: &Path,
+        id: &str,
+    ) -> crate::Result<Option<SimulatorJobs>> {
+        #[cfg(unix)]
+        if let (Some(cache), Some(root)) = (out.parent(), &self.legacy_root) {
+            if self.providers.is_empty()
+                && !root.join("SDK").exists()
+                && !root.join("Frameworks").exists()
+            {
+                return SimulatorJobs::share(cache, id, root, out)
+                    .map(Some)
+                    .map_err(|e| e.to_string().into());
+            }
+        }
+        Ok(None)
     }
 
     pub fn can_reuse_host(&self) -> bool {
@@ -1118,66 +1138,6 @@ func exact_app_modules_reply(_ session: UnsafeMutableRawPointer, _ id: UInt64, _
     command.extend(sources.iter().map(|p| p.display().to_string()));
     command.extend(links);
     run_swift(&command, app).unwrap();
-    crate::run(bin.to_str().unwrap(), &[]).unwrap();
-}
-
-#[cfg(all(test, target_os = "macos"))]
-#[test]
-#[ignore = "executes the Swift frame dispatcher with a reentrant session shutdown"]
-fn cancelling_a_timer_or_frame_prevents_queued_callbacks() {
-    let app = tempfile::tempdir().unwrap();
-    let file = app.path().join("Frames.swift");
-    let source = include_str!("../../../../../modules/apple-runtime/ExactAppModules.swift");
-    fs::write(
-        &file,
-        source.to_owned()
-            + r#"
-extension ExactModuleContext {
-    func verify() async {
-        var fired = [String]()
-        let timer = after(60000) { fired.append("timer") }
-        timers.values.first!.fire()
-        timer.stop()
-        let frame = frames { _ in fired.append("frame") }
-        frame.stop()
-        fireFrames(timestamp: 1)
-        await withCheckedContinuation { continuation in
-            Task { @MainActor in continuation.resume() }
-        }
-        precondition(fired.isEmpty, "delivered after stop: \(fired)")
-        var count = 0
-        let tickets = (0..<2).map { _ in
-            frames { _ in
-                count += 1
-                self.close()
-            }
-        }
-        withExtendedLifetime(tickets) { fireFrames(timestamp: 1) }
-        precondition(count == 1, "callback ran after the owner closed")
-    }
-}
-@main struct Exercise {
-    @MainActor static func main() async { await ExactModuleContext().verify() }
-}
-"#,
-    )
-    .unwrap();
-    let bin = app.path().join("frames");
-    run_swift(
-        &strings(&[
-            "swiftc",
-            "-swift-version",
-            "6",
-            "-parse-as-library",
-            "-target",
-            "arm64-apple-macos14",
-            file.to_str().unwrap(),
-            "-o",
-            bin.to_str().unwrap(),
-        ]),
-        app.path(),
-    )
-    .unwrap();
     crate::run(bin.to_str().unwrap(), &[]).unwrap();
 }
 

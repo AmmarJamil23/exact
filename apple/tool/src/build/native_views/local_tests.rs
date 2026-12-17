@@ -190,3 +190,86 @@ fn seeded_mac_provider_emits_the_module_with_the_object_when_supported() {
     assert_eq!(flags("iphonesimulator", flag), ["-Osize"]);
     assert_eq!(flags("macosx", flag), ["-Onone", flag]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "executes the Swift frame dispatcher with a reentrant session shutdown"]
+fn cancelling_a_timer_or_frame_prevents_queued_callbacks() {
+    let app = tempfile::tempdir().unwrap();
+    let file = app.path().join("Frames.swift");
+    let source = include_str!("../../../../../modules/apple-runtime/ExactAppModules.swift");
+    fs::write(
+        &file,
+        source.to_owned()
+            + r#"
+extension ExactModuleContext {
+    func verify() async {
+        var fired = [String]()
+        let timer = after(60000) { fired.append("timer") }
+        timers.values.first!.fire()
+        timer.stop()
+        let frame = frames { _ in fired.append("frame") }
+        frame.stop()
+        fireFrames(timestamp: 1)
+        await withCheckedContinuation { continuation in
+            Task { @MainActor in continuation.resume() }
+        }
+        precondition(fired.isEmpty, "delivered after stop: \(fired)")
+        var count = 0
+        let tickets = (0..<2).map { _ in
+            frames { _ in
+                count += 1
+                self.close()
+            }
+        }
+        withExtendedLifetime(tickets) { fireFrames(timestamp: 1) }
+        precondition(count == 1, "callback ran after the owner closed")
+    }
+}
+@main struct Exercise {
+    @MainActor static func main() async { await ExactModuleContext().verify() }
+}
+"#,
+    )
+    .unwrap();
+    let bin = app.path().join("frames");
+    run_swift(
+        &strings(&[
+            "swiftc",
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+            "-target",
+            "arm64-apple-macos14",
+            file.to_str().unwrap(),
+            "-o",
+            bin.to_str().unwrap(),
+        ]),
+        app.path(),
+    )
+    .unwrap();
+    crate::run(bin.to_str().unwrap(), &[]).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn private_imports_keep_the_simulator_graph_in_the_product() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("modules/apple");
+    let out = temp.path().join("product");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("Scene.h"), "#pragma once").unwrap();
+    let packages = Packages {
+        legacy_root: Some(root.clone()),
+        ..Default::default()
+    };
+    let jobs = || packages.simulator_jobs(&out, "dev.exact.fixture").unwrap();
+    assert!(jobs().is_some());
+    for private in ["SDK", "Frameworks"] {
+        let path = root.join(private);
+        fs::create_dir(&path).unwrap();
+        assert!(jobs().is_none());
+        fs::remove_dir(path).unwrap();
+    }
+}

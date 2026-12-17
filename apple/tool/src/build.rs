@@ -364,7 +364,7 @@ fn build_at(
     let _output = simulator_dev
         .then(|| publication::Output::claim(&out))
         .transpose()?;
-    let mut cache = matrix;
+    let (mut cache, mut jobs) = (matrix, None);
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
     publication::prepare_bundle(&bundle)?;
@@ -1327,8 +1327,8 @@ fn build_at(
             root().join("apple/swift/Snapshot.swift"),
         ]);
         if simulator_dev && own.packages.selected() && !own.packages.can_reuse_host() && !sdui {
-            // Clang keys SDK modules on the prefix maps as well as the cache location.
             cache = out.parent().map(Path::to_owned);
+            jobs = own.packages.simulator_jobs(&out, &manifest.id)?;
         }
         if transport {
             let carrier_prefix = if worker_engine {
@@ -1339,7 +1339,7 @@ fn build_at(
             transport::select(
                 &plan,
                 cache.as_deref().unwrap_or(&out),
-                &out,
+                jobs.as_ref().map_or(&out, |j| &j.transport),
                 &sdk,
                 &triple,
                 development,
@@ -1384,6 +1384,7 @@ fn build_at(
             minimum_os: &minimum_os,
             swift_cache_root: cache.as_deref().unwrap_or(&out),
             combined_simulator: simulator_dev && cache.is_some(),
+            jobs: jobs.as_ref(),
             archive_root: &archive_root,
             options,
             platform,
