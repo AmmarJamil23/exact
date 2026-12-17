@@ -256,3 +256,138 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
         }
     }
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn selection_only_accepts_the_current_editor_and_measured_range() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state width = 0
+  action report(e: InputEvent):
+    width = rangeFrame("draft", e.selectionStart, e.selectionEnd).width
+  action select:
+    setSelectionRange("draft", 1, 3, "backward")
+    setRangeText("draft", "é", 1, 3, "select")
+    removeAllRanges()
+  view:
+    column:
+      input id="draft" testId="draft" value="a🌊" aria-label="Draft" selectionchange=report
+      button "Select" testId="select" press=select
+      text width
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let node = host.node("draft");
+    let target = Target {
+        node,
+        generation: host.scene.item(node).unwrap().node.generation,
+        revision: host.scene.header.revision,
+    };
+    host.apply(&Op::Press("select"));
+    let _ = host.apply(&Op::Take);
+    let cmds = host.engine.take_host_commands();
+    let [HostCommand::TextRange(n, a), HostCommand::TextRange(_, b), HostCommand::RemoveAllRanges] =
+        &cmds[..]
+    else {
+        panic!("unexpected command order {cmds:?}");
+    };
+    assert_eq!(*n, node);
+    assert_eq!(a.mode, RangeMode::Backward);
+    assert_eq!(a.offsets, Some([1, 3]));
+    assert_eq!(a.generation, target.generation);
+    assert_eq!(a.revision, target.revision);
+    assert_eq!(b.replacement.as_deref(), Some("é"));
+    let send = |host: &mut Host, target, request| {
+        let event = Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::SelectionChange,
+            request,
+            value: "1 3 backward change 4 2 12 18 3 20 8 18\na🌊".into(),
+        };
+        assert_eq!(host.engine.post(event), Verdict::Queued);
+        host.engine.run()
+    };
+    assert_eq!(
+        send(
+            &mut host,
+            Target {
+                generation: target.generation + 1,
+                ..target
+            },
+            1
+        ),
+        Verdict::Dropped
+    );
+    assert_eq!(send(&mut host, target, 3), Verdict::Accepted);
+    assert_eq!(
+        host.engine
+            .session
+            .as_ref()
+            .unwrap()
+            .slot(exact_plan::SlotsId(0)),
+        Some(&exact_plan::Value::Number(13.))
+    );
+    assert_eq!(send(&mut host, target, 2), Verdict::Dropped);
+    host.apply(&Op::Present);
+    assert_eq!(send(&mut host, target, 4), Verdict::Dropped);
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn selection_replacement_publishes_the_final_input_once() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state count = 0
+  state draft = ""
+  action edit(value: string, e: InputEvent):
+    if e.inputType == "insertReplacementText" && e.selectionStart == 1 && e.selectionEnd == 3:
+      count = count + 1
+      draft = value
+  view:
+    textarea id="draft" testId="draft" value=draft aria-label="Draft" input=edit
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let node = host.node("draft");
+    let target = Target {
+        node,
+        generation: host.scene.item(node).unwrap().node.generation,
+        revision: host.scene.header.revision,
+    };
+    let send = |host: &mut Host, value: &str| {
+        let event = Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::RangeReplacement,
+            request: 1,
+            value: value.into(),
+        };
+        assert_eq!(host.engine.post(event), Verdict::Queued);
+        host.engine.run()
+    };
+    assert_eq!(
+        send(&mut host, "1\n🌊1 3 none measure\na🌊"),
+        Verdict::AppRefused
+    );
+    let record = "4\n🌊1 3 none measure\na🌊";
+    assert_eq!(send(&mut host, record), Verdict::Accepted);
+    assert_eq!(send(&mut host, record), Verdict::Dropped);
+    let session = host.engine.session.as_ref().unwrap();
+    assert_eq!(
+        session.slot(exact_plan::SlotsId(0)),
+        Some(&exact_plan::Value::Number(1.))
+    );
+    assert_eq!(
+        session.slot(exact_plan::SlotsId(1)),
+        Some(&exact_plan::Value::str("a🌊"))
+    );
+}

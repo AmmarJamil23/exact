@@ -24,7 +24,7 @@ mod vocab {
 }
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } appkit_selection { $($selection:literal,)* } field_events { $($field:literal,)* }) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             // A property with no row of its own is carried as a column of the schema's
@@ -111,6 +111,7 @@ macro_rules! admission {
                 writeln!(out, "({id}, {kind}),").unwrap();
             }
             out.push_str("];\n");
+            writeln!(out, "pub(crate) const APPKIT_SELECTION: &[&str] = &{:?};", &[$($selection),*]).unwrap();
             unread(&mut out, &[$(StyleId::$unread),*], &[$(StyleId::$none),*]);
             out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
             $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*

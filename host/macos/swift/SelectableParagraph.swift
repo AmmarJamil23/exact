@@ -4,6 +4,7 @@ import AppKit
 // tracks the range, services and edit menu in this window's responder chain.
 @MainActor final class MacParagraph: NSTextView {
   private var acceptsPointer = true
+  let selectionWatch = MacDocumentSelection()
 
   override func hitTest(_ point: NSPoint) -> NSView? {
     acceptsPointer ? super.hitTest(point) : nil
@@ -27,7 +28,8 @@ import AppKit
   }
 
   static func configure(
-    _ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool
+    _ host: SessionView, _ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool,
+    _ pointerNone: Bool
   ) {
     let old = reader(view)
     guard let row: ExactSceneText = snapshot.row(id, .text), row.selectable != 0 else {
@@ -70,5 +72,6 @@ import AppKit
     if text.isSelectable != enabled { text.isSelectable = enabled }
     text.setAccessibilityHidden(view.axHidden)
     text.setAccessibilityIdentifier(view.axIdentifier)
+    text.selectionWatch.bind(host, id, view, text, paragraph: true)
   }
 }

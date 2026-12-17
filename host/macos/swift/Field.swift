@@ -236,13 +236,17 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
   }
 
   let nodeId: UInt32
+  let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
   var isReadOnly = false
   var writingValue = false
   var leavingFocus = false
   var pendingValue: String?
   var lastAuthoredValue: String = "" {
-    didSet { interruptedSelection = nil }
+    didSet {
+      interruptedSelection = nil
+      selectionWatch.reset()
+    }
   }
   private var interruptedSelection: NSRange?
 
@@ -294,6 +298,7 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
         editor.setSelectedRange(range)
       }
       interruptedSelection = nil
+      selectionWatch.focus(host, nodeId, self, activeEditor)
       host?.deliverFieldFocus(nodeId: nodeId, focused: true)
     }
     return accepted
@@ -320,7 +325,6 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
 @MainActor protocol MacSingleLine: MacTextDraft where Self: NSTextField {
   var nodeId: UInt32 { get }
   var host: SessionView? { get }
-  var writingValue: Bool { get set }
   var leavingFocus: Bool { get set }
   var pendingValue: String? { get set }
 }
@@ -395,6 +399,7 @@ extension MacSingleLine {
 }
 
 @MainActor final class MacFieldViews {
+  let selections = MacSelections()
   var scroll: SceneTextAreaScroll?
   var recipients: AnyObject?
 }
@@ -419,6 +424,7 @@ class SceneTextAreaView: NSTextView {
   }
 
   let nodeId: UInt32
+  let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
   let editorUndo = UndoManager()
   var formatting: (any SceneAreaFormatting)?
@@ -669,6 +675,7 @@ class SceneTextAreaView: NSTextView {
     let ok = super.becomeFirstResponder()
     if ok {
       formatting?.refresh()
+      selectionWatch.focus(host, nodeId, enclosingScrollView ?? self, self)
       host?.deliverFieldFocus(nodeId: nodeId, focused: true)
     }
     return ok
@@ -852,6 +859,7 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   }
 
   let nodeId: UInt32
+  let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
   var writingValue = false
   var lastAuthoredValue: String = ""
@@ -878,6 +886,7 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
     guard !sameMacFieldValue(value, lastAuthoredValue) else { return }
     lastAuthoredValue = value
     if !sameMacFieldValue(stringValue, value) {
+      selectionWatch.reset()
       writingValue = true
       stringValue = value
       writingValue = false
@@ -886,7 +895,10 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
 
   override func becomeFirstResponder() -> Bool {
     let accepted = super.becomeFirstResponder()
-    if accepted { host?.deliverFieldFocus(nodeId: nodeId, focused: true) }
+    if accepted {
+      selectionWatch.focus(host, nodeId, self, currentEditor() as? NSTextView)
+      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    }
     return accepted
   }
 
@@ -929,6 +941,8 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
 }
 
 @MainActor protocol MacTextDraft: MacDraftEditor {
+  var writingValue: Bool { get set }
+  var selectionWatch: MacFieldSelection { get }
   var lastAuthoredValue: String { get set }
   var draftText: String { get }
 }

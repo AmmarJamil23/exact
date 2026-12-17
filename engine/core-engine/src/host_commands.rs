@@ -1,6 +1,53 @@
 use super::*;
 use exact_plan::Value;
 
+fn text_range(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
+    let (first, rest) = args.split_first()?;
+    let id = first.as_str().filter(|s| !s.is_empty())?;
+    let (replacement, rest) = if name == "setRangeText" {
+        let (text, rest) = rest.split_first()?;
+        (Some(text.as_str()?.to_owned()), rest)
+    } else {
+        (None, rest)
+    };
+    let (offsets, option) = match rest {
+        [] if replacement.is_some() => (None, None),
+        [Value::Number(a), Value::Number(b), tail @ ..]
+            if a.is_finite() && b.is_finite() && tail.len() <= 1 =>
+        {
+            let option = match tail.first() {
+                Some(v) => Some(v.as_str()?),
+                None => None,
+            };
+            if replacement.is_some() && a > b {
+                return None;
+            }
+            (Some([*a as u32, *b as u32]), option)
+        }
+        _ => return None,
+    };
+    let mode = match (replacement.is_some(), option) {
+        (false, None | Some("none")) => RangeMode::None,
+        (false, Some("forward")) => RangeMode::Forward,
+        (false, Some("backward")) => RangeMode::Backward,
+        (true, None | Some("preserve")) => RangeMode::Preserve,
+        (true, Some("select")) => RangeMode::Select,
+        (true, Some("start")) => RangeMode::Start,
+        (true, Some("end")) => RangeMode::End,
+        _ => return None,
+    };
+    Some(PendingHostCommand::TextRange(
+        id.to_owned(),
+        Box::new(TextRange {
+            offsets,
+            replacement,
+            mode,
+            generation: 0,
+            revision: 0,
+        }),
+    ))
+}
+
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
     let [title, text, url, files] = args else {
         return None;
@@ -98,7 +145,11 @@ where
                 || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
                 || (cfg!(exact_host_appkit)
-                    && (exact_core_plan::appkit_command(name) || name == "selectText"))
+                    && (exact_core_plan::appkit_command(name)
+                        || matches!(
+                            name,
+                            "selectText" | "setSelectionRange" | "setRangeText" | "removeAllRanges"
+                        )))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {
@@ -146,6 +197,13 @@ where
                         self.window.local_app_scheme = scheme;
                     }
                     PendingHostCommand::SetScheme(scheme)
+                }
+                ("removeAllRanges", []) => PendingHostCommand::RemoveAllRanges,
+                ("setSelectionRange" | "setRangeText", args) => {
+                    let Some(command) = text_range(&name, args) else {
+                        continue;
+                    };
+                    command
                 }
                 ("selectText", [arg]) => {
                     let Some(id) = arg.as_str().filter(|s| !s.is_empty()) else {
@@ -227,6 +285,7 @@ where
                     c,
                     PendingHostCommand::Focus(_)
                         | PendingHostCommand::SelectText(_)
+                        | PendingHostCommand::TextRange(..)
                         | PendingHostCommand::ScrollBy(..)
                         | PendingHostCommand::Reveal(RevealTarget::Element(_), _)
                 )
@@ -278,6 +337,19 @@ where
                         continue;
                     };
                     HostCommand::SelectText(node)
+                }
+                PendingHostCommand::RemoveAllRanges => HostCommand::RemoveAllRanges,
+                PendingHostCommand::TextRange(id, mut range) => {
+                    let Some(&(node, _)) = by_id.get(&id) else {
+                        continue;
+                    };
+                    let scene = self.view.scene.snapshot();
+                    let Some(item) = scene.item(node) else {
+                        continue;
+                    };
+                    range.generation = item.node.generation;
+                    range.revision = scene.header.revision;
+                    HostCommand::TextRange(node, range)
                 }
                 PendingHostCommand::ScrollBy(id, delta) => {
                     let Some(&(node, _)) = by_id.get(&id) else {

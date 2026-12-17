@@ -210,7 +210,7 @@ pub(super) fn apply_window(
 
 impl WorkerSession {
     // Read only the displayed frame. The worker may already have staged the next one.
-    fn frame_value<T: Default>(&self, read: impl FnOnce(&Frame) -> T) -> T {
+    pub(super) fn frame_value<T: Default>(&self, read: impl FnOnce(&Frame) -> T) -> T {
         let meta = self.meta.0.lock().unwrap();
         meta.appkit.visible.as_deref().map(read).unwrap_or_default()
     }
@@ -814,7 +814,7 @@ pub(super) struct Frame {
     fonts: exact_apple_session::tier2_text::appkit::DrawFonts,
     pub(super) quiet: BTreeMap<u32, (f64, f64)>,
     #[cfg(exact_native)]
-    revision: u64,
+    pub(super) revision: u64,
     #[cfg(exact_native)]
     cover: bool,
     #[cfg(exact_native)]
@@ -1192,6 +1192,7 @@ pub unsafe extern "C" fn exact_worker_native(
     match exact_apple_session::captured_session::native_input(
         *target, kind, request, value, len, bound,
     ) {
+        Ok(input) if !s.current_text_target(*target, &input) => false,
         Ok(input) => s.queue_input(*target, *identity, input, queued),
         Err(error) => {
             s.error = error;

@@ -6,6 +6,10 @@ use super::*;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 
+mod geometry;
+pub use geometry::geometry_record;
+pub(super) use geometry::Geometry;
+
 /// A session's host preferences for declared root `state ... persist` values.
 /// Return `None` for absent or unreadable settings. Saves follow accepted turns.
 pub trait RootSettings: Send + Sync {
@@ -70,7 +74,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// used to answer `measure(id)` and `frame(id)` calls during action evaluation.
     pub fn set_geometry_frames(&mut self, frames: BTreeMap<String, [f64; 4]>) {
         if let Some(state) = self.state.as_mut() {
-            state.geometry_frames = frames;
+            state.geometry.frames = frames;
         }
     }
 
@@ -982,45 +986,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         (visit_map, ticket_map)
     }
-}
-
-pub(super) fn eval_geometry(
-    frames: &BTreeMap<String, [f64; 4]>,
-    op: exact_plan::Stdlib,
-    args: &[Value],
-    pc: usize,
-) -> Result<Value, Trap> {
-    if matches!(op, exact_plan::Stdlib::Frame | exact_plan::Stdlib::Measure) {
-        let Some(id) = args.first().and_then(Value::as_str) else {
-            return Err(Trap::TypeMismatch {
-                pc,
-                op: Opcode::Call,
-            });
-        };
-        let answer = match frames.get(id) {
-            Some(&[x, y, w, h]) => alloc::vec![
-                Value::Number(x),
-                Value::Number(y),
-                Value::Number(w),
-                Value::Number(h),
-                Value::Bool(false),
-                Value::Bool(false),
-            ],
-            None => alloc::vec![
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Number(0.0),
-                Value::Bool(false),
-                Value::Bool(true),
-            ],
-        };
-        return Ok(Value::record(answer));
-    }
-    Err(Trap::MissingCapability {
-        pc,
-        capability: "geometry",
-    })
 }
 
 /// Seed options passed through [`Session::canonical_encode`].

@@ -469,7 +469,10 @@ final class SessionView: NSView {
         viewport.applied(self, session, revision)
         routeSheets.settle(self)
         pointerInput.revalidate(self)
-        if accepted { acknowledgeAppHostCommands(self, session, &ack) }
+        if accepted {
+          acknowledgeAppHostCommands(self, session, &ack)
+          refreshAppSelection(self)
+        }
       }
       drainClipboardWrites(self)
       drainAppWindowIntents(self)
@@ -511,8 +514,9 @@ final class SessionView: NSView {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var field = MacFieldCommand()
     for (kind, arg) in commands {
-      if !url.consume(self, kind, arg) {
+      if !field.consume(self, kind, arg) && !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
     }
@@ -541,6 +545,8 @@ final class SessionView: NSView {
       reveal.apply(self, arg, kind)
     case 2:
       focusMacNodeById(arg, notifyEngine: true)
+    case 61:
+      clearMacDocumentSelection(self)
     case 60:
       selectMacFieldText(self, arg)
     case 3:

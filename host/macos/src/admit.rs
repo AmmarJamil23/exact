@@ -102,8 +102,30 @@ fn motion_refusals(plan: &Plan) -> Vec<MacosAdmissionRefusal> {
 pub(super) fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     let motion = motion_refusals(plan);
     let has_motion = !motion.is_empty();
+    let sites: BTreeSet<_> = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            let id = exact_plan::NodesId(index as u32);
+            (node.node_type != exact_schema::NodeType::TextInput as u8
+                && node
+                    .handlers
+                    .iter()
+                    .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
+                && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, id))
+            .then_some(AdmissionSite::Node(id))
+        })
+        .collect();
+    let unsupported = (!sites.is_empty()).then(|| MacosAdmissionRefusal {
+        sites,
+        key: Some("handlers.event.selectionchange".into()),
+        message: "selectionchange needs a text field or a selectable paragraph on macOS".into(),
+        guidance: Some("Set user-select to text on a passive paragraph.".into()),
+    });
     let refusals = pull_to_refresh_refusal(plan)
         .into_iter()
+        .chain(unsupported)
         .chain(motion)
         .collect();
     (refusals, has_motion)

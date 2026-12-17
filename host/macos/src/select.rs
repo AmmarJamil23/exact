@@ -67,6 +67,9 @@ pub struct SelectedPlan {
     pub ordered_keys: bool,
     pub prepare_editor: bool,
     pub select_text: bool,
+    pub field_selection: bool,
+    pub document_selection: bool,
+    pub range_frame: bool,
     pub context_menus: bool,
     pub multi_window: bool,
     pub host_commands: bool,
@@ -468,7 +471,31 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
-    let native_hints = native_views
+    let range_frame = exact_core_plan::uses_range_frame(plan);
+    let listens_selection = |node: &exact_plan::NodesRow| {
+        node.handlers
+            .iter()
+            .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
+    };
+    let field_selection = selection::native(plan, "Field")
+        && (range_frame
+            || exact_core_plan::any_command(plan, |name, _| {
+                matches!(name, "setSelectionRange" | "setRangeText")
+            })
+            || plan
+                .nodes
+                .iter()
+                .any(|n| n.node_type == NodeType::TextInput as u8 && listens_selection(&n)));
+    let document_selection = exact_core_plan::uses_text_selection(plan)
+        && (range_frame
+            || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
+            || plan
+                .nodes
+                .iter()
+                .any(|n| n.node_type == NodeType::Text as u8 && listens_selection(&n)));
+    let selection_input = field_selection || document_selection;
+    let native_hints = selection_input
+        || native_views
         || image_events.any()
         || growing_textarea
         || focus_ring_override
@@ -512,7 +539,13 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        native_views || dialogs || form_controls || context_menus || pointer_or_field_keys || hrefs,
+        selection_input
+            || native_views
+            || dialogs
+            || form_controls
+            || context_menus
+            || pointer_or_field_keys
+            || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
@@ -540,7 +573,8 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_reader: false,
-        host_requires_std: webview
+        host_requires_std: selection_input
+            || webview
             || markdown_editor
             || custom_fonts
             || multi_window
@@ -723,6 +757,9 @@ pub(crate) fn select_with_modules(
         ordered_keys,
         prepare_editor,
         select_text,
+        field_selection,
+        document_selection,
+        range_frame,
         context_menus,
         multi_window,
         host_commands,
@@ -867,6 +904,9 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         ordered_keys: false,
         prepare_editor: false,
         select_text: true,
+        field_selection: true,
+        document_selection: true,
+        range_frame: true,
         context_menus: true,
         multi_window: true,
         host_commands: true,

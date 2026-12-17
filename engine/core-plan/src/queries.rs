@@ -21,6 +21,18 @@ pub fn any_command(plan: &Plan, mut pred: impl FnMut(&str, u64) -> bool) -> bool
     hit
 }
 
+pub fn uses_range_frame(plan: &Plan) -> bool {
+    let mut hit = false;
+    plan.each_code(&mut |code| {
+        if !hit {
+            Scan::default().walk(plan.read_code(plan.code(code)).0, |ins| {
+                hit |= ins.function == Some(exact_plan::Stdlib::RangeFrame);
+            });
+        }
+    });
+    hit
+}
+
 /// Whether `plan` declares any native dialog / alertdialog / popover / commandfor bindings.
 /// Shared between `engine/core-engine` (dialog row projection) and `engine/core-link`
 /// (`--has-dialogs` product selection) (`P11`).

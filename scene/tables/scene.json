@@ -5469,6 +5469,14 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "selection-change",
+      40
+    ],
+    [
+      "range-replacement",
+      41
     ]
   ],
   "native_field_events": [],

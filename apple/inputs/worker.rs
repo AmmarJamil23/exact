@@ -1248,6 +1248,15 @@ impl WorkerSession {
         };
         #[cfg(any(exact_host_appkit, test))]
         let editing = matches!(input, Event::Text { .. });
+        #[cfg(all(exact_native, any(exact_host_appkit, test)))]
+        let editing = editing
+            || matches!(
+                input,
+                Event::Native {
+                    kind: exact_scene::NativeEvent::RangeReplacement,
+                    ..
+                }
+            );
         let event = Event::Shown {
             revision: target.revision,
             generation: target.generation,
