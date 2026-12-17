@@ -146,11 +146,8 @@ impl Unmatched {
                 entries.swap_remove(i).1
             }
             Self::Paged { pages, changes } => {
-                if expected.is_some() && !matches(pages.get(&key)?) {
-                    return None;
-                }
                 let before = pages.page_count();
-                let edge = pages.remove(&key)?;
+                let edge = pages.remove_if(&key, matches)?;
                 *changes += before - pages.page_count();
                 edge
             }
@@ -337,12 +334,13 @@ impl ReceiptDiffJob {
         (receipt, consumed)
     }
 
-    fn has_patched_descendant(&self, id: FragmentId, patches: &Option<DiffOverrides<'_>>) -> bool {
-        let Some(ov) = patches else { return false };
-        self.arena.with(id, |f| ov.above.contains_key(&f.node))
-    }
-    fn unmatched(&mut self, visit: Visit, old: bool, patches: &mut Option<DiffOverrides<'_>>) {
-        let k = self.arena.with(visit.id, key);
+    fn unmatched(
+        &mut self,
+        k: SceneKey,
+        visit: Visit,
+        old: bool,
+        patches: &mut Option<DiffOverrides<'_>>,
+    ) {
         if let Some(mut pair) = self.unmatched.take(k, None) {
             if old {
                 pair.old = Some(visit)
@@ -361,36 +359,39 @@ impl ReceiptDiffJob {
         new: Option<Visit>,
         patches: &mut Option<DiffOverrides<'_>>,
     ) {
-        if self.base.is_none() {
-            self.compare(Pair { old, new }, patches);
-            return;
-        }
-        if let (Some(a), Some(b)) = (old, new) {
-            if a.id == b.id && a.place == b.place && !self.has_patched_descendant(a.id, patches) {
-                return;
+        match (old, new) {
+            (Some(a), Some(b)) if a.id == b.id && a.place == b.place && patches.is_none() => {}
+            (Some(a), None) if self.base.is_some() => {
+                self.unmatched(self.arena.with(a.id, key), a, true, patches)
             }
-            if a.id == b.id
-                || self
-                    .arena
-                    .with_pair(a.id, b.id, |fa, fb| key(fa) == key(fb))
-            {
-                self.compare(Pair { old, new }, patches);
-                return;
+            (None, Some(b)) if self.base.is_some() => {
+                self.unmatched(self.arena.with(b.id, key), b, false, patches)
             }
-        }
-        if let Some(a) = old {
-            self.unmatched(a, true, patches)
-        }
-        if let Some(b) = new {
-            self.unmatched(b, false, patches)
+            (None, None) => {}
+            _ => self.compare(Pair { old, new }, patches),
         }
     }
     fn compare(&mut self, pair: Pair, patches: &mut Option<DiffOverrides<'_>>) {
         let has_children = match (pair.old, pair.new) {
             (Some(a), Some(b)) => {
-                let (k, new_geo, new_has_children) = self.arena.with(b.id, |f| {
-                    (key(f), Geometry::from(f), !f.children.is_empty())
-                });
+                let store = self.arena.store.borrow();
+                let new = &store.fragments.get(&b.id).expect("unknown fragment").0;
+                let k = key(new);
+                let old = if a.id == b.id {
+                    new
+                } else {
+                    let previous = &store.fragments.get(&a.id).expect("unknown fragment").0;
+                    let old_key = key(previous);
+                    if old_key != k {
+                        // Each edge can immediately meet its opposite. Those
+                        // comparisons have equal keys and cannot split again.
+                        drop(store);
+                        self.unmatched(old_key, a, true, patches);
+                        self.unmatched(k, b, false, patches);
+                        return;
+                    }
+                    previous
+                };
                 if a.place.parent != b.place.parent || a.place.offset != b.place.offset {
                     self.ops.push(ReceiptOp::Replace {
                         key: k,
@@ -405,21 +406,19 @@ impl ReceiptDiffJob {
                     })
                 }
                 if a.id == b.id {
-                    if !self.has_patched_descendant(a.id, patches) {
-                        return;
-                    }
-                    new_has_children
+                    !new.children.is_empty()
+                        && patches
+                            .as_ref()
+                            .is_some_and(|ov| ov.above.contains_key(&new.node))
                 } else {
-                    let (old_geo, old_has_children) = self
-                        .arena
-                        .with(a.id, |f| (Geometry::from(f), !f.children.is_empty()));
-                    if new_geo != old_geo {
+                    let new_geo = Geometry::from(new);
+                    if new_geo != Geometry::from(old) {
                         self.ops.push(ReceiptOp::Update {
                             key: k,
                             geometry: new_geo,
                         })
                     }
-                    old_has_children || new_has_children
+                    !old.children.is_empty() || !new.children.is_empty()
                 }
             }
             (_, Some(b)) => {
@@ -986,6 +985,45 @@ mod tests {
             }
         }
         assert_eq!(scene, fresh_walk(&arena, new));
+    }
+
+    #[test]
+    fn a_stationary_parent_still_compares_live_descendants() {
+        let arena = FragmentArena::default();
+        let leaf = fragment(&arena, 3, &[]);
+        let group = fragment(&arena, 2, &[leaf]);
+        let root = fragment(&arena, 1, &[group]);
+        let node = arena.with(leaf, |f| f.node);
+        let replacement = arena.insert(Fragment {
+            node,
+            size: LayoutSize {
+                width: LayoutUnit::from_raw(17),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut live = PatchedLive::default();
+        live.insert(node, (replacement, Vec::new()));
+        let mut above = Pages::default();
+        for id in [root, group] {
+            above.insert(arena.with(id, |f| f.node), 1);
+        }
+        let mut consumed = Vec::new();
+        let mut diff = ReceiptDiffJob::new(&arena, Some(root), root);
+        let mut patches = Some(DiffOverrides {
+            live: &live,
+            above: &above,
+            consumed: &mut consumed,
+        });
+        let receipt = diff
+            .step_patched(&mut Budget::new(1), &mut patches)
+            .unwrap();
+        assert_eq!(consumed, [node]);
+        let mut scene = fresh_walk(&arena, root);
+        scene.records.get_mut(&(node, 0)).unwrap().geometry =
+            arena.with(replacement, |f| Geometry::from(f));
+        apply_receipt(&mut scene, &receipt).unwrap();
+        assert_eq!(scene, fresh_walk(&arena, root));
     }
 
     #[test]
