@@ -5,7 +5,7 @@
 //! foldable hinge updates, or modal sheet container size updates—strictly *before*
 //! `layout.flush()`—so split columns, modal sheet routes, and active `empty=` placeholders
 //! lay out at exact container bounds with zero second layout turn. Returns immediately in
-//! O(1) with no splits, modal bounds or mounted owner reports.
+//! O(1) with no splits, presentation requests, modal bounds or mounted owners.
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -13,7 +13,8 @@ use alloc::collections::BTreeMap;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
-    active_split_layout, project_stacks_for_viewport, ColumnRect, ViewportGeometry,
+    active_split_layout, project_stacks_with_presentation_requests, ColumnRect, StackPresentation,
+    ViewportGeometry,
 };
 use exact_plan::{Plan, Value};
 
@@ -49,9 +50,66 @@ pub(super) struct SavedPane {
     owner: Option<OwnerBlock>,
     clearance: [i32; 4],
     intrinsic_height: bool,
+    policy: OwnerPolicy,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct OwnerPolicy {
+    resize_content: bool,
+    // Only a visible sheet bar with a bound scroll view can release the top.
+    sheet_bar: Option<bool>,
+    ignored: u8,
+}
+
+impl OwnerPolicy {
+    fn reserved(self, cover: bool) -> u8 {
+        let container = if cover { 0 } else { 15 };
+        let top = u8::from(self.sheet_bar == Some(true));
+        let keyboard = if self.resize_content { 16 } else { 0 };
+        ((container & !top) | keyboard) & !self.ignored
+    }
 }
 
 impl SavedPane {
+    fn set_owner(&mut self, mut owner: Option<OwnerBlock>, policy: OwnerPolicy) -> bool {
+        self.policy = policy;
+        if let Some(block) = &mut owner {
+            block.reserved = policy.reserved(block.cover);
+        }
+        if self.owner == owner {
+            return false;
+        }
+        self.owner = owner;
+        if let Some(block) = owner {
+            self.clearance = block.band;
+            retain_edges(&mut self.clearance, block.reserved);
+            if block.reserved & 16 != 0 {
+                // Physical regions overlap. Preserve the full measurement for
+                // readers even if the keyboard covers the entire content box.
+                let keys = block
+                    .keyboard
+                    .unwrap_or_default()
+                    .min(block.size.height - self.clearance[0]);
+                self.clearance[2] = self.clearance[2].max(keys);
+            }
+        }
+        true
+    }
+
+    fn changed_policy(&self, turn: &Turn<'_>, slot: SlotId) -> Option<OwnerPolicy> {
+        self.owner?;
+        let mut next = self.policy;
+        if next.sheet_bar.is_some() {
+            next.sheet_bar = turn.staged_transparent_bar(slot).or(next.sheet_bar);
+        }
+        if let Some(StyleOperand::Value(StyleValue::Keyword(bits))) =
+            turn.inline_style_value(slot, StylePropId::SAFE_AREA)
+        {
+            next.ignored = bits as u8;
+        }
+        (next != self.policy).then_some(next)
+    }
+
     /// A mounted controller supersedes the route projection until it withdraws its report.
     fn allocation(&self) -> Option<(i32, i32, i32, Option<i32>)> {
         if let Some(owner) = self.owner {
@@ -132,32 +190,40 @@ impl SavedPane {
 #[derive(Clone, Default)]
 pub(super) struct PaneStyleState {
     pub(super) saved: BTreeMap<SlotId, SavedPane>,
+    pub(super) requests: Option<BTreeMap<u64, StackPresentation>>,
     pub(super) modal_bounds: BTreeMap<u32, (i32, i32)>,
 }
 
 impl PaneStyleState {
     pub(super) fn any_saved_pane_overwritten(&self, turn: &Turn<'_>) -> bool {
         self.saved.iter().any(|(&slot, entry)| {
-            turn.layout_parent(slot).is_none() || entry.overwritten(turn, slot)
+            turn.layout_parent(slot).is_none()
+                || entry.overwritten(turn, slot)
+                || entry.changed_policy(turn, slot).is_some()
         })
     }
 }
 
 impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
-    fn ignored_edges(&self, slot: SlotId) -> Option<exact_schema::safe_area::Ignore> {
-        let site = self.node_site(slot)?;
-        let b = self
-            .plan
-            .node(site)
-            .bindings
-            .iter()
-            .map(|id| self.plan.binding(id))
-            .find(|b| {
-                b.kind == exact_plan::BindingKind::Style
-                    && b.id == exact_schema::StyleId::SafeArea as u16
-            })?;
-        let word = crate::direct(self.plan.code(b.expr), exact_plan::Opcode::Str)?;
-        exact_schema::safe_area::Ignore::from_plan(self.plan.str(exact_plan::StrId(word)))
+    pub fn presentation_request(&self, visit: u64) -> Option<StackPresentation> {
+        self.state
+            .as_ref()?
+            .split_saved_styles
+            .requests
+            .as_ref()?
+            .get(&visit)
+            .copied()
+    }
+
+    fn ignored_edges(&self, slot: SlotId) -> u8 {
+        match self
+            .core
+            .computed_style(slot)
+            .and_then(|style| style.extension(StylePropId::SAFE_AREA))
+        {
+            Some(StyleValue::Keyword(bits)) => bits as u8,
+            _ => 0,
+        }
     }
 
     /// A detached result controller may withdraw only an allocation it held.
@@ -168,6 +234,61 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             .is_some_and(|pane| pane.owner.is_some())
     }
 
+    /// A named scroll can mount or retire without a new controller measurement.
+    /// Stage the sheet changes with native headers so a refusal leaves both intact.
+    pub fn set_navigation_coverage(
+        &mut self,
+        leaving: &[SlotId],
+        entering: &[SlotId],
+        bars: impl Iterator<Item = (SlotId, Option<bool>)>,
+    ) -> Result<bool, exact_core::CoreVerdict> {
+        let mut updates = Vec::new();
+        let mut changed = !leaving.is_empty() || !entering.is_empty();
+        if let Some(state) = self.state.as_ref() {
+            for (slot, bar) in bars {
+                let Some(pane) = state.split_saved_styles.saved.get(&slot) else {
+                    continue;
+                };
+                if pane.policy.sheet_bar == bar
+                    || !pane.owner.is_some_and(|o| o.minimum_margins.is_some())
+                {
+                    continue;
+                }
+                let mut next = pane.clone();
+                let policy = OwnerPolicy {
+                    sheet_bar: bar,
+                    ..pane.policy
+                };
+                let resize = next.set_owner(pane.owner, policy);
+                changed |= resize;
+                updates.push((slot, next, resize, pane.overrides()));
+            }
+        }
+        if changed {
+            self.core.turn(|turn| {
+                for &id in leaving {
+                    turn.set_covered(id, false)?;
+                }
+                for &id in entering {
+                    turn.set_covered(id, true)?;
+                }
+                for (slot, pane, resize, previous) in &mut updates {
+                    if *resize {
+                        pane.apply(turn, *slot, *previous)?;
+                        turn.set_owner(*slot, pane.owner, pane.container())?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(state) = self.state.as_mut() {
+            for (slot, pane, _, _) in updates {
+                state.split_saved_styles.saved.insert(slot, pane);
+            }
+        }
+        Ok(changed)
+    }
+
     /// Stage one mounted route's allocation in the same transaction as layout.
     pub fn update_owner(
         &mut self,
@@ -175,6 +296,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         owner: Option<OwnerBlock>,
         modal_route: Option<u32>,
         resize_content: bool,
+        sheet_bar: Option<bool>,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -196,48 +318,30 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                     style.insets[2] == StyleValue::Length(0)
                         && (pinned || style.height == StyleValue::Auto)
                 }));
-        let owner = owner.map(|mut block| {
-            let ignore = self.ignored_edges(slot).unwrap_or_default();
-            block.reserved = if block.cover {
-                0
-            } else {
-                15 & !ignore.container
-            };
-            if resize_content && !ignore.keyboard {
-                block.reserved |= 16;
-            }
-            block
-        });
-        if pane.owner == owner && pane.intrinsic_height == intrinsic_height {
+        let policy = OwnerPolicy {
+            resize_content,
+            sheet_bar,
+            ignored: self.ignored_edges(slot),
+        };
+        let previous = pane.overrides();
+        let policy_changed = pane.policy != policy;
+        let changed = pane.set_owner(owner, policy) || pane.intrinsic_height != intrinsic_height;
+        if changed {
+            pane.intrinsic_height = intrinsic_height;
+            self.core.turn(|turn| {
+                pane.apply(turn, slot, previous)?;
+                turn.set_owner(slot, pane.owner, pane.container())
+            })?;
+        } else if !policy_changed {
             return Ok(false);
         }
-        let previous = pane.overrides();
-        if let Some(block) = owner {
-            pane.clearance = block.band;
-            retain_edges(&mut pane.clearance, block.reserved);
-            if block.reserved & 16 != 0 {
-                // Physical regions overlap. Preserve the full measurement for
-                // readers even if the keyboard covers the entire content box.
-                let keys = block
-                    .keyboard
-                    .unwrap_or_default()
-                    .min(block.size.height - pane.clearance[0]);
-                pane.clearance[2] = pane.clearance[2].max(keys);
-            }
-        }
-        pane.owner = owner;
-        pane.intrinsic_height = intrinsic_height;
-        self.core.turn(|turn| {
-            pane.apply(turn, slot, previous)?;
-            turn.set_owner(slot, owner, pane.container())
-        })?;
         let saved = &mut self.state.as_mut().unwrap().split_saved_styles.saved;
         if pane.container().is_none() {
             saved.remove(&slot);
         } else {
             saved.insert(slot, pane);
         }
-        Ok(true)
+        Ok(changed)
     }
 
     /// Depth of the nearest reported band's overlap with a box, in layout units.
@@ -254,9 +358,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         document: Option<OwnerBlock>,
     ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
         let mut terms = self.observe_port(slot, document)?;
-        if let Some(ignore) = self.ignored_edges(slot) {
-            retain_edges(&mut terms.0, !ignore.container);
-        }
+        retain_edges(&mut terms.0, !self.ignored_edges(slot));
         Some(terms)
     }
 
@@ -265,6 +367,41 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         slot: SlotId,
         document: Option<OwnerBlock>,
     ) -> Option<([i32; 4], [i32; 4], i64, Option<i32>)> {
+        let OwnerFrame {
+            owner,
+            rect: [x, y, width, height],
+            consumed,
+        } = self.owner_frame(slot, document)?;
+        let owner = owner?;
+        if consumed {
+            return Some(([0; 4], [0; 4], i64::MAX, None));
+        }
+        let overlap = owner.overlap(x, y, width, height);
+        let gaps = [
+            y,
+            i64::from(owner.size.width) - x - width,
+            i64::from(owner.size.height) - y - height,
+            x,
+        ];
+        let mut reach = [0; 4];
+        for (i, gap) in gaps.into_iter().enumerate() {
+            if !owner.cover && gap == i64::from(owner.band[i]) {
+                reach[i] = owner.band[i];
+            }
+        }
+        Some((
+            overlap,
+            reach,
+            (gaps[2] - i64::from(reach[2])).max(0),
+            owner.keyboard,
+        ))
+    }
+
+    pub(super) fn owner_frame(
+        &self,
+        slot: SlotId,
+        document: Option<OwnerBlock>,
+    ) -> Option<OwnerFrame> {
         let saved = &self.state.as_ref()?.split_saved_styles.saved;
         let mut id = slot;
         let mut layout = self.core.layout_output(id)?;
@@ -275,29 +412,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
             x += i64::from(layout.rect.x);
             y += i64::from(layout.rect.y);
             let reported = saved.get(&id).and_then(|pane| pane.owner);
-            if let Some(owner) = reported.or_else(|| document.filter(|_| layout.parent.is_none())) {
-                if consumed {
-                    return Some(([0; 4], [0; 4], i64::MAX, None));
-                }
-                let overlap = owner.overlap(x, y, width, height);
-                let gaps = [
-                    y,
-                    i64::from(owner.size.width) - x - width,
-                    i64::from(owner.size.height) - y - height,
-                    x,
-                ];
-                let mut reach = [0; 4];
-                for (i, gap) in gaps.into_iter().enumerate() {
-                    if !owner.cover && gap == i64::from(owner.band[i]) {
-                        reach[i] = owner.band[i];
-                    }
-                }
-                return Some((
-                    overlap,
-                    reach,
-                    (gaps[2] - i64::from(reach[2])).max(0),
-                    owner.keyboard,
-                ));
+            if reported.is_some() || layout.parent.is_none() {
+                return Some(OwnerFrame {
+                    owner: reported.or(document),
+                    rect: [x, y, width, height],
+                    consumed,
+                });
             }
             id = layout.parent?;
             layout = self.core.layout_output(id)?;
@@ -307,6 +427,12 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                 .is_some_and(|e| e.scroll().is_some());
         }
     }
+}
+
+pub(super) struct OwnerFrame {
+    pub(super) owner: Option<OwnerBlock>,
+    pub(super) rect: [i64; 4],
+    pub(super) consumed: bool,
 }
 
 fn retain_edges(depths: &mut [i32; 4], mask: u8) {
@@ -408,11 +534,23 @@ pub(super) fn apply_column_styles(
     let saved = &mut state.split_saved_styles.saved;
     saved.retain(|&slot, _| turn.layout_parent(slot).is_some());
     for (&slot, pane) in saved.iter_mut() {
-        if pane.owner.is_some() && pane.overwritten(turn, slot) {
-            pane.apply(turn, slot, pane.overrides())?;
+        let previous = pane.overrides();
+        if pane
+            .changed_policy(turn, slot)
+            .is_some_and(|policy| pane.set_owner(pane.owner, policy))
+        {
+            pane.apply(turn, slot, previous)?;
+            turn.set_owner(slot, pane.owner, pane.container())?;
+        } else if pane.owner.is_some() && pane.overwritten(turn, slot) {
+            pane.apply(turn, slot, previous)?;
         }
     }
-    if !has_splits && !has_modal_bounds && saved.values().all(|p| p.bounds.is_none()) {
+    let requests = &mut state.split_saved_styles.requests;
+    if !has_splits
+        && !has_modal_bounds
+        && requests.is_none()
+        && saved.values().all(|p| p.bounds.is_none())
+    {
         return Ok(());
     }
     let Some(routes) = state.routes.as_ref() else {
@@ -427,12 +565,34 @@ pub(super) fn apply_column_styles(
     let Some(router) = routes.router(router_value) else {
         return Ok(());
     };
-    let projected = project_stacks_for_viewport(
+    // Read the staged key and presentation together. Layout and publication
+    // must agree on which visit owns each set of modal bounds.
+    use crate::vocab::PropId;
+    let sites = turn.split_sites(
+        PropId::NavigationSplit as u16,
+        PropId::NavigationPresentation as u16,
+    );
+    if let Some(map) = requests {
+        map.clear();
+        for &(slot, visit) in &sites.keyed {
+            if let Some(text) = sites.presentations.get(&slot) {
+                let request = match text.try_string()?.as_str() {
+                    "modal" => StackPresentation::Sheet,
+                    "push" => StackPresentation::Push,
+                    "fullscreen" => StackPresentation::FullScreen,
+                    _ => continue,
+                };
+                map.insert(visit, request);
+            }
+        }
+    }
+    let projected = project_stacks_with_presentation_requests(
         &routes.table,
         &router,
         routes.presentations(),
         routes.splits(),
         geom,
+        |visit| requests.as_ref()?.get(&visit).copied(),
     );
     // Drop stale modal_bounds entries whose modal_group is no longer projected on the router,
     // even if the outlet is temporarily unmounted.
@@ -448,7 +608,6 @@ pub(super) fn apply_column_styles(
         .modal_bounds
         .retain(|group, _| active_groups.contains(group));
 
-    let sites = turn.split_sites(crate::vocab::PropId::NavigationSplit as u16);
     if sites.outlets.is_empty() || (sites.keyed.is_empty() && sites.placeholders.is_empty()) {
         return Ok(());
     }
@@ -473,7 +632,8 @@ pub(super) fn apply_column_styles(
     for item in &projected {
         if let Some(group) = item.modal_group {
             let wire_group = u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
-            let fit_content = route_uses_fit_content_detent(plan, item.route);
+            let fit_content = item.presentation == StackPresentation::Sheet
+                && route_uses_fit_content_detent(plan, item.route);
             let modal_size =
                 state
                     .split_saved_styles

@@ -6,8 +6,18 @@ pub(super) const DATA: SourceLinks = SOURCES
     .with_members()
     .with_pages()
     .with_viewport()
+    .with_geometry()
     .with_host_facts()
     .with_page();
+
+pub(super) fn layout_readers(selectors: &mut String, admission: &exact_core_plan::Admission) {
+    if admission.used.contains_key("resource.exactViewport") {
+        selectors.push_str(".with_viewport()");
+    }
+    if admission.used.contains_key("resource.exactGeometry") {
+        selectors.push_str(".with_geometry()");
+    }
+}
 
 pub(super) const fn dynamic_theme(
     mut theme: exact_core_plan::ThemeLink,

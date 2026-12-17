@@ -1,0 +1,33 @@
+routes nav:
+  trip "/":
+    details "/details"
+
+component Packing:
+  state destination = ""
+  state reminder = "Bring water"
+  state notes = ""
+  derive expanded = top(nav).name == "details"
+  action rename(value: string):
+    destination = value
+  action edit(value: string):
+    reminder = value
+  action write(value: string):
+    notes = value
+  action show:
+    nav = push(nav, path("details"))
+  action hide:
+    nav = back(nav)
+  view:
+    scroll display="flex" flex-direction="column" width="100%" height="100%" box-sizing="border-box" padding=20 gap=8 background-color="-exact-secondary-background":
+      text "Packing list" color="-exact-label" font-size="1.5625rem" font-weight=600 flex-shrink=0 white-space="pre-wrap" min-height="2.125rem"
+      text "Destination" color="-exact-label" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
+      input value=destination input=rename submit=show aria-label="Destination" placeholder="Enter a place" height=40 min-height="1.5625rem"
+      if expanded:
+        text "Reminder" color="-exact-label" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
+        input value=reminder input=edit submit=hide aria-label="Reminder" height=40 min-height="1.5625rem"
+        button "Hide reminder" press=hide height="2.25rem"
+      else:
+        button "Show reminder" press=show height="2.25rem"
+      text "Things to pack" color="-exact-label" font-size="0.9375rem" flex-shrink=0 height="1.25rem"
+      textarea value=notes input=write aria-label="Things to pack" flex=1 min-height=58
+      text "Changes last until you close the window." color="-exact-secondary-label" font-size="0.875rem" flex-shrink=0 white-space="pre-wrap" min-height="1.25rem"

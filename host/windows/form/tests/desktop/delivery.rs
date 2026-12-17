@@ -20,8 +20,12 @@ fn edit(i: usize) -> Edit {
 fn seeded_held_engine_preserves_the_tail_through_close() {
     let (mut queue, events) = Queue::channel();
     let view = Viewport {
+        text_scale: 1.,
+        offset: 0,
         pixels: (777, 512),
         dpi: 144,
+        #[cfg(windows)]
+        contrast: None,
     };
     let total = EVENT_CAPACITY * 5 + 51;
     for i in 0..total {
@@ -50,6 +54,7 @@ fn seeded_held_engine_preserves_the_tail_through_close() {
             displayed: last.displayed,
         })
         .unwrap();
+    queue.post(Event::Back).unwrap();
     queue.post(Event::Paint(view)).unwrap();
     queue.post(Event::Close).unwrap();
     for i in 1..total {
@@ -68,6 +73,7 @@ fn seeded_held_engine_preserves_the_tail_through_close() {
     assert!(
         matches!(events.try_recv(), Ok(Event::Press {button: b, displayed}) if b == button && displayed == last.displayed)
     );
+    assert!(matches!(events.try_recv(), Ok(Event::Back)));
     assert!(matches!(events.try_recv(), Ok(Event::Paint(v)) if v == view));
     assert!(matches!(events.try_recv(), Ok(Event::Close)));
     assert!(events.try_recv().is_err());

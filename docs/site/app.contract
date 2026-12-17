@@ -268,7 +268,7 @@ routes nav:
   docsExact2ReferencePitfallsLayout "/docs/exact2/reference/pitfalls/layout" render=build
   docsExact2ReferencePitfallsListsAndScrolling "/docs/exact2/reference/pitfalls/lists-and-scrolling" render=build
   docsExact2ReferencePitfallsNativePresentationAndNavigationIos "/docs/exact2/reference/pitfalls/native-presentation-and-navigation-ios" render=build
-  docsExact2ReferencePitfallsPortingAReactNativeApp "/docs/exact2/reference/pitfalls/porting-a-react-native-app" render=build
+  docsExact2ReferencePitfallsPortingAMobileApp "/docs/exact2/reference/pitfalls/porting-a-mobile-app" render=build
   docsExact2ReferencePitfallsActions "/docs/exact2/reference/pitfalls/actions" render=build
   docsExact2ReferencePitfallsSound "/docs/exact2/reference/pitfalls/sound" render=build
   docsExact2ReferencePitfallsMediaSession "/docs/exact2/reference/pitfalls/media-session" render=build

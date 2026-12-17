@@ -107,6 +107,7 @@ selection_flags! {
         wakelock: false,
         clipboard_writer: false,
         bar_menus: false,
+        arrangement: false,
         file_picker: false,
         bound_path: false,
         date_picker: false,
@@ -132,6 +133,8 @@ selection_flags! {
         pinned_headers: true,
         grouped_rows: true,
         viewport: true,
+        window_content_insets: true,
+        screen_insets: true,
         opening_cover: false,
         window_page: true,
         window_name: true,
@@ -269,22 +272,8 @@ fn plan_uses_form_controls(plan: &Plan) -> bool {
         if n.node_type != NodeType::Control as u8 {
             return false;
         }
-        let ty = n
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == PropId::Type as u16)
-            .last()
-            .and_then(|b| {
-                let (bytes, _) = plan.read_code(plan.code(b.expr));
-                let mut r = exact_plan::bytes::Reader::new(bytes);
-                let op = r.u8().ok().and_then(exact_plan::Opcode::from_wire)?;
-                if op == exact_plan::Opcode::Str {
-                    r.u32().ok().map(|s| plan.str(exact_plan::StrId(s)))
-                } else {
-                    None
-                }
-            });
+        let ty = exact_apple_tool::admit::last_prop(plan, &n, PropId::Type)
+            .and_then(|b| selection::literal_string(plan, b.expr));
         !matches!(ty, Some("button" | "progress"))
     })
 }
@@ -457,7 +446,7 @@ pub(crate) fn select_with_modules(
     let custom_fonts = exact_core_link::plan_uses_custom_fonts(plan);
     let typography =
         selection::typography(plan) || exact_core_link::plan_uses_font_typography(plan);
-    let reveal = exact_core_plan::any_command(plan, |name, _| name == "scrollIntoView");
+    let reveal = exact_core_link::plan_uses_element_scroll(plan);
     let share = exact_core_plan::any_command(plan, |name, _| name == "share");
     let open_url = exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1);
     let host_commands =
@@ -516,7 +505,8 @@ pub(crate) fn select_with_modules(
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
     let video = exact_core_link::plan_uses_video(plan);
-    let viewport = selection::appkit_viewport(plan);
+    let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
+    let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
     let mouse_press = takes_mouse_record(plan);
     let pointer = plan.handlers.iter().any(|h| {
         use exact_plan::EventKind::{Pan, Pointerdown, Pointermove, Pointerup};
@@ -650,6 +640,7 @@ pub(crate) fn select_with_modules(
         wakelock: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
+        arrangement: false,
         file_picker: false,
         bound_path: false,
         date_picker: false,
@@ -740,6 +731,8 @@ pub(crate) fn select_with_modules(
         scroll,
         virtual_lists,
         viewport,
+        window_content_insets,
+        screen_insets,
         // Only the first unconditional root is known before the worker opens its URL.
         opening_cover: worker_engine
             && viewport

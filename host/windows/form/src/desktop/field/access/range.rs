@@ -108,7 +108,7 @@ impl ITextProvider2_Impl for Provider_Impl {
         }
         let at = self.live()?.caret_offset();
         unsafe {
-            *active = (GetFocus() == self.hwnd).into();
+            *active = self.has_keyboard_focus().into();
         }
         range(self.to_object(), Some(at..at))
     }
@@ -169,6 +169,11 @@ fn advance(
     count: i32,
     expand: bool,
 ) -> Result<(usize, i32)> {
+    match kind {
+        SpanUnit::Character => return store.span_characters(point, count, expand),
+        SpanUnit::Word => return store.span_words(point, count, expand),
+        _ => {}
+    }
     let mut moved = 0;
     while moved != count {
         let next = store.span_step(point, kind, count > 0)?;
@@ -182,6 +187,16 @@ fn advance(
 }
 
 impl Text {
+    #[allow(non_upper_case_globals)]
+    fn attribute(&self, id: UIA_TEXTATTRIBUTE_ID) -> Result<Option<bool>> {
+        let store = self.owner.live()?;
+        Ok(match id {
+            UIA_IsReadOnlyAttributeId => Some(store.is_read_only()),
+            UIA_IsHiddenAttributeId | UIA_IsItalicAttributeId => Some(false),
+            _ => None,
+        })
+    }
+
     fn at(&self) -> Range<usize> {
         self.span.borrow().range()
     }
@@ -237,21 +252,15 @@ impl ITextRangeProvider_Impl for Text_Impl {
         let store = self.owner.live()?;
         self.set(enclosing(&store, self.at().start, unit(kind)?)?)
     }
-    #[allow(non_upper_case_globals)]
     fn FindAttribute(
         &self,
         id: UIA_TEXTATTRIBUTE_ID,
         value: &VARIANT,
         _: BOOL,
     ) -> Result<ITextRangeProvider> {
-        if matches!(
-            id,
-            UIA_IsReadOnlyAttributeId | UIA_IsHiddenAttributeId | UIA_IsItalicAttributeId
-        ) && !bool::try_from(value)?
-        {
-            self.Clone()
-        } else {
-            Err(Error::empty())
+        match self.attribute(id)? {
+            Some(actual) if actual == bool::try_from(value)? => self.Clone(),
+            _ => Err(Error::empty()),
         }
     }
     fn FindText(&self, text: &BSTR, backward: BOOL, ignore: BOOL) -> Result<ITextRangeProvider> {
@@ -273,14 +282,10 @@ impl ITextRangeProvider_Impl for Text_Impl {
         let start = at.start + found as usize;
         range(self.owner.clone(), Some(start..start + text.len()))
     }
-    #[allow(non_upper_case_globals)]
     fn GetAttributeValue(&self, id: UIA_TEXTATTRIBUTE_ID) -> Result<VARIANT> {
-        self.owner.live()?;
-        Ok(match id {
-            UIA_IsReadOnlyAttributeId | UIA_IsHiddenAttributeId | UIA_IsItalicAttributeId => {
-                false.into()
-            }
-            _ => unsafe { UiaGetReservedNotSupportedValue()? }.into(),
+        Ok(match self.attribute(id)? {
+            Some(value) => value.into(),
+            None => unsafe { UiaGetReservedNotSupportedValue()? }.into(),
         })
     }
     fn GetBoundingRectangles(&self) -> Result<*mut SAFEARRAY> {
@@ -343,13 +348,8 @@ impl ITextRangeProvider_Impl for Text_Impl {
         count: i32,
     ) -> Result<i32> {
         let store = self.owner.live()?;
-        let (next, moved) = advance(
-            &store,
-            endpoint(&self.at(), which)?,
-            unit(kind)?,
-            count,
-            false,
-        )?;
+        let point = endpoint(&self.at(), which)?;
+        let (next, moved) = advance(&store, point, unit(kind)?, count, false)?;
         if moved != 0 {
             self.change(which, next)?;
         }
@@ -375,7 +375,11 @@ impl ITextRangeProvider_Impl for Text_Impl {
     }
     fn ScrollIntoView(&self, top: BOOL) -> Result<()> {
         self.owner.live()?.reveal_span(self.at(), top.as_bool())?;
-        unsafe { InvalidateRect(Some(self.owner.hwnd), None, false).ok() }
+        let align = WPARAM(usize::from(top.as_bool()));
+        if unsafe { SendMessageW(self.owner.hwnd, REVEAL_RANGE, Some(align), None) }.0 == 0 {
+            return Err(HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32).into());
+        }
+        Ok(())
     }
     fn GetChildren(&self) -> Result<*mut SAFEARRAY> {
         ranges(&[])

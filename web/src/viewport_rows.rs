@@ -1,11 +1,18 @@
 //! Document viewport declarations and their shape projections.
 
 use super::{
-    keyed, platform, platforms, topology, value, viewport_field, viewport_placeholder,
-    viewport_size, Checked, Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
+    keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
+    Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
 };
 use exact_plan::TypeKind;
 use exact_plan_analysis::viewport_reads::Reads;
+
+pub(crate) fn viewport_field(name: &str) -> bool {
+    viewport_size(name).is_some()
+        || name == "pointer"
+        || constant_field(name)
+        || topology::Field::named(name).is_some()
+}
 
 pub(crate) fn viewport_admit(
     plan: &Plan,
@@ -36,7 +43,10 @@ pub(crate) fn viewport_admit(
             let name = plan.str(plan.field(field).name);
             if matches!(
                 name,
-                "accessibilityTextSize" | "prefersReducedMotion" | "prefersReducedTransparency"
+                "accessibilityTextSize"
+                    | "arrangementAvailable"
+                    | "prefersReducedMotion"
+                    | "prefersReducedTransparency"
             ) && plan.type_(plan.field(field).ty).kind != TypeKind::Bool
             {
                 return Err((row.name, format!("declare viewport.{name} as bool")));
@@ -60,7 +70,7 @@ pub(crate) fn viewport_admit(
             {
                 return Err((row.name, format!("declare viewport.{name} as number")));
             }
-            if matches!(name, "prefersColorScheme" | "displayMode")
+            if matches!(name, "prefersColorScheme" | "displayMode" | "screenReader")
                 && plan.type_(plan.field(field).ty).kind != TypeKind::String
             {
                 return Err((row.name, format!("declare viewport.{name} as string")));
@@ -118,11 +128,18 @@ fn projected_viewport(plan: &Plan, reads: &Reads, gated: bool) -> bool {
         || gated
 }
 
+fn constant_field(name: &str) -> bool {
+    matches!(
+        name,
+        "screenReader" | "accessibilityTextSize" | "arrangementAvailable"
+    )
+}
+
 fn sampled_fields(reads: &Reads) -> impl Iterator<Item = &'static str> + '_ {
     exact_plan_analysis::viewport::FIELDS
         .iter()
         .copied()
-        .filter(|name| *name != "accessibilityTextSize" && reads.reads(name))
+        .filter(|name| !constant_field(name) && reads.reads(name))
 }
 
 fn viewport_sample(name: &str) -> Option<String> {
@@ -233,7 +250,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
         });
     let default = |name: &str| match name {
         // Browsers have no native accessibility text categories.
-        "accessibilityTextSize" => Ok("false".to_owned()),
+        "accessibilityTextSize" | "arrangementAvailable" => Ok("false".to_owned()),
         "safeAreaBottom" => Ok("0".to_owned()),
         "devicePixelRatio" if !optional_density => Ok("1".to_owned()),
         _ => value(&baked.field(name).expect("admitted viewport fact")),
@@ -241,7 +258,7 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     for f in plan.type_(row.ty).fields.iter() {
         let name = plan.str(plan.field(f).name);
         names.push(name);
-        if name == "accessibilityTextSize" {
+        if constant_field(name) {
             values.push(default(name)?);
             continue;
         }
@@ -311,7 +328,8 @@ pub(crate) fn platform_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Check
     for (i, name) in names.iter().enumerate() {
         let check = match *name {
             "pointer" => "n==='fine'||n==='coarse'||n==='none'".to_owned(),
-            "accessibilityTextSize" => "n===false".to_owned(),
+            "screenReader" => "n==='unknown'".to_owned(),
+            "accessibilityTextSize" | "arrangementAvailable" => "n===false".to_owned(),
             "devicePixelRatio" if optional_density => {
                 "n===null||(Number.isFinite(n)&&n>0)".to_owned()
             }

@@ -67,6 +67,8 @@ impl crate::Links {
                     || (DATA && support::MUTATION_WORK.contains(&key))
                     || (data.is_some_and(|d| d.viewport.is_some())
                         && matches!(key, "resource.exactViewport" | "completion.exactViewport"))
+                    || (data.is_some_and(|d| d.geometry.is_some())
+                        && matches!(key, "resource.exactGeometry" | "completion.exactGeometry"))
                     || (routed && key == "command.openWindow")
                     || (controls && Self::controls_support::<SELECT>(key))
                     || (data.is_some_and(|d| d.terminal_surface.is_some())
