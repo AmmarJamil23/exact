@@ -706,6 +706,7 @@ final class SceneScrollView: NSScrollView {
 
   private func handleBoundsDidChange() {
     sectionHeaders.position(self)
+    if let host { host.geometryObservers.moved(host, nodeId) }
     // A jump during release is not a drag away from the pending end.
     let releasing = isKnobDragging && NSApp.currentEvent?.type == .leftMouseUp
     if releasing && pendingPosition != nil { return }

@@ -1,0 +1,194 @@
+import AppKit
+
+class SessionViewBase: NSView {
+  let geometryObservers = MacGeometryObservers()
+}
+
+@MainActor final class MacGeometryObservers {
+  private struct Root: Equatable {
+    let node, generation: UInt32
+  }
+
+  private struct Reading {
+    let generation: UInt32
+    var size: CGSize?
+    var root: Root?
+    var inside: Bool?
+  }
+
+  private var session: UInt64 = 0
+  private var generation: UInt32 = 0
+  private var revision: UInt64 = 0
+  private var readings = [UInt32: Reading]()
+  private var order = [UInt32]()
+  private var byRoot = [UInt32: [UInt32]]()
+  private var dirty = Set<UInt32>()
+  private var layout = false
+  private(set) var scheduled = false
+
+  func applied(_ host: SessionView, _ change: Revision, _ accepted: Bool) {
+    guard accepted, let scene = host.snapshot else {
+      revision = 0
+      return
+    }
+    let header = change.header
+    guard header.revision == scene.header.revision else { return }
+    if session != header.session || generation != header.generation {
+      readings.removeAll()
+      order.removeAll()
+      session = header.session
+      generation = header.generation
+    }
+    revision = header.revision
+    for row in change.removals
+    where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
+      readings[UInt32(truncatingIfNeeded: row.key)] = nil
+    }
+    order.removeAll { id in
+      guard let node = scene.node(id), let site: ExactSceneSite = scene.row(id, .site),
+        site.resize | site.intersect != 0
+      else {
+        readings[id] = nil
+        return true
+      }
+      // A recycled row can keep identical side records across a generation change.
+      if readings[id]?.generation != node.generation {
+        readings[id] = Reading(generation: node.generation)
+      }
+      return false
+    }
+    for site in change.sites where site.resize | site.intersect != 0 {
+      let id = site.node
+      guard readings[id] == nil, let node = scene.node(id) else { continue }
+      readings[id] = Reading(generation: node.generation)
+      order.append(id)
+    }
+    dirty.removeAll(keepingCapacity: true)
+    byRoot.removeAll(keepingCapacity: true)
+    layout = !order.isEmpty
+    if layout { schedule(host) }
+  }
+
+  func moved(_ host: SessionView, _ root: UInt32) {
+    guard !layout, byRoot[root] != nil else { return }
+    dirty.insert(root)
+    schedule(host)
+  }
+
+  private func schedule(_ host: SessionView, after delay: Double = 0) {
+    guard !scheduled else { return }
+    scheduled = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak host] in
+      guard let host else { return }
+      self.drain(host)
+    }
+  }
+
+  private func drain(_ host: SessionView) {
+    scheduled = false
+    guard !host.retired, let handle = host.session, let scene = host.snapshot,
+      revision != 0, scene.header.session == session, scene.header.generation == generation,
+      scene.header.revision == revision
+    else { return }
+    let reindex = layout
+    let roots = dirty
+    layout = false
+    let targets = reindex ? order : roots.sorted().flatMap { byRoot[$0] ?? [] }
+    dirty.removeAll(keepingCapacity: true)
+    if reindex { byRoot.removeAll(keepingCapacity: true) }
+    // A pass posts at most four readings so a large mount cannot fill the input queue. A reading
+    // is kept only once posted; the pass stops at the first refusal and retries in 16 ms.
+    var posted = 0
+    var deferred = false
+    func post(_ target: ExactSceneTarget, _ kind: UInt32, _ value: String) -> Bool {
+      deferred = deferred || posted == 4 || !postAppNativeEvent(handle, target, kind, value, scene)
+      if !deferred { posted += 1 }
+      return !deferred
+    }
+    for id in targets where !deferred {
+      guard var reading = readings[id], let node = scene.node(id),
+        reading.generation == node.generation,
+        let site: ExactSceneSite = scene.row(id, .site)
+      else { continue }
+      let target = ExactSceneTarget(revision: revision, node: id, generation: node.generation)
+      if reindex && site.resize != 0 {
+        let size = CGSize(width: Double(site.content_width), height: Double(site.content_height))
+        if size != reading.size, post(target, EXACT_GEOMETRY_RESIZE, "") {
+          reading.size = size
+          readings[id] = reading
+        }
+      }
+      if site.intersect != 0 && !deferred {
+        let (root, inside, ratio) = intersection(host, scene, id, site)
+        if reindex, let root { byRoot[root.node, default: []].append(id) }
+        if reading.root != root || reading.inside != inside,
+          post(target, EXACT_GEOMETRY_INTERSECT, "\(inside ? 1 : 0),\(ratio)")
+        {
+          reading.root = root
+          reading.inside = inside
+          readings[id] = reading
+        }
+      }
+    }
+    if deferred {
+      // Moves are ignored during a layout pass, so `roots` is empty when `reindex` is set.
+      layout = reindex
+      dirty.formUnion(roots)
+      schedule(host, after: 0.016)
+    }
+    if posted > 0 { host.take() }
+  }
+
+  private func intersection(
+    _ host: SessionView, _ scene: Snapshot, _ id: UInt32, _ site: ExactSceneSite
+  ) -> (Root?, Bool, CGFloat) {
+    let (parent, frame, _) = host.placement(id, in: scene)
+    let view = host.views[id]
+    let source = view ?? parent
+    let box = view?.bounds ?? frame
+    let hidden = source.isHiddenOrHasHiddenAncestor || scene.hiddenByAuthor(id)
+    var visible = box
+    var root: Root?
+    var at = scene.parent(id)
+    let viewport = source.window === host.window ? host : source.window?.contentView ?? host
+    var port = source.convert(viewport.bounds, from: viewport)
+    while let owner = UInt32(exactly: at), let ancestor = scene.node(owner) {
+      defer { at = scene.parent(owner) }
+      guard let container = host.views[owner] else { continue }
+      let clip: ExactSceneClipRect? = scene.row(owner, .cliprect)
+      let rect =
+        clip.map {
+          CGRect(
+            x: Double($0.x), y: Double($0.y), width: Double($0.width), height: Double($0.height))
+        } ?? container.bounds
+      let info: ExactSceneSite? = scene.row(owner, .site)
+      if let scroll = container as? NSScrollView {
+        let content = scroll.contentView
+        port = source.convert(content.bounds, from: content)
+      } else if info?.observer_root == 1 {
+        port = source.convert(rect, from: container)
+      } else {
+        if clip != nil { visible = visible.intersection(source.convert(rect, from: container)) }
+        continue
+      }
+      root = Root(node: owner, generation: ancestor.generation)
+      break
+    }
+    guard !hidden else { return (root, false, 0) }
+    func margin(_ value: Float, _ bit: UInt32, _ extent: CGFloat) -> CGFloat {
+      CGFloat(value) * (site.margin_percent & bit == 0 ? 1 : extent / 100)
+    }
+    let top = margin(site.margin.0, 1, port.height)
+    let right = margin(site.margin.1, 2, port.width)
+    let bottom = margin(site.margin.2, 4, port.height)
+    let left = margin(site.margin.3, 8, port.width)
+    let width = port.width + left + right
+    let height = port.height + top + bottom
+    guard width >= 0, height >= 0 else { return (root, false, 0) }
+    port = CGRect(x: port.minX - left, y: port.minY - top, width: width, height: height)
+    visible = visible.intersection(port)
+    guard !visible.isNull else { return (root, false, 0) }
+    let area = box.width * box.height
+    return (root, true, area > 0 ? min(1, visible.width * visible.height / area) : 1)
+  }
+}

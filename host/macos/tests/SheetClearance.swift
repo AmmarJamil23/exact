@@ -1,5 +1,9 @@
 import AppKit
 
+struct MacGeometryObservers {
+  func moved(_ host: SessionView, _ root: UInt32) {}
+}
+
 class RecordingScrollView: NSScrollView {
   var insetWrites = 0
   override var contentInsets: NSEdgeInsets { didSet { insetWrites += 1 } }

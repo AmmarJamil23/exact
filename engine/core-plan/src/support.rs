@@ -129,6 +129,12 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         {
             None
         }
+        #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+        "handlers.event.resize" | "handlers.event.intersect"
+            if host != crate::AdmissionHost::AppKit =>
+        {
+            None
+        }
         "style.resize" if host != crate::AdmissionHost::AppKit => None,
         "style.background_image" if !apple => None,
         "style.layout_transition" | "style.rotate" | "style.rotate_axis"

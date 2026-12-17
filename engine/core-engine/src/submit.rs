@@ -20,6 +20,8 @@ pub enum ExternalHrefOutcome {
 }
 
 pub(super) struct Receiver {
+    #[cfg(exact_geometry_observers)]
+    pub readings: input::observations::Readings,
     pub(super) epoch: reply_authority::ReplyEpoch,
     pub captured: bool,
     #[cfg(exact_native)]
@@ -34,6 +36,8 @@ pub(super) struct Receiver {
 impl Receiver {
     pub fn new(epoch: reply_authority::ReplyEpoch) -> Self {
         Self {
+            #[cfg(exact_geometry_observers)]
+            readings: Default::default(),
             epoch,
             captured: false,
             #[cfg(exact_native)]
@@ -679,6 +683,15 @@ where
             }
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } if captured => {
+                #[cfg(exact_geometry_observers)]
+                if matches!(
+                    kind,
+                    exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect
+                ) {
+                    return (revision == target.revision && generation == target.generation)
+                        .then_some(*input)
+                        .ok_or(Verdict::Dropped);
+                }
                 if kind == exact_scene::NativeEvent::IntrinsicSize {
                     return (revision == target.revision && generation == target.generation)
                         .then_some(*input)

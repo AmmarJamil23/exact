@@ -525,6 +525,10 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    #[cfg(exact_geometry_observers)]
+                    exact_scene::NativeEvent::Resize => EventKind::Resize,
+                    #[cfg(exact_geometry_observers)]
+                    exact_scene::NativeEvent::Intersect => EventKind::Intersect,
                 },
             ),
             Event::KeyboardHeight { points }

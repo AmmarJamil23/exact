@@ -6,7 +6,7 @@ import Foundation
 /// Flipped, layer-backed AppKit host view owning one Exact 3 session (`LLP 1252` D1/D3, `P12`).
 /// Installs strictly ONE viewport-level `NSTrackingArea` (never per-node tracking areas or
 /// `resetCursorRects()` overrides).
-final class SessionView: NSView {
+final class SessionView: SessionViewBase {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
@@ -471,6 +471,7 @@ final class SessionView: NSView {
         defer { CATransaction.commit() }
         try apply(revision)
         let accepted = acknowledgeAppRevision(self, session, &ack)
+        geometryObservers.applied(self, revision, accepted)
         MacImageResults.finish(self, accepted)
         completeModuleCommands(self, accepted)
         settleMacAccessory(self)
@@ -506,6 +507,7 @@ final class SessionView: NSView {
         }
       }
     } catch {
+      geometryObservers.applied(self, revision, false)
       MacImageResults.finish(self, false)
       completeModuleCommands(self, false)
       // Other factories in this revision may already have queued events.
@@ -705,7 +707,9 @@ final class SessionView: NSView {
       }
     }
     let script = probeArgument("--exact-script")
-    if script != nil || routeSheets.front != nil || routeSheets.transitioning {
+    if script != nil || geometryObservers.scheduled || routeSheets.front != nil
+      || routeSheets.transitioning
+    {
       runProbeScriptAsync(script ?? "") { [weak self] scriptMetrics in
         self?.finishProbeEmission(
           report: report, png: png, scriptMetrics: script == nil ? [:] : scriptMetrics)
@@ -894,7 +898,7 @@ final class SessionView: NSView {
       while true {
         // Both the next target and the final report depend on the last local turn.
         // Worker wakes and app replies need the main queue to make progress.
-        if routeSheets.probePending || !macLocalTurnsSettled(self) {
+        if geometryObservers.scheduled || routeSheets.probePending || !macLocalTurnsSettled(self) {
           let limit = (i == index ? deadline : nil) ?? (.now() + 5)
           guard !retired, DispatchTime.now() < limit else {
             return presentRefusal("probe could not finish local work after step \(i)")

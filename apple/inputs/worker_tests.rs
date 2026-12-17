@@ -1481,3 +1481,58 @@ fn discrete_wheel_keeps_separate_identities_across_input_boundaries() {
             && tick()
     });
 }
+
+#[cfg(all(exact_native, exact_geometry_observers))]
+#[test]
+fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
+    let bytes = contract::compile("component App:\n  view:\n    text \"Hello\" width=\"100%\"\n")
+        .unwrap()
+        .encode();
+    unsafe {
+        let raw = grid_worker(&bytes, 11, 16.);
+        let wake = attach_wake(raw);
+        let first = wait_revision(raw, &wake);
+        let node = &first.nodes[0];
+        let target = Target::new(first.header.revision, node.node, node.generation);
+        let identity = *exact_worker_shown_identity(raw);
+        let session = &mut *raw.cast::<WorkerSession>();
+        // Stall the worker in the wake that follows this resize, so input accumulates.
+        let hold = wake.count.lock().unwrap();
+        let viewport = Viewport {
+            width: 410.,
+            height: 700.,
+            font: 16.,
+        };
+        session.worker.as_ref().unwrap().resize(viewport).unwrap();
+        let observe = |kind| Event::Native {
+            target,
+            kind,
+            request: 0,
+            value: String::new(),
+        };
+        let mut deferred = Vec::new();
+        for kind in [
+            exact_scene::NativeEvent::Resize,
+            exact_scene::NativeEvent::Intersect,
+        ] {
+            let mut admitted = 0;
+            while session.queue_input(target, identity, observe(kind), ptr::null_mut()) {
+                admitted += 1;
+                assert!(admitted <= 2 * WORKER_QUEUE_CAPACITY, "queue never filled");
+            }
+            deferred.push(session.error.clone());
+        }
+        let pressed = session.queue_input(
+            target,
+            identity,
+            Event::Press { node: target.node },
+            ptr::null_mut(),
+        );
+        let error = session.error.clone();
+        drop(hold);
+        exact_worker_free(raw);
+        assert_eq!(deferred, ["", ""], "a geometry reading failed the session");
+        assert!(!pressed);
+        assert_eq!(error, "worker input QueueFull");
+    }
+}

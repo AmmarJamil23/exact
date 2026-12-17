@@ -33,6 +33,19 @@ pub(crate) fn emit_optional_host_links(
     header: &mut String,
     swift: &mut String,
 ) {
+    swift.push_str(if selected.archive_plan.geometry_observers {
+        include_str!("../swift/GeometryObservers.swift")
+    } else {
+        r#"
+typealias SessionViewBase = NSView
+extension SessionView {
+  @inline(__always) var geometryObservers: SessionView { self }
+  @inline(__always) var scheduled: Bool { false }
+  @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
+  @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
+}
+"#
+    });
     if selected.scroll && selected.scroll_geometry && !selected.origin {
         if selected.worker_engine {
             header.push_str("int32_t exact_worker_next_scroll_geometry(void *, size_t *, ExactContentOwnerId *, ExactSafeAreaInsets *);\nint32_t exact_worker_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *);\n");

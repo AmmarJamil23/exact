@@ -172,6 +172,15 @@ For each reachable node, check every possible explicit role against the AppKit s
 
 Every structural bottleneck observed in exact2's AppKit host is prevented by design while respecting AppKit's actual view, layer, responder, scrolling, and accessibility contracts:
 
+**Geometry observers.** A compiled `resize` or `intersect` handler selects the scene fields,
+native input and AppKit observer together (LLP 1047.001). After acknowledgement, sample
+only mounted listener sites. Compare content sizes once per applied revision and suppress
+the exact size produced by the callback itself. Report the initial intersection and
+crossings of the nearest scroll clip or viewport, including edge contact. A clip move
+visits only its registered targets, even inside a quiet scroll interval. Reuse and detach
+invalidate the old mount. Each session owns its readings and pending delivery.
+`cargo test -p exact-macos --test geometry_observers` checks selection and native delivery.
+
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**
    - Set `window.autorecalculatesKeyViewLoop = false` and set `window.initialFirstResponder = sessionView` at attach time so AppKit never builds an implicit loop on first key.
    - Invalidate the cached order when controls move, appear, disappear or change focus eligibility. Compare focus and editing flags and crossings between empty and positive sizes on changed nodes. When an ancestor gains or loses `inert`, refresh its descendants even through layout-only groups. The scene publishes the flag on the ancestor and each native control holds its own enabled state. Text, colour and highlight edits alone keep the cached order.
