@@ -148,6 +148,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
 
@@ -894,7 +895,7 @@ extension SessionView: UINavigationControllerDelegate {
     dirtyFields[id] = nil
     composingFields[id] = nil
   }
-  func installField(_ field: UITextField) {}
+  func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func updateTestIdentifier(_ id: UInt32) {}
