@@ -4,9 +4,12 @@
   "type": "module",
   "dependencies": {
     "@sentry/browser": "11.27.0",
-    "@sentry/core": "11.27.0"
+    "@sentry/core": "11.27.0",
+    "@sentry/rrweb-snapshot": "2.48.2",
+    "@sentry/rrweb-types": "2.48.2"
   },
   "devDependencies": {
+    "@sentry/rrweb": "2.48.2",
     "esbuild": "0.28.2",
     "fake-indexeddb": "6.2.9",
     "typescript": "7.0.2"

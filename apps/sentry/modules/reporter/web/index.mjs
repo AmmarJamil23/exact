@@ -5,6 +5,7 @@ import {
 import { closeSession, makeSession } from '@sentry/core';
 import { offlineTransport } from './outbox.mjs';
 import { webProfiler } from './profile.mjs';
+import { webReplay } from './replay.mjs';
 
 const dsn = 'http://public@127.0.0.1:48761/1';
 
@@ -31,11 +32,11 @@ function exception({ name, frames }, message) {
   return value;
 }
 
-export function implementation() {
-  return createReporter(makeFetchTransport, true);
+export function implementation(context) {
+  return createReporter(makeFetchTransport, true, context);
 }
 
-export function createReporter(transport, retryOffline = false) {
+export function createReporter(transport, retryOffline = false, context) {
   const lifetime = new AbortController();
   const active = new Map();
   let client;
@@ -43,6 +44,7 @@ export function createReporter(transport, retryOffline = false) {
   let contexts;
   let session;
   let profiler;
+  let replay;
 
   function start(deployment) {
     if (client) return;
@@ -52,8 +54,9 @@ export function createReporter(transport, retryOffline = false) {
     if (deployment) {
       const rates = [deployment.tracesSampleRate, deployment.nativeProfileSampleRate];
       if (deployment.webProfile) rates.push(deployment.webProfile.sampleRate);
-      const replay = deployment.mobileReplay;
-      if (replay) rates.push(replay.sessionSampleRate, replay.onErrorSampleRate);
+      for (const config of [deployment.mobileReplay, deployment.webReplay]) {
+        if (config) rates.push(config.sessionSampleRate, config.onErrorSampleRate);
+      }
       for (const rate of rates) {
         if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error('Invalid sample rate');
       }
@@ -76,6 +79,7 @@ export function createReporter(transport, retryOffline = false) {
     contexts = deployment?.contexts ?? [];
     client = next;
     profiler = webProfiler(client, deployment?.webProfile);
+    replay = webReplay(client, deployment?.webReplay, context?.root);
     if (deployment?.trackSessions) {
       session = makeSession({ release: deployment.release, environment: deployment.environment });
       client.captureSession(session);
@@ -153,6 +157,7 @@ export function createReporter(transport, retryOffline = false) {
       if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10_000) {
         throw new Error('Invalid flush timeout');
       }
+      replay?.flush();
       await client?.flush(timeoutMs);
     },
     async beginTrace({ name, operation, parent }) {
@@ -234,6 +239,8 @@ export function createReporter(transport, retryOffline = false) {
       captureFeedback({ message, associatedEventId: eventId, source: 'custom' }, {}, newScope());
     },
     async destroy() {
+      replay?.flush();
+      replay?.stop();
       lifetime.abort();
       cancelChildren(undefined);
       await profiler?.close();

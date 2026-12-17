@@ -51,6 +51,7 @@ type ReportDeployment = {
   nativeProfileSampleRate: number,
   webProfile: ReportWebProfile?,
   mobileReplay: ReportReplay?,
+  webReplay: ReportReplay?,
   tags: ReportTag[],
   contexts: ReportSection[],
 }

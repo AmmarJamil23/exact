@@ -1,8 +1,25 @@
 import { expect, setSystemTime, test } from 'bun:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { outbox } from '../modules/reporter/web/outbox.mjs';
+import { offlineTransport, outbox } from '../modules/reporter/web/outbox.mjs';
 
 const event = id => [{ event_id: id }, [[{ type: 'event' }, { message: id }]]];
+
+test('replays go directly to the receiver without being persisted on failure', async () => {
+  const platform = Object.assign(new EventTarget(), { indexedDB: new IDBFactory() });
+  const lifetime = new AbortController();
+  const sent = [];
+  const transport = offlineTransport(() => ({
+    async send(envelope) {
+      sent.push(envelope);
+      throw new Error('offline');
+    },
+  }), 'sample', lifetime.signal, platform)({});
+  const replay = [{}, [[{ type: 'replay_event' }, {}], [{ type: 'replay_recording' }, new Uint8Array([1])]]];
+  await expect(transport.send(replay)).rejects.toThrow('offline');
+  expect(sent).toEqual([replay]);
+  expect(await outbox(platform.indexedDB, 'sample', lifetime.signal).shift()).toBeUndefined();
+  lifetime.abort();
+});
 
 test('binary attachments keep their bytes and event identity through a retry', async () => {
   const store = outbox(new IDBFactory(), 'sample', new AbortController().signal);

@@ -65,15 +65,23 @@ export function outbox(database, dsn, signal) {
   };
 }
 
-export function offlineTransport(transport, dsn, signal) {
+export function offlineTransport(transport, dsn, signal, platform = globalThis) {
   return options => {
     let database;
-    try { database = window.indexedDB; } catch {}
+    try { database = platform.indexedDB; } catch {}
     if (!database) return transport(options);
-    const retry = makeOfflineTransport(transport)({
+    const online = transport(options);
+    const retry = makeOfflineTransport(() => online)({
       ...options, createStore: () => outbox(database, dsn, signal), flushAtStartup: true,
     });
-    window.addEventListener('online', () => retry.flush(), { signal });
-    return retry;
+    platform.addEventListener('online', () => retry.flush(), { signal });
+    return {
+      flush: retry.flush,
+      send(envelope) {
+        // the sdk's offline transport persists every replay before sending it, even when online.
+        const recording = envelope[1].some(([item]) => item.type === 'replay_recording');
+        return (recording ? online : retry).send(envelope);
+      },
+    };
   };
 }

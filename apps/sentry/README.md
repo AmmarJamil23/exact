@@ -429,6 +429,34 @@ consent and retention before enabling this in a real app. See the
 and [Android](https://docs.sentry.io/platforms/android/session-replay/)
 replay guides.
 
+### Record a masked layout replay on the web
+
+The [sample](app.contract) marks a single top-level container with
+`testId="sentry-replay"`. The web recorder requires that marker as a
+direct child of the mounted app. It never falls back to the page.
+Set `webReplay: { sessionSampleRate: 0, onErrorSampleRate: 1 }` to keep
+up to a minute of masked layout history in memory until an error. Set
+`sessionSampleRate` to 1 to stream from launch. Both modes are off by
+default. Use a test page with synthetic data and consent to record.
+
+The recorder turns visible controls and text into colored boxes and
+records clicks relative to the marked area. It omits actual text, input
+values, images, URLs, console messages and network activity. Layout
+and click positions can still reveal behavior. Keep sensitive screens
+outside the recording area. Each layout is limited to 256 boxes and
+the newest snapshots share a 192 KiB budget. Recording ends after
+15 minutes without input, an hour in total, or removal of the container.
+
+Keep the page open for at least five seconds after the error. Match
+`tags.replayId` on the error to `replay_id` in the `replay_event`.
+Its paired `replay_recording` contains the rrweb timeline. The web
+reporter sends recordings online only. To test masking and playback
+locally with Playwright Chromium installed, run the browser fixture.
+
+```sh
+bun apps/sentry/tests/replay.browser.mjs
+```
+
 ### Retry an offline report
 
 Stop the receiver, send a message and copy the ID. Give the SDK time

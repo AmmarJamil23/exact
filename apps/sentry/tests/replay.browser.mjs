@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { chromium } from 'playwright-core';
+
+// test the actual wire bytes and player in a page without a server or a live dsn.
+const bundle = await build({
+  stdin: {
+    contents: `
+      import { createReporter } from '../modules/reporter/web/index.mjs';
+      import { Replayer } from '@sentry/rrweb';
+      Object.assign(window, { createReporter, Replayer });
+    `,
+    resolveDir: import.meta.dir,
+  },
+  write: false, bundle: true, platform: 'browser', minify: true,
+});
+
+const browser = await chromium.launch();
+try {
+  for (const session of [false, true]) {
+    const page = await browser.newPage();
+    const failures = [];
+    page.on('pageerror', error => failures.push(error.message));
+    await page.route('**/*', route => route.abort());
+    await page.setContent(`
+      <main><section data-testid="sentry-replay">
+        <button>Pay</button><input value="private input">
+      </section></main>
+      <aside><button style="background:rgb(11,37,95)">Other app</button></aside>
+    `);
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.evaluate(async sampled => {
+      window.items = [];
+      const mount = document.querySelector('main');
+      window.reporter = createReporter(() => ({
+        async send([, items]) { window.items.push(...items); return { statusCode: 200 }; },
+        async flush() { return true; },
+      }), false, { root: mount });
+      await reporter.initialize({ deployment: {
+        tracesSampleRate: 1, nativeProfileSampleRate: 0, release: 'test@1', environment: 'test',
+        webReplay: { sessionSampleRate: sampled ? 1 : 0, onErrorSampleRate: 1 },
+      } });
+    }, session);
+    await page.locator('aside button').click();
+    await page.locator('section button').click();
+    await page.evaluate(async () => reporter.flush({ timeoutMs: 1000 }));
+    assert.equal(await page.evaluate(() => items.length), session ? 2 : 0);
+    const id = await page.evaluate(async () => {
+      const text = document.createElement('p');
+      text.textContent = 'private text';
+      text.title = 'private attribute';
+      document.querySelector('section').appendChild(text);
+      const trace = await reporter.beginTrace({ name: 'Test', operation: 'test' });
+      const details = { userId: 'buyer', tags: [], contexts: [], attachments: [], featureFlags: [], fingerprint: [], breadcrumbs: [], trace };
+      const id = await reporter.captureException({ name: 'Test', message: 'Test', details, code: 42, frames: [], causes: [] });
+      await reporter.finishTrace({ trace, failed: true, attributes: [] });
+      await reporter.flush({ timeoutMs: 1000 });
+      return id;
+    });
+    const { metadata, events, tags } = await page.evaluate(() => {
+      const events = [], metadata = [];
+      for (const [header, data] of items) {
+        if (header.type === 'replay_event') metadata.push(data);
+        if (header.type === 'replay_recording') {
+          if (data.length !== header.length) throw new Error('wrong recording length');
+          const [segment, payload] = new TextDecoder().decode(data).split('\n');
+          if (JSON.parse(segment).segment_id !== metadata.length - 1) throw new Error('wrong segment');
+          events.push(...JSON.parse(payload));
+        }
+      }
+      return { metadata, events, tags: items.find(([h]) => h.type === 'event')[1].tags };
+    });
+    assert.equal(metadata.length, session ? 2 : 1);
+    assert.equal(metadata.at(-1).replay_type, session ? 'session' : 'buffer');
+    assert.equal(metadata[0].replay_id, tags.replayId);
+    assert.deepEqual(metadata.at(-1).error_ids, [id]);
+    assert.equal(metadata.at(-1).trace_ids.length, 1);
+    assert.equal(events.filter(item => item.type === 3).length, 1);
+    assert.doesNotMatch(JSON.stringify({ metadata, events }), /private|Other app|11, 37, 95|buyer/);
+    const boxes = await page.evaluate(async events => {
+      const player = new Replayer(events, { root: document.querySelector('aside') });
+      const counts = [];
+      for (const time of [0, events.at(-1).timestamp - events[0].timestamp + 50]) {
+        player.pause(time);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const body = document.querySelector('iframe').contentDocument.body;
+        if (body.textContent) throw new Error('replay contains text');
+        counts.push(body.children.length);
+      }
+      player.destroy();
+      return counts;
+    }, events);
+    assert.ok(boxes[0] > 0 && boxes[1] > boxes[0]);
+    await page.evaluate(async () => {
+      const root = document.querySelector('section');
+      root.replaceWith(root.cloneNode(true));
+      document.querySelector('section button').click();
+      await reporter.destroy();
+    });
+    assert.equal(await page.evaluate(() => items.filter(([h]) => h.type === 'replay_event').length), metadata.length);
+    assert.deepEqual(failures, []);
+    await page.close();
+  }
+} finally {
+  await browser.close();
+}

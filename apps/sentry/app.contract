@@ -35,7 +35,7 @@ component App:
     if !busy && note.trim() != "" && eventId != "" && feedbackId != eventId:
       send reply = sendFeedback(eventId, note.trim())
   view:
-    column padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
+    column testId="sentry-replay" padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
       text "Sentry Local" font-size=26 font-weight=600
       if failed(reporting):
         text "Couldn’t start reporting."

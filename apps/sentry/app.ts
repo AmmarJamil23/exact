@@ -12,6 +12,7 @@ export async function startReporting(): Promise<boolean> {
       nativeProfileSampleRate: 0,
       webProfile: webProfile(0),
       mobileReplay: null,
+      webReplay: null,
       tags: [{ key: 'example', value: 'checkout' }],
       contexts: [],
     },

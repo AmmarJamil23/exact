@@ -44,13 +44,15 @@ final class ReporterModule: ExactModule {
       (0...1).contains(args.deployment.nativeProfileSampleRate),
       (0...1).contains(args.deployment.webProfile?.sampleRate ?? 0)
     else { throw ReportError.invalidSampleRate }
-    if let replay = args.deployment.mobileReplay {
+    for replay in [args.deployment.mobileReplay, args.deployment.webReplay].compactMap({ $0 }) {
       guard (0...1).contains(replay.sessionSampleRate), (0...1).contains(replay.onErrorSampleRate)
       else { throw ReportError.invalidSampleRate }
-      #if os(iOS)
-        guard args.deployment.trackSessions else { throw ReportError.replayRequiresSessions }
-      #endif
     }
+    #if os(iOS)
+      if args.deployment.mobileReplay != nil && !args.deployment.trackSessions {
+        throw ReportError.replayRequiresSessions
+      }
+    #endif
     start(args.deployment)
   }
 
