@@ -128,8 +128,36 @@ type Interaction = {
   parent?: ReportTrace | null;
 };
 
+type Touches = Steps & {
+  addTap?(input: { item: ReportBreadcrumb; threshold: number; windowMs: number }): Promise<boolean>;
+  rageTapThreshold?: number;
+  rageTapTimeWindow?: number;
+};
+
+async function recordTouch(recorder: Touches, name: string, screen: string, data: ReportFields) {
+  const item = approvedStep(recorder, reportBreadcrumb({
+    category: 'touch', kind: 'user', level: 'info', message: name, data,
+  }));
+  if (!item) return;
+  try {
+    const { rageTapThreshold: threshold = 3, rageTapTimeWindow: windowMs = 1000 } = recorder;
+    if (!recorder.addTap || item.message !== name || item.category !== 'touch' ||
+        !Number.isInteger(threshold) || threshold < 2 || threshold > 20 ||
+        !Number.isInteger(windowMs) || windowMs < 1 || windowMs > 10_000) {
+      await recorder.addBreadcrumb?.({ item });
+      return;
+    }
+    if (await recorder.addTap({ item, threshold, windowMs })) {
+      await recordBreadcrumb(recorder, {
+        category: 'ui.multiClick', kind: 'default', level: 'info', message: name,
+        data: reportFields({ clickCount: threshold, metric: true, route: screen }),
+      });
+    }
+  } catch {}
+}
+
 export async function traceInteraction<T>(
-  recorder: Tracing & Steps, target: Interaction, run: (trace: ReportTrace | null) => T | Promise<T>,
+  recorder: Tracing & Touches, target: Interaction, run: (trace: ReportTrace | null) => T | Promise<T>,
 ): Promise<T> {
   const { screen, elementId, gesture, parent } = target;
   const valid = (value: string) => typeof value === 'string' && /^[a-zA-Z_][\w-]{0,63}$/.test(value);
@@ -143,10 +171,10 @@ export async function traceInteraction<T>(
     const data = reportFields({ 'route.name': screen, 'ui.element_id': elementId, ...(gesture ? { gesture } : {}) });
     outcome.attributes = data;
     if (recorder.addBreadcrumb) {
-      await recordBreadcrumb(recorder, {
-        category: gesture ? 'gesture' : 'touch', kind: 'user', level: 'info',
-        message: gesture ? name + ' begin' : name, data,
+      if (gesture) await recordBreadcrumb(recorder, {
+        category: 'gesture', kind: 'user', level: 'info', message: name + ' begin', data,
       });
+      else await recordTouch(recorder, name, screen, data);
     }
     try {
       return await run(trace);

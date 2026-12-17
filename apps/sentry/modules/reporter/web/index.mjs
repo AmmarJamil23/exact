@@ -153,6 +153,22 @@ export function implementation(context) {
 export function createReporter(transport, retryOffline = false, context) {
   const active = new Map();
   const history = [];
+  const taps = [];
+  let tapTarget;
+  function clearHistory() {
+    history.length = 0;
+    taps.length = 0;
+    tapTarget = undefined;
+  }
+
+  function remember(item) {
+    if (!client) throw new Error('Reporter is inactive');
+    const limit = client.getOptions().maxBreadcrumbs;
+    if (limit === 0) return;
+    breadcrumb(item);
+    history.push(structuredClone({ ...item, timestampMs: item.timestampMs ?? Date.now() }));
+    if (history.length > limit) history.shift();
+  }
   let lifetime;
   let closing;
   let destroyed = false;
@@ -321,7 +337,7 @@ export function createReporter(transport, retryOffline = false, context) {
     const previous = client;
     client = undefined;
     lastId = null;
-    history.length = 0;
+    clearHistory();
     interactions?.stop();
     interactions = undefined;
     replay?.flush();
@@ -364,18 +380,30 @@ export function createReporter(transport, retryOffline = false, context) {
       return null;
     },
     async addBreadcrumb({ item }) {
-      if (!client) throw new Error('Reporter is inactive');
-      const limit = client.getOptions().maxBreadcrumbs;
-      if (limit === 0) return;
-      breadcrumb(item);
-      history.push(structuredClone({ ...item, timestampMs: item.timestampMs ?? Date.now() }));
-      if (history.length > limit) history.shift();
+      remember(item);
+      if (['navigation', 'gesture', 'touch'].includes(item.category)) taps.length = 0;
+    },
+    async addTap({ item, threshold, windowMs }) {
+      if (item.category !== 'touch' || !/^[a-zA-Z_][\w-]{0,63}\.[a-zA-Z_][\w-]{0,63}$/.test(item.message) ||
+          !Number.isInteger(threshold) || threshold < 2 || threshold > 20 ||
+          !Number.isInteger(windowMs) || windowMs < 1 || windowMs > 10_000) throw new Error('Invalid tap');
+      remember(item);
+      if (!client.getOptions().maxBreadcrumbs) return false;
+      const target = item.message + ':' + threshold + ':' + windowMs;
+      if (tapTarget !== target) taps.length = 0;
+      tapTarget = target;
+      const now = performance.now();
+      while (taps.length && now - taps[0] > windowMs) taps.shift();
+      taps.push(now);
+      if (taps.length < threshold) return false;
+      taps.length = 0;
+      return true;
     },
     async getBreadcrumbs() {
       return structuredClone(history);
     },
     async clearBreadcrumbs() {
-      history.length = 0;
+      clearHistory();
     },
     async controlProfiler({ running }) {
       return client && profiler ? profiler.control(running) : false;

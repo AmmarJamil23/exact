@@ -179,6 +179,7 @@ module:
   async crashedLastRun() -> bool?
   async flush(timeoutMs: int) -> unit
   async addBreadcrumb(item: ReportBreadcrumb) -> unit
+  async addTap(item: ReportBreadcrumb, threshold: int, windowMs: int) -> bool
   async getBreadcrumbs() -> ReportBreadcrumb[]
   async clearBreadcrumbs() -> unit
   async controlProfiler(running: bool) -> bool

@@ -60,6 +60,23 @@ to 63 letters, digits, hyphens or underscores. An invalid label runs
 the action with a null trace. Failures end the span and propagate to
 the caller. Use `reportAction` inside the callback to report a failure.
 
+### Find repeated presses
+
+To flag repeated presses, also import `addTap` from `local/reporter`
+and pass it alongside `addBreadcrumb`. For example, on the third press
+of `Cart.retry` within one second, look for a `ui.multiClick` breadcrumb
+with `clickCount: 3`. This counts the actions that reached the helper.
+It cannot detect touches on a disabled button.
+
+Set `rageTapThreshold` from 2 through 20 and `rageTapTimeWindow` from
+1 through 10000 milliseconds on the recorder to change the defaults.
+Each window tracks one sequence using a monotonic clock. A different
+target, a recorded navigation or gesture, a completed burst, clearing
+breadcrumbs or closing the session resets the count. An invalid policy
+records ordinary touches only. With `maxBreadcrumbs: 0`, neither touches
+nor counts are kept. The `beforeBreadcrumb` filter can drop the touch
+before counting or drop just the repeated-press marker.
+
 ## Trace navigation and HTTP requests
 
 Use `traceNavigation` for a screen change. Pass a route name from

@@ -113,6 +113,8 @@ final class ReporterModule: ExactModule {
   private weak var boundScope: Scope?
   private var requestedProfile = false
   private var history: [ReportBreadcrumb] = []
+  private var taps: [ContinuousClock.Instant] = []
+  private var tapTarget: String?
   private var lastId: String?
 
   func initialize(context: CallContext, args: LocalReporter_InitializeArgs) async throws {
@@ -172,7 +174,7 @@ final class ReporterModule: ExactModule {
       return
     }
     active.removeAll()
-    history.removeAll()
+    clearHistory()
     lastId = nil
     if !SentrySDK.isEnabled { start(args.deployment) }
     guard let scope = currentScope else { throw ReportError.inactive }
@@ -238,9 +240,34 @@ final class ReporterModule: ExactModule {
   private var maxBreadcrumbs: Int { Int(deployment?.maxBreadcrumbs ?? 0) }
 
   func addBreadcrumb(context: CallContext, args: LocalReporter_AddBreadcrumbArgs) async throws {
+    try remember(args.item)
+    if ["navigation", "gesture", "touch"].contains(args.item.category) { taps.removeAll() }
+  }
+
+  func addTap(context: CallContext, args: LocalReporter_AddTapArgs) async throws -> Bool {
+    let item = args.item
+    guard item.category == "touch",
+      item.message.range(
+        of: #"^[a-zA-Z_][a-zA-Z0-9_-]{0,63}\.[a-zA-Z_][a-zA-Z0-9_-]{0,63}\z"#,
+        options: .regularExpression) != nil,
+      (2...20).contains(args.threshold), (1...10_000).contains(args.windowMs)
+    else { throw ReportError.invalidTap }
+    try remember(item)
+    guard maxBreadcrumbs > 0 else { return false }
+    let target = "\(item.message):\(args.threshold):\(args.windowMs)"
+    if tapTarget != target { taps.removeAll() }
+    tapTarget = target
+    let now = ContinuousClock.now
+    taps.removeAll { $0.duration(to: now) > .milliseconds(args.windowMs) }
+    taps.append(now)
+    guard taps.count >= args.threshold else { return false }
+    taps.removeAll()
+    return true
+  }
+
+  private func remember(_ item: ReportBreadcrumb) throws {
     try requireEnabled()
     guard maxBreadcrumbs > 0 else { return }
-    let item = args.item
     _ = try breadcrumb(item)
     history.append(
       ReportBreadcrumb(
@@ -258,7 +285,13 @@ final class ReporterModule: ExactModule {
 
   func clearBreadcrumbs(context: CallContext, args: LocalReporter_ClearBreadcrumbsArgs) async throws
   {
+    clearHistory()
+  }
+
+  private func clearHistory() {
     history.removeAll()
+    taps.removeAll()
+    tapTarget = nil
   }
 
   func controlAppHangTracking(context: CallContext, args: LocalReporter_ControlAppHangTrackingArgs)
@@ -592,7 +625,7 @@ final class ReporterModule: ExactModule {
 
   private func detach() {
     if enabled { (boundScope as? ReporterScope)?.setPaused(false, for: self) }
-    history.removeAll()
+    clearHistory()
     lastId = nil
     if requestedProfile && enabled { SentrySDK.stopProfiler() }
     requestedProfile = false
@@ -829,7 +862,7 @@ final class ReporterModule: ExactModule {
 
   private enum ReportError: Error {
     case inactive, sdkInUse, invalidDestination, invalidLimit
-    case invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
+    case invalidTap, invalidLevel, invalidMetric, invalidFeedback, invalidTrace, invalidSampleRate,
       replayRequiresSessions, invalidReplayQuality, invalidTimeout, invalidAttachment,
       invalidTimestamp
   }

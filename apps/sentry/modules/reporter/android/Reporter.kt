@@ -132,6 +132,9 @@ suspend fun addBreadcrumb(context: ExactModuleContext, item: ReportBreadcrumb) {
     context.reporter().remember(item)
 }
 
+suspend fun addTap(context: ExactModuleContext, item: ReportBreadcrumb, threshold: Long, windowMs: Long): Boolean =
+    context.reporter().tap(item, threshold, windowMs)
+
 suspend fun getBreadcrumbs(context: ExactModuleContext): List<ReportBreadcrumb> = context.reporter().history()
 
 suspend fun clearBreadcrumbs(context: ExactModuleContext) {
@@ -384,6 +387,8 @@ private class ReporterSession : AutoCloseable {
     private var manualProfiling = false
     private var requested = false
     private val breadcrumbs = ArrayDeque<ReportBreadcrumb>()
+    private val taps = ArrayDeque<Long>()
+    private var tapTarget: String? = null
     private var lastId: String? = null
     private val active = mutableMapOf<String, RunningSpan>()
     private var closed = false
@@ -395,7 +400,7 @@ private class ReporterSession : AutoCloseable {
         manualProfiling = deployment.manualProfiling && deployment.nativeProfileSampleRate > 0 &&
             scope.options.profileLifecycle == ProfileLifecycle.MANUAL && scope.options.isContinuousProfilingEnabled
         requested = false
-        breadcrumbs.clear()
+        clearHistory()
         lastId = null
         owner = WeakReference(scope)
     }
@@ -413,6 +418,11 @@ private class ReporterSession : AutoCloseable {
     }
 
     @Synchronized fun remember(item: ReportBreadcrumb) {
+        append(item)
+        if (item.category in listOf("navigation", "gesture", "touch")) taps.clear()
+    }
+
+    private fun append(item: ReportBreadcrumb) {
         check(enabled)
         if (maxBreadcrumbs == 0) return
         item.breadcrumb()
@@ -422,7 +432,28 @@ private class ReporterSession : AutoCloseable {
 
     @Synchronized fun history(): List<ReportBreadcrumb> = if (enabled) breadcrumbs.toList() else emptyList()
 
-    @Synchronized fun clearHistory() = breadcrumbs.clear()
+    @Synchronized fun clearHistory() {
+        breadcrumbs.clear()
+        taps.clear()
+        tapTarget = null
+    }
+
+    @Synchronized fun tap(item: ReportBreadcrumb, threshold: Long, windowMs: Long): Boolean {
+        require(item.category == "touch" &&
+            item.message.matches(Regex("""[a-zA-Z_][a-zA-Z0-9_-]{0,63}\.[a-zA-Z_][a-zA-Z0-9_-]{0,63}""")))
+        require(threshold in 2L..20L && windowMs in 1L..10_000L)
+        append(item)
+        if (maxBreadcrumbs == 0) return false
+        val target = "${item.message}:$threshold:$windowMs"
+        if (tapTarget != target) taps.clear()
+        tapTarget = target
+        val now = SystemClock.elapsedRealtime()
+        while (taps.isNotEmpty() && now - taps.first() > windowMs) taps.removeFirst()
+        taps.addLast(now)
+        if (taps.size < threshold) return false
+        taps.clear()
+        return true
+    }
 
     @Synchronized fun controlProfiler(running: Boolean): Boolean {
         if (!manualProfiling || !enabled || (!running && !requested)) return false
@@ -491,7 +522,7 @@ private class ReporterSession : AutoCloseable {
 
     fun detach() {
         val pending = synchronized(this) {
-            breadcrumbs.clear()
+            clearHistory()
             lastId = null
             if (requested) controlProfiler(false)
             if (!enabled) active.clear()
