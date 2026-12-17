@@ -257,7 +257,7 @@ function context(details?: ReportDetails): ReportContext {
     kind: null, level: null, timestampMs: null, data: null, ...item,
   }));
   return {
-    level: null, userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
+    level: null, userId: null, extra: null, tags: [], contexts: [], featureFlags: [], attachments: [], layout: null,
     fingerprint: [], trace: null, ...details, breadcrumbs,
   };
 }

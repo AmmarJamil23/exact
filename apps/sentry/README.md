@@ -985,6 +985,14 @@ empty for default grouping. Include `{{ default }}` and a stable value
 to separate one failure mode within a group. Avoid identifiers specific
 to a customer or request.
 
+For extra fields on one failure or message, pass
+`extra: reportFields({ step: 'cart', items: 3, applied: false })` in
+`details`. Import `reportFields` from `./report`. It accepts strings,
+booleans and finite numbers. Keep `code` free for the native error code.
+Use `details.userId` to identify a user explicitly. Extra fields cannot
+set that identity. The next report gets its own fields, even if the
+two reports share a trace.
+
 Pass the boolean experiments that affected the action in
 `details.featureFlags`. Look for `new-coupon-flow` in
 `contexts.flags.values` on the error and `flag.evaluation.new-coupon-flow`
@@ -993,9 +1001,7 @@ does not store these flags on the installation or infer them at crash time.
 
 To include [breadcrumbs](https://docs.sentry.io/platforms/react-native/enriching-events/breadcrumbs/)
 in one report, pass them in `details.breadcrumbs`, oldest first. Only
-`category` and `message` are required. Import `reportFields` from
-`./report` to keep strings, booleans and finite numbers in their original
-types. For example, add this to `details`.
+`category` and `message` are required. For example, add this to `details`.
 
 ```ts
 breadcrumbs: [{

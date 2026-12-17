@@ -26,13 +26,24 @@ import struct ExactModules.CallContext
   }
 #endif
 
+private func values(_ strings: [ReportTag], _ flags: [ReportFlag], _ numbers: [ReportNumber])
+  -> [String: Any]
+{
+  var result: [String: Any] = [:]
+  for field in strings { result[field.key] = field.value }
+  for field in flags { result[field.key] = field.value }
+  for field in numbers { result[field.key] = field.value }
+  return result
+}
+
+extension ReportFields {
+  fileprivate var fields: [String: Any] { values(strings, flags, numbers) }
+}
+
 private func applyContexts(_ sections: [ReportSection], to scope: Scope) {
   for section in sections {
-    var values: [String: Any] = [:]
-    for field in section.strings { values[field.key] = field.value }
-    for field in section.flags { values[field.key] = field.value }
-    for field in section.numbers { values[field.key] = field.value }
-    scope.setContext(value: values, key: section.name)
+    scope.setContext(
+      value: values(section.strings, section.flags, section.numbers), key: section.name)
   }
 }
 
@@ -449,9 +460,7 @@ final class ReporterModule: ExactModule {
       crumb.timestamp = Date(timeIntervalSince1970: Double(ms) / 1000)
     }
     if let data = item.data {
-      for field in data.strings { crumb.setData(value: field.value, key: field.key) }
-      for field in data.flags { crumb.setData(value: field.value, key: field.key) }
-      for field in data.numbers { crumb.setData(value: field.value, key: field.key) }
+      for (key, value) in data.fields { crumb.setData(value: value, key: key) }
     }
     return crumb
   }
@@ -465,6 +474,9 @@ final class ReporterModule: ExactModule {
     // let the sdk copy its app and os context before adding event-local data.
     return { scope in
       if let level { scope.setLevel(level) }
+      if let extra = details.extra {
+        for (key, value) in extra.fields { scope.setExtra(value: value, key: key) }
+      }
       for file in files { scope.addAttachment(file) }
       applyContexts(details.contexts, to: scope)
       if !details.fingerprint.isEmpty { scope.setFingerprint(details.fingerprint) }

@@ -119,11 +119,14 @@ suspend fun replayId(context: ExactModuleContext): String? {
     return id?.takeUnless { it == SentryId.EMPTY_ID }?.toString()
 }
 
-private fun ReportSection.values(): Map<String, Any> = buildMap {
+private fun values(strings: List<ReportTag>, flags: List<ReportFlag>, numbers: List<ReportNumber>): Map<String, Any> = buildMap {
     for (field in strings) put(field.key, field.value)
     for (field in flags) put(field.key, field.value)
     for (field in numbers) put(field.key, field.value)
 }
+
+private fun ReportFields.values() = values(strings, flags, numbers)
+private fun ReportSection.values() = values(strings, flags, numbers)
 
 // recovered crashes have the previous deployment's tags but no persisted scope.
 private fun restoreUpdate(event: SentryEvent) {
@@ -217,10 +220,9 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment) {
                     options.profileLifecycle = ProfileLifecycle.TRACE
                 }
                 // the android event processor adds an installation id to events without a user.
-                options.setBeforeSend { event, _ ->
+                options.setBeforeSend { event, hint ->
                     restoreUpdate(event)
-                    val userId = event.getExtra("report.userId") as? String
-                    event.removeExtra("report.userId")
+                    val userId = hint.get("report.userId") as? String
                     event.user = userId?.let { User().apply { id = it } }
                     event.contexts.device?.id = null
                     event
@@ -473,11 +475,7 @@ private fun ReportBreadcrumb.breadcrumb(): Breadcrumb {
     item.category = category
     if (!kind.isNullOrEmpty()) item.type = kind
     item.level = if (level == "critical") SentryLevel.FATAL else severity(level ?: "info")
-    data?.let {
-        for (field in it.strings) item.setData(field.key, field.value)
-        for (field in it.flags) item.setData(field.key, field.value)
-        for (field in it.numbers) item.setData(field.key, field.value)
-    }
+    data?.values()?.forEach { (key, value) -> item.setData(key, value) }
     return item
 }
 
@@ -487,11 +485,13 @@ private fun capture(context: ExactModuleContext, details: ReportContext, event: 
     details.level?.let { event.level = severity(it) }
     for (item in details.breadcrumbs.takeLast(100)) event.addBreadcrumb(item.breadcrumb())
     val attachments = checkedFiles(details.attachments) + layoutFiles(details, reporter.nativeTree)
-    if (!details.userId.isNullOrEmpty()) event.setExtra("report.userId", details.userId)
+    val hint = Hint()
+    if (!details.userId.isNullOrEmpty()) hint.set("report.userId", details.userId)
+    details.extra?.values()?.forEach { (key, value) -> event.setExtra(key, value) }
     if (details.fingerprint.isNotEmpty()) event.fingerprints = details.fingerprint
     for (section in details.contexts) event.contexts[section.name] = section.values()
     val current = details.trace?.let { context.reporter().running(it) }
-    val id = Sentry.captureEvent(event) { scope ->
+    val id = Sentry.captureEvent(event, hint) { scope ->
         for (file in attachments) scope.addAttachment(file)
         for (flag in details.featureFlags) {
             scope.addFeatureFlag(flag.key, flag.value)

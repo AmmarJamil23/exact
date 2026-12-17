@@ -15,6 +15,10 @@ function fields(attributes) {
   return Object.fromEntries(attributes.map(({ key, value }) => [key, value]));
 }
 
+function values({ strings, flags, numbers }) {
+  return fields([...strings, ...flags, ...numbers]);
+}
+
 function checkValue(value, unit) {
   if (!Number.isFinite(value) || (unit != null && !/^[a-z][a-z0-9_]{0,14}$/.test(unit))) {
     throw new Error('Invalid value or unit');
@@ -22,9 +26,7 @@ function checkValue(value, unit) {
 }
 
 function applyContexts(scope, contexts) {
-  for (const { name, strings, flags, numbers } of contexts) {
-    scope.setContext(name, fields([...strings, ...flags, ...numbers]));
-  }
+  for (const section of contexts) scope.setContext(section.name, values(section));
 }
 
 function severity(level) {
@@ -41,7 +43,7 @@ function breadcrumb({ category, message, kind, level, timestampMs, data }) {
     }
     result.timestamp = timestampMs / 1000;
   }
-  if (data) result.data = fields([...data.strings, ...data.flags, ...data.numbers]);
+  if (data) result.data = values(data);
   return result;
 }
 
@@ -192,6 +194,7 @@ export function createReporter(transport, retryOffline = false, context) {
     addLayout(scope, layout, attachments);
     // setting a scope user would also copy its id to the session.
     if (userId) event.user = { id: userId };
+    if (details.extra) event.extra = values(details.extra);
     if (fingerprint.length) event.fingerprint = fingerprint;
     applyContexts(scope, contexts);
     if (featureFlags.length) {

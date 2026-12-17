@@ -118,6 +118,24 @@ test('severity overrides apply only to a single error or message', async () => {
   expect(items.map(([, event]) => event.level)).toEqual([...levels, 'warning', 'error', 'info']);
 });
 
+test('event extras do not set user identity or persist on a shared trace', async () => {
+  const { reporter, items } = await readyReceiver();
+  const trace = await reporter.beginTrace({ name: 'Review', operation: 'review' });
+  const extra = { 'report.userId': 'not-an-id', applied: false, count: 3 };
+  await reportMessage(reporter, 'One', { trace, extra: reportFields(extra), userId: 'customer' });
+  await reportMessage(reporter, 'Two', { trace, extra: reportFields(extra) });
+  await reportMessage(reporter, 'Three', { trace });
+  await reporter.finishTrace({ trace, failed: false, attributes: [] });
+  await reporter.destroy();
+  const [one, two, three] = items.filter(([h]) => h.type === 'event').map(([, data]) => data);
+  expect(one.user.id).toBe('customer');
+  expect(one.extra).toEqual(extra);
+  expect(two.extra).toEqual(extra);
+  expect(two.user?.id).toBeUndefined();
+  expect(three.extra).toBeUndefined();
+  expect(three.user?.id).toBeUndefined();
+});
+
 test('typed breadcrumbs keep their original time on one event and leave space for the action', async () => {
   const { reporter, items } = await readyReceiver();
   const history = Array.from({ length: 100 }, (_, i) => ({ category: 'step', message: String(i) }));
