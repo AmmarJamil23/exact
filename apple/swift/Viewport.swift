@@ -38,16 +38,20 @@ import UIKit
           return
         }
         if sides == .zero {
+          // The compact window can narrow in stages without another side inset.
+          let reachable = saved.end ? limit : min(saved.x, limit)
+          let moved = reachable != saved.expected
+          saved.expected = reachable
           stripReader = saved
+          guard moved else { return }
         } else {
           stripReader = nil
-          if var position = previous {
-            position.offset.x = saved.x - position.leading.x
-            position.left = false
-            position.right = saved.end
-            previous = position
-          }
         }
+        var position = previous ?? .init(self)
+        position.offset.x = saved.x - position.leading.x
+        position.left = false
+        position.right = saved.end
+        previous = position
       }
     }
 

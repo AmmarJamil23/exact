@@ -21,14 +21,7 @@ fn background(line: RopeSlice<'_>) -> bool {
     units >= 4096 || super::fallback::defer_layout(units, line.chunks().flat_map(str::encode_utf16))
 }
 
-pub(super) fn content(line: RopeSlice<'_>) -> RopeSlice<'_> {
-    let mut tail = line.chars_at(line.len_chars());
-    if tail.prev() != Some('\n') {
-        return line;
-    }
-    let breaks = 1 + usize::from(tail.prev() == Some('\r'));
-    line.slice(..line.len_chars() - breaks)
-}
+pub(super) use crate::content;
 
 // Keep a snapshot of just this paragraph until DirectWrite needs
 // UTF-16. A superseding edit can then skip the conversion entirely.
@@ -197,6 +190,8 @@ pub(super) struct Layout {
 
 struct Builder<'a> {
     source: Rope,
+    #[cfg(feature = "markdown")]
+    markdown: Option<crate::Markdown>,
     cache: [Option<&'a Layout>; 3],
     renderer: &'a Line,
     format: IDWriteTextFormat,
@@ -276,7 +271,14 @@ impl Builder<'_> {
             (Text::Deferred(line.into()), Vec::new())
         } else {
             let text: Vec<_> = line.chunks().flat_map(str::encode_utf16).collect();
-            let decorations = (self.renderer.decorate)(number, &text);
+            let decorate = || (self.renderer.decorate)(number, &text);
+            #[cfg(feature = "markdown")]
+            let decorations = self
+                .markdown
+                .as_mut()
+                .map_or_else(decorate, |m| m.line(number));
+            #[cfg(not(feature = "markdown"))]
+            let decorations = decorate();
             (Text::Local(text), decorations)
         };
         let cached = self.cached(number, matches!(text, Text::Deferred(_)), |p, unchanged| {
@@ -348,6 +350,12 @@ impl Builder<'_> {
                     .target
                     .CreateSolidColorBrush(&span.color(), None)?;
                 layout.SetDrawingEffect(&brush, range)?;
+                if span.bold {
+                    layout.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, range)?;
+                }
+                if span.strike {
+                    layout.SetStrikethrough(true, range)?;
+                }
                 if span.italic {
                     layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range)?;
                 }
@@ -389,10 +397,11 @@ impl Layout {
         caret_width: i32,
         navigation: Navigation,
     ) -> Result<Self> {
-        let (source, selection, revision) = {
-            let doc = store.document.borrow();
-            (doc.text.clone(), doc.selection(), doc.revision())
-        };
+        let doc = store.document.borrow();
+        let (source, selection, revision) = (doc.text.clone(), doc.selection(), doc.revision());
+        #[cfg(feature = "markdown")]
+        let markdown = doc.markdown();
+        drop(doc);
         let active_end = store.active_end(&selection);
         // Reflow can retire every layout while the reader is several
         // screens away from the caret. Keys still need the caret's rows.
@@ -481,6 +490,8 @@ impl Layout {
         };
         let mut builder = Builder {
             source,
+            #[cfg(feature = "markdown")]
+            markdown,
             cache: [old, recent, older],
             renderer,
             format,

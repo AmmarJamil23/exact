@@ -295,16 +295,19 @@ fn seeded_decorations_follow_selection_and_contrast() -> Result<()> {
                 range: 0..5,
                 italic: false,
                 rgba: unsafe { GetSysColor(COLOR_HIGHLIGHT) }.swap_bytes() | 255,
+                ..Decoration::default()
             },
             Decoration {
                 range: 2..5,
                 italic: true,
                 rgba: 0x000000ff,
+                ..Decoration::default()
             },
             Decoration {
                 range: 3..4,
                 italic: false,
                 rgba: 0xff000000,
+                ..Decoration::default()
             },
         ]
     })?;
@@ -384,11 +387,13 @@ fn seeded_whole_file_reshape_or_lost_decorations() -> Result<()> {
                 range: 0..6,
                 italic: false,
                 rgba: 0x1540f0ff,
+                ..Decoration::default()
             },
             Decoration {
                 range: 7..13,
                 italic: true,
                 rgba: 0x185359ff,
+                ..Decoration::default()
             },
         ]
     })?;
