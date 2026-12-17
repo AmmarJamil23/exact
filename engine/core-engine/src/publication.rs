@@ -588,7 +588,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
     }
 
-    fn stacking_inputs(
+    pub(super) fn stacking_inputs(
         core: &exact_core_plan::paint::Reader<'_>,
         row: &TextNode,
         kind: Kind,
