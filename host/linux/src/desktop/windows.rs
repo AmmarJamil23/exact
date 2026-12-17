@@ -133,7 +133,7 @@ fn request(
     launch.push(url);
 }
 
-pub(super) fn run<C: crate::Calls + 'static>(
+pub(super) fn run<const MOTION: bool, C: crate::Calls + 'static>(
     app: api::App,
     plan: Plan,
     entry: LaunchUrl,
@@ -141,14 +141,14 @@ pub(super) fn run<C: crate::Calls + 'static>(
     open: impl Fn(&Plan) -> Result<C, String> + Send + Sync + 'static,
 ) -> Result<(), String> {
     let open = Arc::new(open);
-    sessions(app, plan, entry, dev, move |options, _, _, _| {
+    sessions::<MOTION, _, _, _>(app, plan, entry, dev, move |options, _, _, _| {
         options.drain_on_close = C::durable();
         let open = open.clone();
         move |plan: &Plan| open(plan).map(|calls| (calls, ()))
     })
 }
 
-pub(super) fn sessions<C: crate::Calls + 'static, H: Http + 'static, F>(
+pub(super) fn sessions<const MOTION: bool, C: crate::Calls + 'static, H: Http + 'static, F>(
     app: api::App,
     plan: Plan,
     entry: LaunchUrl,
@@ -213,6 +213,8 @@ where
                     dev: dev && id == 1,
                     ..Default::default()
                 };
+                options.motion::<MOTION>(&plan);
+                let reorder = options.reorder;
                 let open = prepare(&mut options, id, entry.input.clone(), entry.closing.clone());
                 live.insert(id, entry);
                 let plan = plan.clone();
@@ -220,7 +222,9 @@ where
                 let images = app.images.clone();
                 let work = session(app.name.clone(), options, move |font, channels| {
                     let services = open(&plan)?;
-                    worker::work::<false, _>(plan, false, services, vectors, images, font, channels)
+                    worker::work::<MOTION, _>(
+                        plan, reorder, services, vectors, images, font, channels,
+                    )
                 });
                 tasks.push(async move { (id, work.await) });
             }
