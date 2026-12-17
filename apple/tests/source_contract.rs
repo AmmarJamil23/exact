@@ -468,6 +468,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "OriginStartup.swift",
         "LaunchMark.swift",
         "LinkOffer.swift",
+        "FieldKeys.swift",
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
@@ -483,6 +484,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "Style.swift",
         "DragLinks.swift",
         "TextArea.swift",
+        "Field.swift",
         "HeaderSearch.swift",
         "SearchResults.swift",
         "Inspector.swift",
@@ -1142,7 +1144,9 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!vec_host.contains("wire.hashValue"));
     assert!(vec_host.contains("var interactiveScrub = false"));
     assert!(vec_view.contains("private var scrubRecognizer: UIPanGestureRecognizer?"));
-    assert!(recycle.contains("label.numberOfLines, label.textColor, label.lineBreakMode"));
+    assert!(recycle.contains("label.numberOfLines, label.lineBreakMode, label.textAlignment"));
+    assert!(recycle.contains("var colour = UIColor.label"));
+    assert!(recycle.contains("if label.textColor != colour { label.textColor = colour }"));
     assert!(recycle.contains("layer.maskedCorners = ["));
     assert!(recycle.contains("resetPooledLayerScope(layer)"));
     assert!(scopes.contains("func resetPooledLayerScope(_ layer: CALayer)"));

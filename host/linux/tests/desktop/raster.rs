@@ -37,7 +37,7 @@ fn seeded_source_follows_the_new_context_without_converting_again() {
         height: 1,
         rgba: vec![255, 0, 0, 128, 0, 0, 255, 255],
     });
-    let source = std::cell::OnceCell::new();
+    let source = Pattern::default();
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 6, 1).unwrap();
     let draw = |left, scale| {
         let cr = cairo::Context::new(&surface).unwrap();
@@ -85,7 +85,7 @@ fn seeded_cairo_pixels_match_the_native_conversion_at_every_alpha() {
             cr.set_source_pixbuf(&original, 0., 0.);
             cr.paint().unwrap();
         } else {
-            image.paint(&cr, &std::cell::OnceCell::new()).unwrap();
+            image.paint(&cr, &Pattern::default()).unwrap();
         }
         drop(cr);
         let result = surface.data().unwrap().to_vec();
@@ -182,7 +182,7 @@ fn seeded_canvas_backings_keep_their_own_identity_and_pixels() {
     assert!(!drawn.changed(&Photo::canvas(Some(image.clone()))));
     let mut target = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
     let cr = cairo::Context::new(&target).unwrap();
-    paint_pixels(&cr, &Pattern::new(), 1, 1, || image.rgba.clone()).unwrap();
+    paint_pixels(&cr, &Pattern::default(), 1, 1, || image.rgba.clone()).unwrap();
     drop(cr);
     assert_eq!(image.rgba, [200, 0, 100, 128]);
     assert_eq!(*target.data().unwrap(), 0x80640032u32.to_ne_bytes());
@@ -242,4 +242,49 @@ fn seeded_equal_files_share_pixels_but_keep_their_sources() {
         panic!("missing alias")
     };
     assert!(Arc::ptr_eq(pixels(0), remaining));
+}
+
+#[test]
+fn seeded_thumbnail_reuses_only_an_exact_reduction_of_shared_pixels() {
+    let image = Decoded::new(api::Raster {
+        width: 48,
+        height: 32,
+        rgba: (0..48 * 32)
+            .flat_map(|i| [i as u8, 117, 213, (i / 7) as u8])
+            .collect(),
+    });
+    let mut sources = Sources::default();
+    let pattern = sources.for_image(&image);
+    let size = (8, 6);
+    let full = [0., 0., 8., 6.];
+    let mut actual = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
+    let cr = cairo::Context::new(&actual).unwrap();
+    assert!(!image.thumbnail(&pattern, &cr, size, full));
+    let other = sources.for_image(&image);
+    assert!(!image.thumbnail(&pattern, &cr, size, [0., -1., 8., 8.]));
+    assert!(!image.thumbnail(&pattern, &cr, (16, 6), [0., 0., 16., 6.]));
+    cr.scale(2., 2.);
+    assert!(!image.thumbnail(&pattern, &cr, size, full));
+    cr.identity_matrix();
+    actual.set_device_scale(2., 2.);
+    assert!(!image.thumbnail(&pattern, &cr, size, full));
+    actual.set_device_scale(1., 1.);
+    assert!(pattern.small.get().is_none());
+    assert!(image.thumbnail(&pattern, &cr, size, full));
+    let first = pattern.small.get().unwrap().as_ref().unwrap().to_raw_none();
+    assert!(!image.thumbnail(&other, &cr, (7, 6), [0., 0., 7., 6.]));
+    cr.set_operator(cairo::Operator::Source);
+    assert!(image.thumbnail(&other, &cr, size, full));
+    assert_eq!(
+        first,
+        other.small.get().unwrap().as_ref().unwrap().to_raw_none()
+    );
+    drop(cr);
+
+    let mut direct = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
+    let cr = cairo::Context::new(&direct).unwrap();
+    cr.scale(8. / 48., 6. / 32.);
+    image.paint(&cr, &pattern).unwrap();
+    drop(cr);
+    assert_eq!(&*actual.data().unwrap(), &*direct.data().unwrap());
 }

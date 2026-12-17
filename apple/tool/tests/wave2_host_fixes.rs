@@ -1244,6 +1244,23 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
             && String::from_utf8_lossy(&out.stdout).contains("Search replacement passed"),
         "{out:?}"
     );
+    let defaults = fs::read_to_string(&header).unwrap();
+    let changed = tmp.path().join("HeaderSearch.swift");
+    for (from, failure) in [
+        ("item.flags & 8 == 0", "search replaced the keyboard"),
+        ("item.flags & 16 == 0", "search replaced autocorrection"),
+    ] {
+        assert_eq!(defaults.matches(from).count(), 1);
+        fs::write(&changed, defaults.replace(from, "true")).unwrap();
+        let mutant = tmp.path().join("forced_defaults");
+        compile_swift(&[&seed, &changed, &probe], &[], &mutant);
+        let result = run_on_sim(&sim, &mutant);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(failure),
+            "{error}"
+        );
+    }
     for (from, to, failure) in [
         (
             "return [pane] + pages.dropFirst(index + 1)",
