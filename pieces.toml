@@ -615,6 +615,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [6, "Size growing card strips before widening the UIKit pane and share the navigation guard selection (LLP 1245.000 S3)."],
   [9, "Distinguish added content from safe-area padding before restoring the UIKit scroll origin (LLP 1245.000 S3)."],
   [111, "Bind each arrangement visit to its own navigation item and live pane scrollers (LLP 1245.000 S4)."],
   [307, "Host retained pane controllers, measure their safe areas and follow their visibility on iOS (LLP 1245.000 S4)."],
@@ -3309,6 +3310,7 @@ grow = [
   [53, "Restore the delivery lines deducted for the Android SDK resolver. That move removed no delivery code."],
   [1, "Expose the shared stability interval to the GTK host (LLP 1172.014 E4)."],
   [35, "Inspect an unclaimed release and transfer the retired file pin with the old session (LLP 1231.000 D30)."],
+  [74, "Bind selection to the observed activation and admit verified staged data before publication (LLP 1172.014 E3 and E5)."],
 ]
 
 [[piece]]
@@ -3603,6 +3605,7 @@ grow = [
   [10, "Allow software Vulkan to prepare the painter on first use (LLP 1231.000 D30)."],
   [401, "Verify signed GTK content, pin the selected files and report health for the window that painted (LLP 1231.000 D30)."],
   [763, "Drain input before a signed GTK update and retain the previous mount through the new health window (LLP 1231.000 D30)."],
+  [373, "Check the signed origin after paint and keep network waits off the GTK and app threads (LLP 1231.000 D30)."],
 ]
 
 [[piece]]
@@ -3648,6 +3651,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [-3, "Share AppKit document and pane placement across both scroll axes (LLP 1252 D3)."],
   [86, "Match installed development and release archives to the native recipe (LLP 1172.008.002 D5)."],
   [5, "Bind delivery to the compiled local providers (LLP 1172.008.003 D6)."],
   [2, "Link the clipboard adapter separately from the reusable host (LLP 1172.008.002 D5)."],

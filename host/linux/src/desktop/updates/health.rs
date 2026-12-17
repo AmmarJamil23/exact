@@ -8,6 +8,8 @@ use std::time::Duration;
 type Close = UnboundedSender<Result<(), String>>;
 
 pub(super) enum Event {
+    #[cfg(feature = "signed-network")]
+    Download(online::Completion),
     First(Instant, Close),
     Stable(Instant),
     End(Instant, bool),
@@ -57,10 +59,15 @@ pub(super) fn after_stability(
 pub(super) fn observe(
     session: &mut HostSession,
     events: mpsc::Receiver<Event>,
+    #[cfg(feature = "signed-network")] mut origin: Option<(&Installation, Sender<Event>)>,
 ) -> Result<(), String> {
     let mut pixel = None;
     let mut close = None;
-    let mut retired = session.boot_id().is_none();
+    let mut retired = false;
+    #[cfg(feature = "signed-network")]
+    let mut checks = online::Checks::default();
+    #[cfg(feature = "signed-network")]
+    let mut healthy = false;
     while let Ok(event) = events.recv() {
         if let Event::End(at, clean) = event {
             if retired {
@@ -90,12 +97,34 @@ pub(super) fn observe(
             Event::First(now, signal) if pixel.is_none() => {
                 close = Some(signal);
                 pixel = Some(now);
-                session.mark_first_pixel(0)
+                let result = session.mark_first_pixel(0);
+                #[cfg(feature = "signed-network")]
+                if result.is_ok() {
+                    if let Some((app, send)) = origin.take() {
+                        checks.start(app, session.active_release(), move |v| {
+                            let _ = send.send(Event::Download(v));
+                        });
+                    }
+                }
+                result
             }
             Event::Stable(now) => {
                 let Some(start) = pixel else { continue };
                 let ms = now.duration_since(start).as_millis() as u64;
-                session.mark_healthy(ms)
+                let result = session.mark_healthy(ms);
+                #[cfg(feature = "signed-network")]
+                if result.is_ok() {
+                    healthy = true;
+                    checks.publish(true);
+                }
+                result
+            }
+            #[cfg(feature = "signed-network")]
+            Event::Download(response) => {
+                if checks.receive(response) {
+                    checks.publish(healthy);
+                }
+                continue;
             }
             _ => continue,
         };
@@ -130,6 +159,8 @@ impl Installation {
         gtk4::init().map_err(detail)?;
         let (send, ready) = oneshot::channel();
         let (events, rx) = mpsc::channel();
+        #[cfg(feature = "signed-network")]
+        let notify = self.online.then(|| events.clone());
         let owner = thread::spawn(move || {
             let mut session = self.launch()?;
             let content = match self.load(&session) {
@@ -140,9 +171,16 @@ impl Installation {
                 }
             };
             let leased = session.boot_id().is_some();
+            #[cfg(feature = "signed-network")]
+            let leased = leased || self.online;
             send.send((content, leased))
                 .map_err(|_| "Linux signed window was closed")?;
-            observe(&mut session, rx)
+            observe(
+                &mut session,
+                rx,
+                #[cfg(feature = "signed-network")]
+                notify.map(|tx| (&self, tx)),
+            )
         });
         let result = match glib::MainContext::default().block_on(ready) {
             Err(_) => Err("Linux signed launch was interrupted".into()),

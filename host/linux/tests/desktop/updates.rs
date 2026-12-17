@@ -138,7 +138,13 @@ fn finish(mut session: HostSession, paint: bool, stable: bool, clean: bool) {
     };
     tx.send(Event::End(end, clean)).unwrap();
     drop(tx);
-    health::observe(&mut session, rx).unwrap();
+    health::observe(
+        &mut session,
+        rx,
+        #[cfg(feature = "signed-network")]
+        None,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -262,3 +268,6 @@ fn seeded_signed_gtk_reserves_zero_for_embedded_and_requires_the_installed_signe
 #[cfg(feature = "signed-live")]
 #[path = "handoff.rs"]
 pub(super) mod handoff;
+
+#[cfg(feature = "signed-network")]
+mod discovery;

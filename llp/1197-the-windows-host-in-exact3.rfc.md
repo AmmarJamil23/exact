@@ -510,6 +510,15 @@ composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
 marks, joined emoji and selections. Time local flush and presentation separately.
 
+Also compare runs in an unwrapped line or a paragraph that fits the
+field. Require the same origin and locally shaped text before and
+after the edit. To avoid sampling plain text, check both versions for
+a leading surrogate for U+1F000–U+1FBFF, U+FE0F or an extended
+pictograph in the Basic Multilingual Plane. Only the run comparison
+can authorize reuse. [Check](../host/windows/form/tests/desktop/device.rs)
+a trailing digit, text before a mixed-direction suffix and a line
+that scrolls sideways at higher scales.
+
 For a note with several paragraphs, use the same comparison when exactly
 one paragraph changes below the top of the field. Require the same
 surface, wrap width, paragraph count and origins. Keep the bitmap in
@@ -517,7 +526,7 @@ place. For each partial repaint, use the same run bounds on every row.
 An earlier paragraph can reach down into the damaged area. A later
 one can start outside the damaged columns and still cross both edges.
 [Check every pixel](../host/windows/form/tests/desktop/device.rs) against
-a fresh paint on the same renderer after each of 115 edits. Cover the
+a fresh paint on the same renderer after each of 240 edits. Cover the
 last and middle paragraphs, wrapping, mixed scripts, combining marks
 and scale changes on software and hardware. Change a digit near the
 start of a wrapped paragraph with joined emoji. Check insertions,
@@ -549,6 +558,16 @@ of ` A paragraph with words and spaces.` the paired differences
 included both gains and losses on both painters. The measurements
 exclude initial paint and presentation. The 16 ms echo target
 remains open.
+
+In the same field put 16 copies of `👩🏾‍🔬 é 12 z` with one space
+before and after each copy. Edit at the end using the same cycle and
+four pairs of runs. Comparing runs while the paragraph still fit
+reduced the median p95 from 8.88 to 1.56 ms on software and from
+10.06 to 2.65 ms on hardware. Repeat with three copies in an unwrapped
+406 × 38 field. The median p95 fell from 2.52 to 1.01 ms on software
+and from 3.53 to 2.16 ms on hardware. With `Short text` and a
+space before the edit, 400 replacements per run gave both gains
+and losses on each painter.
 
 On one Windows 11 x64 host, the median of four 95th percentiles for
 editing the last line of a five-line note fell from 4.87 to 1.21 ms
