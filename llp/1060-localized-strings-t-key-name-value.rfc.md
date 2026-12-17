@@ -13,6 +13,7 @@
 | `1060/compile-time-catalog-audit` | One JSON catalog per locale backs `t("key", name=value)` and is checked at compile time for missing keys, unused keys, placeholder mismatches, and untranslated accessibility labels. | `cargo test -p exact-plan --lib i18n::tests::catalog_audit_catches_missing_unused_mismatch_and_untranslated_ax_labels` | holds |
 | `1060/pre-pixel-plural-select` | Plural and select messages compile at build time into deterministic CLDR-backed match tables evaluated in Rust with zero JS before first pixel. | `cargo test -p exact-plan --lib i18n::tests::mf2_match_plural_compiles_and_evaluates_english_japanese_and_arabic` | holds |
 | `1060/pseudo-locale-verify` | Pseudo-localization applies deterministic 35% text expansion and framing while preserving interpolation placeholders strictly under `exact verify --pseudo-locale`. | `cargo test -p exact-plan --lib i18n::tests::pseudo_localize_expands_text_and_preserves_placeholders` | holds |
+| `1060/core-locale` | Core settles the catalog, format tag and resolved time locale together in each session. | `cargo test -p exact-core-engine --test locale` | holds |
 
 ## Summary
 
@@ -35,6 +36,8 @@ With only the default English catalog, Contract emits locale tables when the app
 
 - **Session preference:** The active locale is a session preference initialized from OS or browser locale settings using RFC 4647 longest-prefix lookup against the declared `locales`, overridable at runtime by user preference.
 - **Web static URL projection (`LLP 1172.007`):** On Web, per-locale static URL prefixes (such as `/ar/...` or `/ja/...`) project onto the active-locale session preference during static HTML generation and navigation so SEO indexing and zero-script first paints work cleanly while native deep links remain portable across locales.
+
+Core selects the catalog before state initializers read it. A missing translation falls back to the base catalog. `setLocale` changes the catalog and format slots in one turn, including the `resolvedLocale` field of `exactTime`. An empty preference restores the current system choice. The device still supplies `locale`, `formatLocale` and any forced hour cycle. On macOS the catalog carries script direction as metadata. AppKit retains the window direction (LLP 1252).
 
 ## 3. JSON catalogs and compile-time checks
 

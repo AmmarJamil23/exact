@@ -99,6 +99,7 @@ pub trait Book: Any {
         page: Option<exact_plan::page::Page>,
     ) -> Option<exact_plan::page::Page>;
     fn host_facts(&self) -> Option<&host_facts::HostFacts>;
+    fn replace_resolved_locale(&mut self, tag: String) -> Option<String>;
     fn replace_host_facts(&mut self, facts: host_facts::HostFacts)
         -> Option<host_facts::HostFacts>;
     #[cfg(not(exact_core_no_std))]
@@ -303,6 +304,10 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
     }
     fn host_fact_rows(&self) -> &[usize] {
         self.host_facts.as_ref().map_or(&[], |h| &h.rows)
+    }
+    fn replace_resolved_locale(&mut self, tag: String) -> Option<String> {
+        let facts = &mut self.host_facts.as_mut()?.facts;
+        Some(core::mem::replace(&mut facts.resolved_locale, tag))
     }
     fn host_facts(&self) -> Option<&host_facts::HostFacts> {
         self.host_facts.as_ref().map(|h| &h.facts)

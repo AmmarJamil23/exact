@@ -449,6 +449,16 @@ pub const fn keyed_regions_with<const ROWS: u32>() -> regions::RegionLinks {
     KEYED_REGIONS.with_rows::<ROWS>()
 }
 
+/// Only AppKit and hostless Core have a session locale provider.
+pub(crate) fn localized<const SELECT: u32>(host: crate::AdmissionHost) -> bool {
+    cfg!(exact_localized)
+        && SELECT & STATEFUL != 0
+        && matches!(
+            host,
+            crate::AdmissionHost::Portable | crate::AdmissionHost::AppKit
+        )
+}
+
 /// Bits of the generated product's entry, shared by admission, mount and settlement.
 pub const CARRIED: u32 = 1;
 pub const SCHEDULED: u32 = 2;

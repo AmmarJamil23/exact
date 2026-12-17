@@ -7,21 +7,34 @@
 use crate::build::SelectedPlan;
 use contract_types::url::{allowed_schemes, UrlSink};
 
+/// The language list and regional settings can have different first choices.
+pub(crate) fn emit_locale(swift: &mut String) {
+    swift.push_str(
+        r#"@_cdecl("exact_mac_locale")
+public func exactMacLocale(
+  _ language: UnsafeMutablePointer<CChar>, _ format: UnsafeMutablePointer<CChar>, _ size: Int
+) -> Bool {
+  let current = Locale.current
+  var components = Locale.Components(locale: current)
+  if current.hourCycle != Locale(identifier: current.identifier).hourCycle {
+    components.hourCycle = current.hourCycle
+  }
+  let tag = Locale.preferredLanguages.first ?? current.identifier(.bcp47)
+  let regional = Locale(components: components).identifier(.bcp47)
+  return strlcpy(language, tag, size) < size && strlcpy(format, regional, size) < size
+}
+"#,
+    );
+}
+
 pub(crate) fn emit_optional_host_links(
     selected: &SelectedPlan,
     header: &mut String,
     swift: &mut String,
 ) {
     if selected.scroll {
-        if let Some(captured) = selected
-            .captured
-            .filter(|_| selected.virtual_lists && !selected.origin)
-        {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                captured.prefix()
-            };
+        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
+            let prefix = selected.link_prefix();
             header.push_str(&format!(
                 "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
             ));
@@ -101,11 +114,7 @@ pub(crate) fn emit_optional_host_links(
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
         if selected.window_content_insets || selected.screen_insets {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                selected.captured.map_or("exact_session_", |c| c.prefix())
-            };
+            let prefix = selected.link_prefix();
             header.push_str(
                 "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
                  typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"

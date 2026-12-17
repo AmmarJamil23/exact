@@ -559,6 +559,7 @@ impl Selected {
             date_picker: self.date_picker,
             select_control: self.select_control,
             wall_clock: self.wall_clock,
+            localized: false,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
             mac_store: None,
@@ -822,6 +823,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.root_settings, "exact_root_settings"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
+            (plan.localized, "exact_localized"),
             (plan.select_control, "exact_select_control"),
             (plan.bar_menus, "exact_bar_menus"),
             (plan.arrangement, "exact_arrangement"),
@@ -979,6 +981,7 @@ pub struct CoreArchivePlan {
     pub date_picker: bool,
     pub select_control: bool,
     pub wall_clock: bool,
+    pub localized: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
     pub mac_store: Option<PathBuf>,
@@ -1032,6 +1035,9 @@ pub fn core_archive_recipe(
         extra_cfgs.push("exact_host_appkit");
         if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
             extra_cfgs.extend([SELECTS, DYNAMIC]);
+            if plan.localized {
+                extra_cfgs.extend(["exact_wall_clock", "exact_localized"]);
+            }
         }
         if plan.mac_reader {
             extra_cfgs.push("exact_mac_reader");

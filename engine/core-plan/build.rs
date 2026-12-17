@@ -24,7 +24,7 @@ mod vocab {
 }
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_readers { $(($bit:literal, [$($reader:ident),*]),)* } scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* } native_tables { $($shown:ident,)* } scene_nodes { $($node:ident => $kind:ident,)* } localized { $(($locale:literal, $rule_locale:expr),)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } plain_text_none { $($none:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool, metadata: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             // A property with no row of its own is carried as a column of the schema's
@@ -100,6 +100,9 @@ macro_rules! admission {
             $($(writeln!(out, "{} if metadata => {},", PropId::$scene_reader as u16, $scene_bit).unwrap();)*)*
             out.push_str("_ => 0, } }\n");
             writeln!(out, "pub(crate) const ROOT_FONT_COMMAND: &str = {ROOT_FONT_COMMAND:?};\npub(crate) const ROOT_FONT_KEY: &str = \"command.{ROOT_FONT_COMMAND}\";").unwrap();
+            out.push_str("pub(crate) const LOCALIZED: &[(&str, Lower)] = &[\n");
+            $(writeln!(out, "({:?}, {}),", $locale, stringify!($rule_locale)).unwrap();)*
+            out.push_str("];\n");
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
             $(writeln!(out, "({:?}, {}),", $list, stringify!($list_rule)).unwrap();)*
             out.push_str("];\n");
@@ -144,6 +147,12 @@ fn main() {
     writeln!(out, "pub const HEADING_LEVEL: [u32; 2] = {bounds};").unwrap();
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
+    println!("cargo:rustc-check-cfg=cfg(exact_localized)");
+    if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
+    {
+        println!("cargo:rustc-cfg=exact_localized");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();

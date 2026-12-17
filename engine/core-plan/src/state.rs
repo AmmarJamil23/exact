@@ -25,6 +25,9 @@ mod list;
 pub use list::WindowFeedback;
 pub(crate) use list::{WindowReader, Windows};
 pub use list::{PLACEMENT_PIXEL, PLACES};
+mod commands;
+#[cfg(exact_localized)]
+mod locale;
 mod mount;
 mod root_font;
 mod selection;
@@ -89,6 +92,8 @@ struct State {
     #[cfg(test)]
     evaluations: usize,
     data: Option<Box<dyn exact_core_data::Book>>,
+    #[cfg(exact_localized)]
+    locale: Option<Box<locale::Device>>,
     order_members: bool,
     schedule: bool,
     mutation_start: usize,
@@ -329,78 +334,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     #[cfg(exact_host_appkit)]
     pub fn stopped_key(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.stopped_key)
-    }
-    /// Commands executed by committed actions (`(name, args)`).
-    pub fn commands(&self) -> &[(String, Vec<Value>)] {
-        self.state.as_ref().map_or(&[], |s| s.commands.as_slice())
-    }
-    /// Drain pending host commands executed by committed actions.
-    pub fn drain_commands(&mut self) -> Vec<(String, Vec<Value>)> {
-        self.state
-            .as_mut()
-            .map(|s| core::mem::take(&mut s.commands))
-            .unwrap_or_default()
-    }
-    /// Drain commands whose names match `pred` in one single ordered pass, leaving all
-    /// other queued commands untouched (`LLP 1258.001` D3).
-    pub fn drain_matching_commands(
-        &mut self,
-        mut pred: impl FnMut(&str) -> bool,
-    ) -> Vec<(String, Vec<Value>)> {
-        self.drain_command_overloads(|name, _| pred(name))
-    }
-    /// An element reveal and a virtual list seek share a command name, but
-    /// belong to different consumers. Keep the order of both subsequences.
-    pub fn drain_command_overloads(
-        &mut self,
-        mut pred: impl FnMut(&str, usize) -> bool,
-    ) -> Vec<(String, Vec<Value>)> {
-        let Some(state) = self.state.as_mut() else {
-            return Vec::new();
-        };
-        let mut matched = Vec::new();
-        let mut kept = Vec::with_capacity(state.commands.len());
-        for (name, args) in core::mem::take(&mut state.commands) {
-            if pred(&name, args.len()) {
-                matched.push((name, args));
-            } else {
-                kept.push((name, args));
-            }
-        }
-        state.commands = kept;
-        matched
-    }
-
-    /// Re-prepend previously drained host commands ahead of any commands enqueued later.
-    pub fn restore_commands(&mut self, mut prior: Vec<(String, Vec<Value>)>) {
-        if let Some(state) = self.state.as_mut() {
-            prior.append(&mut state.commands);
-            state.commands = prior;
-        }
-    }
-    /// Drain only pending host commands matching `target`, preserving all other commands
-    /// (such as `close`) for the host to consume.
-    pub fn drain_named_commands(&mut self, target: &str) -> Vec<Vec<Value>> {
-        let Some(state) = self.state.as_mut() else {
-            return Vec::new();
-        };
-        let mut matched = Vec::new();
-        let mut kept = Vec::new();
-        for (name, args) in core::mem::take(&mut state.commands) {
-            if name == target {
-                matched.push(args);
-            } else {
-                kept.push((name, args));
-            }
-        }
-        state.commands = kept;
-        matched
-    }
-    /// Refuse `showModal` / `close` commands whose target is absent or not a dialog/popover.
-    pub fn set_validate_dialog_commands(&mut self, enabled: bool) {
-        if let Some(state) = self.state.as_mut() {
-            state.validate_dialog_commands = enabled;
-        }
     }
     /// Whether the most recently committed turn executed a `reset` on `plan.router`
     /// (`LLP 1212.000` D4).
@@ -1117,6 +1050,8 @@ struct Image<'a, const DATA: bool> {
     journal: Vec<String>,
     context: Context<Value>,
     state: &'a State,
+    #[cfg(exact_localized)]
+    locale_override: Option<bool>,
     deriving: u32,
     questions: Option<&'a BTreeMap<usize, exact_core_data::Question>>,
     changes: &'a BTreeMap<usize, Value>,
@@ -1134,6 +1069,8 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
         Self {
             state,
             context: Default::default(),
+            #[cfg(exact_localized)]
+            locale_override: None,
             deriving: u32::MAX,
             questions: None,
             journal: Vec::new(),
@@ -1252,6 +1189,12 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         let Some((plan, _)) = self.allowed else {
             return Err(Trap::Malformed { pc });
         };
+        #[cfg(exact_localized)]
+        if plan.str(name) == "setLocale" {
+            let device = self.state.locale.as_ref().ok_or(Trap::Malformed { pc })?;
+            self.locale_override = Some(device.command(plan, &args, pc, &mut self.writes)?);
+            return Ok(());
+        }
         self.commands.push((plan.str(name).to_owned(), args));
         Ok(())
     }
@@ -1307,6 +1250,14 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
     fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
         let graph = &self.state.graph;
         let index = id.0 as usize;
+        #[cfg(exact_localized)]
+        if index >= graph.slots.len() {
+            return self
+                .changes
+                .get(&index)
+                .cloned()
+                .ok_or(Trap::Malformed { pc });
+        }
         if graph.slots.get(index).is_some_and(|s| s.cell.is_none()) {
             return self
                 .context

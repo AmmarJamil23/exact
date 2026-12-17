@@ -87,6 +87,9 @@ func workerTextFrame(
     }
 
     crate::calls::emit(selected, &mut header, &mut swift);
+    if selected.archive_plan.localized {
+        crate::links_optional::emit_locale(&mut swift);
+    }
     emit_session_and_input_links(selected, &mut header, &mut swift);
     emit_transport_and_clock_links(selected, &mut header, &mut swift);
     emit_feature_flags_and_rows(selected, &mut swift);
@@ -439,11 +442,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
     }
 
     if selected.field && selected.native_hints && selected.captured.is_some_and(|c| c.shown) {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            selected.captured.unwrap().prefix()
-        };
+        let prefix = selected.link_prefix();
         header.push_str(&format!(
             "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
         ));
@@ -554,13 +553,9 @@ fn emit_transport_and_clock_links(
     swift: &mut String,
 ) {
     if selected.transport {
-        if let Some(captured) = selected.captured {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                captured.prefix()
-            };
-            let (declarations, aliases) = exact_apple_tool::build::carrier_bindings(prefix);
+        if selected.captured.is_some() {
+            let (declarations, aliases) =
+                exact_apple_tool::build::carrier_bindings(selected.link_prefix());
             header.push_str(&declarations);
             swift.push_str(&aliases);
         }

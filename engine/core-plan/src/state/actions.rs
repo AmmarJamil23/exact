@@ -35,6 +35,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             check_value(&self.plan, param.ty, value, name.starts_with('@'))
                 .map_err(|e| ActionError::argument(e, self.plan.str(row.name), name))?;
         }
+        #[cfg(exact_localized)]
+        let mut locale_override = None;
         let writes = |plan: &Plan, state: &State| {
             let snapshot = BTreeMap::new();
             let mut scope = Image::<DATA>::new(state, &snapshot);
@@ -103,6 +105,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     send.check_arguments().map_err(ActionError::Trap)?;
                 }
             }
+            #[cfg(exact_localized)]
+            {
+                locale_override = scope.locale_override;
+            }
             Ok(ActionIntents {
                 writes: scope.writes,
                 journal: scope.journal,
@@ -113,6 +119,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 did_reset: scope.did_reset,
             })
         };
-        self.settle(&context, writes, before_settlement)
+        let written = self.settle(&context, writes, before_settlement)?;
+        #[cfg(exact_localized)]
+        if let (Some(choice), Some(device)) = (
+            locale_override,
+            self.state.as_mut().and_then(|s| s.locale.as_mut()),
+        ) {
+            device.overridden = choice;
+        }
+        Ok(written)
     }
 }

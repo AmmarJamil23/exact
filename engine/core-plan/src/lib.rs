@@ -310,6 +310,12 @@ impl Links {
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
+                .or_else(|| {
+                    if links::localized::<SELECT>(host) {
+                        return support::LOCALIZED.iter().find(|row| row.0 == key).map(|row| row.1);
+                    }
+                    None
+                })
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,

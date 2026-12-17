@@ -190,7 +190,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         DATA && links.data.is_some_and(|d| d.members)
             && used.get("resources.each").is_some_and(|&n| n > 1),
     )?;
+    #[cfg(exact_localized)]
+    let mut host_facts = host_facts;
     let mut state = State {
+        #[cfg(exact_localized)]
+        locale: locale::Device::launch(p, &mut host_facts),
         #[cfg(not(exact_core_no_std))]
         settings: admitted.settings.clone(),
         settled_ms: now_ms,
@@ -263,6 +267,13 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             let _ = data.enable_accounts();
         }
     }
+    // Compiler-owned slots may follow the authored initializers that read them.
+    #[cfg(exact_localized)]
+    let changes = state
+        .locale
+        .as_ref()
+        .map_or_else(BTreeMap::new, |device| device.initial(p));
+    #[cfg(not(exact_localized))]
     let changes = BTreeMap::new();
     for (i, row) in p.derives.iter().enumerate().filter(|(_, r)| r.unsettled) {
         state
@@ -310,7 +321,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             continue;
         }
         let mut scope = Image::<DATA>::new(&state, &changes);
-        let init_value = if Some(SlotsId(i as u32)) == p.router {
+        let init_value = if let Some(value) = changes.get(&i) {
+            value.clone()
+        } else if Some(SlotsId(i as u32)) == p.router {
             router.clone().ok_or("missing route table")?
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
@@ -368,6 +381,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             .source(core, value)
             .map_err(|e| format!("{e:?}"))?;
     }
+    #[cfg(exact_localized)]
+    let changes = BTreeMap::new();
     if DATA {
         data::sources::<SELECT>(&mut state, core, pages, mutations)?;
     }
