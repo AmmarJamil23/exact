@@ -232,8 +232,8 @@ where
                                 Vec::new()
                             };
                             #[cfg(not(target_os = "android"))]
-                            let row_pairs = self.view.row_pairs;
-                            let held_numbers = &self.view.numbers;
+                            let (row_pairs, held_numbers) =
+                                (self.view.row_pairs, &self.view.numbers);
                             let sites = &self.view.sites;
                             let pushed = &self.view.entries.pushed;
                             let next = self.view.scene.publish_projected_delta(

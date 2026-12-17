@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 clipboard-writer = ["dep:exact-pkg-clipboard"]
+fetches = ["dep:exact-core-fetch"]
 inline-text = []
 app-modules = ["exact-core-engine/app-modules"]
 back-to-first-tab = []
@@ -24,7 +25,7 @@ exact-js-api = { path = "../../js/api", optional = true }
 exact-core = { path = "../../engine/core" }
 exact-core-engine = { path = "../../engine/core-engine" }
 exact-core-eval = { path = "../../engine/core-eval" }
-exact-core-fetch = { path = "../../engine/core-fetch" }
+exact-core-fetch = { path = "../../engine/core-fetch", optional = true }
 exact-core-layout = { path = "../../engine/core-layout" }
 exact-core-plan = { path = "../../engine/core-plan" }
 exact-engine-api = { path = "../../engine/api" }

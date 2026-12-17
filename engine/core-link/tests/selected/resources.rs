@@ -1,4 +1,26 @@
 #[test]
+fn android_fetch_selection_matches_the_emitted_dependency() {
+    let path = std::env::temp_dir().join(format!("exact-fetch-{}.plan", std::process::id()));
+    for source in [
+        include_str!("../fixtures/state.contract"),
+        include_str!("../fixtures/products/fetch.contract"),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let links = exact_core_link::emit(&plan).unwrap();
+        std::fs::write(&path, plan.encode()).unwrap();
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .arg("--has-fetches")
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let selected = u8::from(links.contains("exact_core_fetch::"));
+        assert_eq!(result.stdout, format!("{selected}\n").as_bytes());
+    }
+}
+
+#[test]
 fn a_reader_of_a_mutation_failure_selects_its_reply_diagnostic() {
     assert_failure_reader(include_str!(
         "../../../../apps/web-fixture/requests/app.contract"

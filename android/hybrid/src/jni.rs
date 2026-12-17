@@ -26,8 +26,6 @@ pub(crate) mod tier2;
 #[cfg(any(exact_core_product, feature = "app-modules"))]
 mod window;
 
-pub use gestures::*;
-
 type JBoolean = u8;
 type JByte = i8;
 type JInt = i32;
