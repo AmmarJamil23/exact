@@ -111,6 +111,49 @@ impl<'a> Item<'a> {
         true
     }
 }
+// Lexical frames resolve props, slots and payloads locally. All other
+// dependencies belong to the same outer graph and read set.
+macro_rules! forward_reads {
+    ($outer:ident) => {
+        fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
+            self.$outer.derive(id, pc)
+        }
+        fn resource(
+            &mut self,
+            index: u32,
+            part: exact_core_eval::ResourcePart,
+            pc: usize,
+        ) -> Result<Value, Trap> {
+            self.$outer.resource(index, part, pc)
+        }
+        fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
+            self.$outer.mutation(index, failed, pc)
+        }
+        fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
+            self.$outer.resource_failure(index, pc)
+        }
+        fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
+            self.$outer.mutation_failure(index, pc)
+        }
+        fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
+            self.$outer.executable(id)
+        }
+        fn clock(&mut self) -> Option<f64> {
+            self.$outer.clock()
+        }
+        fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
+            self.$outer.routes()
+        }
+        fn refuse(&mut self, intent: &str, message: &str) {
+            self.$outer.refuse(intent, message)
+        }
+        fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
+            self.$outer.reads()
+        }
+    };
+}
+pub(crate) use forward_reads;
+
 impl Scope for Item<'_> {
     fn component_prop(
         &mut self,
@@ -134,29 +177,7 @@ impl Scope for Item<'_> {
         }
         read_slot(&self.context, self.outer, self.track_owned, id, pc)
     }
-    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-        self.outer.derive(id, pc)
-    }
-    fn resource(
-        &mut self,
-        index: u32,
-        part: exact_core_eval::ResourcePart,
-        pc: usize,
-    ) -> Result<Value, Trap> {
-        self.outer.resource(index, part, pc)
-    }
-    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.outer.mutation(index, failed, pc)
-    }
-    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.outer.resource_failure(index, pc)
-    }
-    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.outer.mutation_failure(index, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.outer.executable(id)
-    }
+    crate::forward_reads!(outer);
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         if self.region.is_none() {
             return self.outer.cut(region);
@@ -166,15 +187,6 @@ impl Scope for Item<'_> {
         } else {
             self.outer.cut(region)?.checked_add(1)
         }
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.outer.clock()
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.outer.routes()
-    }
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.outer.refuse(intent, message)
     }
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if self.forwards_payload() {
@@ -201,9 +213,6 @@ impl Scope for Item<'_> {
         } else {
             self.outer.item(depth - 1, pc)
         }
-    }
-    fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-        self.outer.reads()
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if self.forwards_payload() {
@@ -293,44 +302,13 @@ impl Scope for ComponentFrame<'_> {
         }
         read_slot(&self.context, self.outer, self.track_owned, id, pc)
     }
-    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-        self.outer.derive(id, pc)
-    }
-    fn resource(
-        &mut self,
-        index: u32,
-        part: exact_core_eval::ResourcePart,
-        pc: usize,
-    ) -> Result<Value, Trap> {
-        self.outer.resource(index, part, pc)
-    }
-    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.outer.mutation(index, failed, pc)
-    }
-    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.outer.resource_failure(index, pc)
-    }
-    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.outer.mutation_failure(index, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.outer.executable(id)
-    }
+    crate::forward_reads!(outer);
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         if region == Some(self.carrier_region) {
             Some(0)
         } else {
             self.outer.cut(region)?.checked_add(1)
         }
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.outer.clock()
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.outer.routes()
-    }
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.outer.refuse(intent, message)
     }
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         if depth == 0 {
@@ -353,14 +331,23 @@ impl Scope for ComponentFrame<'_> {
             self.outer.index(depth - 1, pc)
         }
     }
-    fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-        self.outer.reads()
-    }
 }
 
 /// The bytes every row of one candidate materializes, together.
 struct Budget(usize);
 impl Budget {
+    fn reuse(&mut self, scope: &mut dyn Scope, position: usize, rows: usize) -> bool {
+        scope.siblings().is_some_and(|(parts, reads)| {
+            parts.begin(
+                position,
+                reads,
+                rows,
+                &mut self.0,
+                exact_plan::strings::MAX_STRING,
+            )
+        })
+    }
+
     fn charge(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
         self.0 = self.0.saturating_add(bytes);
         if self.0 > exact_plan::strings::MAX_STRING {

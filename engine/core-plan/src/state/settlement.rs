@@ -632,7 +632,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 };
                 let reads_changed = match &region.rows {
                     Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
-                    None => changed.iter().any(|id| region.reads.contains(id)),
+                    None => region.reads.reads_any(&changed),
                 };
                 if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
@@ -710,6 +710,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             None => {
                                 if let Some(sites) = &sites {
                                     sites.borrow_mut().begin();
+                                }
+                                // The root has no enclosing frame. A local write can
+                                // reach a descendant without a graph edge, and a
+                                // pending question can change a projected resource.
+                                if sites.is_none() && region.rows.is_none() {
+                                    image.siblings =
+                                        Some(if outer.is_empty() && questions.is_empty() {
+                                            region.reads.candidate(&changed)
+                                        } else {
+                                            Box::default()
+                                        });
                                 }
                                 let (change, rendered) = region
                                     .render_whole::<DATA, SELECT>(

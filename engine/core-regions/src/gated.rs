@@ -50,7 +50,7 @@ struct Walk<'a, 'h, G> {
     writes: &'a LocalWrites<Value>,
     gate: &'a mut G,
     /// The bytes the render's rows charge, together.
-    charged: usize,
+    budget: crate::Budget,
     /// Keeps a keyed region that is a node's only content, where the caller keeps them.
     keep: Option<&'a mut (dyn Sole + 'h)>,
     /// How many open nodes of the gate's enclose the node being rendered.
@@ -74,7 +74,7 @@ pub fn render<G: Gate>(
         previous,
         writes,
         gate,
-        charged: 0,
+        budget: crate::Budget(0),
         track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
         keep: hook.as_deref_mut(),
         inside: 0,
@@ -114,7 +114,7 @@ pub fn occurrence<G: Gate>(
         previous,
         writes,
         gate,
-        charged: 0,
+        budget: crate::Budget(0),
         track_owned: hook.as_deref().is_some_and(Sole::tracks_owned),
         keep: hook.as_deref_mut(),
         inside: 0,
@@ -155,43 +155,17 @@ pub fn occurrence<G: Gate>(
     Ok(Rendered {
         nodes: rows,
         reads,
-        bytes: walk.charged + keyed.bytes,
+        bytes: walk.budget.0 + keyed.bytes,
     })
 }
 
 impl<G: Gate> Walk<'_, '_, G> {
     fn outer(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charge(bytes, body)?;
+        self.budget.charge(bytes, body)?;
         if let Some(keep) = self.keep.as_deref_mut() {
             keep.charge_outer(self.p, bytes)?;
         }
         Ok(())
-    }
-
-    fn charge(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.charged = self.charged.saturating_add(bytes);
-        if self.charged > exact_plan::strings::MAX_STRING {
-            return Err(Trap::ValueTooLarge {
-                pc: body.last().map_or(0, |s| s.pc),
-            });
-        }
-        Ok(())
-    }
-
-    /// A text or test-id binding the reference refuses is unset, not a failure.
-    fn text(&mut self, body: &[Step], scope: &mut dyn Scope) -> Result<Option<Value>, Trap> {
-        let value = match run(body, self.p, scope) {
-            Err(e) if e.refused() => return Ok(None),
-            value => value?,
-        };
-        if !value.is_str() {
-            return Err(Trap::TypeMismatch {
-                pc: body.last().map_or(0, |s| s.pc),
-                op: Opcode::Return,
-            });
-        }
-        self.outer(value.text_len(), body)?;
-        Ok(Some(value))
     }
 
     /// One branch of a region: `(region, branch, path, key)`, in the frame `frame` encloses,
@@ -296,7 +270,12 @@ impl<G: Gate> Walk<'_, '_, G> {
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
         let forest = self.forest;
-        for (position, (_, site)) in forest.tree.children(group).iter().enumerate() {
+        let children = forest.tree.children(group);
+        let split = prefix.is_empty() && children.len() > 1;
+        for (position, (_, site)) in children.iter().enumerate() {
+            if split && self.budget.reuse(scope, position, rows.len()) {
+                continue;
+            }
             let path = format!("{prefix}/{position}");
             match site {
                 Site::Node(id) => {
@@ -310,7 +289,8 @@ impl<G: Gate> Walk<'_, '_, G> {
                             .nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
                                 let value = if field.unsets_on_refusal() {
-                                    self.text(body, scope)
+                                    crate::text(body, p, scope, &mut self.budget)
+                                        .and_then(|v| super::charge_binding(&mut self.keep, p, v))
                                 } else {
                                     run(body, p, scope).and_then(|v| {
                                         self.outer(v.text_len(), body)?;
@@ -329,7 +309,8 @@ impl<G: Gate> Walk<'_, '_, G> {
                             let site = slots.site(region, path, context);
                             let (children, bytes) =
                                 keep.render(forest, site, p, scope, self.writes, live)?;
-                            self.charge(bytes, &[])
+                            self.budget
+                                .charge(bytes, &[])
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
@@ -385,6 +366,11 @@ impl<G: Gate> Walk<'_, '_, G> {
                         let at = (Group::Arm(fill_arm), slot_path.as_str());
                         self.append(at, &mut caller, context, live, rows, caller_path)?;
                     }
+                }
+            }
+            if split {
+                if let Some((parts, reads)) = scope.siblings() {
+                    parts.finish(position, reads, rows.len(), self.budget.0);
                 }
             }
         }

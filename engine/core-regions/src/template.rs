@@ -192,40 +192,9 @@ impl Scope for CallerScope<'_> {
     fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
         super::read_slot(self.context, self.base, self.track_owned, id, pc)
     }
-    fn derive(&mut self, id: u32, pc: usize) -> Result<Value, Trap> {
-        self.base.derive(id, pc)
-    }
-    fn resource(
-        &mut self,
-        index: u32,
-        part: exact_core_eval::ResourcePart,
-        pc: usize,
-    ) -> Result<Value, Trap> {
-        self.base.resource(index, part, pc)
-    }
-    fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.base.mutation(index, failed, pc)
-    }
-    fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.base.resource_failure(index, pc)
-    }
-    fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.base.mutation_failure(index, pc)
-    }
-    fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.base.executable(id)
-    }
+    crate::forward_reads!(base);
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         self.context.cut(region)
-    }
-    fn clock(&mut self) -> Option<f64> {
-        self.base.clock()
-    }
-    fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.base.routes()
-    }
-    fn refuse(&mut self, intent: &str, message: &str) {
-        self.base.refuse(intent, message)
     }
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
         self.context
@@ -244,9 +213,6 @@ impl Scope for CallerScope<'_> {
             .item(depth)
             .map(|(_, i)| Value::Number(i as f64))
             .ok_or(Trap::BadScope { pc, depth })
-    }
-    fn reads(&mut self) -> Option<&mut alloc::collections::BTreeSet<usize>> {
-        self.base.reads()
     }
 }
 
@@ -724,6 +690,17 @@ fn fill_callers(p: &Plan, scopes: &[ComponentScope]) -> Vec<bool> {
     marked
 }
 
+fn charge_binding(
+    hook: &mut Option<&mut (dyn Sole + '_)>,
+    p: &Plan,
+    value: Option<Value>,
+) -> Result<Option<Value>, Trap> {
+    if let (Some(keep), Some(v)) = (hook.as_deref_mut(), &value) {
+        keep.charge_outer(p, v.text_len())?;
+    }
+    Ok(value)
+}
+
 impl Forest {
     fn scoped(&self, arm: usize) -> bool {
         self.stateful || self.fill_callers.get(arm) == Some(&true)
@@ -1003,7 +980,12 @@ impl Forest {
         hook: &mut Hook<'_>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        for (position, (_, site)) in self.tree.children(at).iter().enumerate() {
+        let children = self.tree.children(at);
+        let split = prefix.is_empty() && children.len() > 1;
+        for (position, (_, site)) in children.iter().enumerate() {
+            if split && budget.reuse(scope, position, rows.len()) {
+                continue;
+            }
             let mut path = String::with_capacity(prefix.len() + 4);
             path.push_str(prefix);
             path.push('/');
@@ -1056,14 +1038,7 @@ impl Forest {
                                     })
                                 };
                                 value
-                                    .and_then(|value| {
-                                        if let (Some(keep), Some(value)) =
-                                            (hook.as_deref_mut(), &value)
-                                        {
-                                            keep.charge_outer(p, value.text_len())?;
-                                        }
-                                        Ok(value)
-                                    })
+                                    .and_then(|v| charge_binding(hook, p, v))
                                     .map_err(|e| e.at(ReadSite::Binding(*id)))
                             })?;
                     let sole = hook.as_deref_mut().and_then(|h| {
@@ -1174,6 +1149,11 @@ impl Forest {
                             caller_path,
                         )?;
                     }
+                }
+            }
+            if split {
+                if let Some((parts, reads)) = scope.siblings() {
+                    parts.finish(position, reads, rows.len(), budget.0);
                 }
             }
         }
