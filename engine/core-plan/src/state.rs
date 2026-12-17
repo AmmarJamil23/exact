@@ -93,6 +93,7 @@ struct State {
     schedule: bool,
     mutation_start: usize,
     region: Option<MountedRegion>,
+    arm_programs: Option<mount::ArmPrograms>,
     /// Opt-in multi-region anchor map (`parent SlotId -> SubArenaId`) for inline `<widget>`
     /// and `<remote>` regions (`LLP 1210.000` D2.1). Empty when unused (`P9`).
     anchored_sub_arenas: BTreeMap<SlotId, u32>,
@@ -1351,7 +1352,11 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             .ok_or(Trap::BadScope { pc, depth })
     }
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.state.executable.get(&id).cloned()
+        self.state
+            .executable
+            .get(&id)
+            .cloned()
+            .or_else(|| self.state.arm_programs.as_ref()?.get(id))
     }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         self.context.cut(region)
