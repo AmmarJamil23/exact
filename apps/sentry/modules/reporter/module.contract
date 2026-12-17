@@ -86,6 +86,11 @@ type ReportHeaders = {
   baggage: string?,
 }
 
+type ReportRequest = {
+  method: string,
+  route: string,
+}
+
 type ReportContext = {
   tags: ReportTag[],
   contexts: ReportSection[],
@@ -108,7 +113,7 @@ module:
   async setMeasurement(trace: ReportTrace, name: string, value: number, unit: string?) -> unit
   async traceHeaders(trace: ReportTrace) -> ReportHeaders
   async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[], httpStatus: int?) -> unit
-  async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[], causes: ReportCause[], bundleDebugId: string?) -> string
+  async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[], causes: ReportCause[], bundleDebugId: string?, request: ReportRequest?) -> string
   async captureMessage(message: string, details: ReportContext) -> string
   async log(level: string, message: string, attributes: ReportTag[], trace: ReportTrace?) -> unit
   async metric(kind: string, name: string, value: number, unit: string?, attributes: ReportTag[], trace: ReportTrace?) -> unit

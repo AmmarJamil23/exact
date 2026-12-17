@@ -493,6 +493,57 @@ test('only an explicitly trusted authority receives tracing headers', async () =
   expect(calls).toBe(0);
 });
 
+test('failed requests report only opted-in targets, route templates and selected statuses', async () => {
+  const { reporter, items } = receiver();
+  const origin = 'https://api.example.test';
+  const request = {
+    method: 'GET', route: '/orders/:id', url: origin + '/orders/218?private', trustedOrigins: [origin],
+    captureFailures: { captureException: reporter.captureException },
+  };
+  for (const [status, override] of [
+    [200, {}], [500, {}], [599, {}], [404, {}],
+    [503, { url: origin + '.foreign/private' }], [503, { captureFailures: undefined }],
+    [503, { route: '//private/path' }], [503, { method: 'GET private' }], [503, { route: '/?private' }],
+    ...[401, 404, 408, 429, 500].map(code => [code, {
+      captureFailures: { ...request.captureFailures, statusCodes: [401, [404, 408]] },
+    }]),
+  ]) {
+    const response = { status, body: 'private', headers: { cookie: 'private' } };
+    expect(await traceRequest(reporter, { ...request, ...override }, async () => response)).toBe(response);
+  }
+  await reporter.destroy();
+  const events = items.filter(([h]) => h.type === 'event').map(([, e]) => e);
+  const spans = items.filter(([h]) => h.type === 'span').flatMap(([, data]) => data.items);
+  expect(events.map(e => e.contexts.response.status_code)).toEqual([500, 599, 401, 404, 408]);
+  for (const event of events) {
+    const { trace, response } = event.contexts;
+    const span = spans.find(item => item.span_id === trace.span_id);
+    expect(span.trace_id).toBe(trace.trace_id);
+    expect(span.attributes['http.response.status_code'].value).toBe(response.status_code);
+    expect(event.fingerprint).toEqual(['http.client', 'GET', request.route, String(response.status_code)]);
+    expect(event.request).toEqual({ method: 'GET', url: request.route });
+    expect(event.exception.values[0]).toMatchObject({
+      type: 'HttpClientError', mechanism: { type: 'auto.http.client.exact', handled: true, synthetic: true },
+    });
+  }
+  expect(JSON.stringify(items)).not.toMatch(/private|api\.example|orders\/218/);
+});
+
+test('a failed request keeps its response when both tracing and capture fail', async () => {
+  const unavailable = async () => { throw new Error('recorder failed'); };
+  const origin = 'https://api.example.test';
+  const recorder = { beginTrace: unavailable, finishTrace: unavailable, traceHeaders: unavailable };
+  const events = [];
+  const request = {
+    method: 'POST', route: '/order', url: origin, trustedOrigins: [origin],
+    captureFailures: { async captureException(event) { events.push(event); await unavailable(); } },
+  };
+  const response = { status: 503 };
+  expect(await traceRequest(recorder, request, async () => response)).toBe(response);
+  expect(events).toHaveLength(1);
+  expect(events[0].details.trace).toBeNull();
+});
+
 test('telemetry failures do not mask application results or change the thrown error', async () => {
   const unavailable = async () => { throw new Error('recorder failed'); };
   const offline = { beginTrace: unavailable, finishTrace: unavailable, traceHeaders: unavailable };

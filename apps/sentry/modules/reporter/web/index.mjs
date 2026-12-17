@@ -254,10 +254,14 @@ export function createReporter(transport, retryOffline = false, context) {
       });
       await profiler?.end(trace.spanId);
     },
-    async captureException({ name, message, code, details, frames, causes, bundleDebugId }) {
+    async captureException({ name, message, code, details, frames, causes, bundleDebugId, request }) {
       const values = causes.map(cause => exception(cause, 'Caused by ' + cause.name));
       values.push(exception({ name, frames }, message));
       const event = { level: 'error', exception: { values } };
+      if (request) {
+        event.request = { method: request.method, url: request.route };
+        values.at(-1).mechanism = { type: 'auto.http.client.exact', handled: true, synthetic: true };
+      }
       if (bundleDebugId) {
         const appFrames = values.flatMap(value => value.stacktrace?.frames ?? [])
           .filter(frame => /^app\.[0-9a-f]{12}\.mjs$/.test(frame.filename));

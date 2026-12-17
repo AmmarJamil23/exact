@@ -341,7 +341,7 @@ Here `sendRequest` calls the app's HTTP provider and returns a numeric
 `status` with the response.
 
 ```ts
-import { beginTrace, finishTrace, traceHeaders } from 'local/reporter';
+import { beginTrace, captureException, finishTrace, traceHeaders } from 'local/reporter';
 import { withTrace, traceRequest } from './report';
 
 export async function openCheckout(orderUrl: string) {
@@ -353,6 +353,7 @@ export async function openCheckout(orderUrl: string) {
     route: '/orders/:id',
     url: orderUrl,
     trustedOrigins: ['https://api.example.test'],
+    captureFailures: { captureException },
   }, (url, headers) => sendRequest({ url, headers })));
 }
 ```
@@ -364,6 +365,21 @@ test server. For other destinations it gets `null`. Map `sentryTrace`
 to the `sentry-trace` header and pass `baggage` when present. Refuse
 cross-origin redirects before forwarding these headers. On the web the
 server must allow the headers in its CORS policy.
+
+Leave out `captureFailures` to record only the HTTP span. Including it
+also reports a handled `HttpClientError` for a trusted response with a
+status of 500 through 599. Use `captureFailures: { captureException,
+statusCodes: [429, [500, 599]] }` to select individual codes and inclusive
+ranges. The helper returns the original response even if reporting fails.
+Connection failures still throw. Use `reportAction` to report those at
+the action boundary.
+
+Check `contexts.response.status_code` on the event and compare its span
+ID with the outgoing `sentry-trace` header. The event groups by method,
+route template and status. Its `request.url` contains the template alone.
+Use an uppercase method and a stable path beginning with a single slash.
+Keep the origin, query, fragments, raw IDs and credentials out of the
+template. Headers and body data stay with the HTTP provider.
 
 ### Measure work inside a trace
 

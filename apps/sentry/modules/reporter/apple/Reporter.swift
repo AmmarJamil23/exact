@@ -400,7 +400,7 @@ final class ReporterModule: ExactModule {
     -> String
   {
     let scope = try scope(for: args.details)
-    if !args.frames.isEmpty || !args.causes.isEmpty {
+    if !args.frames.isEmpty || !args.causes.isEmpty || args.request != nil {
       let event = Event(level: .error)
       let image = args.bundleDebugId.map { id in
         let info = DebugMeta()
@@ -410,9 +410,20 @@ final class ReporterModule: ExactModule {
         return info
       }
       if let image { event.debugMeta = [image] }
+      let failure = exception(args.name, args.message, args.frames, image)
+      if let request = args.request {
+        let http = SentryRequest()
+        http.method = request.method
+        http.url = request.route
+        event.request = http
+        let mechanism = Mechanism(type: "auto.http.client.exact")
+        mechanism.handled = true
+        mechanism.synthetic = true
+        failure.mechanism = mechanism
+      }
       event.exceptions =
         args.causes.map { exception($0.name, "Caused by " + $0.name, $0.frames, image) }
-        + [exception(args.name, args.message, args.frames, image)]
+        + [failure]
       event.extra = ["code": args.code]
       return try eventId(SentrySDK.capture(event: event, block: scope))
     }

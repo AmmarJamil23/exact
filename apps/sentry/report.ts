@@ -1,6 +1,6 @@
 import type {
   ReportCause, ReportContext, ReportDeployment, ReportFrame, ReportHeaders, ReportNumber,
-  ReportTag, ReportTrace, ReportWebProfile,
+  ReportRequest, ReportTag, ReportTrace, ReportWebProfile,
 } from 'local/reporter';
 import { bundleDebugId } from './build-id';
 
@@ -33,24 +33,53 @@ export async function withTrace<T>(
   }
 }
 
+type FailedRequests = Exceptions & { statusCodes?: (number | [number, number])[] };
+
+function matchesStatus(config: FailedRequests, status: number): boolean {
+  if (!Number.isInteger(status) || status < 100 || status > 599) return false;
+  if (!config.statusCodes) return status >= 500;
+  return config.statusCodes.some(code => typeof code === 'number'
+    ? status === code : status >= code[0] && status <= code[1]);
+}
+
 export function traceRequest<T extends { status: number }>(
   recorder: Tracing & { traceHeaders(input: { trace: ReportTrace }): Promise<ReportHeaders> },
-  request: { method: string; route: string; url: string; trustedOrigins: string[]; parent?: ReportTrace | null },
+  request: ReportRequest & {
+    url: string; trustedOrigins: string[]; parent?: ReportTrace | null; captureFailures?: FailedRequests;
+  },
   send: (url: string, headers: ReportHeaders | null) => Promise<T>,
 ): Promise<T> {
-  const { method, route, url, trustedOrigins } = request;
-  const span = { name: method + ' ' + route, operation: 'http.client', parent: request.parent };
+  const { method, route, url, trustedOrigins, captureFailures } = request;
+  const valid = /^[A-Z]{1,16}$/.test(method) && /^\/[a-zA-Z0-9_./:-]{0,199}$/.test(route) && !route.startsWith('//');
+  const name = valid ? method + ' ' + route : 'HTTP request';
+  const span = { name, operation: 'http.client', parent: request.parent };
   return withTrace(recorder, span, async (trace, result) => {
-    result.attributes = [{ key: 'http.request.method', value: method }];
+    if (valid) result.attributes = [{ key: 'http.request.method', value: method }];
     // match a complete authority. the transport must refuse redirects to another origin.
     const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
+    const trusted = origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1]);
     let headers: ReportHeaders | null = null;
-    if (trace && origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1])) {
+    if (trace && trusted) {
       try { headers = await recorder.traceHeaders({ trace }); } catch {}
     }
+    const source = captureFailures && trusted && valid ? new Error() : null;
     const response = await send(url, headers);
     result.httpStatus = response.status;
     result.failed = response.status < 100 || response.status >= 400;
+    if (source && captureFailures && matchesStatus(captureFailures, response.status)) {
+      const code = response.status;
+      try {
+        await captureFailures.captureException({
+          name: 'HttpClientError', message: 'HTTP ' + code + ' for ' + name, code,
+          request: { method, route }, frames: framesOf(source), causes: [], bundleDebugId,
+          details: {
+            trace, userId: null, tags: [], featureFlags: [], attachments: [], breadcrumbs: [],
+            fingerprint: ['http.client', method, route, String(code)],
+            contexts: [{ name: 'response', strings: [], flags: [], numbers: [{ key: 'status_code', value: code }] }],
+          },
+        });
+      } catch {}
+    }
     return response;
   });
 }
@@ -131,6 +160,7 @@ type Description = { name: string; message: string; code: number };
 type Exceptions = {
   captureException(input: Description & {
     details: ReportContext; frames: ReportFrame[]; causes: ReportCause[]; bundleDebugId: string | null;
+    request: ReportRequest | null;
   }): Promise<string>;
 };
 
@@ -150,7 +180,7 @@ export function reportAction<T>(
       result.failed = true;
       const failure = action.error ?? { name: 'ActionError', message: name, code: 0 };
       return recorder.captureException({
-        ...failure, frames: locations, causes, bundleDebugId,
+        ...failure, frames: locations, causes, bundleDebugId, request: null,
         details: {
           userId: null, tags: [], contexts: [], featureFlags: [], attachments: [], fingerprint: [],
           ...details, trace,

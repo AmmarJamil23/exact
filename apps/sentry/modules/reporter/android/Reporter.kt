@@ -34,7 +34,9 @@ import io.sentry.metrics.SentryMetricsParameters
 import io.sentry.protocol.DebugImage
 import io.sentry.protocol.DebugMeta
 import io.sentry.protocol.Feedback
+import io.sentry.protocol.Mechanism
 import io.sentry.protocol.Message
+import io.sentry.protocol.Request
 import io.sentry.protocol.SentryException
 import io.sentry.protocol.SentryId
 import io.sentry.protocol.SentryStackFrame
@@ -415,7 +417,7 @@ private fun exception(name: String, message: String, frames: List<ReportFrame>, 
 
 suspend fun captureException(
     context: ExactModuleContext, name: String, message: String, code: Long, details: ReportContext,
-    frames: List<ReportFrame>, causes: List<ReportCause>, bundleDebugId: String?
+    frames: List<ReportFrame>, causes: List<ReportCause>, bundleDebugId: String?, request: ReportRequest?
 ): String = capture(context, details, SentryEvent().apply {
     level = SentryLevel.ERROR
     platform = "javascript"
@@ -427,8 +429,19 @@ suspend fun captureException(
         }
     }
     if (image != null) debugMeta = DebugMeta().apply { images = mutableListOf(image) }
-    exceptions = causes.map { exception(it.name, "Caused by ${it.name}", it.frames, image) } +
-        exception(name, message, frames, image)
+    val failure = exception(name, message, frames, image)
+    if (request != null) {
+        this.request = Request().apply {
+            method = request.method
+            url = request.route
+        }
+        failure.mechanism = Mechanism().apply {
+            type = "auto.http.client.exact"
+            isHandled = true
+            synthetic = true
+        }
+    }
+    exceptions = causes.map { exception(it.name, "Caused by ${it.name}", it.frames, image) } + failure
     setExtra("code", code)
 })
 
