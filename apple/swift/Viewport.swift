@@ -563,6 +563,8 @@ import UIKit
       }
       var affected = Set(scrollInsets.mounted.keys)
       if cover != scrollInsets.cover {
+        // A fit change can leave UIKit’s bounds and safe area unchanged.
+        refreshMountedOwners(self)
         for (route, ids) in scrollInsets.scrolls where !hasScrollInsetBar(route) {
           affected.formUnion(ids)
         }
@@ -803,3 +805,5 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+
+@inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}

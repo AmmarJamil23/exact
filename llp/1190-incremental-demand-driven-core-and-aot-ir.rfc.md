@@ -162,6 +162,8 @@ Removing a slot present in the acknowledged snapshot or the frozen in-flight pre
 
 The reader holds a separate immutable, slot-paged **scene projection**. Mutating a session column cannot change a reader page. Publication shares untouched pages and directory branches across epochs. The fallible prepare phase reserves and constructs the touched pages, including bounded page-directory paths, before the swap. Copy bytes, directory work, disposal on refusal and eventual reclamation are charged to the turns that incur them. A test holds an old reader across an edit, a removal and a refusal and compares its bytes throughout.
 
+A write updates each branch count by the change in its edited child’s count. Sibling counts stay valid even when a page splits from a held reader. Composition borrows the previous edit and the original scene row for comparison and releases both borrows before writing to their pools. Only an unpublished update needs to retain its original row.
+
 ### C2. Phase snapshots and guarded demand
 
 `Revision` is a session-wide `u64` evaluation clock. Scene epochs and acknowledgements have their own identities. Each turn obtains a fresh per-slot deduplication stamp from a strictly increasing clock. Per-column first-touch and dedup mark arrays live in non-rollback bookkeeping outside `TxnJournal`, so journal replay never restores burned marks. Neither clock nor its issued marks rewinds on refusal. Reserve sufficient stamp space and bounded protocol outcome storage **before admission consumes the completion**; a failed reservation is an admission refusal that consumes nothing, runs no turn and skips both refusal steps. Retire the issuing session before wraparound.
@@ -203,6 +205,15 @@ reuses one buffer of child slots across the sibling groups it visits.
 Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
 for the row, including zero (`seeded_bound_field_capacity_excludes_text_and_test_id`).
+
+An identifier walk visits each list itself and its siblings. If no arm
+declares a test identifier, skip the mounted rows of virtual lists. Check
+the declarations and their ancestors once on the first lookup, including
+inactive arms and slot fills. Keep only the answer to that question in
+the mounted region. A change of window or a refused turn cannot change
+the declarations. Two unnamed windows separated by a named sibling
+require four collection checks, including the parent. A nested identifier
+must leave and return with its row.
 
 Check the requested index against the corresponding logical or rendered
 count before descending. Selection returns the handle and offset from
@@ -1054,6 +1065,8 @@ When a dense AppKit list reports a fine movement, account for the part of a newl
 The first movement stays within the ordinary lead limit. Once the previous buffer reaches at least one and a half viewports on either side and a step exceeds one viewport, a burst of callbacks can carry the clip beyond the mounted rows before the next worker reply. Allow three such steps ahead, up to the existing limit of 3.2 viewports. Leave the final viewport to the normal refill so the quiet interval continues to report the approach. Spend unused lead only on rows already mounted behind the clip. Keep at least one viewport behind, subject to document bounds. The combined window spans at most 5.2 viewports before rounding to whole rows. Each movement recalculates the lead. `mac_fast_turn_covers_three_clip_steps_before_the_worker_catches_up` checks coverage in both directions, window size at the edges and the return to normal overscan.
 
 A step of one viewport or less can also outrun the worker. On lists dense enough for the opening reserve, use the same three-step lead once the previous buffer reaches one and a half viewports and two steps would exceed the ordinary lead by at least one estimated row. In a 96-point viewport with five-point rows, two 74-point steps exceed the 144-point lead by four points. Two 80-point steps exceed it by 16 points and need the extra rows. `mac_sustained_scroll_covers_two_steps_just_under_a_viewport` checks both cases and directions. `mac_full_speed_return_keeps_the_fast_window_across_a_quiet_turn` checks coverage when a reversal hides part of a step and release when the clip slows.
+
+A dense AppKit list with a scroll handler can reach into bottom padding with at most one viewport of lower lead. Use the part in padding to keep rows above the clip only when the result matches all mounted positive rows in order. Forget that choice on a source, body or viewport change. Keep the stored leads unchanged (LLP 1270.003).
 
 In a dense list moving in one direction, the first fast refill can replace a full step of rows and grow the window at the same time. Split the growth if the old lead covers less than two new steps or is less than halfway from the usual 1.5 viewports to the target. The first refill takes half the remaining growth and covers at least two steps within the 3.2 viewport limit. Another equal step can then reach the full lead. Apply this only with at most one viewport of lead behind and room for the full lead plus the final viewport ahead. Reversals and clipped approaches keep their existing space. In a 96-point viewport with five-point rows, a step of 80 points grows the lead from 144 to 192 to 240. Each refill brings in at most 26 rows. `mac_dense_list_spreads_the_first_fast_refill_over_two_movements` checks the bound, coverage, full lead and release for 80, 102 and 120 points in both directions.
 
