@@ -55,7 +55,7 @@ pub(super) struct Control {
     pub form: Option<Box<exact_core_engine::forms::FormState>>,
     #[cfg(feature = "commands")]
     pub choices: Option<std::sync::Arc<exact_core_engine::forms::Choices>>,
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     pub transfer: Option<Box<drag::Site>>,
     #[cfg(feature = "reader-trial")]
     pub document: Option<Box<reader::Packet>>,
@@ -85,6 +85,7 @@ pub(super) struct Control {
     pub hidden: bool,
     pub parent: Option<Target>,
     pub group: bool,
+    pub passive: bool,
     pub modal: bool,
     pub font: Option<f32>,
     pub ink: Option<u32>,
@@ -360,6 +361,7 @@ fn project<const MOTION: bool>(
         let mut photo = photos.remove(&node);
         let mut graphic = drawings.remove(&node);
         let mut group = false;
+        let mut passive = false;
         let mut port = None;
         let mut ancestor = scene.parent(node);
         let root = companion.menu_root(node);
@@ -382,7 +384,7 @@ fn project<const MOTION: bool>(
             {
                 in_port = true;
                 if meta.sticky {
-                    if let Some(&(owner, _)) = groups.get(&id) {
+                    if let Some(&(owner, _, _)) = groups.get(&id) {
                         let parent = scene.parent(node).and_then(|p| scene.item(p)).unwrap();
                         let travel = (parent.node.height - item.node.y - item.node.height).max(0.);
                         sticky = Some(scroll::Sticky { owner, top, travel });
@@ -424,9 +426,9 @@ fn project<const MOTION: bool>(
         let bound = region.is_some();
         #[cfg(not(feature = "showcase"))]
         let bound = false;
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let transfer = drag::Site::read(host.engine, node, kind);
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let bound = bound || transfer.is_some();
         #[cfg(feature = "commands")]
         let bound = bound
@@ -542,7 +544,7 @@ fn project<const MOTION: bool>(
             Kind::Field => paint::field_value(scene, companion, host.view.typed, node).to_owned(),
             _ if symbol.is_some() || photo.is_some() || graphic.is_some() => String::new(),
             Kind::Box if flags & (flag::SCROLLS | flag::EDITABLE | flag::PRESSABLE) == 0 => {
-                if background.is_none()
+                passive = background.is_none()
                     && material(palette, &meta).is_none()
                     && sticky.is_none()
                     && !parts.contains_key(&node)
@@ -551,16 +553,8 @@ fn project<const MOTION: bool>(
                     && !meta.has_hover
                     && !bound
                     && meta.id.is_none()
-                    && meta.live.is_none()
-                    && !matches!(
-                        role,
-                        Role::Tablist
-                            | Role::Tabpanel
-                            | Role::Radiogroup
-                            | Role::Group
-                            | Role::Alertdialog
-                    )
-                {
+                    && meta.live.is_none();
+                if passive && native::structure(role).is_none() {
                     return false;
                 }
                 group = true;
@@ -591,7 +585,8 @@ fn project<const MOTION: bool>(
         }
         let mut offset = dialog.as_ref().filter(|_| !root).map(|d| d.rect);
         while let Some(id) = ancestor {
-            if let Some(&(owner, origin)) = groups.get(&id) {
+            if let Some(&(owner, origin, concealed)) = groups.get(&id) {
+                hidden |= concealed;
                 parent = Some(owner);
                 offset = Some(origin);
                 break;
@@ -602,7 +597,7 @@ fn project<const MOTION: bool>(
             ancestor = scene.parent(id);
         }
         if group {
-            groups.insert(node, (target, rect));
+            groups.insert(node, (target, rect, hidden));
             // Shift the port while keeping children relative to its original origin.
             if let Some((_, amount)) = host.nav.expand.iter().find(|(id, _)| *id == node) {
                 rect.y -= amount;
@@ -637,6 +632,9 @@ fn project<const MOTION: bool>(
             flags & flag::FIELDMULTILINE != 0 || meta.semantic_tag.as_deref() == Some("textarea");
         let menu = layers::Command::read(host, node);
         let resolved = root || meta.popover.is_none() || menu.is_some();
+        // A draggable link can lift even without a router.
+        #[cfg(feature = "transfers")]
+        let routed = routed || transfer.as_ref().is_some_and(|s| s.source.is_some());
         controls.push(Control {
             palette,
             #[cfg(all(feature = "providers", not(exact_native)))]
@@ -658,7 +656,7 @@ fn project<const MOTION: bool>(
                 .map(Box::new),
             #[cfg(feature = "commands")]
             choices: exact_core_engine::forms::Choices::read(scene, node).map(std::sync::Arc::new),
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             transfer,
             #[cfg(feature = "reader-trial")]
             document: documents
@@ -690,6 +688,7 @@ fn project<const MOTION: bool>(
                 && flags & flag::DISABLED == 0
                 && (routed || meta.href.as_deref().is_none_or(api::web_link) || meta.has_press),
             group,
+            passive,
             modal: in_dialog,
             font,
             ink,
@@ -847,7 +846,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             id: *serial,
             ..Default::default()
         };
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let mut transfers = drag::Session::default();
         let mut pending = None;
         let mut displayed = paint::Palette::default();
@@ -989,14 +988,14 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 let new_page = previous
                     .as_ref()
                     .is_none_or(|old| old.0 != scope.0 || old.1 != scope.1);
-                visits.change(new_page, scope.2.is_some());
-                previous = Some(scope);
-                #[cfg(feature = "drag-trial")]
-                if transfers.active() {
-                    host.transfer(&mut transfers, drag::Event::Close)?;
+                #[cfg(feature = "transfers")]
+                if transfers.leaves(scope.0, scope.2.is_some()) {
+                    host.transfer(&mut transfers, drag::Event::Revoke)?;
                     changed = true;
                     continue;
                 }
+                visits.change(new_page, scope.2.is_some());
+                previous = Some(scope);
             }
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.
@@ -1006,6 +1005,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             if MOTION && receipt.deliveries != host.deliveries() {
                 changed = true;
                 hold = None;
+            }
+            #[cfg(feature = "transfers")]
+            if can_stage && !changed && ground.is_none() && !host.stale() {
+                changed = transfers.lifts_changed(surface.engine);
             }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
@@ -1090,6 +1093,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                #[cfg(feature = "transfers")]
+                transfers.remember_lifts(&controls);
                 if MOTION {
                     receipt.deliveries = host.deliveries();
                 }
@@ -1218,7 +1223,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     continue;
                 }
                 Action::End => {
-                    #[cfg(feature = "drag-trial")]
+                    #[cfg(feature = "transfers")]
                     if transfers.active() {
                         host.transfer(&mut transfers, drag::Event::Close)?;
                     }
@@ -1237,7 +1242,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     {
                         changed |= host.provider().documents().is_some();
                     }
-                    #[cfg(feature = "drag-trial")]
+                    #[cfg(feature = "transfers")]
                     {
                         changed |= transfers.active();
                     }
@@ -1320,7 +1325,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     t.visit == active && i.node.generation == t.generation && !surface.inert(t.node)
                 })
             };
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             if let Action::Transfer(event) = action {
                 if event.current(receipt.id, live) {
                     changed |= !matches!(*event, drag::Event::Preview { .. });
@@ -1385,20 +1390,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
                 Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
-                    if surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
-                        .is_some_and(|m| m.popover.is_some())
-                    {
+                    let meta = surface.view.companion.nodes.get(&t.node);
+                    if meta.is_some_and(|m| m.popover.is_some()) {
                         continue;
                     }
-                    let link = surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
+                    let link = meta
                         .filter(|meta| !meta.has_press)
                         .and_then(|meta| meta.href.as_deref())
                         .filter(|url| api::web_link(url));

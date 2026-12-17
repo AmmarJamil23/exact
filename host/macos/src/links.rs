@@ -40,10 +40,10 @@ func workerLabelText(_ owner: WorkerCoreTextMeasurer, _ text: String, _ whitespa
   normalizeMacWhitespace(text, whitespace: whitespace)
 }
 func workerSingleLabel(
-  _: WorkerCoreTextMeasurer, _ text: String, _ font: CTFont, _ spacing: Float,
+  _: WorkerCoreTextMeasurer, _ text: String, _ label: CFAttributedString, _ font: CTFont, _ spacing: Float,
   _ width: CGFloat, _ clamp: Int, _ lineHeight: CGFloat?
 ) -> ExactSceneMetrics? {
-  measureMacLabel(text, font: font, spacing: spacing, width: width, clamp: clamp, lineHeight: lineHeight)
+  measureMacLabel(text, label as NSAttributedString, font: font, spacing: spacing, width: width, clamp: clamp, lineHeight: lineHeight)
 }
 func workerTextFrame(
   _: WorkerCoreTextMeasurer, _ text: CFAttributedString, _ width: CGFloat, _ clamp: Int
@@ -129,6 +129,19 @@ func workerTextFrame(
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
+    swift.push_str(if selected.archive_plan.geometry_observers {
+        include_str!("../swift/GeometryObservers.swift")
+    } else {
+        r#"
+typealias SessionViewBase = NSView
+extension SessionView {
+  @inline(__always) var geometryObservers: SessionView { self }
+  @inline(__always) var scheduled: Bool { false }
+  @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
+  @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
+}
+"#
+    });
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)

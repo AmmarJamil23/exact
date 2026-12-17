@@ -550,6 +550,7 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
+        date_picker: selection::date_picker(plan, false, false),
         root_settings: plan.root_settings_required(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_sources: if config.store && config.store_sources.is_empty() {
@@ -780,6 +781,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             appkit_host: true,
             geometry_observers: true,
             host_requires_std: true,
+            date_picker: true,
             ..Default::default()
         },
         typography: true,

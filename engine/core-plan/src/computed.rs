@@ -260,10 +260,7 @@ pub fn bind_scalar_style(
     if let Some(table) = alternatives::<{ crate::GUARD_CALLS }>(p, b, parse) {
         return Some(Box::new(table));
     }
-    let key = crate::binding_name(b);
-    let property = crate::support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
-        .style()?;
+    let property = crate::rule_of(b, None)?.style()?;
     let is_open = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_none();
     (is_open && open_style_supported(property)).then(|| {
         Box::new(DynamicStyle {
@@ -546,10 +543,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
             }
         }
     }
-    let key = crate::binding_name(b);
-    let property = crate::support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
-        .style()?;
+    let property = crate::rule_of(b, None)?.style()?;
     if !open_style_supported(property) {
         return None;
     }
@@ -620,10 +614,7 @@ pub fn bind_painted_style(
     b: &BindingsRow,
     parse: StyleLink,
 ) -> Option<Box<dyn BoundStyle>> {
-    let key = crate::binding_name(b);
-    let property = crate::support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
-        .style()?;
+    let property = crate::rule_of(b, None)?.style()?;
     let is_border =
         property.border_width_side().is_some() || property.border_style_side().is_some();
     let is_gesture_height = property == exact_core::style_ir::StylePropId::HEIGHT

@@ -1,4 +1,4 @@
-use exact_text_tables::{script, Script};
+use exact_text_tables::{bidi_class, script, BidiClass, Script};
 use std::{
     collections::HashMap,
     sync::{
@@ -468,13 +468,17 @@ fn recurring_labels(text: &[u16], sample: Sample) -> bool {
         Sample::Pairs => |c| matches!(c, 0x0590..=0x06ff),
     };
     let paired = matches!(sample, Sample::Pairs);
-    let separates = |c| {
+    let separates = |run: &[u16]| {
         if paired {
-            ascii_letter(c)
-        } else {
+            return run.len() <= 16
+                && char::decode_utf16(run.iter().copied()).any(|c| {
+                    c.is_ok_and(|ch| ch.is_alphabetic() && bidi_class(ch) == BidiClass::L)
+                });
+        }
+        run.iter().any(|&c| {
             matches!(c, 0x09 | 0x200b | 0x2028 | 0x2029)
                 || char::from_u32(u32::from(c)).is_some_and(char::is_alphabetic)
-        }
+        })
     };
     let mut saved = [(&[][..], &[][..]); 16];
     let mut next = 0;
@@ -482,9 +486,9 @@ fn recurring_labels(text: &[u16], sample: Sample) -> bool {
     let mut preceding = None;
     for run in text.chunk_by(|a, b| label(*a) == label(*b)) {
         if !label(run[0]) {
-            preceding = run.iter().copied().any(separates).then_some(run);
+            preceding = separates(run).then_some(run);
         } else if let Some(prefix) = preceding {
-            if run.len() > 16 || (paired && prefix.len() > 16) {
+            if run.len() > 16 {
                 continue;
             }
             if matches!(sample, Sample::Supplementary)
