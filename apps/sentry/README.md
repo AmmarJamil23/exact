@@ -1211,8 +1211,8 @@ For a resource, mutation, collection or named write that has no
 TypeScript wrapper, see the [Contract example](../../contract/reference/docs/recipes/sentry.md#report-a-request-that-failed-in-contract).
 It uses `failure(saved)` and a `change` task to report each failed attempt
 once. Run `bun apps/sentry/tests/checkout.browser.mjs` with Chromium
-installed to compile the recipe and test retries with the receiver
-available and disconnected.
+installed to compile both apps, test retries online and offline, and
+check that feedback links to the correct checkout error.
 
 ### Filter reports before capture
 

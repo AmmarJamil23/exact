@@ -86,13 +86,62 @@ async function testFailure(browser, site) {
   }
 }
 
+async function testCheckout(browser, site, width, scheme) {
+  const { page, reports, close } = await open(browser, site, width, scheme);
+  async function press(name, type) {
+    const received = page.waitForResponse(r => r.request().postData()?.includes('"type":"' + type + '"'));
+    await page.getByRole('button', { name }).click();
+    const response = await received;
+    assert(response.ok());
+    const [header, item, event] = response.request().postData().split('\n').slice(0, 3).map(line => JSON.parse(line));
+    assert.equal(item.type, type);
+    assert.equal(header.event_id, event.event_id);
+    assert.match(event.event_id, /^[a-f0-9]{32}$/);
+    if (type === 'event') await page.getByText(event.event_id, { exact: true }).waitFor();
+    return event;
+  }
+  const error = await press('Send test error', 'event');
+  const exception = error.exception.values.at(-1);
+  assert.equal(exception.type, 'CheckoutError');
+  assert.match(exception.stacktrace.frames.at(-1).filename, /^app\.[0-9a-f]{12}\.mjs$/);
+  assert.equal(error.breadcrumbs.at(-1).message, 'Apply coupon');
+  assert.equal(error.user.id, 'demo-customer');
+  assert.equal(error.tags.screen, 'checkout');
+  const note = page.getByRole('textbox', { name: 'Feedback' });
+  const submit = page.getByRole('button', { name: 'Send feedback' });
+  assert(await submit.isDisabled());
+  await note.fill('   ');
+  assert(await submit.isDisabled());
+  await note.fill('  The coupon worked yesterday.  ');
+  const feedback = await press('Send feedback', 'feedback');
+  await page.getByText('Feedback queued for this event.').waitFor();
+  assert.equal(feedback.contexts.feedback.associated_event_id, error.event_id);
+  assert.equal(feedback.contexts.feedback.message, 'The coupon worked yesterday.');
+  assert.equal(feedback.user?.id, undefined);
+  const message = await press('Send anonymous message', 'event');
+  assert.notEqual(message.event_id, error.event_id);
+  assert.equal(message.message, 'Checkout opened');
+  assert.equal(message.user?.id, undefined);
+  assert.equal(message.tags?.screen, undefined);
+  assert.equal(message.breadcrumbs?.length ?? 0, 0);
+  assert.equal(await note.inputValue(), '');
+  assert.deepEqual(reports.map(r => r.type), ['event', 'feedback', 'event']);
+  await close();
+}
+
 const root = mkdtempSync(join(tmpdir(), 'exact-sentry-site-'));
-const browser = await chromium.launch();
+let browser;
 try {
+  browser = await chromium.launch();
   const failure = join(root, 'failure');
   compile(recipe(root), failure);
   await testFailure(browser, failure);
+  const site = join(root, 'checkout');
+  compile(sample, site);
+  for (const [width, scheme] of [[320, 'light'], [440, 'dark'], [1120, 'light']]) {
+    await testCheckout(browser, site, width, scheme);
+  }
 } finally {
-  await browser.close();
+  await browser?.close();
   rmSync(root, { recursive: true, force: true });
 }
