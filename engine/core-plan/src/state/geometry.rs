@@ -204,13 +204,16 @@ pub(crate) fn project(plan: &Plan, row: &ResourcesRow, reading: Option<&Reading>
     })
 }
 
-pub(crate) fn valid(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -> bool {
-    row.each.is_empty()
-        && !row.keep
-        && row.initial.len == 0
-        && row.placeholder_value.len == 0
-        && exact_core_data::host_facts::literal_target(plan, row).is_some_and(|s| !s.is_empty())
-        && project.and_then(|f| f(plan, row, None)).is_some()
+pub(crate) fn checked(plan: &Plan, row: &ResourcesRow, project: Option<Project>) -> Option<Value> {
+    if !row.each.is_empty()
+        || row.keep
+        || row.initial.len != 0
+        || row.placeholder_value.len != 0
+        || exact_core_data::host_facts::literal_target(plan, row)?.is_empty()
+    {
+        return None;
+    }
+    project?(plan, row, None)
 }
 
 struct Entry {

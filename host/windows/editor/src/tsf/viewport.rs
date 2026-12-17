@@ -374,7 +374,24 @@ impl Layout {
             (doc.text.clone(), doc.selection(), doc.revision())
         };
         let active_end = store.active_end(&selection);
-        let caret = match store.reveal.get() {
+        // Reflow can retire every layout while the reader is several
+        // screens away from the caret. Keys still need the caret's rows.
+        let requested = store.reveal.get();
+        let follow = matches!(
+            navigation,
+            Navigation::Paint
+                | Navigation::Immediate(
+                    Motion::ScreenPoint(_) | Motion::WordAt(_) | Motion::ExtendWord(..)
+                )
+        );
+        let reveal = match requested {
+            Reveal::Reading {
+                revision: saved,
+                at,
+            } if follow && saved == revision => Reveal::Text(at, true),
+            other => other,
+        };
+        let caret = match reveal {
             Reveal::Text(at, _) => at,
             _ => active_end,
         };
@@ -427,11 +444,12 @@ impl Layout {
             .as_ref()
             .map_or([None, None], |h| h.saved.clone());
         let [recent, older] = saved.each_ref().map(|l| l.as_deref().filter(compatible));
+        let scrolling = store.multiline
+            && matches!(navigation, Navigation::Paint)
+            && matches!(requested, Reveal::Pinned | Reveal::Reading { .. });
         let pinned = old
             .filter(|l| {
-                store.multiline
-                    && matches!(navigation, Navigation::Paint)
-                    && matches!(store.reveal.get(), Reveal::Pinned)
+                scrolling
                     && l.revision == revision
                     && l.selection == selection
                     && l.trailing == trailing
@@ -452,7 +470,7 @@ impl Layout {
                 Navigation::Immediate(_) => None,
                 // Each hard paragraph occupies at least one row. Allow one
                 // extra row on either side of the field for movement.
-                Navigation::Paint if matches!(store.reveal.get(), Reveal::Caret) => {
+                Navigation::Paint if matches!(reveal, Reveal::Caret) => {
                     Some(((height / pitch).ceil() + 2.) as usize)
                 }
                 _ => Some(usize::MAX),
@@ -467,16 +485,16 @@ impl Layout {
         };
         let mut focus = builder.paragraph(number)?;
         if let Some(top) = pinned {
-            focus.y = top.y - (scroll as f32 * pitch).clamp(-height, height);
+            focus.y = top.y;
         } else {
-            let anchor = matches!(store.reveal.get(), Reveal::Text(..));
+            let anchor = matches!(reveal, Reveal::Text(..));
             let (x, y, _) = focus.position(caret, !anchor && trailing)?;
             if store.multiline {
                 // Font ascenders can put the hit box fractionally above the line.
                 let y = (y / pitch).round() * pitch;
                 let max = (height - pitch).max(0.);
                 let prior = old.and_then(|l| l.paragraphs.iter().find(|p| p.number == number));
-                let top = match store.reveal.get() {
+                let top = match reveal {
                     Reveal::Page(row) => row - y,
                     Reveal::Text(_, true) => -y,
                     Reveal::Text(_, false) => max - y,
@@ -498,12 +516,15 @@ impl Layout {
                     edge.left + edge.width
                 };
                 let limit = (right - extent).min(0.);
-                focus.x = match store.reveal.get() {
+                focus.x = match reveal {
                     Reveal::Text(_, true) => (-x).clamp(limit, 0.),
                     Reveal::Text(_, false) => (right - x).clamp(limit, 0.),
                     _ => prior.max(limit).max(-x).min(right - x),
                 };
             }
+        }
+        if scrolling {
+            focus.y -= (scroll as f32 * pitch).clamp(-height, height);
         }
         let mut view = Self {
             revision,
@@ -611,6 +632,26 @@ impl Layout {
             (pos.1 + pos.2 > 0. && pos.1 < (self.bounds.bottom - self.bounds.top) as f32)
                 .then_some(pos),
         )
+    }
+
+    // Remember one text position across the entire resize. Sampling
+    // the start of each new row would drift backward on every rewrap.
+    pub(super) fn pin(&self, previous: Reveal, scroll: i32) -> Result<Reveal> {
+        if scroll == 0 && !matches!(previous, Reveal::Text(..)) {
+            return Ok(match previous {
+                Reveal::Reading { revision, .. } if revision == self.revision => previous,
+                _ => Reveal::Pinned,
+            });
+        }
+        if self.wrap_width.is_none() || self.caret(self.active_end)?.is_some() {
+            return Ok(Reveal::Pinned);
+        }
+        let top = self.row(0.);
+        let (cluster, _, _) = top.probe(0., 0.)?;
+        Ok(Reveal::Reading {
+            revision: self.revision,
+            at: top.start + cluster.textPosition as usize,
+        })
     }
 
     pub fn hit(&self, point: POINT, flags: u32) -> Result<Hit> {
