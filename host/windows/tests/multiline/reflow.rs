@@ -22,8 +22,12 @@ fn await_paint(hwnd: HWND, deadline: Instant) -> Result<()> {
 }
 
 fn draw(hwnd: HWND, line: &Line, store: &Store) -> Result<usize> {
-    let shaped = match line.draw(store, RECTANGLE, 96, 0) {
-        Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, line, store, RECTANGLE, 96)?,
+    draw_at(hwnd, line, store, RECTANGLE, 96)
+}
+
+fn draw_at(hwnd: HWND, line: &Line, store: &Store, area: RECT, dpi: u32) -> Result<usize> {
+    let shaped = match line.draw(store, area, dpi, 0) {
+        Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, line, store, area, dpi)?,
         result => result?,
     };
     unsafe {
@@ -1094,11 +1098,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
         let area = RECT { right, ..RECTANGLE };
         store.invalidate_geometry();
         let start = Instant::now();
-        let shaped = match line.draw(&store, area, dpi, 0) {
-            Err(e) if e.code() == TS_E_NOLAYOUT => finish(hwnd, &line, &store, area, dpi)?,
-            result => result?,
-        };
-        unsafe { GdiFlush().ok()? };
+        let shaped = draw_at(hwnd, &line, &store, area, dpi)?;
         let elapsed = start.elapsed();
         let caret = store.owned_caret()?.unwrap();
         let hit = query(&binding, 2)?;
@@ -1133,7 +1133,7 @@ fn seeded_restoring_a_wrapped_view_preserves_undo() -> Result<()> {
     binding.character(u16::from(b'Z'))?;
     assert_eq!(draw(hwnd, &line, &store)?, 1);
     assert_eq!(resize(248, 144)?.0, 1);
-    // There is room for one extra view. The start of the typing group owns it.
+    // A resize must leave the start of the typing group available for Undo.
     assert_eq!(resize(420, 96)?.0, 1);
     assert!(store.undo()?);
     let (count, _, restored) = resize(420, 96)?;

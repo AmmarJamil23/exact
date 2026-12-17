@@ -487,6 +487,7 @@ fn show(
         plan,
         placements,
         installed,
+        ..
     }: Local,
     dev: bool,
     calls: impl crate::Calls + Send + 'static,
