@@ -37,6 +37,7 @@ struct Revision {
   var present = true
   var hidden = false
   var scroll = true
+  var refusals = 0
   var events: [String] = []
   func node(_ id: UInt32) -> ExactSceneTarget? {
     if id == 2 && !present { return nil }
@@ -53,6 +54,10 @@ struct Revision {
   _ session: Int, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot
 ) -> Bool {
   precondition(target.generation == snapshot.mount && target.revision == snapshot.header.revision)
+  if snapshot.refusals > 0 {
+    snapshot.refusals -= 1
+    return false
+  }
   snapshot.events.append(kind == EXACT_GEOMETRY_RESIZE ? "size" : value)
   return true
 }
@@ -146,6 +151,16 @@ final class SessionView: Flipped {
   a.scene.site.margin.0 = 25
   a.apply(true)
   a.expect(["size", "1,0.125"])
+  // A refused post keeps the old reading, so a later pass repeats it.
+  a.scene.refusals = 2
+  a.scene.site.content_width = 70
+  a.apply(true)
+  a.expect(["size"])
+  a.scene.refusals = 1
+  a.move(160)
+  a.expect(["0,0.0"])
+  a.move(140)
+  a.expect(["1,0.125"])
   a.scene.site.content_width = 60
   a.apply(true, accepted: false)
   a.expect([])
