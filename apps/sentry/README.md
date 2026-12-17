@@ -176,12 +176,48 @@ open for the SDK to flush these batches. Match the error's
 `contexts.trace.trace_id` to the `Apply coupon` trace, log and metric.
 The browser sends a span. The native SDKs send a transaction.
 
-Start a trace with `beginTrace({ name, operation })`. Pass its return
-value as `details.trace` on errors or messages, or `trace` on logs and
-metrics. Always call `finishTrace({ trace, failed, attributes })` once
-in a `finally` block. Use `null` when a report is unrelated to a trace.
-The development sample records every manual trace. Choose a sampling
-policy before enabling tracing in a hosted project.
+Use [`withTrace`](report.ts) around the work you want to measure.
+Pass the supplied trace as `details.trace` on errors or messages, or
+`trace` on logs and metrics. The helper calls `finishTrace` on success
+and failure. If recording fails, the operation still runs. Use `null`
+for an unrelated report. The sample records every manual trace.
+Choose a sampling policy before enabling tracing in a hosted project.
+
+### Trace navigation and HTTP requests
+
+Give each screen a stable name. In this example `loadCheckout` loads
+the data for the screen and `sendRequest` calls the app's HTTP provider.
+The HTTP result must include a numeric `status`.
+
+```ts
+import { beginTrace, finishTrace, traceHeaders } from 'local/reporter';
+import { withTrace, traceRequest } from './report';
+
+export async function openCheckout() {
+  const checkout = { name: 'Checkout', operation: 'navigation' };
+  return withTrace({ beginTrace, finishTrace }, checkout, trace => loadCheckout(trace));
+}
+
+export async function getOrder(orderUrl: string) {
+  const recorder = { beginTrace, finishTrace, traceHeaders };
+  return traceRequest(recorder, {
+    method: 'GET',
+    route: '/orders/:id',
+    url: orderUrl,
+    trustedOrigins: ['https://api.example.test'],
+  }, (url, headers) => sendRequest({ url, headers }));
+}
+```
+
+Use a route template without customer data. Only the method, template
+and status go into the HTTP trace. The provider gets the original URL.
+It also gets `headers` for a trusted HTTPS origin or a listed loopback
+test server. For other destinations it gets `null`. Map `sentryTrace`
+to the `sentry-trace` header and pass `baggage` when present. Refuse
+cross-origin redirects before forwarding these headers. On the web the
+server must allow the headers in its CORS policy.
+
+### Logs, metrics and feedback
 
 The module accepts counters, gauges and distributions.
 Use a nonnegative whole number for a count.

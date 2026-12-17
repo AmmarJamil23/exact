@@ -2,6 +2,7 @@ package exact.local.reporter
 
 import android.os.SystemClock
 import exact.android.ExactModuleContext
+import io.sentry.Baggage
 import io.sentry.Breadcrumb
 import io.sentry.PropagationContext
 import io.sentry.ScopeType
@@ -11,9 +12,11 @@ import io.sentry.SentryEvent
 import io.sentry.SentryLevel
 import io.sentry.SentryLogLevel
 import io.sentry.SentryLongDate
+import io.sentry.SentryTraceHeader
 import io.sentry.SpanContext
 import io.sentry.SpanId
 import io.sentry.SpanStatus
+import io.sentry.TracesSamplingDecision
 import io.sentry.TransactionContext
 import io.sentry.TransactionOptions
 import io.sentry.android.core.SentryAndroid
@@ -26,6 +29,7 @@ import io.sentry.protocol.SentryException
 import io.sentry.protocol.SentryId
 import io.sentry.protocol.SentryStackFrame
 import io.sentry.protocol.SentryStackTrace
+import io.sentry.protocol.TransactionNameSource
 import io.sentry.protocol.User
 
 suspend fun initialize(context: ExactModuleContext, deployment: ReportDeployment) {
@@ -152,8 +156,22 @@ suspend fun beginTrace(context: ExactModuleContext, name: String, operation: Str
     )
 }
 
+suspend fun traceHeaders(context: ExactModuleContext, trace: ReportTrace): ReportHeaders {
+    start(context)
+    val options = Sentry.getCurrentScopes().options
+    val traceId = SentryId(trace.traceId)
+    val header = SentryTraceHeader(traceId, SpanId(trace.spanId), true)
+    val baggage = Baggage(options.logger)
+    baggage.setValuesFromTransaction(
+        traceId, null, options, null, TracesSamplingDecision(true, options.tracesSampleRate),
+        trace.name, TransactionNameSource.CUSTOM
+    )
+    return ReportHeaders(sentryTrace = header.value, baggage = baggage.toHeaderString(null))
+}
+
 suspend fun finishTrace(
-    context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: List<ReportTag>
+    context: ExactModuleContext, trace: ReportTrace, failed: Boolean, attributes: List<ReportTag>,
+    httpStatus: Long?
 ) {
     start(context)
     val elapsed = SystemClock.elapsedRealtime() - trace.startedAt.toLong()
@@ -166,7 +184,9 @@ suspend fun finishTrace(
     }
     val span = Sentry.startTransaction(transaction, options)
     for (field in attributes) span.setData(field.key, field.value)
-    span.finish(if (failed) SpanStatus.INTERNAL_ERROR else SpanStatus.OK)
+    val status = if (failed) SpanStatus.INTERNAL_ERROR else SpanStatus.OK
+    if (httpStatus != null) span.setData("http.response.status_code", httpStatus)
+    span.finish(SpanStatus.fromHttpStatusCode(httpStatus?.toInt(), status))
 }
 
 private fun capture(context: ExactModuleContext, details: ReportContext, event: SentryEvent): String {

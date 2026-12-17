@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
-import { withErrorReporting, withExpoUpdate } from '../report.ts';
+import { traceRequest, withErrorReporting, withExpoUpdate, withTrace } from '../report.ts';
 
 function receiver() {
   const items = [];
@@ -194,6 +194,72 @@ test('unmounting one app closes its abandoned spans without affecting another ap
   await right.reporter.destroy();
   expect(left.items.find(([item]) => item.type === 'span')[1].items[0].trace_id).toBe(trace.traceId);
   expect(right.items).toHaveLength(0);
+});
+
+test('requests use the same trace on the wire and report only the route template', async () => {
+  const { reporter, items } = receiver();
+  const request = {
+    url: 'https://api.example.test/cart/123?private', method: 'GET', route: '/cart/:id',
+    trustedOrigins: ['https://api.example.test'],
+  };
+  const response = { status: 503 };
+  let headers;
+  const answer = await traceRequest(reporter, request, async (url, fields) => {
+    expect(url).toBe(request.url);
+    headers = fields;
+    return response;
+  });
+  expect(answer).toBe(response);
+  await reporter.destroy();
+  const span = items.find(([item]) => item.type === 'span')[1].items[0];
+  expect(span).toMatchObject({ name: 'GET /cart/:id', status: 'error' });
+  expect(span.attributes['http.response.status_code'].value).toBe(503);
+  expect(headers.sentryTrace).toBe(`${span.trace_id}-${span.span_id}-1`);
+  expect(headers.baggage).toContain('sentry-trace_id=' + span.trace_id);
+  expect(JSON.stringify([items, headers])).not.toMatch(/private|api\.example|cart\/123/);
+});
+
+test('only an explicitly trusted authority receives tracing headers', async () => {
+  const origin = 'https://api.example.test';
+  let calls = 0;
+  const recorder = {
+    async beginTrace() { return {}; },
+    async finishTrace() {},
+    async traceHeaders() { calls++; return { sentryTrace: 'unexpected' }; },
+  };
+  for (const url of [origin + '.other', origin + ':8443', origin + '@other/', origin + '\\other/',
+    'http://api.example.test/', '/relative', 'https://other.test/' + origin, 'https://other.test/']) {
+    const request = { url, method: 'GET', route: '/cart', trustedOrigins: [origin] };
+    await traceRequest(recorder, request, async (_, headers) => {
+      expect(headers).toBeNull();
+      return { status: 200 };
+    });
+  }
+  expect(calls).toBe(0);
+});
+
+test('telemetry failures do not mask application results or change the thrown error', async () => {
+  const unavailable = async () => { throw new Error('recorder failed'); };
+  const offline = { beginTrace: unavailable, finishTrace: unavailable, traceHeaders: unavailable };
+  const span = { name: 'Search', operation: 'navigation' };
+  expect(await withTrace(offline, span, trace => trace)).toBeNull();
+  const problem = new Error('offline');
+  let finished;
+  const recorder = {
+    ...offline,
+    async beginTrace() { return {}; },
+    async finishTrace(result) { finished = result; await unavailable(); },
+  };
+  const request = {
+    url: 'https://example.test/data', route: '/data', method: 'GET', trustedOrigins: ['https://example.test'],
+  };
+  await expect(traceRequest(recorder, request, async (_, headers) => {
+    expect(headers).toBeNull();
+    throw problem;
+  })).rejects.toBe(problem);
+  expect(finished).toMatchObject({ failed: true, httpStatus: null });
+  expect(await withTrace(recorder, span, () => 7)).toBe(7);
+  expect(finished.failed).toBe(false);
 });
 
 test('an application failure keeps its original stack and is rethrown unchanged', async () => {

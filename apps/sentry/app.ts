@@ -2,7 +2,7 @@ import {
   beginTrace, captureException, captureMessage, feedback, finishTrace, initialize, log, metric,
   type ReportContext,
 } from 'local/reporter';
-import { withErrorReporting } from './report';
+import { withErrorReporting, withTrace } from './report';
 
 export async function startReporting(): Promise<boolean> {
   await initialize({
@@ -21,21 +21,22 @@ function rejectCoupon(): never {
 }
 
 export async function applyCoupon(): Promise<string> {
-  const trace = await beginTrace({ name: 'Apply coupon', operation: 'checkout.coupon' });
-  const details: ReportContext = {
-    trace,
-    userId: 'demo-customer',
-    tags: [{ key: 'screen', value: 'checkout' }],
-    fingerprint: ['{{ default }}', 'coupon-expired'],
-    contexts: [{
-      name: 'coupon', strings: [{ key: 'reason', value: 'expired' }],
-      flags: [{ key: 'applied', value: false }], numbers: [{ key: 'attempt', value: 1 }],
-    }],
-    breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
-  };
-
+  const span = { name: 'Apply coupon', operation: 'checkout.coupon' };
   const attributes = [{ key: 'reason', value: 'expired' }];
-  try {
+  return withTrace({ beginTrace, finishTrace }, span, async (trace, result) => {
+    const details: ReportContext = {
+      trace,
+      userId: 'demo-customer',
+      tags: [{ key: 'screen', value: 'checkout' }],
+      fingerprint: ['{{ default }}', 'coupon-expired'],
+      contexts: [{
+        name: 'coupon', strings: attributes,
+        flags: [{ key: 'applied', value: false }], numbers: [{ key: 'attempt', value: 1 }],
+      }],
+      breadcrumbs: [{ category: 'ui.action', message: 'Apply coupon' }],
+    };
+    result.failed = true;
+    result.attributes = attributes;
     const eventId = await withErrorReporting(
       rejectCoupon,
       locations => captureException({
@@ -46,9 +47,7 @@ export async function applyCoupon(): Promise<string> {
     await log({ level: 'warn', message: 'Coupon rejected', attributes, trace });
     await metric({ kind: 'count', name: 'checkout.coupon_rejected', value: 1, attributes, trace });
     return eventId;
-  } finally {
-    await finishTrace({ trace, failed: true, attributes });
-  }
+  });
 }
 
 export async function sendFeedback(eventId: string, message: string): Promise<string> {

@@ -34,6 +34,9 @@ final class ReporterModule: ExactModule {
       options.enableAutoBreadcrumbTracking = false
       options.enableAutoPerformanceTracing = false
       options.enableNetworkTracking = false
+      options.enableNetworkBreadcrumbs = false
+      options.enableCaptureFailedRequests = false
+      options.tracePropagationTargets = []
       options.tracesSampleRate = 1
       options.sendDefaultPii = false
       // feedback bypasses beforeSend. an empty user prevents the sdk's installation id fallback.
@@ -88,11 +91,38 @@ final class ReporterModule: ExactModule {
     return span
   }
 
+  func traceHeaders(context: CallContext, args: LocalReporter_TraceHeadersArgs) async throws
+    -> ReportHeaders
+  {
+    let span = try running(args.trace)
+    return ReportHeaders(
+      sentryTrace: span.toTraceHeader().value(), baggage: span.baggageHttpHeader())
+  }
+
   func finishTrace(context: CallContext, args: LocalReporter_FinishTraceArgs) async throws {
     let span = try running(args.trace)
     active[args.trace.spanId] = nil
     for field in args.attributes { span.setData(value: field.value, key: field.key) }
-    span.finish(status: args.failed ? .internalError : .ok)
+    guard let code = args.httpStatus else {
+      span.finish(status: args.failed ? .internalError : .ok)
+      return
+    }
+    span.setData(value: code, key: "http.response.status_code")
+    switch code {
+    case 100...399: span.finish(status: .ok)
+    case 401: span.finish(status: .unauthenticated)
+    case 403: span.finish(status: .permissionDenied)
+    case 404: span.finish(status: .notFound)
+    case 409: span.finish(status: .alreadyExists)
+    case 413: span.finish(status: .failedPrecondition)
+    case 429: span.finish(status: .resourceExhausted)
+    case 499: span.finish(status: .cancelled)
+    case 400...499: span.finish(status: .invalidArgument)
+    case 501: span.finish(status: .unimplemented)
+    case 503: span.finish(status: .unavailable)
+    case 504: span.finish(status: .deadlineExceeded)
+    default: span.finish(status: .internalError)
+    }
   }
 
   override func destroy() {

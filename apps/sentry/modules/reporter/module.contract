@@ -49,6 +49,11 @@ type ReportTrace = {
   startedAt: number,
 }
 
+type ReportHeaders = {
+  sentryTrace: string,
+  baggage: string?,
+}
+
 type ReportContext = {
   tags: ReportTag[],
   contexts: ReportSection[],
@@ -61,7 +66,8 @@ type ReportContext = {
 module:
   async initialize(deployment: ReportDeployment) -> unit
   async beginTrace(name: string, operation: string) -> ReportTrace
-  async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[]) -> unit
+  async traceHeaders(trace: ReportTrace) -> ReportHeaders
+  async finishTrace(trace: ReportTrace, failed: bool, attributes: ReportTag[], httpStatus: int?) -> unit
   async captureException(name: string, message: string, code: int, details: ReportContext, frames: ReportFrame[]) -> string
   async captureMessage(message: string, details: ReportContext) -> string
   async log(level: string, message: string, attributes: ReportTag[], trace: ReportTrace?) -> unit

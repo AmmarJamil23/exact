@@ -1,4 +1,55 @@
-import type { ReportDeployment, ReportFrame, ReportNumber, ReportTag } from 'local/reporter';
+import type {
+  ReportDeployment, ReportFrame, ReportHeaders, ReportNumber, ReportTag, ReportTrace,
+} from 'local/reporter';
+
+type Span = { name: string; operation: string };
+type Outcome = { failed: boolean; attributes: ReportTag[]; httpStatus: number | null };
+type Tracing = {
+  beginTrace(span: Span): Promise<ReportTrace>;
+  finishTrace(outcome: Outcome & { trace: ReportTrace }): Promise<void>;
+};
+
+// a failed recorder must never change the result of the operation being measured.
+export async function withTrace<T>(
+  recorder: Tracing,
+  span: Span,
+  run: (trace: ReportTrace | null, outcome: Outcome) => T | Promise<T>,
+): Promise<T> {
+  let trace: ReportTrace | null = null;
+  try { trace = await recorder.beginTrace(span); } catch {}
+  const outcome: Outcome = { failed: false, attributes: [], httpStatus: null };
+  try {
+    return await run(trace, outcome);
+  } catch (error) {
+    outcome.failed = true;
+    throw error;
+  } finally {
+    if (trace) {
+      try { await recorder.finishTrace({ trace, ...outcome }); } catch {}
+    }
+  }
+}
+
+export function traceRequest<T extends { status: number }>(
+  recorder: Tracing & { traceHeaders(input: { trace: ReportTrace }): Promise<ReportHeaders> },
+  request: { method: string; route: string; url: string; trustedOrigins: string[] },
+  send: (url: string, headers: ReportHeaders | null) => Promise<T>,
+): Promise<T> {
+  const { method, route, url, trustedOrigins } = request;
+  return withTrace(recorder, { name: method + ' ' + route, operation: 'http.client' }, async (trace, result) => {
+    result.attributes = [{ key: 'http.request.method', value: method }];
+    // match a complete authority. the transport must refuse redirects to another origin.
+    const origin = /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})(?:\/|$)/.exec(url);
+    let headers: ReportHeaders | null = null;
+    if (trace && origin && !/[\s\\]/.test(url) && trustedOrigins.includes(origin[1])) {
+      try { headers = await recorder.traceHeaders({ trace }); } catch {}
+    }
+    const response = await send(url, headers);
+    result.httpStatus = response.status;
+    result.failed = response.status < 100 || response.status >= 400;
+    return response;
+  });
+}
 
 // keep only code locations. stack headers, directories, origins and query strings can contain data.
 function framesOf(error: unknown): ReportFrame[] {

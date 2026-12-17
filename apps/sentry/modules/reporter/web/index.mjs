@@ -1,6 +1,6 @@
 import {
   BrowserClient, Scope, captureFeedback, defaultStackParser, logger, makeFetchTransport, metrics,
-  startInactiveSpan, withActiveSpan, withScope,
+  setHttpStatus, spanToBaggageHeader, spanToTraceHeader, startInactiveSpan, withActiveSpan, withScope,
 } from '@sentry/browser';
 import { closeSession, makeSession } from '@sentry/core';
 import { offlineTransport } from './outbox.mjs';
@@ -100,12 +100,19 @@ export function createReporter(transport, retryOffline = false) {
       active.set(spanId, { span, scope, traceId });
       return { name, operation, traceId, spanId, startedAt };
     },
-    async finishTrace({ trace, failed, attributes }) {
+    async traceHeaders({ trace }) {
+      return inTrace(trace, () => {
+        const { span } = active.get(trace.spanId);
+        return { sentryTrace: spanToTraceHeader(span), baggage: spanToBaggageHeader(span) ?? null };
+      });
+    },
+    async finishTrace({ trace, failed, attributes, httpStatus }) {
       inTrace(trace, () => {
         const { span } = active.get(trace.spanId);
         active.delete(trace.spanId);
         span.setAttributes(fields(attributes));
-        span.setStatus(failed ? { code: 2, message: 'internal_error' } : { code: 1 });
+        if (httpStatus != null) setHttpStatus(span, httpStatus);
+        else span.setStatus(failed ? { code: 2, message: 'internal_error' } : { code: 1 });
         span.end();
       });
     },
