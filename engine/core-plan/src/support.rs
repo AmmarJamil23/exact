@@ -98,9 +98,13 @@ pub(crate) const WAKE_ROWS: bool = cfg!(any(
     ))
 ));
 
-/// The kind a column holds: a carried property's, or the admitted wake request's string.
+/// Host-specific columns have a storage kind even when another host refuses the key.
 pub(crate) fn held_kind(prop: u16) -> Option<K> {
-    carried(prop).or_else(|| (prop == crate::vocab::PropId::Wakelock as u16).then_some(K::Str))
+    carried(prop).or_else(|| {
+        ((WAKE_ROWS && prop == crate::vocab::PropId::Wakelock as u16)
+            || prop == crate::vocab::PropId::NavigationHistory as u16)
+            .then_some(K::Str)
+    })
 }
 
 /// The name of the property a field of a node's own is lowered from.
@@ -114,6 +118,10 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let apple = uikit || host == crate::AdmissionHost::AppKit;
     match key {
+        "prop.navigationHistory" if host == crate::AdmissionHost::AppKit => Some(Column(
+            crate::vocab::PropId::NavigationHistory as u16,
+            K::Str,
+        )),
         "style.transition" if !apple => Some(Metadata),
         "style.field_sizing" if !apple => None,
         "style.resize" if host != crate::AdmissionHost::AppKit => None,

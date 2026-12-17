@@ -1,6 +1,8 @@
 //! A bounded host handle; only `sync` and `turns` wait for engine execution.
 #![forbid(unsafe_code)]
 use exact_engine_api::*;
+#[cfg(exact_native)]
+use exact_scene::{NativeEvent, Target};
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -105,20 +107,53 @@ impl<C> Call<C> {
     }
 
     #[cfg(exact_native)]
-    fn moved_pointer(&self) -> Option<(u64, exact_scene::Target)> {
-        let Self::Post(event, _) = self else {
-            return None;
-        };
-        let Event::Shown {
-            revision, input, ..
-        } = event
+    fn shown_native(&mut self) -> Option<(Target, NativeEvent, u64, &mut String)> {
+        let Self::Post(
+            Event::Shown {
+                revision,
+                generation,
+                input,
+            },
+            _,
+        ) = self
         else {
             return None;
         };
-        let Event::Native { target, kind, .. } = **input else {
+        let Event::Native {
+            target,
+            kind,
+            request,
+            value,
+        } = input.as_mut()
+        else {
             return None;
         };
-        (kind == exact_scene::NativeEvent::PointerMove).then_some((*revision, target))
+        (*revision == target.revision && *generation == target.generation)
+            .then_some((*target, *kind, *request, value))
+    }
+
+    #[cfg(exact_native)]
+    fn coalesce_pointer(&mut self, tail: &mut Self) -> bool {
+        let Some((held, kind, run, previous)) = tail.shown_native() else {
+            return false;
+        };
+        let Some((next, event, request, value)) = self.shown_native() else {
+            return false;
+        };
+        if held.node != next.node
+            || held.generation != next.generation
+            || held.revision > next.revision
+            || kind != event
+        {
+            return false;
+        }
+        match kind {
+            NativeEvent::PointerMove => true,
+            NativeEvent::Wheel if cfg!(exact_host_appkit) && run == request => {
+                exact_scene::wheel_payload::accumulate_wheel(previous, value)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -496,19 +531,12 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
-        let replace = s.queue.back().is_some_and(|(_, tail)| match admission {
+        let replace = s.queue.back_mut().is_some_and(|(_, tail)| match admission {
             Admission::CoalesceScroll | Admission::ReserveOrWake => {
                 call.follows_scroll(tail.changed_scroll())
             }
             #[cfg(exact_native)]
-            Admission::CoalescePointer => tail
-                .moved_pointer()
-                .zip(call.moved_pointer())
-                .is_some_and(|((held, previous), (revision, next))| {
-                    previous.node == next.node
-                        && previous.generation == next.generation
-                        && held <= revision
-                }),
+            Admission::CoalescePointer => call.coalesce_pointer(tail),
             _ => false,
         });
         if !synchronous && !replace && s.full(reserve) {
@@ -566,8 +594,8 @@ where
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
     }
-    /// Like post_reserving_slot, but a pointer move replaces a move for the same
-    /// shown node at the queue's tail. True when it replaced that queued move.
+    /// Reserve settlement and report whether an adjacent move or wheel tick
+    /// for the same shown target reused the tail's sequence and wake.
     pub fn post_pointer_coalesced(&self, event: Event) -> Result<(Sequence, bool), Verdict> {
         self.enqueue_replacing(Call::Post(event, None), Admission::CoalescePointer)
     }

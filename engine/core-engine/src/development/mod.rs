@@ -493,6 +493,8 @@ where
                     exact_scene::NativeEvent::PointerDown => EventKind::Pointerdown,
                     exact_scene::NativeEvent::PointerMove => EventKind::Pointermove,
                     exact_scene::NativeEvent::PointerUp => EventKind::Pointerup,
+                    exact_scene::NativeEvent::Wheel => EventKind::Wheel,
+                    exact_scene::NativeEvent::HistorySwipe => EventKind::Historyswipe,
                     exact_scene::NativeEvent::SwipeRight => EventKind::Swiperight,
                     exact_scene::NativeEvent::SwipeLeft => EventKind::Swipeleft,
                     exact_scene::NativeEvent::DetentRelease => EventKind::Detentrelease,

@@ -3,14 +3,11 @@
 //! `HostCommand`s (`LLP 1258.001` D1-D3, `LLP 1258.003` D2, `P9`).
 
 use crate::build::SelectedPlan;
+use crate::links::swift_link;
 
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     if selected.archive_plan.clipboard_writer {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            selected.captured.map_or("exact_session_", |c| c.prefix())
-        };
+        let prefix = selected.session_prefix();
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
@@ -24,10 +21,11 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_video_and_world_links(selected, swift);
     emit_form_control_links(selected, swift);
     emit_box_shadow_links(selected, swift);
-    if selected.inline_paragraphs || selected.origin {
-        swift.push_str(include_str!("../swift/InlineRuns.swift"));
-    } else {
-        swift.push_str(r#"
+    swift_link!(
+        swift,
+        selected.inline_paragraphs || selected.origin,
+        "InlineRuns",
+        r#"
 struct MacInlineRuns: Hashable {
   static let enabled = false
   var joined: String? { nil }
@@ -35,19 +33,20 @@ struct MacInlineRuns: Hashable {
   init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts) {}
   func attributed(_ style: NSParagraphStyle, _ fallback: Any, _ dark: Bool) -> NSAttributedString? { nil }
 }
-"#);
-    }
-    if selected.text_selection && selected.native_hints {
-        swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
-    } else {
-        swift.push_str(r#"
+"#
+    );
+    swift_link!(
+        swift,
+        selected.text_selection && selected.native_hints,
+        "SelectableParagraph",
+        r#"
 @MainActor enum MacParagraph {
   @inline(__always) static func display(_ reader:NSTextView, _ text:NSAttributedString) {}
   @inline(__always) static func reader(_ view: SceneTextView) -> NSTextView? { nil }
   @inline(__always) static func configure(_ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool) {}
 }
-"#);
-    }
+"#
+    );
     if selected.gradient && selected.native_hints {
         swift.push_str(include_str!("../../../apple/gradient/NativeGradient.swift"));
     } else {
@@ -88,11 +87,11 @@ struct MacFades {
 "#,
         );
     }
-    if selected.transform {
-        swift.push_str(include_str!("../swift/Transform.swift"));
-    } else {
-        swift.push_str(
-            r#"
+    swift_link!(
+        swift,
+        selected.transform,
+        "Transform",
+        r#"
 @MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
@@ -100,9 +99,8 @@ struct MacFades {
   view.frame = frame
   return true
 }
-"#,
-        );
-    }
+"#
+    );
     if selected.layout_transitions && selected.worker_engine {
         header.push_str("bool exact_worker_frame_resized(void *);\n");
         swift.push_str(
@@ -645,13 +643,7 @@ fn emit_multi_window_and_host_command_links(
     header: &mut String,
     swift: &mut String,
 ) {
-    if selected.window_commands {
-        swift.push_str(include_str!("../swift/WindowCommands.swift"));
-    } else {
-        swift.push_str(
-            "@inline(__always) func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {}\n",
-        );
-    }
+    swift_link!(swift, selected.window_commands, "WindowCommands", "@inline(__always) func applyMacWindowCommand(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) {}\n");
     let retains_window = selected.keep_running || selected.status_items || selected.accessory;
     swift.push_str(if selected.accessory {
         "let macAccessory = Bundle.main.object(forInfoDictionaryKey: \"LSUIElement\") as? Bool == true\n"
@@ -1122,11 +1114,11 @@ extension ExactWindow {
         );
     }
 
-    if selected.pointer {
-        swift.push_str(include_str!("../swift/Pointer.swift"));
-    } else {
-        swift.push_str(
-            r#"struct MacPointerTarget {
+    swift_link!(
+        swift,
+        selected.pointer,
+        "Pointer",
+        r#"struct MacPointerTarget {
   var hits: Bool { false }
   var listens: Bool { false }
 }
@@ -1140,9 +1132,8 @@ struct MacPointerInput {
 }
 @inline(__always) func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @inline(__always) func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {}
-"#,
-        );
-    }
+"#
+    );
     swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
         swift.push_str("    if let host = sessionView, let session = host.session {\n");

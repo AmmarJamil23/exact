@@ -7,6 +7,8 @@ use exact_scene::{Entry, Presentation, Rows};
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub history: Option<Box<crate::input::wheel::History>>,
     inspector: Option<Inspector>,
     #[cfg(exact_native)]
     pub pushed: alloc::collections::BTreeSet<u64>,
@@ -211,6 +213,14 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     let router = routes.router(value).expect("validated router");
     let url = routes.spelled(value, |router| spelled(plan, router))??;
     let mut entries = Entries::default();
+    #[cfg(all(exact_native, exact_host_appkit))]
+    if plan
+        .handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Historyswipe)
+    {
+        entries.history = Some(Box::new(crate::input::wheel::History::new(&router)));
+    }
     #[cfg(exact_native)]
     let selected = routes
         .table
@@ -363,6 +373,10 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
             {
                 next.attach(held);
             }
+        }
+        #[cfg(all(exact_native, exact_host_appkit))]
+        if let (Some(now), Some(before)) = (&mut next.history, entries.history.take()) {
+            now.follow(*before);
         }
         (*url, *entries) = (next_url, next);
     }

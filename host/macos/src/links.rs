@@ -6,6 +6,17 @@ mod updates;
 use crate::build::SelectedPlan;
 use exact_apple_tool::build::{LinkSelection, TIER2_TEXT_C_HEADER};
 
+macro_rules! swift_link {
+    ($out:expr, $enabled:expr, $name:literal, $stub:literal) => {
+        $out.push_str(if $enabled {
+            include_str!(concat!("../swift/", $name, ".swift"))
+        } else {
+            $stub
+        })
+    };
+}
+pub(crate) use swift_link;
+
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
     emit_with_updates(selected, false, selected.archive_plan.ibex_carrier)
@@ -130,6 +141,9 @@ func workerTextFrame(
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
+    if selected.pointer {
+        crate::links_optional::emit_wheel_links(selected, &mut swift);
+    }
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)
 }
@@ -181,6 +195,11 @@ func publishAppDialogStack(_ session: UnsafeMutableRawPointer, _ open: [UInt32])
 }
 
 fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    if !selected.native_hints || !(selected.origin || selected.captured.is_some_and(|c| c.shown)) {
+        swift.push_str(r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+"#);
+    }
     if selected.origin {
         for name in [
             "resize",
@@ -240,11 +259,6 @@ func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target:
 "#,
             );
         } else {
-            swift.push_str(
-                r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-"#,
-            );
             swift.push_str(PLAIN_ACK);
         }
         swift.push_str(
@@ -388,19 +402,12 @@ func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target:
 }
 "#,
                 );
-            } else {
-                swift.push_str(
-                    "@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }\n\
-                     @inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }\n",
-                );
             }
         } else {
             swift.push_str(
                 r#"
 @inline(__always) func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 "#,
             );
@@ -408,9 +415,7 @@ func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target:
     } else {
         swift.push_str(DIRECT_INPUTS);
         swift.push_str(
-            r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
+            r#"@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 "#,
         );
         swift.push_str(PLAIN_ACK);
@@ -439,11 +444,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
     }
 
     if selected.field && selected.native_hints && selected.captured.is_some_and(|c| c.shown) {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            selected.captured.unwrap().prefix()
-        };
+        let prefix = selected.session_prefix();
         header.push_str(&format!(
             "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
         ));
@@ -554,12 +555,8 @@ fn emit_transport_and_clock_links(
     swift: &mut String,
 ) {
     if selected.transport {
-        if let Some(captured) = selected.captured {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                captured.prefix()
-            };
+        if selected.captured.is_some() {
+            let prefix = selected.session_prefix();
             let (declarations, aliases) = exact_apple_tool::build::carrier_bindings(prefix);
             header.push_str(&declarations);
             swift.push_str(&aliases);

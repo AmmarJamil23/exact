@@ -3790,6 +3790,26 @@
           ]
         ],
         [
+          "wheel",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "history",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "history_visit",
+          "u64"
+        ],
+        [
           "text",
           "str"
         ]
@@ -5725,6 +5745,14 @@
     [
       "intrinsic-size",
       39
+    ],
+    [
+      "wheel",
+      40
+    ],
+    [
+      "history-swipe",
+      41
     ]
   ],
   "native_field_events": [],
