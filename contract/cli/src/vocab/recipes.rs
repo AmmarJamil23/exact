@@ -78,6 +78,7 @@ pub const RECIPES: &[(&str, &str)] = &[
     recipe!("rest-backend"),
     recipe!("properties"),
     recipe!("second-window"),
+    recipe!("sentry"),
     recipe!("sequencer"),
     recipe!("settings-window"),
     recipe!("shipped-data"),
