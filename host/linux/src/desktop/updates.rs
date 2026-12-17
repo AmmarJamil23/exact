@@ -19,6 +19,8 @@ use std::{
 mod health;
 #[cfg(feature = "signed-live")]
 pub(in crate::desktop) mod live;
+#[cfg(feature = "signed-network")]
+mod online;
 pub(super) use health::Witness;
 #[cfg(feature = "signed-live")]
 pub use live::EVOLUTION;
@@ -32,7 +34,12 @@ const SCHEMA: Schema = Schema {
 
 /// A launcher supplies its own baked bootstrap and embedded file receipt.
 /// An update changes neither the presenter nor the installed binary identity.
+#[cfg_attr(feature = "signed-network", derive(Clone))]
 pub struct Installation {
+    #[cfg(feature = "signed-network")]
+    online: bool,
+    #[cfg(feature = "signed-network")]
+    origin: String,
     config: HostConfig,
     presenter: api::Provider,
     installed: DeliveryFacts,
@@ -72,6 +79,13 @@ fn decode(bytes: &[u8], presenter: api::Provider, id: &str) -> Result<Content, S
 
 fn detail(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+fn timestamp() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 impl Installation {
@@ -123,6 +137,10 @@ impl Installation {
         let data = read_embedded(&config)?;
         let embedded = decode(&data, presenter, &boot.domain)?;
         Ok(Self {
+            #[cfg(feature = "signed-network")]
+            origin: boot.origin.clone(),
+            #[cfg(feature = "signed-network")]
+            online: false,
             config,
             presenter,
             installed: embedded.facts,
@@ -144,12 +162,7 @@ impl Installation {
     /// Check a signed release and select it for future openings. Existing
     /// sessions keep their generation. Call this off the GTK thread.
     pub fn install(&self, metadata: &[u8], package: &[u8]) -> Result<ReleaseId, String> {
-        self.install_at(metadata, package, || {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_secs())
-        })
+        self.install_at(metadata, package, timestamp)
     }
 
     fn install_at(
@@ -158,21 +171,22 @@ impl Installation {
         package: &[u8],
         now: impl Fn() -> Option<u64>,
     ) -> Result<ReleaseId, String> {
-        if metadata.len() > METADATA_JSON_LIMIT || package.len() > BUNDLE_JSON_LIMIT {
-            return Err("Linux update exceeds the signed metadata or package limit.".into());
+        if package.len() > BUNDLE_JSON_LIMIT {
+            return Err("Linux update exceeds the package limit.".into());
         }
-        let meta: SignedUpdateMetadata = serde_json::from_slice(metadata).map_err(detail)?;
-        let roots: Vec<_> = meta.root_chain.iter().map(String::as_bytes).collect();
-        let update = SignedUpdate {
-            now: now(),
-            root_chain: &roots,
-            timestamp: meta.timestamp.as_deref().map(str::as_bytes),
-            targets: meta.targets.as_bytes(),
-            manifest: meta.manifest.as_bytes(),
-        };
+        let mut store = self.store()?;
+        let (id, blob) = self.stage(&mut store, metadata, now())?;
+        exact_delivery::verify_blob(package, blob).map_err(detail)?;
+        self.content(package)?;
+        store.stage_blob(id, blob.sha256, package).map_err(detail)?;
+        store.activate_at(id, SCHEMA.writes, now).map_err(detail)?;
+        Ok(id)
+    }
+
+    fn store(&self) -> Result<Delivery, String> {
         let cfg = &self.config;
         read_embedded(cfg)?;
-        let mut store = Delivery::open(
+        Delivery::open(
             &cfg.store_root,
             cfg.envelope.clone(),
             EmbeddedBundle {
@@ -182,8 +196,31 @@ impl Installation {
             },
             cfg.bootstrap.clone().into_trust_state(),
         )
-        .map_err(detail)?;
-        let id = store.stage_update(update, SCHEMA.writes).map_err(detail)?;
+        .map_err(detail)
+    }
+
+    fn stage(
+        &self,
+        store: &mut Delivery,
+        metadata: &[u8],
+        now: Option<u64>,
+    ) -> Result<(ReleaseId, Blob), String> {
+        if metadata.len() > METADATA_JSON_LIMIT {
+            return Err("Linux update exceeds the signed metadata limit.".into());
+        }
+        let meta: SignedUpdateMetadata = serde_json::from_slice(metadata).map_err(detail)?;
+        let roots: Vec<_> = meta.root_chain.iter().map(String::as_bytes).collect();
+        let update = SignedUpdate {
+            now,
+            root_chain: &roots,
+            timestamp: meta.timestamp.as_deref().map(str::as_bytes),
+            targets: meta.targets.as_bytes(),
+            manifest: meta.manifest.as_bytes(),
+        };
+        let cfg = &self.config;
+        let id = store
+            .stage_published_update(update, SCHEMA.writes)
+            .map_err(detail)?;
         let manifest: BundleManifest = serde_json::from_str(&meta.manifest).map_err(detail)?;
         if !(1..(1u64 << 53)).contains(&id.sequence) {
             return Err(
@@ -197,15 +234,14 @@ impl Installation {
             .assets
             .get(ASSET)
             .ok_or("Include app.exact in the signed release.")?;
-        exact_delivery::verify_blob(package, blob).map_err(detail)?;
-        self.content(package)?;
+        if blob.bytes > BUNDLE_JSON_LIMIT as u64 {
+            return Err("Linux update exceeds the package limit.".into());
+        }
         #[cfg(feature = "signed-live")]
         if self.presenter == api::Provider::Live {
-            live::stage(cfg, &manifest, &mut store, id)?;
+            live::stage(cfg, &manifest, store, id)?;
         }
-        store.stage_blob(id, blob.sha256, package).map_err(detail)?;
-        store.activate_at(id, SCHEMA.writes, now).map_err(detail)?;
-        Ok(id)
+        Ok((id, blob))
     }
 
     fn launch(&self) -> Result<HostSession, String> {

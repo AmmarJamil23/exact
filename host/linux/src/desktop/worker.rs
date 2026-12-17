@@ -1187,6 +1187,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         Update::Painted(_, id, _) if id == receipt.id && pending.is_some() => {
                             control(host, event)?;
                         }
+                        #[cfg(feature = "signed-network")]
+                        Update::Download(_) => {
+                            control(host, event)?;
+                        }
                         Update::Stable(..) => {
                             control(host, event)?;
                         }
