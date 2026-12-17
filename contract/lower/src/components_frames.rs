@@ -164,6 +164,92 @@ pub(crate) fn framed_candidate(
     true
 }
 
+/// Explain why `framed_candidate` rejected `c` (invoked only when opt-in framing census is active).
+pub(crate) fn framed_rejection_reason(
+    c: &Component,
+    ct: &ComponentTypes,
+    classes: bool,
+) -> &'static str {
+    let own = c.resources.is_empty()
+        && c.mutations.is_empty()
+        && c.tasks.is_empty()
+        && c.sequences.is_empty()
+        && c.tools.is_empty()
+        && c.provides.is_empty()
+        && c.injects.is_empty()
+        && c.params.list.is_empty()
+        && c.anatomy.is_empty();
+    if !own {
+        return "has-host-or-ambient-decls";
+    }
+    let props_ok = ct.props.iter().all(|t| match t {
+        Ty::Action(Some(params)) => params.iter().all(Ty::is_complete),
+        Ty::Action(None) => false,
+        other => other.is_complete(),
+    });
+    let states_ok =
+        ct.slots.iter().all(Ty::is_complete) && c.states.iter().all(|s| !c.persists(&s.name));
+    let derives_ok = ct.derives.iter().all(Ty::is_complete);
+    let actions_ok = ct
+        .actions
+        .iter()
+        .all(|params| params.iter().all(Ty::is_complete))
+        && c.actions.iter().all(|a| {
+            a.effects()
+                .iter()
+                .all(|e| c.states.iter().any(|s| s.name == e.target))
+                && stmts_pure_local(&a.body)
+        });
+    if !(props_ok && states_ok && derives_ok && actions_ok) {
+        return "incomplete-types-or-impure-action";
+    }
+    if !c.actions.is_empty() && !all_value_props_read(c, ct) {
+        return "unread-props-with-local-actions";
+    }
+    let Some(root_tag) = root_element_tag(&c.view) else {
+        return "disallowed-view-root";
+    };
+    let in_svg = root_tag == "svg";
+    for n in Node::walk(&c.view) {
+        match n {
+            Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg => {
+                return "conditional-svg";
+            }
+            Node::Element { tag, attrs, .. } => {
+                if tag == "button"
+                    && attrs.iter().any(|a| {
+                        a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto")
+                    })
+                {
+                    return "native-button";
+                }
+                if !FRAMED_BODY_TAGS.contains(&tag.as_str())
+                    || (!in_svg && SVG_INNER_TAGS.contains(&tag.as_str()))
+                    || (in_svg && tag != "svg" && !SVG_INNER_TAGS.contains(&tag.as_str()))
+                {
+                    return "disallowed-body-tag";
+                }
+                if attrs.iter().any(|a| {
+                    framed_placed(a)
+                        || (!classes && a.name == "class")
+                        || a.value.walk().any(|e| {
+                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
+                        })
+                }) {
+                    return "placed-or-ambient-attr";
+                }
+            }
+            Node::MatchArms { .. }
+            | Node::Empty(_)
+            | Node::Section { .. }
+            | Node::Slot { .. }
+            | Node::Hole(_) => return "disallowed-body-node",
+            _ => {}
+        }
+    }
+    "non-framed-view"
+}
+
 fn root_element_tag(view: &[Node]) -> Option<&str> {
     if view.len() != 1 {
         return None;
@@ -272,9 +358,22 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
                 drop_list.push(name.clone());
                 continue;
             };
-            if direct_use_targets(c).into_iter().any(|target| {
-                !keep.contains(target) && (has_children_slot(c) || !inlineable_pure_child(target))
-            }) {
+            let bad_use = Node::walk(&c.view).any(|n| match n {
+                Node::Use {
+                    name: target, args, ..
+                } => {
+                    !keep.contains(target)
+                        && (has_children_slot(c)
+                            || !inlineable_pure_child(target)
+                            || by_name.get(target.as_str()).is_some_and(|child| {
+                                crate::components_svg_tint::has_inline_unproved_svg_tint(
+                                    child, args,
+                                )
+                            }))
+                }
+                _ => false,
+            });
+            if bad_use {
                 drop_list.push(name.clone());
             }
         }
@@ -344,6 +443,45 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
         // Re-prune dependents of dropped nodes.
         prune_nested_dag(file, keep);
     }
+}
+
+/// Drop ONLY the nested parent definitions in `next_keep` whose bodies contain an uncovered
+/// nested `Node::Use` site, then re-prune the nested DAG so no surviving parent dangles.
+/// Returns `(dropped_name, reason)` for census reporting and unexpanded-set verification.
+pub(crate) fn drop_uncovered_nested_parents(
+    file: &contract_syntax::File,
+    next_keep: &mut BTreeSet<String>,
+    body_sites: &BTreeSet<(&str, Span)>,
+    body_site_owners: &BTreeMap<(&str, Span), BTreeSet<String>>,
+    site_contexts: &BTreeMap<(String, Span), crate::components::ContextKey>,
+) -> Vec<(String, &'static str)> {
+    let mut bad_parents = BTreeSet::new();
+    for &(name, span) in body_sites {
+        if !next_keep.contains(name) || site_contexts.contains_key(&(name.to_owned(), span)) {
+            continue;
+        }
+        if let Some(owners) = body_site_owners.get(&(name, span)) {
+            for owner in owners {
+                if next_keep.contains(owner) {
+                    bad_parents.insert(owner.clone());
+                }
+            }
+        }
+    }
+    if bad_parents.is_empty() {
+        return Vec::new();
+    }
+    let mut dropped = Vec::with_capacity(bad_parents.len());
+    for parent in &bad_parents {
+        next_keep.remove(parent);
+        dropped.push((parent.clone(), "nested-parent-uncovered-body-site"));
+    }
+    let after_parents = next_keep.clone();
+    prune_nested_dag(file, next_keep);
+    for extra in after_parents.difference(next_keep) {
+        dropped.push((extra.clone(), "nested-dag-pruned"));
+    }
+    dropped
 }
 
 /// Resolve an action-prop argument expression (`actionName` or `actionName(arg0, arg1, ...)`)

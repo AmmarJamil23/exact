@@ -378,6 +378,7 @@ grow = [
   [19, "Scope local edge reads and requested region aliases to positioned route sheets (LLP 1263.000 D2)."],
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
+  [78, "Print direct string-prop SVG tint bindings in compiled-once component factories as finite lookups over their uses' arguments (LLP 1191 S4a, LLP 1243.002 D4)."],
 ]
 
 [[piece]]
