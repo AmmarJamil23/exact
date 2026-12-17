@@ -21,8 +21,8 @@ pub mod template;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{Plan, Value};
 struct Region {
-    subject: Vec<Step>,
-    key: Option<Vec<Step>>,
+    subject: alloc::rc::Rc<[Step]>,
+    key: Option<alloc::rc::Rc<[Step]>>,
     /// The subject is computed in place, where no slot or derive has refused a number
     /// that is not finite: its NaNs are made the one NaN before its items are retained.
     computed: bool,
@@ -221,7 +221,7 @@ impl Scope for Item<'_> {
 pub(crate) enum Props<'a> {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
-        args: &'a [Vec<Step>],
+        args: &'a [alloc::rc::Rc<[Step]>],
         cache: Vec<Option<(Value, BTreeSet<usize>)>>,
     },
 }

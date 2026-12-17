@@ -47,11 +47,10 @@ impl<T> Declarations<T> {
     ) -> Result<Declarations<B>, E> {
         let mut nodes = alloc::collections::BTreeMap::new();
         for (id, n) in self.0 {
-            let fields = n
-                .fields
-                .into_iter()
-                .map(|(f, arg)| Ok((f, lower(arg)?)))
-                .collect::<Result<_, E>>()?;
+            let mut fields = Vec::with_capacity(n.fields.len());
+            for (f, arg) in n.fields {
+                fields.push((f, lower(arg)?));
+            }
             nodes.insert(
                 id,
                 Declaration {
