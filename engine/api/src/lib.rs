@@ -950,6 +950,14 @@ pub struct SafeAreaInsets {
     pub left: f32,
 }
 
+/// Extra document measurements in their own coordinate spaces. A missing
+/// source uses the authored fallback. A measured zero is authoritative.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowInsets {
+    pub content: Option<SafeAreaInsets>,
+    pub screen: Option<SafeAreaInsets>,
+}
+
 /// A native host reports all four insets with the viewport before opening the
 /// first covered layout and together on each change. The browser resolves CSS
 /// `env()` itself and uses the existing viewport path.
@@ -960,6 +968,13 @@ pub trait InsetViewport: Engine {
     /// reader it needs no layout or publication. An equal sample does no
     /// work. `Idle` means the host has no revision to take for this sample.
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict;
+    /// Replace the view, window content and display edges in one layout transaction.
+    fn resize_with_window_insets(
+        &mut self,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        window: WindowInsets,
+    ) -> Verdict;
 }
 
 /// The host's activity for a session, applied between turns.

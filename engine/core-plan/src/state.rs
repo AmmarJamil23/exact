@@ -133,7 +133,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     pending_direct_slots: Vec<(SlotsId, Value)>,
     #[cfg(not(exact_core_no_std))]
-    geometry_frames: BTreeMap<String, [f64; 4]>,
+    geometry_frames: hooks::ActionFrames,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
@@ -485,16 +485,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         leaving: &[SlotId],
         entering: &[SlotId],
     ) -> Result<(), exact_core::CoreVerdict> {
-        self.core.turn(|t| {
-            for &id in leaving {
-                t.set_covered(id, false)?;
-            }
-            for &id in entering {
-                t.set_covered(id, true)?;
-            }
-            Ok(())
-        })?;
-        Ok(())
+        self.set_navigation_coverage(leaving, entering, core::iter::empty())
+            .map(|_| ())
     }
     /// Close an open modal dialog by `id` (for host-driven Escape / backdrop dismiss).
     pub fn close_modal(&mut self, id: &str) -> bool {

@@ -581,8 +581,10 @@ component App:
                 ))
             ));
         }
-        if host != AdmissionHost::AppKit {
+        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
             assert!(expected.remove("style.caret_color"));
+        }
+        if host != AdmissionHost::AppKit {
             for key in geometry {
                 assert!(expected.remove(key));
                 assert!(lookup(key).is_none());
