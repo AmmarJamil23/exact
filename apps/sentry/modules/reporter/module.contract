@@ -1,2 +1,19 @@
+type ReportTag = {
+  key: string,
+  value: string,
+}
+
+type ReportBreadcrumb = {
+  category: string,
+  message: string,
+}
+
+type ReportContext = {
+  tags: ReportTag[],
+  breadcrumbs: ReportBreadcrumb[],
+  userId: string?,
+}
+
 module:
-  async report() -> string
+  async captureException(name: string, message: string, code: int, details: ReportContext) -> string
+  async captureMessage(message: string, details: ReportContext) -> string

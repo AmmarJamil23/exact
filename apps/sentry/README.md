@@ -1,15 +1,17 @@
 # Report errors to Sentry
 
-Press **Send test error** to capture an expired coupon as a `CheckoutError`.
-The app shows the ID the SDK assigned. Find the same `event_id` in the
-terminal to confirm delivery. You can try this without a Sentry account.
+Press **Send test error** to report an expired coupon as a `CheckoutError`.
+Then press **Send anonymous message**. Check that only the error carries
+the sample customer ID, screen tag and breadcrumb. You can try this
+without a Sentry account.
 
-The [sample](https://github.com/expo/exact/tree/main/apps/sentry) uses one
-[app-owned module](../../modules/AUTHORING.md). Its `report()` operation
-returns a string. The [web provider](modules/reporter/web/index.mjs) calls
-`captureException` from `@sentry/browser`. The [Apple provider](modules/reporter/apple/Reporter.swift)
-calls `SentrySDK.capture(error:)` on iOS and macOS. Both send to a local
-Sentry receiver on the development machine.
+The [sample](https://github.com/expo/exact/tree/main/apps/sentry) calls an
+[app-owned module](../../modules/AUTHORING.md) from [TypeScript](app.ts).
+The [web provider](modules/reporter/web/index.mjs) uses `@sentry/browser`.
+The [Apple provider](modules/reporter/apple/Reporter.swift) uses Sentry
+Cocoa on iOS and macOS. Both send to a local receiver on the development
+machine. Match the ID shown in the app with the `event_id` in the terminal
+to confirm delivery.
 
 ## Start the receiver
 
@@ -26,28 +28,26 @@ once, then choose a platform below.
 
 ```sh
 bun install --frozen-lockfile
+(cd apps/sentry && bun install --frozen-lockfile)
 cargo build --locked -p exact-cli --bin exact
 export PATH="$PWD/target/debug:$PATH"
 work=$(mktemp -d)
+ln -s "$PWD/apps/sentry/node_modules" "$work/node_modules"
+ln -s "$work/node_modules/.bin" "$work/bin"
+export EXACT_TS_TOOLS_DIR="$work"
 exact check apps/sentry/app.contract --strict
+bun test apps/sentry/tests
 ```
 
 ## Run on the web
 
-Install the browser SDK in the sample so Exact can bundle it with the
-provider. The links let Exact find both the bundler and the native
-TypeScript checker.
-
 ```sh
-(cd apps/sentry && bun install --frozen-lockfile)
-ln -s "$PWD/apps/sentry/node_modules" "$work/node_modules"
-ln -s "$work/node_modules/.bin" "$work/bin"
-EXACT_TS_TOOLS_DIR="$work" exact --static-web build apps/sentry --out "$work/web" --json > "$work/web.json"
+exact --static-web build apps/sentry --out "$work/web" --json > "$work/web.json"
 bun web/serve/serve.mjs --publication "$work/web"
 ```
 
-Open the loopback URL the server prints. Press **Send test error** twice.
-Look for two different IDs and two matching errors in the first terminal.
+Open the loopback URL the server prints. Try both buttons. Look for two
+different IDs and the matching events in the first terminal.
 
 ## Prepare the Apple SDK
 
@@ -67,7 +67,7 @@ framework slice for each Apple target.
 ```sh
 unzip -q "$work/sentry.zip" -d "$work"
 mkdir -p "$work/sentry"
-cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/modules "$work/sentry/"
+cp -R apps/sentry/app.json apps/sentry/app.contract apps/sentry/app.ts apps/sentry/modules "$work/sentry/"
 sdk="$work/Sentry-Dynamic.xcframework"
 reporter="$work/sentry/modules/reporter"
 ditto "$sdk/ios-arm64_x86_64-simulator/Sentry.framework" "$reporter/ios/Frameworks/iphonesimulator/Sentry.framework"
@@ -128,6 +128,28 @@ xcrun simctl launch booted "$id" -TriggerTestCrash NO
 ```
 
 ## Use the pattern in an app
+
+Copy `modules/reporter` and list `local/reporter` in the app's `packages`.
+The [module declaration](modules/reporter/module.contract) supplies the
+TypeScript argument types. Each call gets a fresh scope. Use a short,
+non-sensitive description and omit user IDs unless you intend to send them.
+
+```ts
+import { captureException } from 'local/reporter';
+
+export async function reportTimeout(): Promise<string> {
+  return captureException({
+    name: 'CheckoutTimeout',
+    message: 'Checkout timed out',
+    code: 408,
+    details: {
+      userId: null,
+      tags: [{ key: 'screen', value: 'checkout' }],
+      breadcrumbs: [{ category: 'ui.action', message: 'Submit order' }],
+    },
+  });
+}
+```
 
 Replace the provider's loopback DSN with the client DSN of a Sentry test
 project and rebuild. Keep authentication tokens out of the app. Report

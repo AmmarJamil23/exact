@@ -4,7 +4,7 @@
   "packages": ["local/reporter"],
   "host": {
     "macos": {
-      "window": { "width": 402, "height": 300, "minWidth": 320, "minHeight": 280 }
+      "window": { "width": 402, "height": 356, "minWidth": 320, "minHeight": 340 }
     }
   }
 }

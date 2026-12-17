@@ -1,26 +1,40 @@
-use report from "local/reporter"
+style Send:
+  height=46
+  display="flex"
+  align-items="center"
+  justify-content="center"
+  font-size=16
+  font-weight=600
+  appearance="none"
+  border-width=0
+  border-radius=10
 
 component App:
   mutation receipt as shape string
   derive eventId = match receipt { case some(id) => id, case none => "" }
   action submit:
     if !pending(receipt):
-      send receipt = report()
+      send receipt = applyCoupon()
+  action message:
+    if !pending(receipt):
+      send receipt = sendMessage()
   view:
     column padding=20 gap=16 max-width="26rem" margin-left="auto" margin-right="auto":
       text "Sentry Local" font-size=26 font-weight=600
-      text "Send a handled error, then compare the event ID with the one in your terminal."
-      button(
-        "Send test error", press=submit, testId="send", disabled=pending(receipt),
-        height=46, display="flex", align-items="center", justify-content="center",
-        font-size=16, font-weight=600, appearance="none", border-width=0,
-        border-radius=10, color="light-dark(#ffffff, #17142e)",
-        background-color="light-dark(#5342bd, #bcafff)"
-      )
+      text "Compare the event ID here with the one in your terminal."
+      column gap=10:
+        button(
+          "Send test error", press=submit, testId="send", disabled=pending(receipt), style=[Send],
+          color="light-dark(#ffffff, #17142e)", background-color="light-dark(#5342bd, #bcafff)"
+        )
+        button(
+          "Send anonymous message", press=message, testId="message", disabled=pending(receipt), style=[Send],
+          color="light-dark(#443490, #e3dcff)", background-color="light-dark(#eeebff, #322b54)"
+        )
       if pending(receipt):
-        text "Capturing error..."
+        text "Capturing event..."
       elif failed(receipt):
-        text "Couldn’t capture the error. Try again."
+        text "Couldn’t capture the event. Try again."
       elif eventId != "":
         column gap=5:
           text "Event ID" font-weight=600
