@@ -204,6 +204,15 @@ Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
 for the row, including zero (`seeded_bound_field_capacity_excludes_text_and_test_id`).
 
+An identifier walk visits each list itself and its siblings. If no arm
+declares a test identifier, skip the mounted rows of virtual lists. Check
+the declarations and their ancestors once on the first lookup, including
+inactive arms and slot fills. Keep only the answer to that question in
+the mounted region. A change of window or a refused turn cannot change
+the declarations. Two unnamed windows separated by a named sibling
+require four collection checks, including the parent. A nested identifier
+must leave and return with its row.
+
 Check the requested index against the corresponding logical or rendered
 count before descending. Selection returns the handle and offset from
 the leaf it reaches. Removal uses one walk to find the entry and its
@@ -400,6 +409,11 @@ the physical origin. It refuses a reversed direction on the port itself
 open values. A reversed row or column can sit inside the port.
 
 **Transactional layout seam.** `exact-core` owns no layout solver. A session with a node holds one `LayoutDriver` (`engine/core/src/layout_seam/driver.rs`), which its links construct over the LLP 1186 solvers the plan's boxes use (`exact-core-layout`), and every frame the core publishes comes from it. Each root is the one child of a viewport box the driver keeps for it: a positioned block of the root's offer, left to right. A root is therefore placed as the pinned browser places a body's one child, in flow at the origin or at its own insets when it is absolutely positioned, and a root's own direction orders its content without placing it. The seam tells the driver each box a turn mounts, unmounts, moves, restyles or retexts and each root's offer, and asks it to `flush` before a layout read and at publication. The driver keeps one LLP 1186 layout job and its release queue for the session. A flush yields to the seam after each budget, and the seam polls commit or rollback to completion in the same turn. It applies each edit to the job's tree inside the job's transaction, revalidates from the edited boxes up to the lowest boundary whose answer to its parent is unchanged (LLP 1186 §3.4), and emits a delta, the box's rectangle in its parent, its baseline, its first line's baseline, whether it participates and its scroll extent, in 1/64 px, only for a box whose settled geometry changed since the last flush. The seam installs each delta in the box's row through its first-write journal. A scroll container's extent is the reachable overflow of its accepted fragment in scrollport coordinates, journaled with the frame. Retained solver state is the driver's: the job's tree, caches, observations and accepted root, and the driver's record of each box, are written only through the job's transaction and the driver's undo log, which `begin` opens with the turn. `rollback` replays both in reverse and returns the number of records replayed; `commit` seals them without a solve. What a box's layout depends on outside its own style is settled again when that changes: a button box takes its contents' width under a block and fills under a flex container, so a parent whose display changes lays its button boxes out again. A frame is published when anything the scene reads of it changes, the first line's baseline included, though the box's size and clamped baseline stand. A refusal by a solver crosses the seam under its name: the driver maps it to a `LayoutRefusalKey` (`layout.grid-track-limit`, `layout.positioned-block-alignment`, `layout.writing-mode`, `layout.solver.flex`, `.grid`, `.inline` and `.columns` for a solver the product does not link, and `layout.space`, `layout.fragmentation`, `layout.length`, `layout.measured-leaf` and `layout.node`), the session refuses the turn with that key, and admission refuses by the same key a plan that shows it statically: a bare grid of more children than the solver's 4,096 tracks, and an absolutely positioned box with its own alignment in a block. An action or delivery refused by the solver keeps the key by the turn's index (`CoreEngine::refusal`), beside the verdict the engine interface reports, which says only that the commit was refused. When the root navigation handler refuses an open this way, the host receives the same solver key and repair guidance as at launch. Other failures retain their verdict. A product links the solvers its boxes' display forms name, flex with the resumption of a kept column only where a box may be a column; a text, field or native button is a measured leaf whatever display it declares, and names none. A native button's children are captions, which no solver lays out; when the button is removed each becomes a root, and a caption it holds becomes that root's child. A button box's sizing rule is read from the box its solver places it in, a root's viewport (a block) included. The session's journal holds the published rows and the driver's log holds the solver state; neither holds the other's bytes, and a refused turn replays both. Intermediate query scratch uses turn-local storage. A refusal after an `into_view` or layout query leaves the next ordinary layout consistent with the restored document.
+
+Removing a table restores the ordinary child links and styles of the parts
+that leave its grid. The driver restores up to eight parts per unmount call
+before making the table’s direct children roots. A row stays under its group
+and a cell under its row. Rolling back restores the flattened grid.
 
 An absolute child of a static root uses the viewport as its containing block. Either or both minimum dimensions may be literal zero when the direct parent is a plain block view at the document root. The view must stay static, with both dimensions at 100%, automatic maxima and zero margins, padding and painted borders. Admission checks the literal dimensions and edges as well as the resolved frame. A cleared border width can restore the default 3 px at mount. A popover can change position. A descendant's block margin can collapse through the root and move its origin. A computed or cleared position can change the containing block after admission. The zero-minimum proof requires fixed position keywords and excludes popover roots and descendants with vertical margin declarations, semantic tags, regions or component uses. Roots without limits retain their separate frame check. On resize from 320 × 640 to 481.5 × 240.25, a 20 × 20 child pinned to the bottom right moves from (300, 620) to (461.5, 220.25) and returns on the reverse resize (`viewport_zero_minima_keep_an_absolute_child_at_the_resized_corner`).
 
@@ -778,11 +792,18 @@ When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.
 Reuse literals and expressions over its own item and index proved independent
 of the changed cells. Collect the other bindings and their reads in order.
-Only numeric replacements preserve the charge without recomputing it. Decide
-that for the whole group before publishing any field, otherwise render the
-rows in full. Publish through the ordinary style cascade and install changed
-subscriptions with the field cache only on commit. A nested child forces
+Only numeric replacements preserve the charge without recomputing it.
+Check the whole group before publishing any field. A nested child forces
 the ordinary walk (`retained_leaf_keeps_slots_and_updates_the_selected_reader`).
+
+If only host styles depend on changing inputs, refresh just the rows
+that read those inputs. Charge a translation once even when it sets
+several fields. If a row exceeds its budget, render in declaration
+order to identify the binding that failed. Check the group limit after
+accounting for both growth and shrinkage. Publish through the ordinary
+style cascade. Commit the new charges, cached fields and subscriptions
+together. A refused update leaves all three intact
+(`a_refused_translation_keeps_the_old_charge_and_can_retry`).
 
 During one such refresh, the evaluator can use the same operand and
 local buffers for successive expressions. Each expression starts with
@@ -824,9 +845,16 @@ binding. Discard the prepared bindings with the projection.
 
 When every dynamic binding is prepared, each reads the same single slot
 before any branch. Projection setup already checked the numeric fields
-and the subscription of every row. Read the slot on each evaluation and
-record it directly in the enclosing read set. A mixed group still checks
-prior fields and tracks reads separately for each row.
+and the subscription of every row. Check the prepared binding ids
+against the current dynamic fields in order once per turn. With a
+complete match, walk those bindings directly for every row. Reuse
+one item frame, replacing the item and index before each row. Read
+the slot on every evaluation and record it in the enclosing read set.
+Retain the same NaN bits and binding site for traps. An incomplete or
+reordered group looks up bindings by id, checks prior fields and tracks
+reads separately for each row. Test both cases and a fractional change
+in the last row
+(`projected_numbers_keep_field_and_item_order_until_the_last_row_relayouts`).
 
 The core unit compares numeric results at signed zero, nonfinite values
 and finite extremes. It rejects a substituted handler, an altered
@@ -1022,15 +1050,21 @@ A jump farther than three viewports normally uses a compact buffer of 0.25 viewp
 
 On those AppKit lists, first try the jump threshold of 0.45 viewports on each side, including the transfer at either edge. Require each extension to fit at least one estimated row. At the start or end of the document, split nine eighths of a viewport evenly between the two sides before the transfer. This lets a reversal use the same reserve as the first movement without exceeding the available row slots. Keep the compact band even when it requires new rows. If there are more rows mounted than that band needs, use them up to the wider bound. When the wider band needs more rows than are available, trim the excess from the two ends as evenly as possible without cutting into the compact band. Compute this in positive-height row order so spacers and zero-height gaps spend no slots. The overscan starts at the first retained row and ends after the last. This prevents a partially visible row from shrinking all subsequent jumps to the compact band. Native view reuse still depends on matching row structure and accessibility settings. Store the policy with the list. Recompute from the original fractions at the current anchor for placement and measurement. A page replacement can move the anchor before the next scroll report. A nonzero step, even a fraction of a point, restores the ordinary movement rules. `compact_jumps_spend_clipped_mac_buffer_on_the_return_side` checks the middle, both edges, nearby offsets, replacement of all keys and repeated landings when one more row would be needed. `a_measured_zero_height_gap_does_not_spend_a_mac_row_on_a_jump` checks a disjoint window with a zero-height row. `mac_padded_list_keeps_loaded_rows_for_a_turn_at_either_edge` also checks an 819-point step back after a jump to each edge, within the available row slots.
 
+At an exact document edge, the wider jump band can leave slots free. Keep adjacent mounted rows beyond that band up to three viewports in total, the available slots or the first missing positive row, whichever comes first. Count from the edge in both directions. Stop carrying rows by index when the source changes. LLP 1270.002 and `mac_edge_jump_returns_through_mounted_rows_only` give the bounds for an immediate reversal.
+
 On dense AppKit lists, a report can combine the first two movements of an accelerating gesture. Allow up to three reported steps ahead within the ordinary one and a half viewport limit, with at least one viewport ahead. In a 96-point viewport with five-point rows, a 44-point report can precede two 58-point movements before the next reply. `mac_dense_list_covers_acceleration_before_the_fast_buffer` checks coverage, the rounded row budget and release on a slow step in both directions.
 
 A dense AppKit list with a scroll handler has no quiet interval. The first reports can cover only a fraction of the next movement. At a turn, subtract only the distance moved from the previous forward reserve. Grow the reserve by the smaller of that distance and a quarter of a viewport per report. Allow at least two more steps at the reported speed, counting at most one viewport per step. On the first report this can exceed the gradual increase. For a 96-point viewport and five-point rows, `mac_continuous_scroll_covers_two_more_steps_after_the_first_report` checks that the first 83-point step from either end leaves the next two covered within 69 rows. Aim for two viewports or four current steps, whichever is larger, up to 3.2 viewports. Three movements after the last report at three quarters speed can cover that distance. Take the larger of this lead and the ordinary fast refill before dividing the window between the two directions.
 
 A pending report can release rows after the clip reverses. For steps up to one viewport, keep up to two steps of already mounted rows behind the clip before assigning the forward lead. This leaves at least 2.2 viewports of the 4.2-viewport buffer available ahead. A step larger than the viewport retains priority for the forward burst. Count only the forward lead that fits before the document edge. In the last viewport, retain rows already mounted behind the clip with the unused part of the 4.2-viewport buffer. This saves remounting them on a reversal. A new forward refill still targets at most 3.2 viewports. Limit the sum of the two saved leads to 4.2 as well, since a keyed edit can move the anchor away from the edge before the next report. The opening budget and the minimum compact band stay fixed. `mac_continuous_scroll_keeps_a_bounded_return_window` checks opening count, refill growth, retention at either edge, the budget after an anchor move and travel in both directions. After an 86-point movement in a 96-point viewport, two more such movements in either direction fit within the same 101 rows of five points each, including partial rows.
 
+When a dense AppKit list reports a fine movement, account for the part of a newly mounted row beyond the two-viewport forward target before retaining rows behind the clip (LLP 1270.001). Charge at most one eighth of a viewport against the rear limit and keep two viewports behind when available. The check `mac_fine_scroll_releases_rows_as_new_ones_arrive` requires a single range change when both ends cross a row on successive reports.
+
 The first movement stays within the ordinary lead limit. Once the previous buffer reaches at least one and a half viewports on either side and a step exceeds one viewport, a burst of callbacks can carry the clip beyond the mounted rows before the next worker reply. Allow three such steps ahead, up to the existing limit of 3.2 viewports. Leave the final viewport to the normal refill so the quiet interval continues to report the approach. Spend unused lead only on rows already mounted behind the clip. Keep at least one viewport behind, subject to document bounds. The combined window spans at most 5.2 viewports before rounding to whole rows. Each movement recalculates the lead. `mac_fast_turn_covers_three_clip_steps_before_the_worker_catches_up` checks coverage in both directions, window size at the edges and the return to normal overscan.
 
 A step of one viewport or less can also outrun the worker. On lists dense enough for the opening reserve, use the same three-step lead once the previous buffer reaches one and a half viewports and two steps would exceed the ordinary lead by at least one estimated row. In a 96-point viewport with five-point rows, two 74-point steps exceed the 144-point lead by four points. Two 80-point steps exceed it by 16 points and need the extra rows. `mac_sustained_scroll_covers_two_steps_just_under_a_viewport` checks both cases and directions. `mac_full_speed_return_keeps_the_fast_window_across_a_quiet_turn` checks coverage when a reversal hides part of a step and release when the clip slows.
+
+A dense AppKit list with a scroll handler can reach into bottom padding with at most one viewport of lower lead. Use the part in padding to keep rows above the clip only when the result matches all mounted positive rows in order. Forget that choice on a source, body or viewport change. Keep the stored leads unchanged (LLP 1270.003).
 
 In a dense list moving in one direction, the first fast refill can replace a full step of rows and grow the window at the same time. Split the growth if the old lead covers less than two new steps or is less than halfway from the usual 1.5 viewports to the target. The first refill takes half the remaining growth and covers at least two steps within the 3.2 viewport limit. Another equal step can then reach the full lead. Apply this only with at most one viewport of lead behind and room for the full lead plus the final viewport ahead. Reversals and clipped approaches keep their existing space. In a 96-point viewport with five-point rows, a step of 80 points grows the lead from 144 to 192 to 240. Each refill brings in at most 26 rows. `mac_dense_list_spreads_the_first_fast_refill_over_two_movements` checks the bound, coverage, full lead and release for 80, 102 and 120 points in both directions.
 

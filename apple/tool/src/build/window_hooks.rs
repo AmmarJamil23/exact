@@ -484,11 +484,12 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
 }
 
 pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
-    if hooks.window_host && (hooks.owner.controller_margins || hooks.resident || hooks.development)
-    {
+    // Only the native scene catalogue declares the margin tables these writers read.
+    let reloaded_margins = hooks.native_hints && (hooks.resident || hooks.development);
+    if hooks.window_host && (hooks.owner.controller_margins || reloaded_margins) {
         out.push_str(include_str!("../../../swift/ControllerMargins.swift"));
     }
-    if hooks.owner.view_margins || hooks.resident || hooks.development {
+    if hooks.owner.view_margins || reloaded_margins {
         out.push_str(include_str!("../../../swift/ViewMargins.swift"));
     }
     if hooks.owner.view_geometry && !hooks.canvas {
@@ -630,6 +631,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#);
     }
     if hooks.scroll
+        && hooks.viewport
         && (hooks.owner.scroll_policy || hooks.resident || hooks.development)
         && !hooks.canvas
     {

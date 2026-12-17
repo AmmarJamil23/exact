@@ -148,6 +148,13 @@ fn seeded_inline_code_keeps_distant_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_fenced_code_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("~~~rust")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -180,7 +187,12 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     };
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
+    let fenced = first_row.starts_with("~~~");
     for i in 1..16384 {
+        if fenced && i == 16383 {
+            writeln!(source, "{:<63}", "~~~").unwrap();
+            break;
+        }
         writeln!(source, "{:<58}{i:05}", "*Report* on visits to the museum").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);
@@ -229,11 +241,16 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     store.invalidate_layout();
     assert_eq!(line.draw(&store, area, 96, 0)?, first);
     assert!(before == pixels()?);
-    assert_eq!(
-        view.line(8192).iter().find(|s| s.italic).unwrap().range,
-        1..7
-    );
-    assert!(view.context(8192).len() <= 64);
+    let runs = view.line(8192);
+    if fenced {
+        assert_eq!(view.context(8192), 8192..8193);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].range, 0..63);
+        assert_eq!(runs[0].rgba, 0x126553ff);
+    } else {
+        assert!(view.context(8192).len() <= 64);
+        assert_eq!(runs.iter().find(|s| s.italic).unwrap().range, 1..7);
+    }
     Ok(())
 }
 

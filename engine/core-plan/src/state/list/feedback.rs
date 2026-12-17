@@ -4,6 +4,7 @@
 //! measured height first: a row's height can follow either. After a change of body
 //! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
+use crate::lists::index::Window;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -14,7 +15,7 @@ const JUMP_THRESHOLD: f64 = 0.45;
 #[derive(Clone, Copy)]
 pub(super) enum JumpBuffer {
     Fixed,
-    ShiftAtEdges,
+    ShiftAtEdges { retain: bool },
 }
 
 pub struct WindowFeedback {
@@ -87,6 +88,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         }
         WindowReader::new(self.state.as_ref())
+    }
+
+    pub(in crate::state) fn unnamed_windows(&self) -> Option<WindowReader<'_>> {
+        let windows = self.window_reader()?;
+        let region = self.state.as_ref()?.region.as_ref()?;
+        let p = &self.plan;
+        // A row can mount a different arm later. Look for declarations,
+        // including descendants of a component or a slot fill.
+        let named = region.row_names.get_or_init(|| {
+            p.nodes.iter().any(|n| {
+                n.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == crate::vocab::PropId::TestId as u16
+                }) && core::iter::successors(Some(n), |a| a.parent.map(|id| p.node(id)))
+                    .any(|a| a.arm.is_some())
+            })
+        });
+        (!named).then_some(windows)
     }
 
     pub(super) fn list(&self, id: SlotId) -> Option<&List> {
@@ -531,7 +551,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let shift_at_edges =
             cfg!(exact_host_appkit) && !handles_start && !handles_end && !next.options.follow_end;
         next.jump_buffer = (is_teleport || same_landing).then_some(if shift_at_edges {
-            JumpBuffer::ShiftAtEdges
+            JumpBuffer::ShiftAtEdges { retain: true }
         } else {
             JumpBuffer::Fixed
         });
@@ -629,6 +649,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 next.observed_offset = (next.offset + leading).max(0.);
             }
             next.port = Some((height, width, body));
+            next.retain_at_bottom =
+                step.abs() < 1. && old.port == next.port && old.retain_at_bottom;
             if shift_at_edges && height > 0. {
                 // A first clip movement can exceed a viewport before the worker
                 // replies. Borrow an eighth of the clipped buffer at an opening
@@ -820,14 +842,30 @@ fn feedback_fault(failure: rows::Failure, diagnostic: &mut Option<Trap>) -> Core
 }
 
 impl List {
-    pub(super) fn row_window(
-        &self,
-        index: &SizeIndex,
-        height: f64,
-    ) -> Result<crate::lists::index::Window, IndexError> {
+    pub(super) fn row_window(&self, index: &SizeIndex, height: f64) -> Result<Window, IndexError> {
         let window = |lead| index.window_led(self.offset, height, lead, [None, None]);
         let Some(jump) = self.jump_buffer else {
-            return window(self.lead_mult.map(|multiple| height * multiple));
+            let lead = self.lead_mult.map(|multiple| height * multiple);
+            if self.retain_at_bottom {
+                // Spend only the part of the viewport and lead occupied by
+                // padding. Count whole positive rows to avoid rounding into
+                // an extra row or filling a gap after measurement.
+                let clipped =
+                    (self.offset + height + lead[1] - index.total_height()).min(index.trailing());
+                if clipped > 0. {
+                    let held = window([lead[0] + clipped, lead[1]])?;
+                    if held
+                        .segments
+                        .iter()
+                        .cloned()
+                        .flatten()
+                        .eq(self.mounted_row_indices())
+                    {
+                        return Ok(held);
+                    }
+                }
+            }
+            return window(lead);
         };
         let compact = [height * 0.25, height * 0.35];
         if matches!(jump, JumpBuffer::Fixed) {
@@ -849,9 +887,46 @@ impl List {
             } else {
                 side
             };
-            let mut wider = window(shifted([reach; 2]))?;
+            let wider = window(shifted([reach; 2]))?;
             let slots = self.mounted_row_indices().count();
             let needed = wider.segments.iter().map(|r| r.len()).sum::<usize>();
+            if matches!(jump, JumpBuffer::ShiftAtEdges { retain: true })
+                && (head == 0. || tail == 0.)
+                && needed > 0
+                && needed < slots
+            {
+                // A jump can overlap rows already mounted on the return side.
+                // Keep the adjacent ones within the ordinary three viewports.
+                let full = window(shifted([height; 2]))?;
+                let rows = full.segments.iter().cloned().flatten();
+                let old = self.mounted_row_indices();
+                let spare = slots - needed;
+                let extra = if head == 0. {
+                    let edge = wider.overscan.end;
+                    rows.skip(needed)
+                        .zip(old.skip_while(|&i| i < edge))
+                        .take(spare)
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                } else {
+                    let edge = wider.overscan.start;
+                    rows.rev()
+                        .skip(needed)
+                        .zip(old.rev().skip_while(|&i| i >= edge))
+                        .take(spare)
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                };
+                if extra > 0 {
+                    let take = needed + extra;
+                    let skip = if head == 0. {
+                        0
+                    } else {
+                        full.segments.iter().map(|r| r.len()).sum::<usize>() - take
+                    };
+                    return Ok(Self::trim_jump(full, skip, take));
+                }
+            }
             if needed <= slots {
                 return Ok(wider);
             }
@@ -873,20 +948,23 @@ impl List {
                 .map(|r| r.end.min(base.overscan.start).saturating_sub(r.start))
                 .sum::<usize>();
             let spare = slots - required;
-            let mut skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
-            let mut take = slots;
-            wider.segments.retain_mut(|r| {
-                let cut = skip.min(r.len());
-                skip -= cut;
-                r.start += cut;
-                r.end = r.start + take.min(r.len());
-                take -= r.len();
-                r.start < r.end
-            });
-            wider.overscan = wider.segments[0].start..wider.segments.last().unwrap().end;
-            return Ok(wider);
+            let skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
+            return Ok(Self::trim_jump(wider, skip, slots));
         }
         window(shifted(compact))
+    }
+
+    fn trim_jump(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
+        wider.segments.retain_mut(|r| {
+            let cut = skip.min(r.len());
+            skip -= cut;
+            r.start += cut;
+            r.end = r.start + take.min(r.len());
+            take -= r.len();
+            r.start < r.end
+        });
+        wider.overscan = wider.segments[0].start..wider.segments.last().unwrap().end;
+        wider
     }
 
     fn mounted_row_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
@@ -977,7 +1055,35 @@ impl List {
             // anchor before another report, so also bound the saved pair.
             let limit = 4.2 - lead[ahead].min(remaining);
             lead[back] = behind.max(1.).min(limit);
+            // A partial front row already extends the buffer. Count its
+            // overhang when a refill is needed, so the rear row can leave
+            // in the same update. Keep at least two viewports for a turn.
+            if lead[ahead] == 2.
+                && remaining >= 2.
+                && behind > 2.
+                && distance <= 0.5
+                && loaded(ahead) < 2. * h
+            {
+                let edge = if ahead == 0 {
+                    start - 2. * h
+                } else {
+                    end + 2. * h
+                };
+                if let Ok(Some(row)) = index.row_at(edge) {
+                    let left = index.prefix(row).unwrap();
+                    let extra = if ahead == 0 {
+                        edge - left
+                    } else if left < edge {
+                        index.prefix(row + 1).unwrap() - edge
+                    } else {
+                        0.
+                    };
+                    lead[back] = lead[back].min(limit - (extra / h).min(0.125));
+                }
+            }
             lead[ahead] = lead[ahead].min(4.2 - lead[back]);
+            self.retain_at_bottom =
+                index.trailing() > 0. && lead[1] <= 1. && start + h * (1. + lead[1]) > total;
             return;
         }
         // Spend the clipped part of the buffer on rows already mounted
