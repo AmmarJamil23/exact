@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { getActiveSpan, getClient } from '@sentry/browser';
 import { createReporter } from '../modules/reporter/web/index.mjs';
-import { withErrorReporting } from '../report.ts';
+import { withErrorReporting, withExpoUpdate } from '../report.ts';
 
 function receiver() {
   const items = [];
@@ -22,7 +22,7 @@ const anonymous = { tags: [], contexts: [], fingerprint: [], breadcrumbs: [], us
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
   const deployment = {
-    environment: 'staging', release: 'shop@1.0', dist: '12', trackSessions: false,
+    environment: 'staging', release: 'shop@1.0', dist: '12', trackSessions: false, contexts: [],
     tags: [{ key: 'expo-update-id', value: 'checkout-test' }],
   };
   await reporter.initialize({ deployment });
@@ -40,10 +40,51 @@ test('startup sets release metadata once per app without sending anything', asyn
   }
 });
 
+test('update context describes the loaded code without changing the binary release', async () => {
+  const base = {
+    environment: 'test', release: 'shop@1', dist: '42', tags: [], contexts: [], trackSessions: false,
+  };
+  const update = {
+    updateId: 'AB12', runtimeVersion: 'V5', channel: 'Preview', isEmbeddedLaunch: false,
+    isEmergencyLaunch: false, isUsingEmbeddedAssets: true, launchDuration: 0,
+    owner: 'sample', slug: 'shop', groupId: 'group',
+  };
+  const { reporter, items } = receiver();
+  await reporter.initialize({ deployment: withExpoUpdate(base, update) });
+  await reporter.captureMessage({ message: 'Ready', details: anonymous });
+  await reporter.destroy();
+  expect(items[0][1]).toMatchObject({
+    release: 'shop@1', dist: '42',
+    contexts: { ota_updates: {
+      update_id: 'ab12', channel: 'preview', runtime_version: 'v5', launch_duration: 0,
+      is_enabled: true, is_embedded_launch: false, is_emergency_launch: false,
+      is_using_embedded_assets: true,
+    } },
+    tags: {
+      'expo.updates.update_id': 'ab12', 'expo.updates.runtime_version': 'v5', 'expo.updates.channel': 'preview',
+      'expo-update-id': 'AB12', 'expo-is-embedded-update': 'false', 'expo-update-group-id': 'group',
+      'expo-update-debug-url': 'https://expo.dev/accounts/sample/projects/shop/updates/group',
+    },
+  });
+  const embedded = withExpoUpdate(base, {
+    ...update, updateId: null, isEmbeddedLaunch: true, isEmergencyLaunch: true,
+  });
+  expect(embedded.tags.map(t => t.key)).not.toContain('expo-update-group-id');
+  expect(embedded.tags).toContainEqual({ key: 'expo.updates.emergency_launch', value: 'true' });
+  expect(embedded.tags.map(t => t.key)).not.toContain('expo-update-id');
+  for (const deployment of [embedded, withExpoUpdate(base, { ...update, owner: '../other' })]) {
+    expect(deployment.tags.map(t => t.key)).not.toContain('expo-update-debug-url');
+  }
+  expect(base.tags).toEqual([]);
+  expect(base.contexts).toEqual([]);
+});
+
 test('release health counts a handled error only in the session that captured it', async () => {
   const left = receiver();
   const right = receiver();
-  const deployment = { environment: 'test', release: 'shop@1', dist: null, tags: [], trackSessions: true };
+  const deployment = {
+    environment: 'test', release: 'shop@1', dist: null, tags: [], contexts: [], trackSessions: true,
+  };
   await left.reporter.initialize({ deployment });
   await left.reporter.initialize({ deployment });
   await right.reporter.initialize({ deployment });
@@ -234,7 +275,7 @@ test('feedback references the selected event without copying the user', async ()
 test('invalid calls fail before queueing telemetry', async () => {
   const { reporter, items } = receiver();
   await expect(reporter.initialize({
-    deployment: { environment: 'test', release: null, dist: null, tags: [], trackSessions: true },
+    deployment: { environment: 'test', release: null, dist: null, tags: [], contexts: [], trackSessions: true },
   })).rejects.toThrow('Release health requires a release');
   await expect(reporter.log({ level: 'constructor', message: 'Oops', attributes: [] })).rejects.toThrow();
   for (const [kind, value] of [['sum', 1], ['count', -1], ['count', 0.3], ['gauge', Infinity]]) {

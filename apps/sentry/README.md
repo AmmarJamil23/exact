@@ -314,6 +314,33 @@ Pass `null` for a release or distribution you want the native SDK to
 infer. Use the same release and distribution when uploading symbols.
 Keep the deployment constant for the life of the app.
 
+### Identify an Expo Update
+
+If your host supplies the metadata of the **running** update, pass it
+to [`withExpoUpdate`](report.ts) before initializing the reporter.
+Keep the native release and distribution unchanged. A downloaded update
+may still be waiting to launch.
+
+```ts
+import { initialize, type ReportDeployment } from 'local/reporter';
+import { withExpoUpdate, type RunningUpdate } from './report';
+
+export async function start(deployment: ReportDeployment, running: RunningUpdate | null) {
+  await initialize({ deployment: running ? withExpoUpdate(deployment, running) : deployment });
+}
+```
+
+Filter by `expo.updates.update_id`, `expo.updates.channel` or
+`expo.updates.runtime_version`. The `ota_updates` context records the
+launch flags. Include `owner`, `slug` and `groupId` for the
+[`expo-update-debug-url` tag](https://docs.expo.dev/guides/using-sentry/#usage-with-expo-update)
+on a downloaded update. The helper omits this link on embedded launches.
+The standalone sample has no update service and sends no update IDs.
+
+When Android recovers a native crash, it rebuilds the update ID,
+channel, runtime version and launch flags from the saved tags. Fields
+that exist only in memory, such as launch duration, are unavailable.
+
 ### Check release health
 
 Session tracking is off by default. The Apple and Android SDKs send a

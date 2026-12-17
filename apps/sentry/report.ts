@@ -1,4 +1,4 @@
-import type { ReportFrame } from 'local/reporter';
+import type { ReportDeployment, ReportFrame, ReportNumber, ReportTag } from 'local/reporter';
 
 // keep only code locations. stack headers, directories, origins and query strings can contain data.
 function framesOf(error: unknown): ReportFrame[] {
@@ -42,4 +42,66 @@ export async function withErrorReporting<T>(
     if (recover) return recover(id);
     throw error;
   }
+}
+
+// pass the metadata of the update that actually launched. a downloaded update can still be pending.
+export type RunningUpdate = {
+  updateId: string | null;
+  channel: string | null;
+  runtimeVersion: string | null;
+  isEmbeddedLaunch: boolean;
+  isEmergencyLaunch: boolean;
+  isUsingEmbeddedAssets: boolean;
+  launchDuration?: number;
+  checkAutomatically?: string;
+  createdAt?: string;
+  groupId?: string;
+  owner?: string;
+  slug?: string;
+};
+
+export function withExpoUpdate(deployment: ReportDeployment, update: RunningUpdate): ReportDeployment {
+  const flags = [
+    { key: 'is_enabled', value: true },
+    { key: 'is_embedded_launch', value: update.isEmbeddedLaunch },
+    { key: 'is_emergency_launch', value: update.isEmergencyLaunch },
+    { key: 'is_using_embedded_assets', value: update.isUsingEmbeddedAssets },
+  ];
+  const strings: ReportTag[] = [];
+  const tags = deployment.tags.slice();
+  const numbers: ReportNumber[] = [];
+  function identify(key: string, raw: string | null) {
+    if (!raw) return;
+    const value = raw.toLowerCase();
+    strings.push({ key, value });
+    tags.push({ key: 'expo.updates.' + key, value });
+  }
+  identify('update_id', update.updateId);
+  identify('runtime_version', update.runtimeVersion);
+  identify('channel', update.channel);
+  if (update.checkAutomatically) {
+    strings.push({ key: 'check_automatically', value: update.checkAutomatically.toLowerCase() });
+  }
+  if (update.createdAt) strings.push({ key: 'created_at', value: update.createdAt });
+  const duration = update.launchDuration;
+  if (duration !== undefined && Number.isFinite(duration) && duration >= 0) {
+    numbers.push({ key: 'launch_duration', value: duration });
+  }
+
+  if (update.updateId) tags.push({ key: 'expo-update-id', value: update.updateId });
+  tags.push({ key: 'expo-is-embedded-update', value: String(update.isEmbeddedLaunch) });
+  if (update.isEmergencyLaunch) tags.push({ key: 'expo.updates.emergency_launch', value: 'true' });
+  const { groupId, owner, slug } = update;
+  const segment = /^[a-zA-Z0-9_-]+$/;
+  if (!update.isEmbeddedLaunch && groupId && segment.test(groupId)) {
+    tags.push({ key: 'expo-update-group-id', value: groupId });
+    if (owner && slug && segment.test(owner) && segment.test(slug)) {
+      tags.push({
+        key: 'expo-update-debug-url',
+        value: `https://expo.dev/accounts/${owner}/projects/${slug}/updates/${groupId}`,
+      });
+    }
+  }
+  const contexts = deployment.contexts.concat([{ name: 'ota_updates', strings, flags, numbers }]);
+  return { ...deployment, tags, contexts };
 }

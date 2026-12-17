@@ -38,6 +38,20 @@ private fun ReportSection.values(): Map<String, Any> = buildMap {
     for (field in numbers) put(field.key, field.value)
 }
 
+// recovered crashes have the previous deployment's tags but no persisted scope.
+private fun restoreUpdate(event: SentryEvent) {
+    if (event.contexts.containsKey("ota_updates")) return
+    val embedded = event.getTag("expo-is-embedded-update")?.toBooleanStrictOrNull() ?: return
+    event.contexts["ota_updates"] = buildMap<String, Any> {
+        put("is_enabled", true)
+        put("is_embedded_launch", embedded)
+        put("is_emergency_launch", event.getTag("expo.updates.emergency_launch") == "true")
+        for (key in listOf("update_id", "channel", "runtime_version")) {
+            event.getTag("expo.updates.$key")?.let { put(key, it) }
+        }
+    }
+}
+
 private fun start(context: ExactModuleContext, deployment: ReportDeployment? = null) {
     synchronized(Sentry::class.java) {
         if (!Sentry.isEnabled()) {
@@ -81,6 +95,7 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.tracesSampleRate = 1.0
                 // the android event processor adds an installation id to events without a user.
                 options.setBeforeSend { event, _ ->
+                    restoreUpdate(event)
                     val userId = event.getExtra("report.userId") as? String
                     event.removeExtra("report.userId")
                     event.user = userId?.let { User().apply { id = it } }
