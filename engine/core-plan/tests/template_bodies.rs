@@ -36,15 +36,19 @@ const ROWS: usize = 2000;
 
 /// A document of `rows` rows in a branch, and a keyed list beside it. A row's text is one
 /// of four when `distinct` is false.
-fn source(rows: usize, distinct: bool) -> String {
+fn source(rows: usize, distinct: bool, dynamic: bool) -> String {
     let mut s = String::from(
         "component App:\n  state visible = false\n  state items = [\"a\", \"b\", \"c\"]\n  action show:\n    visible = true\n    items = [\"c\", \"a\"]\n  view:\n    view:\n      for item in items key=item:\n        text item testId=\"item\"\n      if visible:\n",
     );
     for i in 0..rows {
-        s.push_str(&format!(
-            "        text \"{}\" testId=\"row\"\n",
-            if distinct { i } else { i % 4 }
-        ));
+        let value = if distinct { i } else { i % 4 };
+        if dynamic {
+            s.push_str(&format!(
+                "        text (visible ? \"{value}\" : \"hidden\") testId=(visible ? \"row-{value}\" : \"row\")\n"
+            ));
+        } else {
+            s.push_str(&format!("        text \"{value}\" testId=\"row\"\n"));
+        }
     }
     s.push_str("      else:\n        text \"hidden\" testId=\"row\"\n");
     s
@@ -75,7 +79,7 @@ fn start(p: &Plan) -> Result<exact_core_plan::Session, String> {
 
 #[test]
 fn shared_bodies_render_every_row_in_order_through_regions() {
-    let p = compile(&source(ROWS, false));
+    let p = compile(&source(ROWS, false, false));
     let mut s = start(&p).unwrap();
     assert_eq!(visible(&s), ["a", "b", "c", "hidden"]);
     s.action(ActionsId(0), &[]).unwrap();
@@ -90,7 +94,7 @@ fn shared_bodies_render_every_row_in_order_through_regions() {
 
 #[test]
 fn a_malformed_shared_body_is_refused_at_boot() {
-    let mut p = compile(&source(8, false));
+    let mut p = compile(&source(8, false, false));
     assert!(start(&p).is_ok());
     let offset = p.code.len() as u32;
     p.code.to_mut().extend([0xff, Opcode::Return as u8]);
@@ -107,9 +111,9 @@ fn a_malformed_shared_body_is_refused_at_boot() {
 }
 
 /// Count through the first mount, when the forest retains the shared steps.
-fn first_mount_cost(distinct: bool) -> (f64, f64) {
+fn first_mount_cost(distinct: bool, dynamic: bool) -> (f64, f64) {
     let at = |rows| {
-        let p = compile(&source(rows, distinct));
+        let p = compile(&source(rows, distinct, dynamic));
         COUNT.with(|c| c.set((0, 0)));
         let mut s = start(&p).unwrap();
         s.action(ActionsId(0), &[]).unwrap();
@@ -127,16 +131,29 @@ fn first_mount_cost(distinct: bool) -> (f64, f64) {
 
 #[test]
 fn a_row_of_equal_bindings_lowers_no_body() {
-    let (equal, equal_held) = first_mount_cost(false);
-    let (distinct, distinct_held) = first_mount_cost(true);
+    let (equal, equal_held) = first_mount_cost(false, true);
+    let (distinct, distinct_held) = first_mount_cost(true, true);
     println!(
         "per row: equal {equal:.2} allocations, {equal_held:.0} bytes held; \
          distinct {distinct:.2} allocations, {distinct_held:.0} bytes held"
     );
-    // A distinct text is lowered and held; an equal one shares the body lowered first.
+    // Both computed bindings share their lowered programs across rows with the same value.
     assert!(distinct - equal >= 2.0, "{distinct} against {equal}");
     assert!(
         distinct_held - equal_held >= 48.0,
+        "{distinct_held} against {equal_held}"
+    );
+}
+
+#[test]
+fn distinct_literals_share_the_same_instruction_pair() {
+    let (equal, equal_held) = first_mount_cost(false, false);
+    let (distinct, distinct_held) = first_mount_cost(true, false);
+    // A new string can add pool data, but no separate allocation or pair of steps per row.
+    assert!((distinct - equal).abs() < 0.1, "{distinct} against {equal}");
+    let pair = 2 * std::mem::size_of::<exact_core_eval::Step>();
+    assert!(
+        distinct_held - equal_held < pair as f64,
         "{distinct_held} against {equal_held}"
     );
 }

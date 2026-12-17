@@ -239,8 +239,7 @@ extension SessionView {
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
       var checkScrollRoutes = navChanged && !scrollInsets.routes.isEmpty
-      // Removing an inline header can briefly enlarge the list before
-      // UIKit reveals the bar. Save the reader before that frame clamps it.
+      // Save the offset before removing the inline header temporarily enlarges the list and clamps it.
       var barReaders: [(UInt32, UIScrollView, ViewportScrollInsets.Position)] = []
       let insetBarChanges =
         revision.chrome.compactMap { row -> UInt32? in
@@ -308,8 +307,7 @@ extension SessionView {
     #if NAVIGATION
       if navChanged {
         try presentEntries(animatePush: prevAnim && !whole)
-        // A retained scroll view can already expose its accessibility elements while still
-        // blocking touches. Select gates from the change in coverage before updating views.
+        // A retained view can expose accessibility while blocking touches. Check coverage first.
         if !whole {
           let changedEntries: [UInt32] = entryNodes.filter {
             snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0)
@@ -880,8 +878,7 @@ extension SessionView {
     let base = bodyTextFont(self, body, size)
     return resolveFontFamilyHook(self, id, styledFont(id, base))
   }
-  // UILabel derives its own name only from directly rendered text. A text
-  // container can instead take its name from descendants in the scene.
+  // Unlike UILabel, a text container can inherit its name from descendants.
   private func namesItself(_ node: ExactSceneNode, _ snapshot: Snapshot) -> Bool {
     guard node.children_count == 0 else { return false }
     var count = 0
@@ -1136,8 +1133,7 @@ extension SessionView {
     }
     let resolved = parent.map { materialMountTargetHook(self, $0) } ?? self
     var drawn = snapshot.pixelRect(frame, in: anchor)
-    // Keep the paragraph offer intact. Rounding a label's width or height
-    // down can wrap a word or hide a line that fit during measurement.
+    // Rounding down the measured size can wrap a word or hide the last line.
     if n.kind == SceneKind.text.rawValue { drawn.size = frame.size }
     return (resolved, drawn)
   }
@@ -1285,8 +1281,7 @@ extension SessionView {
         var backing = labelFrame(self, id, object, frame)
         let scale = traitCollection.displayScale
         if object is UILabel, scale > 0 {
-          // A fractional backing height resamples the glyph raster even
-          // when the label's origin is on a pixel. Never lose a final line.
+          // A fractional height resamples glyphs even at a pixel-aligned origin. Round up for the last line.
           backing.size.height = ceil(backing.height * scale) / scale
         }
         frameView(object, stripBacking(object, backing))
@@ -1324,8 +1319,7 @@ extension SessionView {
         }
         frameLayer(layer, frame)
       }
-      // Updates may precede their parent. At mount all view boundaries
-      // are known, including a wrapper that just changed tier or rank.
+      // Updates can precede parents. Mounting sees every boundary, including new tiers and ranks.
       if ordering || tail || moved, let snapshot { applyPaintOrder(id, snapshot) }
       mountBoxShadowHook(self, id)
       if framing { syncTransformHook(self, id) }
@@ -1340,8 +1334,7 @@ private func prepareRowRasterApply<T: UIView>(
 ) {}
 @inline(__always)
 private func finishRowRasterApply<T: UIView>(_: T, _: Snapshot) {}
-// Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
-// overloads outrank these only when the plan contains a `textarea`.
+// Plans with a textarea select concrete Links.swift overloads (LLP 1245.000 S2, P9).
 @inline(__always)
 private func textAreaViewType<T: UIView>(_: T) -> UIView.Type? { nil }
 @inline(__always)

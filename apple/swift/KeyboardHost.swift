@@ -1,8 +1,7 @@
 import ObjectiveC
 import UIKit
 
-/// Plans with fields, keyboard height or native views attach this observer to ScreenController.
-/// An associated object keeps other plans free of observer code and storage (P9, P11, P12).
+/// An associated observer keeps keyboard storage out of plans without keyboard users (P9, P11, P12).
 @MainActor
 final class KeyboardHost: NSObject {
   private weak var controller: ScreenController?
@@ -122,8 +121,7 @@ final class KeyboardHost: NSObject {
     observedFrame = rect
     guard let controller, let root = controller.viewIfLoaded else { return }
     let minY = openKeyboardMinY(in: root)
-    // Undocking ends the inset even if the keyboard still intersects the window.
-    // Keep the editing session through that last zero after its field resigns.
+    // Keep the owner through the final zero inset, even after resignation or undocking.
     if onRest != nil, let window = root.window, !window.isHidden, window.isKeyWindow,
       minY == nil || selectEditor(in: controller, window: window),
       let owner, owner.window === window, controller.sessions.contains(where: { $0 === owner })
@@ -135,8 +133,7 @@ final class KeyboardHost: NSObject {
     if root.window != nil { root.layoutIfNeeded() }
   }
 
-  // UIKit may mount a search field or a sheet outside the session's subtree.
-  // Its delegate and mounted identity still name the session that owns edits.
+  // Delegate and view identity establish ownership even for a search field or sheet outside the session.
   static func owns(_ input: UIView, in view: SessionView) -> Bool {
     guard let window = view.window, input.window === window else { return false }
     #if FIELD
@@ -227,8 +224,7 @@ final class KeyboardHost: NSObject {
     guard let end, end == observedFrame else { return }
     guard let view = owner else { return }
     let current = generation
-    // Removing a focused field can synchronously finish hiding its keyboard
-    // before the viewport report queued by resize. Deliver after that report.
+    // Field removal can hide the keyboard synchronously. Let the queued viewport report run first.
     DispatchQueue.main.async { [weak self, weak view, weak window] in
       guard let self, self.generation == current, let window, self.pendingWindow === window,
         !window.isHidden, window.isKeyWindow, let view, view.window === window,
@@ -292,8 +288,7 @@ final class KeyboardHost: NSObject {
     KeyboardHost.revealCaret(in: scroll, owner: owner)
   }
 
-  // The text view can scroll its caret into its own bounds while the keyboard
-  // still covers that part of the enclosing scroll view.
+  // The keyboard can still cover the caret after the text view scrolls it into view.
   @MainActor func revealEditedCaret(_ area: UITextView, in owner: SessionView) {
     guard area.isFirstResponder, let window = area.window, window.isKeyWindow, !window.isHidden,
       let id = UInt32(exactly: area.tag), owner.views[id] === area

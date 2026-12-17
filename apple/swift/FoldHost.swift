@@ -5,11 +5,8 @@ private final class FoldHostAssocKey {
   static let token = FoldHostAssocKey()
 }
 
-/// Opt-in session-owned foldable posture and layout-region sampler (`LLP 1245.000` S1; `P9`, `P12`).
-///
-/// Linked only into plans that read `exactViewport` fold/segments, `env(viewport-segment-*)`,
-/// `env(-exact-*)`, or `route_splits`. Attached to `SessionView` via associated object so
-/// non-fold apps carry zero stored properties and zero `#if` guards.
+/// SessionView attaches this sampler only for fold, segment, environment or route split reads.
+/// Other plans carry no fold storage or guards (LLP 1245.000 S1, P9, P12).
 @MainActor
 final class FoldHost {
   private weak var view: SessionView?
@@ -108,8 +105,7 @@ final class FoldHost {
     return out
   }
 
-  /// Divide `bounds` against vertical/horizontal division hinge rects in view coordinates into a
-  /// canonical row-major `ExactViewportFold` (`LLP 1245.000` S1).
+  /// Divide view bounds at the hinges in row-major order (LLP 1245.000 S1).
   static func computeFold(
     bounds: CGRect,
     divisions: [(frame: CGRect, active: Bool)],
@@ -128,8 +124,7 @@ final class FoldHost {
         f.size.width >= 0, f.size.height >= 0, f.width > 0 || f.height > 0
       else { continue }
       folded = true
-      // The hinge can miss a child viewport. Test overlap along the band
-      // separately so a zero-width crease can still cut across the view.
+      // Check overlap along the hinge so a zero-width crease can still cross a child viewport.
       let relX = f.minX - bounds.minX
       let relY = f.minY - bounds.minY
       if f.height >= f.width {

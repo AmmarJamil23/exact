@@ -7,9 +7,8 @@ import UIKit
     // The document keeps the safe width. Only the native window on it widens.
     fileprivate(set) var stripInsets = UIEdgeInsets.zero
 
-    // A split can withdraw its side bands before the window narrows. UIKit
-    // clamps to the wider interim clip. Follow that clamp only while the
-    // document and the reader's position agree with it.
+    // A split can lose its insets before narrowing. Follow UIKit's interim clamp only while
+    // the document and reader still match it.
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
     private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
@@ -81,8 +80,7 @@ import UIKit
         guard let window, let owner = insetOwner, let id = UInt32(exactly: tag),
           owner.views[id] === self
         else { return super.accessibilityFrame }
-        // Indicators keep the full obstruction even when document padding
-        // pays for it. Ignore other indicator margins and refresh space.
+        // Indicators avoid the full obstruction independently of padding, margins and refresh space.
         let extra = owner.scrollInsets.applied[id]?.indicators ?? .zero
         let safe = safeAreaInsets
         func edge(_ local: CGFloat, _ reported: CGFloat) -> CGFloat {
@@ -100,8 +98,7 @@ import UIKit
     }
   }
 
-  // A search field in chrome or over a sibling list can move the safe
-  // area before the keyboard frame arrives. UIKit clamps the list then.
+  // Search can change the safe area and clamp a sibling list before the keyboard frame arrives.
   @MainActor
   struct SearchListOrigin {
     weak var scroll: UIScrollView?
@@ -125,8 +122,7 @@ import UIKit
 
   struct ViewportScrollInsets {
     var cover = false
-    // UIKit can clamp the offset as soon as the document shrinks. Record
-    // edge attachment against the old extent, before assigning contentSize.
+    // Record edge attachment before a smaller contentSize clamps the offset.
     struct Position {
       var offset: CGPoint
       let leading: CGPoint
@@ -167,8 +163,7 @@ import UIKit
       var reorder = ReorderClearance(edges: .zero)
       var keyboard = false
 
-      // Keep the obstruction itself available to accessibility, even when
-      // the author positions the indicator tracks independently.
+      // Accessibility needs the obstruction even with custom indicator tracks.
       private func track(_ margin: UIEdgeInsets?) -> UIEdgeInsets {
         guard let margin else { return indicators }
         return policy?.automaticIndicators == true
@@ -297,8 +292,7 @@ import UIKit
           }
           ancestor = view.superview
         }
-        // A detached group has no new owner. Only reaching the session
-        // establishes a move into the document.
+        // Only reaching the session establishes document ownership. Detached groups keep their owner.
         return ancestor === self ? nil : detached
       }
       private func reconcileScrollRoute(_ id: UInt32, _ scroll: UIScrollView, _ registered: UInt32?)
@@ -351,8 +345,7 @@ import UIKit
       return .zero
     }
 
-    // Apply the change in our contribution, retaining the scroll view's own
-    // content and indicator insets. Keep a scrolled reader on the same row.
+    // Apply only our inset delta to preserve native insets and the visible row.
     func applyReportedInsets(
       _ positions: [UInt32: ViewportScrollInsets.Position] = [:], within owner: UIView? = nil,
       policies: Set<UInt32> = []
@@ -385,8 +378,7 @@ import UIKit
             scroll.automaticallyAdjustsScrollIndicatorInsets = automatic
           }
         }
-        // A reported band can transfer to UIKit in the same pass. Resolve
-        // the origin only once, after the final contribution is known.
+        // Resolve the origin once after UIKit takes over any reported band.
         var returning =
           updatePolicy || modeChanged
           ? setScrollPolicy(scroll, id, route, positions[id], policy?.mode, modeChanged) : nil
@@ -411,8 +403,7 @@ import UIKit
             port.stripPosition(sides, &returning)
           }
           if changing { port.extendStrip(sides) }
-          // A plain group can stop UIKit's propagation. Use the same
-          // remainder as a controller, including the indicator allowance.
+          // Groups can block inset propagation. Include the same indicator allowance as a controller.
           overlap.left = max(overlap.left, Float(sides.left))
           overlap.right = max(overlap.right, Float(sides.right))
         }
@@ -420,8 +411,7 @@ import UIKit
         let before = scroll.adjustedContentInset
         let own = scroll.contentInset
         let safe = scroll.safeAreaInsets
-        // UIKit can reserve refresh space in addition to the safe area.
-        // Only the safe portion pays down the controller's contribution.
+        // Only safe area offsets our contribution. Leave UIKit's refresh space intact.
         func remainder(_ top: CGFloat, _ left: CGFloat, _ low: CGFloat, _ right: CGFloat)
           -> UIEdgeInsets
         {
@@ -435,9 +425,8 @@ import UIKit
           top: min(safe.top, before.top - own.top), left: min(safe.left, before.left - own.left),
           bottom: min(safe.bottom, before.bottom - own.bottom),
           right: min(safe.right, before.right - own.right))
-        // Sibling ports can retain the previous navigation bar's safe area.
-        // An explicit policy divides the owner's band between UIKit and this
-        // writer. Exclude any excess safe share, retaining refresh space.
+        // Siblings may retain the old bar's safe area. An explicit policy cancels excess safe
+        // area while keeping refresh space.
         var content: UIEdgeInsets
         if policy != nil {
           content = UIEdgeInsets(
@@ -455,8 +444,7 @@ import UIKit
           padding = UIEdgeInsets(
             top: CGFloat(measured.padding.top), left: CGFloat(measured.padding.left),
             bottom: CGFloat(measured.padding.bottom), right: CGFloat(measured.padding.right))
-          // Document padding already moves the rows. Credit it only against
-          // the matching safe area, leaving indicators and refresh space intact.
+          // Credit padding only against matching safe area. Keep indicators and refresh space intact.
           func credit(_ value: Float, _ overlap: Float, _ native: CGFloat) -> CGFloat {
             min(CGFloat(value), policy == nil ? max(CGFloat(overlap), native) : CGFloat(overlap))
           }
@@ -471,8 +459,7 @@ import UIKit
           content.right -= deducted.right
         }
         #if NAV_CHROME
-          // The named scroller starts under a clear bar. Count its top band
-          // once, even when document padding has already paid part of it.
+          // Count the clear bar once, including any top padding already under it.
           if let route, let bar = chrome(route),
             bar.mode == 2, bar.scroll == id, bar.bar != 2
           {
@@ -496,8 +483,7 @@ import UIKit
         let next = ViewportScrollInsets.Contribution(
           policy: policy, content: content, indicators: indicators, padding: padding,
           reorder: ReorderClearance(edges: deducted), keyboard: bottom > overlap.bottom)
-        // Padding can trade places with native clearance without changing
-        // the applied contribution. The pin still needs the credited amount.
+        // Update the pin even when padding replaces native clearance with no net change.
         defer { setHeaderCredit(scroll, deducted.top) }
         guard old != next else { continue }
         var position =
@@ -520,16 +506,13 @@ import UIKit
           terms.keyboard.bottom > 0 && content.bottom > old.content.bottom
           ? takeSearchOrigin(self, id, scroll) ?? floatingY : nil
         var shift = CGPoint(x: padding.left - old.padding.left, y: padding.top - old.padding.top)
-        // Only a list placement request follows new rows. Clearance alone
-        // keeps the last row above the obstruction.
+        // Clearance preserves the last row. Only an explicit placement follows new rows.
         let paddingGrowth = shift.y + (padding.bottom - old.padding.bottom)
         if position.bottom && scroll.contentSize.height > position.height + paddingGrowth {
           position.bottom = false
         }
-        // UIKit may have moved the reader with a bar since the extent was sampled.
-        // An owner's positive remainder can briefly replace the missing native
-        // band during a move. Only a padding or bar credit changes which
-        // surface pays for the leading edge.
+        // UIKit can move the reader with a bar. A positive remainder may temporarily replace
+        // its inset, but only padding or a bar credit transfers ownership of the leading edge.
         func followsNative(_ prior: CGFloat, _ next: CGFloat, _ paid: CGFloat) -> Bool {
           prior == next || (paid == 0 && prior >= 0 && next >= 0)
         }
@@ -537,8 +520,7 @@ import UIKit
           if shift.x == 0 && followsNative(old.content.left, content.left, padding.left) {
             shift.x = position.leading.x - before.left
           }
-          // When a list extends under a bar, UIKit can move its origin
-          // in the same pass that the document gains top padding.
+          // UIKit can shift the origin under a bar as the document gains top padding.
           let followTop =
             shift.y == 0
             ? followsNative(old.content.top, content.top, padding.top)
@@ -555,8 +537,7 @@ import UIKit
       cover: Bool, barChanges: [UInt32], positions: [UInt32: ViewportScrollInsets.Position] = [:],
       checkRoutes: Bool = false
     ) {
-      // A cover viewport owns safe-area placement even on hosts that also
-      // report scroll terms. Avoid applying UIKit's automatic inset twice.
+      // A cover viewport already owns the safe area, even when the host reports scroll terms.
       if usesScrollTerms(self) && !cover && !scrollInsets.cover {
         applyReportedInsets(positions)
         return
@@ -639,8 +620,7 @@ import UIKit
         offset.x += position.leading.x - after.left
         offset.y += position.leading.y - after.top
       }
-      // Moving clearance into the document shifts every row. Keep the
-      // reading position independent of that shift on both axes.
+      // Offset padding changes on both axes to keep the reader on the same row.
       func resolve(_ value: CGFloat, _ start: Bool, _ end: Bool, _ low: CGFloat, _ high: CGFloat)
         -> CGFloat
       {
@@ -687,8 +667,7 @@ extension SessionView {
 
   func scheduleViewportUpdate() {
     #if SCROLL
-      // UIKit can move an automatic scroll view before the settled window
-      // sample arrives. Keep the first position of each padded document.
+      // Save each padded document's position before UIKit adjusts it for the new window.
       if usesScrollPadding(self), !scrollInsets.applied.isEmpty,
         scrollInsets.beforeWindowChange.isEmpty, safeAreaInsets != viewportInsets
       {
@@ -753,8 +732,7 @@ extension SessionView {
   }
 }
 
-// Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
-// Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
+// Fold, env and region readers replace these defaults in Links.swift (P9).
 @inline(__always)
 private func prepareFoldHost<T: UIView>(_: T) {}
 
