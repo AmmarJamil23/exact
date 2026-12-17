@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Exact</title>
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <svg class="svg-library" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="exact" viewBox="0 0 48 29">
+          <g fill="none" stroke="currentColor" stroke-width=".8">
+            <path d="M1 1h46v27H1zM29 1v27M29 11h18M36 1v10M29 7h7M33 7v4" />
+          </g>
+        </symbol>
+        <symbol id="github" viewBox="0 0 24 24">
+          <path
+            fill="currentColor"
+            d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.86c-2.78.6-3.37-1.18-3.37-1.18-.45-1.15-1.11-1.46-1.11-1.46-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03a9.58 9.58 0 0 1 5 0c1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"
+          />
+        </symbol>
+      </defs>
+    </svg>
+    <main class="page" data-testid="landing-page">
+      <h1 class="sr-only">Exact</h1>
+      <p class="sr-only" data-testid="agent-note" data-markdown-ignore="true">
+        This site is available as Markdown. See <a href="https://exact.expo.dev/llms.txt" tabindex="-1">/llms.txt</a> or
+        add .md to a page URL.
+      </p>
+      <header data-markdown-ignore="true">
+        <a class="brand" href="/" aria-label="Exact home"
+          ><svg class="logo-reveal" viewBox="0 0 57 36" aria-hidden="true">
+            <rect class="logo-outline" x="1" y="1" width="55" height="34" pathLength="1" />
+            <g class="logo-grid">
+              <path pathLength="1" style="--step: 0" d="M35 1v34" />
+              <path pathLength="1" style="--step: 1" d="M35 22h21" />
+              <path pathLength="1" style="--step: 2" d="M43 22v13" />
+              <path pathLength="1" style="--step: 3" d="M35 27h8" />
+              <path pathLength="1" style="--step: 4" d="M40 22v5" />
+              <path pathLength="1" style="--step: 5" d="M40 25h3M41 25v2" />
+            </g>
+            <path
+              class="logo-spiral"
+              pathLength="1"
+              d="M1 35A34 34 0 0 1 35 1A21 21 0 0 1 56 22A13 13 0 0 1 43 35A8 8 0 0 1 35 27A5 5 0 0 1 40 22A3 3 0 0 1 43 25A2 2 0 0 1 41 27A1 1 0 0 1 40 26"
+            /></svg
+        ></a>
+        <div class="header-meta">
+          <a class="repository" href="https://github.com/expo/exact"
+            >expo/exact <svg><use href="#github" /></svg> <span>Exact 3</span></a
+          ><button
+            id="theme-toggle"
+            class="theme-toggle"
+            type="button"
+            role="switch"
+            aria-label="Dark mode"
+            aria-checked="false"
+            title="Switch to dark mode"
+          >
+            <span class="theme-thumb" aria-hidden="true"
+              ><svg
+                class="lucide toggle-sun"
+                aria-hidden="true"
+                focusable="false"
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2" />
+                <path d="M12 20v2" />
+                <path d="m4.93 4.93 1.41 1.41" />
+                <path d="m17.66 17.66 1.41 1.41" />
+                <path d="M2 12h2" />
+                <path d="M20 12h2" />
+                <path d="m6.34 17.66-1.41 1.41" />
+                <path d="m19.07 4.93-1.41 1.41" /></svg
+              ><svg
+                class="lucide toggle-moon"
+                aria-hidden="true"
+                focusable="false"
+                xmlns="http://www.w3.org/2000/svg"
+                width="24"
+                height="24"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path
+                  d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"
+                /></svg
+            ></span>
+          </button>
+        </div>
+      </header>
+      <section class="intro" aria-label="Introducing Exact">
+        <p>
+          <strong>Exact</strong> is an experimental app framework from Expo. It’s designed so AI agents can write, run,
+          see, and test apps from one codebase. Build interfaces in Contract, add app logic in TypeScript, and use Rust
+          for native integrations and work that needs it.
+        </p>
+        <div class="actions">
+          <a class="primary" id="read-docs" data-testid="landing-docs-link" href="https://exact.expo.dev/docs"
+            ><span>Read the docs</span
+            ><svg
+              class="lucide terminal-icon"
+              aria-hidden="true"
+              focusable="false"
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 19h8" />
+              <path d="m4 17 6-6-6-6" /></svg></a
+          ><a href="#principles"
+            >Design principles
+            <svg
+              class="lucide chevron-icon"
+              aria-hidden="true"
+              focusable="false"
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6 9 6 6 6-6" /></svg
+          ></a>
+        </div>
+        <div class="platforms"><span>Build for</span><span>Web</span><span>iOS</span><span>Android</span></div>
+      </section>
+      <section class="benchmarks" aria-labelledby="results-title">
+        <h2 id="results-title">Web benchmarks</h2>
+        <p class="summary">{{BENCHMARK_SUMMARY}}</p>
+        <div class="categories" data-markdown-ignore="true">
+          <div class="category-items"><span class="active">Load</span><span>Interaction</span><span>Weight</span></div>
+          <span class="version">{{BENCHMARK_VERSION}}</span>
+        </div>
+        <div class="metrics" aria-label="Displayed metric: LCP, desktop" data-markdown-ignore="true">
+          <span class="selected">LCP, desktop</span>
+        </div>
+        <p id="metric-description" class="metric-description">{{BENCHMARK_DESCRIPTION}}</p>
+        <table>
+          <caption class="sr-only">
+            LCP, desktop — median milliseconds
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">#</th>
+              <th scope="col" colspan="2">Workload</th>
+              <th scope="col">Value</th>
+            </tr>
+          </thead>
+          <tbody id="results">
+            {{BENCHMARK_ROWS}}
+          </tbody>
+        </table>
+        {{BENCHMARK_NOTE}}
+        <script type="application/json" id="benchmark-data">
+          {{BENCHMARK_DATA}}
+        </script>
+      </section>
+      <section class="principles" id="principles">
+        <h2>Design principles</h2>
+        <article>
+          <h3>Agent native</h3>
+          <p>
+            Built for agents to write and read. Contract declares interfaces, data and interactions; the toolchain helps
+            agents run and inspect them.
+          </p>
+        </article>
+        <article>
+          <h3>Speed is king</h3>
+          <p>
+            Fast apps for users, with a fast build and reload loop. Recorded checks track size, startup and interaction
+            costs.
+          </p>
+        </article>
+        <article>
+          <h3>The web is the standard</h3>
+          <p>
+            Exact uses web conventions such as CSS and shares layout rules across hosts. Platform capabilities and their
+            supported behavior are documented.
+          </p>
+        </article>
+      </section>
+      <footer>
+        <svg class="spiral" viewBox="0 0 522 322" role="img" aria-label="Golden ratio spiral">
+          <defs>
+            <linearGradient id="footer-sheen" x1="0%" y1="0%" x2="100%" y2="25%">
+              <stop offset="15%" stop-color="currentColor" stop-opacity="0" />
+              <stop offset="50%" stop-color="currentColor" stop-opacity=".07" />
+              <stop offset="85%" stop-color="currentColor" stop-opacity="0" />
+            </linearGradient>
+            <clipPath id="footer-sheen-clip"><rect x="1" y="1" width="520" height="320" /></clipPath>
+          </defs>
+          <g clip-path="url(#footer-sheen-clip)">
+            <rect class="footer-sheen" width="522" height="322" fill="url(#footer-sheen)" />
+          </g>
+          <g fill="none" stroke="#e4e5e7" stroke-width="1">
+            <path d="M1 1h520v320H1zM322 1v320M322 199h199M399 199v122M322 246h77M369 199v47M369 229h30M384 229v17" />
+          </g>
+          <path
+            class="footer-spiral-trace"
+            pathLength="1"
+            d="M1 321A320 320 0 0 1 321 1 200 200 0 0 1 521 201 122 122 0 0 1 399 321 77 77 0 0 1 322 244 47 47 0 0 1 369 199 30 30 0 0 1 399 229 16 16 0 0 1 383 245 14 14 0 0 1 369 231"
+            fill="none"
+            stroke="#45484b"
+            stroke-width="1.1"
+          />
+        </svg>
+        <p>
+          Maintained by the <a href="https://expo.dev">Expo Team</a>. See a bug?
+          <a href="https://github.com/expo/exact/issues">File an issue</a>
+        </p>
+      </footer>
+    </main>
+    <script src="script.js"></script>
+  </body>
+</html>

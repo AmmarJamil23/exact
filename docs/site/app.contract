@@ -31,7 +31,6 @@ routes nav:
   diagnostics "/docs/reference/diagnostics" render=build
   elements "/docs/reference/elements" render=build
   webBuild "/docs/reference/web" render=build
-  components "/dev-components" render=build
   agents "/docs/agents" render=build
   exact2StartHere "/docs/exact2/start" render=build
   exact2StartHereSite "/docs/exact2/start-site" render=build
@@ -284,17 +283,6 @@ routes nav:
   // routes: end
   notfound render=build
 
-style PlaceholderDocsLink:
-  display="flex" align-items="center" gap=8 padding="10px 18px"
-  border="0.5px solid var(--color-border-default)" border-radius="var(--radius-full)"
-  background-color="var(--color-background-subtle)" color="var(--color-text-default)" text-decoration="none"
-  transition="background-color 120ms ease, border-color 120ms ease"
-  :hover:
-    background-color="var(--color-background-element)"
-    border-color="var(--color-border-hover)"
-  :active:
-    background-color="var(--color-background-selected)"
-
 style ShellIconButton:
   display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="var(--radius-lg)" color="var(--color-icon-default)" cursor="pointer" transition="background-color 120ms ease, color 120ms ease"
   :hover:
@@ -374,7 +362,7 @@ component App:
     case none => emptyPage()
   }
   derive missing = current.name == "notfound" || page.slug == "notfound"
-  derive isPlaceholder = current.name == "home"
+  derive isLanding = current.name == "home"
   derive isHome = current.name == "docs"
   derive activeVersion = (page.version == "" ? "latest" : page.version)
   derive activeTabs = versionTabs(site, activeVersion)
@@ -388,58 +376,15 @@ component App:
         head title=`Page Not Found - ${site.siteName}`
           description="No page of the Exact docs is at this address."
           status=404
-      elif isPlaceholder:
+      elif isLanding:
         head title="Exact"
           description=page.description
       else:
         head title=(page.path == "/docs" ? site.homeTitle : `${page.headTitle} - ${site.siteName}`)
           description=page.description
-      if isPlaceholder:
-        main min-height="100vh" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=20 padding=24 box-sizing="border-box" testId="root-placeholder":
-          text position="absolute" top=0 left=0 width="0.0625rem" height="0.0625rem" overflow="hidden" white-space="nowrap" data-markdown-ignore="true" testId="agent-note":
-            text "This documentation is available as Markdown for AI agents and LLMs. See the full Markdown index at "
-            text "/llms.txt" href="https://exact.expo.dev/llms.txt" target="_blank" tabindex=-1
-            text ", or add .md to any page's URL."
-          row align-items="center" gap=12:
-            image "symbol:icon.exactmarksmall" aria-hidden=true
-              width="2.2rem"
-              height="1.3rem"
-              color="var(--color-text-default)"
-            h1 font-size="var(--text-4xl)" font-weight=600 letter-spacing="-0.04em" line-height=1.1 color="var(--color-text-default)":
-              text "Exact"
-          text "Build apps for the web, iOS and Android with Exact." font-size="var(--text-base)"
-            line-height=1.5
-            text-align="center"
-            max-width="34rem"
-            color="var(--color-text-secondary)"
-          row flex-wrap="wrap" align-items="center" justify-content="center" gap=10:
-            link href="/docs" class=PlaceholderDocsLink testId="placeholder-docs-link":
-              row align-items="center" gap=8:
-                text "Exact Docs" font-size="var(--text-sm)"
-                  font-weight=500
-                  color="var(--color-text-default)"
-                image "symbol:icon.arrowright" aria-hidden=true
-                  width="0.95rem"
-                  height="0.95rem"
-                  color="var(--color-icon-tertiary)"
-            link href="/docs/start" class=PlaceholderDocsLink testId="placeholder-start-link":
-              row align-items="center" gap=8:
-                text "Start here" font-size="var(--text-sm)"
-                  font-weight=500
-                  color="var(--color-text-default)"
-                image "symbol:icon.arrowright" aria-hidden=true
-                  width="0.95rem"
-                  height="0.95rem"
-                  color="var(--color-icon-tertiary)"
-            link href="/docs/agents" class=PlaceholderDocsLink testId="placeholder-agents-link":
-              row align-items="center" gap=8:
-                text "For AI agents" font-size="var(--text-sm)"
-                  font-weight=500
-                  color="var(--color-text-default)"
-                image "symbol:icon.arrowright" aria-hidden=true
-                  width="0.95rem"
-                  height="0.95rem"
-                  color="var(--color-icon-tertiary)"
+      if isLanding:
+        main testId="landing-shell":
+          h1 "Exact"
       else:
         view testId="page-shell":
           Article(

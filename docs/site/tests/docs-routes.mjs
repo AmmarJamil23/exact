@@ -1,7 +1,18 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { ogSiteName, site } from '../constants/site.ts';
 
 export function registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTags, headBecomes, getOrigin }) {
+  async function openLandingDocs(page) {
+    const link = page.getByTestId('landing-docs-link');
+    expect(await link.getAttribute('href')).toBe('https://exact.expo.dev/docs');
+    await page.route('https://exact.expo.dev/docs', route => route.fulfill({
+      status: 302,
+      headers: { location: getOrigin() + '/docs' },
+    }));
+    await link.click();
+  }
+
   test('known moved paths redirect to /docs/... with their redirect banner', () => withPage({}, async page => {
     for (const [from, to] of [
       ['/start-here', '/docs/start'],
@@ -43,7 +54,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await headingInView(page);
   }));
 
-  test('root renders a minimal Exact placeholder linking to /docs, and client-side navigation syncs head tags', () => withPage({}, async page => {
+  test('landing links to the docs and preserves head tags through navigation and Back', () => withPage({}, async page => {
     const readHead = () => page.evaluate(() => {
       const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null;
       const markdown = document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') ?? null;
@@ -57,7 +68,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     });
 
     await visit(page, '/');
-    await page.getByTestId('root-placeholder').waitFor();
+    await page.getByTestId('landing-page').waitFor();
     expect(await page.getByRole('heading', { level: 1, name: 'Exact', exact: true }).count()).toBe(1);
     expect(await page.getByTestId('sidebar-shown').count()).toBe(0);
     expect(await page.evaluate(() => {
@@ -67,7 +78,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
         ignored: note?.getAttribute('data-markdown-ignore'),
         href: note?.querySelector('a')?.getAttribute('href'),
         hidden: Boolean(box && box.width <= 2 && box.height <= 2),
-        overflows: document.documentElement.scrollHeight > window.innerHeight || document.documentElement.scrollWidth > window.innerWidth,
+        overflows: document.documentElement.scrollWidth > window.innerWidth,
       };
     })).toEqual({
       ignored: 'true',
@@ -84,7 +95,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       breadcrumbs: [],
     });
 
-    await page.getByTestId('placeholder-docs-link').click();
+    await openLandingDocs(page);
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     await page.getByTestId('home-page').waitFor();
     await page.waitForFunction(expected => document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') === expected, `${site.origin}/docs.md`);
@@ -139,11 +150,64 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     const docsHead = await headTags(page);
     await visit(page, '/');
     const rootHead = await headTags(page);
-    await page.getByTestId('placeholder-docs-link').click();
+    await openLandingDocs(page);
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     expect(await headBecomes(page, docsHead)).toEqual(docsHead);
     await page.goBack();
     await page.waitForURL(url => new URL(url).pathname === '/');
     expect(await headBecomes(page, rootHead)).toEqual(rootHead);
+  }));
+
+  const records = Bun.TOML.parse(readFileSync(new URL('../../../apps/web-fixture/bar-readings.toml', import.meta.url), 'utf8'));
+  const lab = Object.values(records.lab).sort((a, b) => Date.parse(b.record.date) - Date.parse(a.record.date))[0];
+  const desktop = lab.reading.filter(row => row.profile !== 'mobile_lab');
+  const tableValues = page => page.locator('#results tr').evaluateAll(rows => Object.fromEntries(rows.map(row => [
+    row.dataset.route, row.querySelector('.median').textContent.trim(),
+  ])));
+  const expectedValues = (readings, field, digits, unit) => Object.fromEntries(readings.map(row => [
+    row.route, row[field] ? row[field].median.toFixed(digits) + unit : '—',
+  ]));
+
+  test('landing keeps recorded benchmark values and the docs link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
+    await visit(page, '/', false);
+    expect(await tableValues(page)).toEqual(expectedValues(desktop, 'lcp', 0, ' ms'));
+    expect(await page.getByTestId('landing-page').innerText()).toContain(lab.record.date.slice(0, 10));
+    await openLandingDocs(page);
+    await page.getByTestId('home-page').waitFor();
+  }));
+
+  test('landing chart keyboard controls, theme and mobile layout keep the recorded results accessible', () => withPage({
+    viewport: { width: 320, height: 800 }, colorScheme: 'dark', reducedMotion: 'reduce',
+  }, async page => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await visit(page, '/');
+    expect(await tableValues(page)).toEqual(expectedValues(desktop, 'lcp', 0, ' ms'));
+    const metrics = page.getByRole('tablist', { name: 'Benchmark metrics' });
+    await metrics.getByRole('tab', { selected: true }).focus();
+    await page.keyboard.press('ArrowRight');
+    expect(await metrics.getByRole('tab', { selected: true }).getAttribute('data-metric')).toBe('lcp-mobile');
+    expect(await tableValues(page)).toEqual(expectedValues(lab.reading.filter(row => row.profile === 'mobile_lab'), 'lcp', 0, ' ms'));
+    expect(await metrics.getByRole('tab', { selected: true }).evaluate(node => node === document.activeElement)).toBe(true);
+
+    const categories = page.getByRole('tablist', { name: 'Benchmark categories' });
+    await categories.getByRole('tab', { name: 'Interaction', exact: true }).click();
+    expect(await tableValues(page)).toEqual(expectedValues(desktop, 'pointer-cold', 3, ' ms'));
+    await categories.getByRole('tab', { name: 'Weight', exact: true }).click();
+    const bar = Bun.TOML.parse(readFileSync(new URL('../../../apps/web-fixture/bar.toml', import.meta.url), 'utf8'));
+    expect(await tableValues(page)).toEqual(Object.fromEntries(bar.route.map(route => [
+      route.name, lab.byte_reading.documents.find(row => row.document === route.ratchet_document).brotli + ' B',
+    ])));
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
+
+    const theme = page.getByRole('switch', { name: 'Dark mode' });
+    expect(await theme.getAttribute('aria-checked')).toBe('true');
+    await theme.click();
+    expect(await theme.getAttribute('aria-checked')).toBe('false');
+    await page.reload();
+    await page.waitForSelector('html[data-landing-ready]');
+    expect(await theme.getAttribute('aria-checked')).toBe('false');
+    expect(errors).toEqual([]);
   }));
 }

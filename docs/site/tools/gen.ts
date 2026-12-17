@@ -15,6 +15,7 @@ import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
 import { promptOf } from './prompts.ts';
+import { benchmarkMarkdown } from '../landing/benchmarks.ts';
 import { versionIdProblems } from './snapshot-version.ts';
 
 const { agentRows, headTitles: latestHeadTitles, searchSuggestions, sections: latestSections, tabs: latestTabs } = navigation;
@@ -289,7 +290,9 @@ for (const declared of versionInputs) {
     const path = mainPath(nav.source);
     // The CLI reference links to explicit diagnostic IDs. Publish those headings with the site's slugs.
     const raw = path ? mainFile(path).replace(/^<a id="[^"]+"><\/a>\n/gm, '') : readFileSync(join(input.docsRoot, nav.source), 'utf8');
-    const text = rewriteGithubDocsUrls(raw)
+    const expanded = !input.archived && nav.path === '/' && raw.includes('<!-- landing-benchmarks -->')
+      ? raw.replace('<!-- landing-benchmarks -->', benchmarkMarkdown()) : raw;
+    const text = rewriteGithubDocsUrls(expanded)
       .replaceAll('{{START_PROMPT}}', versionStartPrompt);
     const tokens = marked.lexer(text, { gfm: true });
     let afterIntro = tokens[0]?.type === 'heading' && tokens[0].depth === 1 ? 1 : 0;

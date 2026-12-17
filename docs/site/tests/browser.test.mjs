@@ -75,7 +75,10 @@ afterAll(async () => {
 
 async function visit(page, path, interactive = true) {
   await page.goto(origin + path);
-  if (interactive) await page.waitForSelector('html[data-boot-ms]');
+  if (interactive) {
+    const ready = new URL(page.url()).pathname === '/' ? 'html[data-landing-ready]' : 'html[data-boot-ms]';
+    await page.waitForSelector(ready);
+  }
   await page.evaluate(() => document.fonts.ready);
 }
 

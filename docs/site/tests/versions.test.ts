@@ -283,7 +283,7 @@ test('tools/gen.ts builds Latest and archived versions with version-scoped links
   try {
     for (const file of [
       '../constants/site.ts', '../markdown-fences.ts', '../tools/markdown-headings.ts', '../tools/markdown-check.ts',
-      '../tools/gen.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
+      '../tools/gen.ts', '../landing/benchmarks.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
       '../tools/snapshot-version.ts', '../tools/render-blocks.ts', '../app.ts', '../constants/search.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {
@@ -437,7 +437,7 @@ test('tools/gen.ts fails loudly on root package.json version mismatch and snapsh
   try {
     for (const file of [
       '../constants/site.ts', '../markdown-fences.ts', '../tools/markdown-headings.ts', '../tools/markdown-check.ts',
-      '../tools/gen.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
+      '../tools/gen.ts', '../landing/benchmarks.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
       '../tools/snapshot-version.ts', '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
     ]) {

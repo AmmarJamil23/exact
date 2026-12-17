@@ -6,6 +6,7 @@ import { ogSiteName, ogTitle, site } from '../constants/site.ts';
 import { archivedVersions, LATEST_VERSION, type ArchivedVersion } from '../constants/versions.ts';
 import { SERVER, SERVER_CARD_PATH } from '../worker/mcp.ts';
 import { bySection, siteOverview, versionOverview } from './page-lists.ts';
+import { renderLanding } from '../landing/benchmarks.ts';
 
 const SITE = resolve(import.meta.dir, '..');
 const DIST = resolve(SITE, process.argv[2] ?? 'dist');
@@ -277,19 +278,45 @@ function shareMetaFor(p: Page | undefined): string {
   return tags.join('');
 }
 
-function headFor(p: Page | undefined): string {
+function headFor(p: Page | undefined, style = INLINE_SITE_STYLE): string {
   const share = shareMetaFor(p);
   const webmcpTag = `<script defer src="./${webmcpFile}"></script>`;
-  if (!p) return `${INLINE_SITE_STYLE}${share}${SITE_TAGS}${webmcpTag}`;
+  if (!p) return `${style}${share}${SITE_TAGS}${webmcpTag}`;
   const { markdown, jsonLd, robots } = pageTags(p);
   const robotsTag = robots ? `<meta name="robots" content="${esc(robots)}">` : '';
-  return `${INLINE_SITE_STYLE}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
+  return `${style}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
 }
 
 for (const p of pages) {
   const file = join(DIST, p.path === '/' ? 'assets/head.json' : `assets/head${p.path}.json`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(pageTags(p)));
+}
+
+function landingAsset(name: string, source = join(SITE, 'landing', name)): string {
+  const bytes = readFileSync(source);
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
+  const file = `assets/landing/${name.replace(/\.(css|js)$/, `.${hash}.$1`)}`;
+  mkdirSync(dirname(join(DIST, file)), { recursive: true });
+  writeFileSync(join(DIST, file), bytes);
+  return `/${file}`;
+}
+
+function landingPage(page: Page): string {
+  const assets = join(SITE, 'landing/assets');
+  if (existsSync(assets)) cpSync(assets, join(DIST, 'assets/landing'), { recursive: true });
+  const theme = landingAsset('theme.js');
+  const style = landingAsset('styles.css');
+  const script = landingAsset('script.js');
+  const analytics = landingAsset('analytics.js', analyticsSrc);
+  const template = renderLanding(readFileSync(join(SITE, 'landing/index.html'), 'utf8'));
+  if (!/<head>[\s\S]*?<\/head>/.test(template)) throw new Error('landing/index.html has no head');
+  const head = `<head><meta charset="utf-8">${PREPAINT}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(page.headTitle)}</title><meta name="description" content="${esc(page.description)}"><meta name="color-scheme" content="light dark">${FAVICON}<script src="${theme}"></script><link rel="stylesheet" href="${style}"><script defer src="${analytics}"></script>${headFor(page, '')}</head>`;
+  return template
+    .replace(/<head>[\s\S]*?<\/head>/, () => head)
+    .replaceAll('src="script.js"', `src="${script}"`)
+    .replaceAll('src="assets/', 'src="/assets/landing/')
+    .replaceAll('href="assets/', 'href="/assets/landing/');
 }
 
 const bodiesDir = join(SITE, 'content/bodies');
@@ -300,6 +327,11 @@ for (const f of readdirSync(DIST, { recursive: true, encoding: 'utf8' }).filter(
   const text = readFileSync(join(DIST, f), 'utf8');
   if (text.includes('<meta http-equiv="refresh"') || text.includes(PREPAINT)) continue;
   const page = byFile.get(rel);
+  if (page?.path === '/') {
+    writeFileSync(join(DIST, f), landingPage(page));
+    prepainted++;
+    continue;
+  }
   const relMd = page ? mdPath(page.path) : '';
   const absMd = page ? mdUrl(page) : '';
   const bodyFile = page ? join(bodiesDir, `${page.route}.html`) : '';
@@ -370,10 +402,11 @@ writeFileSync(
 const distAllFiles = readdirSync(DIST, { recursive: true, encoding: 'utf8' }).map(f => f.split('\\').join('/'));
 const rootAssets = distAllFiles.filter(f => /\.(js|css)$/.test(f) && !f.startsWith('assets/'));
 const hashedScripts = distAllFiles.filter(f => /^assets\/[^/]+\.[0-9a-f]{12}\.js$/.test(f));
+const landingAssets = distAllFiles.filter(f => /^assets\/landing\/[^/]+\.[0-9a-f]{12}\.(css|js)$/.test(f));
 const routesJsonPath = join(DIST, 'routes.json');
 const existingRoutes = existsSync(routesJsonPath) ? JSON.parse(readFileSync(routesJsonPath, 'utf8')) : { routes: [], files: {} };
 const routeFiles: Record<string, string> = { ...(existingRoutes.files ?? {}), webmcp: webmcpFile, ...hashedFonts };
-for (const asset of [...rootAssets, ...hashedScripts]) {
+for (const asset of [...rootAssets, ...hashedScripts, ...landingAssets]) {
   if (!Object.values(routeFiles).includes(asset)) routeFiles[asset] = asset;
 }
 writeFileSync(routesJsonPath, `${JSON.stringify({ ...existingRoutes, files: routeFiles }, null, 2)}\n`);
@@ -400,7 +433,7 @@ writeFileSync(
     '  ! Cache-Control',
     '/assets/markdown/*',
     '  X-Robots-Tag: noindex',
-    ...hashedScripts.flatMap(f => [`/${f}`, CACHE_CONTENT_NAMED]),
+    ...[...hashedScripts, ...landingAssets].flatMap(f => [`/${f}`, CACHE_CONTENT_NAMED]),
     ...fontAssets.flatMap(f => [`/${f}`, CACHE_CONTENT_NAMED]),
     ...(ORIGIN ? ['/.well-known/ard.json', '/.well-known/ai-catalog.json'].flatMap(path => [path, '  Content-Type: application/ai-catalog+json']) : []),
     ...archivedVersions.flatMap(v => [`/docs/${v.id}/*`, '  X-Robots-Tag: noindex']),

@@ -21,7 +21,7 @@ function withHeadingSite(run: (dir: string, write: (path: string, content: strin
   try {
     for (const file of [
       '../constants/site.ts', '../markdown-fences.ts', '../tools/markdown-headings.ts', '../tools/markdown-check.ts',
-      '../tools/gen.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
+      '../tools/gen.ts', '../landing/benchmarks.ts', '../tools/descriptions.ts', '../tools/headings.ts', '../tools/page-lists.ts', '../tools/prompts.ts',
       '../tools/snapshot-version.ts',
       '../tools/render-blocks.ts',
       '../constants/exact-contract.tmLanguage.json',
