@@ -305,6 +305,24 @@ Pass `null` for a release or distribution you want the native SDK to
 infer. Use the same release and distribution when uploading symbols.
 Keep the deployment constant for the life of the app.
 
+### Check release health
+
+Session tracking is off by default. The Apple and Android SDKs send a
+distinct installation identifier with session reports, even when you
+leave the user ID empty. Review your data collection policy before
+enabling this in an app.
+
+To try it locally, set `trackSessions: true` in `startReporting` and
+rebuild. Set a release explicitly for web. The browser starts a session
+for each mounted app and closes it on unmount. Native sessions follow
+the app's foreground lifecycle.
+
+Open the app, press **Send test error** and look for a `session` item
+with one error. The session stays open. Repeat the simulator crash test
+to see a session with status `crashed` after relaunch.
+
+## Before using a hosted project
+
 The sample waits for startup before enabling its test buttons. Keep
 ordinary application work independent of telemetry availability. The
 SDK misses crashes before it starts, including failures loading the

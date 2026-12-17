@@ -6,6 +6,7 @@
       "name": "exact-sentry-sample",
       "dependencies": {
         "@sentry/browser": "11.27.0",
+        "@sentry/core": "11.27.0",
       },
       "devDependencies": {
         "esbuild": "0.28.2",

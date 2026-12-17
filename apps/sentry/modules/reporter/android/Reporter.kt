@@ -16,6 +16,7 @@ import io.sentry.SpanStatus
 import io.sentry.TransactionContext
 import io.sentry.TransactionOptions
 import io.sentry.android.core.SentryAndroid
+import io.sentry.cache.EnvelopeCache
 import io.sentry.logger.SentryLogParameters
 import io.sentry.metrics.SentryMetricsParameters
 import io.sentry.protocol.Feedback
@@ -49,7 +50,18 @@ private fun start(context: ExactModuleContext, deployment: ReportDeployment? = n
                 options.isEnableScopePersistence = false
                 options.isTombstoneEnabled = true
                 options.isAttachRawTombstone = false
-                options.isEnableAutoSessionTracking = false
+                options.isEnableAutoSessionTracking = deployment?.trackSessions == true
+                if (options.isEnableAutoSessionTracking) {
+                    // the sdk moves the old session on its executor. wait on the module worker
+                    // before foreground tracking writes a new session to the same file.
+                    options.sessionFlushTimeoutMillis = 1000
+                    options.addIntegration { _, settings ->
+                        val cache = settings.envelopeDiskCache as? EnvelopeCache
+                        if (cache?.waitPreviousSessionFlush() == false) {
+                            settings.isEnableAutoSessionTracking = false
+                        }
+                    }
+                }
                 options.isEnableAutoActivityLifecycleTracing = false
                 options.isEnableUserInteractionBreadcrumbs = false
                 options.isEnableSystemEventBreadcrumbs = false

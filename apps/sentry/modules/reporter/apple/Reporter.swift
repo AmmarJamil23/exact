@@ -20,7 +20,7 @@ final class ReporterModule: ExactModule {
       options.environment = deployment?.environment ?? "development"
       if let release = deployment?.release { options.releaseName = release }
       if let dist = deployment?.dist { options.dist = dist }
-      options.enableAutoSessionTracking = false
+      options.enableAutoSessionTracking = deployment?.trackSessions == true
       options.enableAutoBreadcrumbTracking = false
       options.enableAutoPerformanceTracing = false
       options.enableNetworkTracking = false

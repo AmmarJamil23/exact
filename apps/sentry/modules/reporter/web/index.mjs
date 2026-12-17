@@ -2,6 +2,7 @@ import {
   BrowserClient, Scope, captureFeedback, defaultStackParser, logger, makeFetchTransport, metrics,
   startInactiveSpan, withActiveSpan, withScope,
 } from '@sentry/browser';
+import { closeSession, makeSession } from '@sentry/core';
 
 function fields(attributes) {
   return Object.fromEntries(attributes.map(({ key, value }) => [key, value]));
@@ -15,9 +16,13 @@ export function createReporter(transport) {
   const active = new Map();
   let client;
   let tags;
+  let session;
 
   function start(deployment) {
     if (client) return;
+    if (deployment?.trackSessions && !deployment.release) {
+      throw new Error('Release health requires a release');
+    }
     const next = new BrowserClient({
       dsn: 'http://public@127.0.0.1:48761/1',
       environment: deployment?.environment ?? 'development',
@@ -26,12 +31,18 @@ export function createReporter(transport) {
       transport,
       stackParser: defaultStackParser,
       integrations: [],
-      sendDefaultPii: false,
+      dataCollection: {
+        userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false,
+      },
       tracesSampleRate: 1,
     });
     next.init();
     tags = fields(deployment?.tags ?? []);
     client = next;
+    if (deployment?.trackSessions) {
+      session = makeSession({ release: deployment.release, environment: deployment.environment });
+      client.captureSession(session);
+    }
   }
 
   function newScope() {
@@ -39,6 +50,7 @@ export function createReporter(transport) {
     const scope = new Scope();
     scope.setClient(client);
     scope.setTags(tags);
+    if (session) scope.setSession(session);
     return scope;
   }
 
@@ -50,10 +62,12 @@ export function createReporter(transport) {
     return withScope(running.scope.clone(), () => withActiveSpan(running.span, callback));
   }
 
-  function applyDetails(scope, { userId, tags, breadcrumbs }) {
-    if (userId) scope.setUser({ id: userId });
+  function capture(scope, { userId, tags, breadcrumbs }, event) {
+    // setting a scope user would also copy its id to the session.
+    if (userId) event.user = { id: userId };
     for (const { key, value } of tags) scope.setTag(key, value);
     for (const crumb of breadcrumbs) scope.addBreadcrumb(crumb);
+    return scope.captureEvent(event);
   }
 
   return {
@@ -91,16 +105,12 @@ export function createReporter(transport) {
         };
       }
       return inTrace(details.trace, scope => {
-        applyDetails(scope, details);
         scope.setContext('error', { code });
-        return scope.captureEvent({ level: 'error', exception: { values: [value] } });
+        return capture(scope, details, { level: 'error', exception: { values: [value] } });
       });
     },
     async captureMessage({ message, details }) {
-      return inTrace(details.trace, scope => {
-        applyDetails(scope, details);
-        return scope.captureEvent({ message, level: 'info' });
-      });
+      return inTrace(details.trace, scope => capture(scope, details, { message, level: 'info' }));
     },
     async log({ level, message, attributes, trace }) {
       if (!['trace', 'debug', 'info', 'warn', 'error', 'fatal'].includes(level)) {
@@ -129,6 +139,11 @@ export function createReporter(transport) {
         withScope(scope, () => span.end());
       }
       active.clear();
+      if (session) {
+        closeSession(session);
+        client.captureSession(session);
+        session = undefined;
+      }
       return client?.close(2000);
     },
   };

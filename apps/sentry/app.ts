@@ -8,6 +8,7 @@ export async function startReporting(): Promise<boolean> {
   await initialize({
     deployment: {
       environment: 'development', release: 'dev.exact.sentrysample@local', dist: null,
+      trackSessions: false,
       tags: [{ key: 'example', value: 'checkout' }],
     },
   });

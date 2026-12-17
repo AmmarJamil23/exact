@@ -22,7 +22,7 @@ const anonymous = { tags: [], breadcrumbs: [], userId: null, trace: null };
 test('startup sets release metadata once per app without sending anything', async () => {
   const { reporter, items } = receiver();
   const deployment = {
-    environment: 'staging', release: 'shop@1.0', dist: '12',
+    environment: 'staging', release: 'shop@1.0', dist: '12', trackSessions: false,
     tags: [{ key: 'expo-update-id', value: 'checkout-test' }],
   };
   await reporter.initialize({ deployment });
@@ -37,6 +37,32 @@ test('startup sets release metadata once per app without sending anything', asyn
       release: 'shop@1.0', dist: '12', environment: 'staging', tags: { 'expo-update-id': 'checkout-test' },
     });
     expect(event.user?.id).toBeUndefined();
+  }
+});
+
+test('release health counts a handled error only in the session that captured it', async () => {
+  const left = receiver();
+  const right = receiver();
+  const deployment = { environment: 'test', release: 'shop@1', dist: null, tags: [], trackSessions: true };
+  await left.reporter.initialize({ deployment });
+  await left.reporter.initialize({ deployment });
+  await right.reporter.initialize({ deployment });
+  await left.reporter.captureException({
+    name: 'CheckoutError', message: 'Expired', code: 42, details: { ...anonymous, userId: 'test' }, frames: [],
+  });
+  await left.reporter.destroy();
+  await right.reporter.destroy();
+  const sessions = app => app.items.filter(([header]) => header.type === 'session').map(([, s]) => s);
+  const a = sessions(left);
+  const b = sessions(right);
+  expect(a.map(s => [s.status, s.errors])).toEqual([['ok', 0], ['ok', 1], ['exited', 1]]);
+  expect(b.map(s => [s.status, s.errors])).toEqual([['ok', 0], ['exited', 0]]);
+  expect(a[0].sid).not.toBe(b[0].sid);
+  expect(new Set(a.map(s => s.sid)).size).toBe(1);
+  for (const s of [...a, ...b]) {
+    expect(s.attrs).toMatchObject({ environment: 'test', release: 'shop@1' });
+    expect(s.did).toBeUndefined();
+    expect(s.attrs.ip_address).toBeUndefined();
   }
 });
 
@@ -198,6 +224,9 @@ test('feedback references the selected event without copying the user', async ()
 
 test('invalid calls fail before queueing telemetry', async () => {
   const { reporter, items } = receiver();
+  await expect(reporter.initialize({
+    deployment: { environment: 'test', release: null, dist: null, tags: [], trackSessions: true },
+  })).rejects.toThrow('Release health requires a release');
   await expect(reporter.log({ level: 'constructor', message: 'Oops', attributes: [] })).rejects.toThrow();
   for (const [kind, value] of [['sum', 1], ['count', -1], ['count', 0.3], ['gauge', Infinity]]) {
     await expect(reporter.metric({ kind, name: 'test', value, attributes: [] })).rejects.toThrow();

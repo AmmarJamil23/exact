@@ -12,6 +12,7 @@ type ReportDeployment = {
   environment: string,
   release: string?,
   dist: string?,
+  trackSessions: bool,
   tags: ReportTag[],
 }
 
