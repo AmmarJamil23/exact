@@ -2,7 +2,8 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, rc::Rc};
+use core::cell::RefCell;
 use exact_core::SlotId;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
@@ -11,7 +12,32 @@ use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
 pub struct Sites {
     pub names: exact_core::scene_names::Names,
     nodes: BTreeMap<SlotId, (NodesId, Option<StrId>)>,
-    arguments: Vec<Vec<Step>>,
+    arguments: Bodies,
+}
+
+type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
+
+/// Code rows checked at boot and kept only once run: an untrusted plan is refused at
+/// open as before, but a body costs no retained memory until its first evaluation (P9).
+#[derive(Default)]
+pub struct Bodies(Option<Lower>, RefCell<BTreeMap<u32, Rc<[Step]>>>);
+
+impl Bodies {
+    pub fn new<'p>(lower: Lower, all: impl Iterator<Item = &'p [u8]>) -> Result<Self, String> {
+        let mut seen = alloc::collections::BTreeSet::new(); // A shared code range is checked once.
+        let mut fresh = all.filter(|bytes| seen.insert((bytes.as_ptr(), bytes.len())));
+        fresh.try_for_each(|bytes| lower(bytes).map(drop))?;
+        Ok(Self(Some(lower), RefCell::default()))
+    }
+    /// The steps of row `i`, whose code is `bytes`, lowered on first use.
+    pub fn get(&self, i: u32, bytes: &[u8]) -> Result<Rc<[Step]>, Trap> {
+        let mut kept = self.1.borrow_mut();
+        if !kept.contains_key(&i) {
+            let steps = self.0.and_then(|lower| lower(bytes).ok());
+            kept.insert(i, steps.ok_or(Trap::Malformed { pc: 0 })?.into());
+        }
+        Ok(kept[&i].clone())
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -25,11 +51,7 @@ pub enum EventError {
 impl Sites {
     pub fn new(p: &Plan, lower: fn(&[u8]) -> Result<Vec<Step>, String>) -> Result<Self, String> {
         Ok(Self {
-            arguments: p
-                .args
-                .iter()
-                .map(|a| lower(p.code(a.expr)))
-                .collect::<Result<_, _>>()?,
+            arguments: Bodies::new(lower, p.args.iter().map(|a| p.code(a.expr)))?,
             ..Self::default()
         })
     }
@@ -86,12 +108,8 @@ impl Sites {
         run: Option<fn(&[Step], &Plan, &mut dyn Scope) -> Result<Value, Trap>>,
     ) -> Result<(ActionsId, Vec<Value>), EventError> {
         let handler = self.handler(p, target, occurrence, kind)?;
-        if let Some(control) = self
-            .nodes
-            .get(&target)
-            .and_then(|n| n.1)
-            .filter(|_| payload.is_some())
-        {
+        let control = self.nodes.get(&target).and_then(|n| n.1);
+        if let Some(control) = control.filter(|_| payload.is_some()) {
             return Err(EventError::ControlPayload(p.str(control).into()));
         }
         #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -109,7 +127,8 @@ impl Sites {
         let mut params = handler
             .args
             .iter()
-            .map(|id| run(&self.arguments[id.0 as usize], p, scope))
+            .map(|id| (id.0, p.code(p.args[id.0 as usize].expr)))
+            .map(|(i, code)| run(&self.arguments.get(i, code)?, p, scope))
             .collect::<Result<Vec<_>, _>>()
             .map_err(EventError::Argument)?;
         // Only append optional host records when the action takes another argument.
