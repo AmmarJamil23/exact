@@ -421,9 +421,19 @@ pixels at 96 DPI, then to 234 pixels at 144 DPI. Alternate the first and
 last settings twelve times. Require zero new layouts and match the initial
 caret, text service hit and 96-pixel strip at each size. Insert a letter,
 resize and return. Undo must recover the layout without a worker request.
-At 120 DPI in a hidden window, hold the clip at 191 pixels and change
-153 logical pixels to 152 and back. Check Home and the side of the bidi
-boundary at both widths. A font change retires both layouts.
+At 120 DPI in a hidden window on a private desktop, hold the field at
+191 pixels and change 153 logical pixels to 152 and back. Check Home
+and the side of the bidi boundary at both widths. A font change
+retires both layouts.
+
+A hidden window can supply a valid drawing context with no visible
+pixels. On Windows 11 x64 build 26300, [copying the field](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
+to this window failed with an invalid handle. When [GetClipBox](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getclipbox)
+returns `NULLREGION`, keep the rendered bitmap and skip only that copy.
+A query error gives no such permission. [Flush](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gdiflush)
+the pending drawing in either case. Show the window without activation
+and require zero new layouts on the first visible paint. Compare all
+191 × 110 pixels with a fresh field at the same logical width.
 
 On Windows 11 x64 build 26300, alternate build order over four pairs.
 For 48 returns per build through GdiFlush, measurement took 114.0 ms at
@@ -473,14 +483,15 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
 [Compare](../host/windows/editor/tests/shaping/reference.rs) face, length, scale and carets
 with full requests. Check pixels at four scales and after font changes.
 
-For plain paragraphs taller than twice the field or scrolled sideways
+For plain paragraphs taller than the field or scrolled sideways
 by more than its width, [draw runs](../host/windows/editor/src/tsf/line/visible.rs)
 from the full layout with [color](https://learn.microsoft.com/en-us/windows/win32/api/d2d1_3/nf-d2d1_3-id2d1devicecontext7-drawglyphrunwithcolorsupport) on both layers.
 Expand the [font box](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_1/ns-dwrite_1-dwrite_font_metrics1) by glyph offsets and two pixels.
 Sum leftward and rightward advances separately using the [run direction](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_glyph_run).
 Skip runs wholly outside the clip. On error clear and retry with `DrawTextLayout`.
 
-After editing a wrapped color paragraph, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
+If a wrapped color paragraph exceeds the field height both before
+and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
 Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
 For a whole-pixel upward scroll, translate old baselines after snapping, compare
 the overlap and [move the bitmap](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrolldc).
@@ -503,7 +514,7 @@ place. For each partial repaint, use the same run bounds on every row.
 An earlier paragraph can reach down into the damaged area. A later
 one can start outside the damaged columns and still cross both edges.
 [Check every pixel](../host/windows/form/tests/desktop/device.rs) against
-a fresh paint on the same renderer after each of 90 edits. Cover the
+a fresh paint on the same renderer after each of 115 edits. Cover the
 last and middle paragraphs, wrapping, mixed scripts, combining marks
 and scale changes on software and hardware. Change a digit near the
 start of a wrapped paragraph with joined emoji. Check insertions,
@@ -518,12 +529,23 @@ window copy, excluding selection setup and presentation. Perform
 four passes, alternating painter order. Per pass discard two cycles
 and measure five. Take the 76th of 80 sorted times per painter.
 On Windows 11 x64 build 26300, compare four pairs of optimized builds,
-reversing order in the middle two. Matching both ends and clipping
-below the changed ink reduced the median p95 from 15.56 to 6.26 ms on
-software and from 14.47 to 7.13 ms on hardware. With 45 copies of
-`👩🏾‍🔬 é 12 z` the revised times were 23.42 and 22.18 ms.
-The paired differences for this joined emoji included both gains and
-losses. The 16 ms echo target remains open.
+reversing order in the middle two. On a paragraph taller than twice
+the field, matching both ends and clipping below the changed ink
+reduced the median p95 from 15.56 to 6.26 ms on
+software and from 14.47 to 7.13 ms on hardware.
+
+Repeat with 45 copies of `👩🏾‍🔬 é 12 z`. The paragraph measures
+198 pixels. A cutoff of twice the field height made the editor
+repaint all 110 rows of pixels on every edit. At 96 DPI
+replacing 1 with 2 left 71 of 72 visible runs unchanged. Only the
+first 85 columns of the top 26 rows needed repainting. In four pairs
+with the same method, comparing runs as soon as the paragraph
+outgrows the field reduced the median p95 from 21.39 to 6.13 ms on
+software and from 23.62 to 8.99 ms on hardware. With eleven copies
+of ` A paragraph with words and spaces.` the paired differences
+included both gains and losses on both painters. The measurements
+exclude initial paint and presentation. The 16 ms echo target
+remains open.
 
 On one Windows 11 x64 host, the median of four 95th percentiles for
 editing the last line of a five-line note fell from 4.87 to 1.21 ms

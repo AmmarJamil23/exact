@@ -246,8 +246,11 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     ];
     // A replacement near the top can leave the remaining wraps in place.
     let wrapped = " 👩🏾‍🔬 e\u{301} אב 🦊 12 z ".repeat(32);
+    let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
+    let changes = &["1", "2", "東", "🦊", ""][..];
     for (head, edits, after) in [
-        ("Paris ", &["1", "2", "東", "🦊", ""][..], wrapped.as_str()),
+        ("Paris ", changes, joined.as_str()),
+        ("Paris ", changes, wrapped.as_str()),
         (
             "🦊 Bogotá 東京 אבג 🌍\nاَلْعَرَبِيَّةُ が\ny\u{323}\u{331}\u{332} fox 🦊\n",
             &end[..],

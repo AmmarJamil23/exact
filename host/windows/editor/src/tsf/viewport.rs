@@ -948,7 +948,7 @@ impl Layout {
             return None;
         }
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
-        (a.x == b.x && a.height.min(b.height) > 2. * (self.bounds.bottom - self.bounds.top) as f32)
+        (a.x == b.x && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32)
             .then_some((a, b))
     }
 

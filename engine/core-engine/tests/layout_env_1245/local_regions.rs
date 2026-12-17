@@ -303,3 +303,75 @@ fn duo_panes_bind_back_to_the_bar_and_keep_the_action_when_folded() {
     assert_eq!(node_id(&mut engine, "screen-panes"), route);
     assert!(scene.item(pushed).is_none());
 }
+
+#[cfg(exact_native)]
+#[test]
+fn duo_measured_panes_take_and_release_only_their_own_allocation() {
+    use exact_scene::NativeViewData;
+    let (mut e, mut s) = panes();
+    let container = node_id(&mut e, "panes-container");
+    let first = mounted(&mut e, &s, "panes-workspace-pane");
+    let second = mounted(&mut e, &s, "panes-activity-pane");
+    let report = OwnerSample {
+        width: 320.,
+        height: 480.,
+        cover: 1,
+        safe_area: SafeAreaInsets {
+            top: 73.,
+            left: 22.,
+            right: 0.,
+            bottom: 12.,
+        },
+    };
+    assert!(s.row::<NativeViewData>(container).is_none());
+    assert_eq!(e.update_owner(first, Some(report)), Verdict::AppRefused);
+    let mut viewport = sample_at(951., 669.);
+    viewport.preferences = 1 << 31;
+    assert_eq!(e.resize_with_sample(viewport), Verdict::Accepted);
+    sync_snapshot(&mut e, &mut s);
+    assert_eq!(
+        s.row::<NativeViewData>(container).unwrap().1,
+        "arranged-panes\0{\"pane-layout\":\"split\"}"
+    );
+    let other = mounted(&mut e, &s, "panes-workspace-heading");
+    assert_eq!(e.update_owner(other, Some(report)), Verdict::AppRefused);
+    assert_eq!(e.update_owner(first, Some(report)), Verdict::Accepted);
+    sync_snapshot(&mut e, &mut s);
+    let mut peer = report;
+    peer.width = 631.;
+    peer.safe_area.left = 0.;
+    peer.safe_area.right = 84.;
+    assert_eq!(e.update_owner(second, Some(peer)), Verdict::Accepted);
+    sync_snapshot(&mut e, &mut s);
+    assert_eq!(
+        node_frame(&mut e, &s, "panes-workspace-pane"),
+        (0., 0., 320., 480.)
+    );
+    assert_eq!(
+        node_frame(&mut e, &s, "panes-activity-pane"),
+        (0., 0., 631., 480.)
+    );
+    assert_eq!(e.local_safe_area(first).unwrap().left, 22.);
+    assert_eq!(e.local_safe_area(second).unwrap().right, 84.);
+    for (name, mode) in [("panes-overlay", Some("overlay")), ("panes-css", None)] {
+        let node = node_id(&mut e, name);
+        assert_eq!(
+            e.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(e.run(), Verdict::Accepted);
+        sync_snapshot(&mut e, &mut s);
+        assert_eq!(mounted(&mut e, &s, "panes-workspace-pane"), first);
+        let binding = s.row::<NativeViewData>(container);
+        assert_eq!(binding.is_some(), mode.is_some());
+        if let Some(mode) = mode {
+            assert!(binding.unwrap().1.contains(mode));
+        }
+    }
+    assert_eq!(e.update_owner(first, Some(report)), Verdict::AppRefused);
+    for pane in [first, second] {
+        assert_eq!(e.update_owner(pane, None), Verdict::Accepted);
+        sync_snapshot(&mut e, &mut s);
+    }
+    assert_eq!(node_frame(&mut e, &s, "panes-workspace-pane").2, 469.5);
+}
