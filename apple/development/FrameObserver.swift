@@ -1,4 +1,5 @@
 import UIKit
+import os
 
 // The tree records the first content commit and the proxy from process start to the first
 // display-link target timestamp after it. Measuring presentation requires an outside observer.
@@ -227,4 +228,46 @@ func observedNode(_ view: UIView?, _ layer: CALayer? = nil) -> [String: Any] {
     "frame": rect(view?.frame ?? layer?.frame ?? .zero),
     "text": label?.text ?? "", "fontSize": label?.font.pointSize ?? 0,
   ]
+}
+
+// Simulator checks wait for these events; a fixed checkpoint can read the screen before delivery.
+let entryLog = Logger(subsystem: "org.exact.skeleton", category: "entry")
+func logEvent(_ fields: [String: Any]) {
+  do {
+    let bytes = try JSONSerialization.data(
+      withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes])
+    entryLog.log("\(String(decoding: bytes, as: UTF8.self), privacy: .public)")
+  } catch { entryLog.error("event refused: \(String(describing: error), privacy: .public)") }
+}
+
+extension ScreenController {
+  func resized(_ changed: Bool) {
+    guard changed else { return }
+    logEvent([
+      "event": "resized", "contentSize": traitCollection.preferredContentSizeCategory.rawValue,
+      "sessions": sessions.map { $0.observation() },
+    ])
+  }
+  func handled(_ location: String) {
+    logEvent([
+      "event": "handled", "location": location, "main": Thread.isMainThread,
+      "sessions": sessions.map { s -> [String: Any] in
+        let o = s.observation()
+        let nodes = o["nodes"] as? [[String: Any]] ?? []
+        return [
+          "session": o["session"] ?? 0, "revision": o["revision"] ?? 0,
+          "label": nodes.first?["text"] ?? "", "refusal": o["refusal"] ?? "",
+        ]
+      },
+    ])
+    #if NOTES && DEVELOPMENT && !RESIDENT
+      if CommandLine.arguments.contains("--notes-suite") { return }
+    #endif
+    if argument("--tree") != nil {
+      if argument("--navigation-walk") != nil && observer != nil { return }
+      observer = FrameObserver(controller: self)
+      observer?.start()
+    }
+    armLaunchMark()
+  }
 }

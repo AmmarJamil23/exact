@@ -654,11 +654,13 @@ pub(super) fn compile_and_link(
             args.extend(strings(&["-D", "NATIVE_CALLBACK_ACCEPTANCE"]));
         }
     }
+    if reference {
+        sources.push(root().join("apple/tests/swift/Reference.swift"));
+    } else if ctx.observed {
+        sources.push(root().join("apple/development/AppliedTree.swift"));
+    }
     if ctx.observed {
         sources.push(root().join("apple/development/FrameObserver.swift"));
-        if !reference {
-            sources.push(root().join("apple/development/AppliedTree.swift"));
-        }
         args.extend(strings(SWIFT_OBSERVATION));
     }
     ctx.own.mark(&mut sources);
