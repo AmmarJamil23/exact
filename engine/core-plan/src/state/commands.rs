@@ -29,17 +29,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(state) = self.state.as_mut() else {
             return Vec::new();
         };
-        let mut matched = Vec::new();
-        let mut kept = Vec::with_capacity(state.commands.len());
-        for (name, args) in core::mem::take(&mut state.commands) {
-            if pred(&name, args.len()) {
-                matched.push((name, args));
-            } else {
-                kept.push((name, args));
-            }
-        }
-        state.commands = kept;
-        matched
+        state
+            .commands
+            .extract_if(.., |(name, args)| pred(name, args.len()))
+            .collect()
     }
 
     /// Re-prepend previously drained host commands ahead of any commands enqueued later.
@@ -52,20 +45,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Drain only pending host commands matching `target`, preserving all other commands
     /// (such as `close`) for the host to consume.
     pub fn drain_named_commands(&mut self, target: &str) -> Vec<Vec<Value>> {
-        let Some(state) = self.state.as_mut() else {
-            return Vec::new();
-        };
-        let mut matched = Vec::new();
-        let mut kept = Vec::new();
-        for (name, args) in core::mem::take(&mut state.commands) {
-            if name == target {
-                matched.push(args);
-            } else {
-                kept.push((name, args));
-            }
-        }
-        state.commands = kept;
-        matched
+        self.drain_matching_commands(|name| name == target)
+            .into_iter()
+            .map(|(_, args)| args)
+            .collect()
     }
     /// Refuse `showModal` / `close` commands whose target is absent or not a dialog/popover.
     pub fn set_validate_dialog_commands(&mut self, enabled: bool) {

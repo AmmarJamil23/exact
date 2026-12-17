@@ -15,23 +15,13 @@ pub struct Styles<'a> {
 impl Forest {
     /// True if only the item and its ordinal can affect a field.
     pub fn invariant(body: &[u8]) -> bool {
+        use Opcode::*;
         let mut r = exact_plan::bytes::Reader::new(body);
         while let Ok((op, arg)) = exact_core_eval::instruction(&mut r) {
             match op {
-                Opcode::Number
-                | Opcode::Str
-                | Opcode::Bool
-                | Opcode::None
-                | Opcode::Unit
-                | Opcode::Field
-                | Opcode::Add
-                | Opcode::Sub
-                | Opcode::Mul
-                | Opcode::Div
-                | Opcode::Neg
-                | Opcode::Rem => (),
-                Opcode::LoadItem | Opcode::LoadIndex if arg[0] == 0 => (),
-                Opcode::Return => return r.is_empty(),
+                Number | Str | Bool | None | Unit | Field | Add | Sub | Mul | Div | Neg | Rem => (),
+                LoadItem | LoadIndex if arg[0] == 0 => (),
+                Return => return r.is_empty(),
                 _ => return false,
             }
         }
@@ -82,6 +72,37 @@ impl Styles<'_> {
                 Some((*id, number))
             })
             .collect()
+    }
+
+    /// Projection setup preserves field order and skips unsupported bindings.
+    pub fn prepared(&self, numbers: &[(BindingsId, exact_core_eval::RowNumber)]) -> bool {
+        let bindings = self.dynamic.iter().map(|&i| (self.fields[i].1).0);
+        !numbers.is_empty() && bindings.eq(numbers.iter().map(|n| n.0))
+    }
+
+    /// A complete projection has one prepared expression per binding, in order.
+    pub fn refresh_numbers<'a>(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        items: impl Iterator<Item = &'a Value>,
+        numbers: &[(BindingsId, exact_core_eval::RowNumber)],
+        values: &mut Vec<f64>,
+    ) -> Result<bool, Trap> {
+        let mut frame = super::super::Item::row(scope, Some(self.region), &Value::Unit, 0);
+        for (index, item) in items.enumerate() {
+            frame.index = Some(index);
+            frame.value = Some(item);
+            for (bid, number) in numbers {
+                let value =
+                    number(p, &mut frame, item).map_err(|e| e.at(ReadSite::Binding(*bid)))?;
+                let Value::Number(n) = value else {
+                    return Ok(false);
+                };
+                values.push(f64::from_bits(exact_core_eval::held_bits(n)));
+            }
+        }
+        Ok(true)
     }
 
     /// Numeric changes preserve the receipt for the row's rendered bytes.

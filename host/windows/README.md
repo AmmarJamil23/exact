@@ -275,6 +275,12 @@ spaces and punctuation within left-to-right text. Try pasting a long
 line ending in “Hello!”, then press Left and type immediately. The new
 text goes before the exclamation point.
 
+In Notes, paste a long paragraph ending in “draft”. Press Ctrl+Left
+and then Right. Hold Shift and press Left to select the d. Type X and
+check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
+Left and Shift+Right to select the first letter. Undo after typing
+should restore the word in either case.
+
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
 the paragraph is still wrapping. Undo and try Left instead. X should
@@ -530,9 +536,13 @@ In **Message**, type `*future*` on the third line. Enter three backticks
 on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
 Links are text and never open a browser. Markdown uses software drawing
-even with `gpu-fields`. In long notes, keep blank lines between
-paragraphs. An unfinished link, an unmatched marker or a code fence
-can make the editor recheck a large block as you type.
+even with `gpu-fields`.
+
+Inside a code block, edit a word or split a line. Only the changed
+lines need a style check. Three consecutive backticks or tildes can
+close the block and change the meaning of everything below it. In
+ordinary text, keep blank lines between paragraphs to limit how far
+the editor looks for a missing link bracket or emphasis marker.
 
 ## Compare hardware and software field painting
 

@@ -674,8 +674,8 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this UIKit product links the shared date and time picker.
-pub(crate) fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+/// Whether this Apple product links the date and time picker.
+pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
 }
 

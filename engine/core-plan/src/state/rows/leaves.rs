@@ -30,43 +30,41 @@ impl Rows {
             values: Vec::with_capacity(self.kept.len() * plan.bindings().len()),
             changed_reads: Vec::new(),
         };
-        let numbers = self
-            .projection
-            .as_ref()
-            .map_or(&[][..], |x| x.numbers.as_slice());
-        // Each prepared binding reads the one subscribed slot before any branch.
-        let fixed = !numbers.is_empty() && numbers.len() == updates.bindings.len();
-        let mut empty = BTreeSet::new();
-        for (index, kept) in self.kept.iter().enumerate() {
-            let ([slot], []) = (kept.slots.as_slice(), kept.nested.as_slice()) else {
-                return Ok(None);
-            };
-            let mut refresh = |scope: &mut dyn Scope| {
-                plan.refresh(
-                    p,
-                    scope,
-                    &kept.item,
-                    index,
-                    (!fixed).then(|| previous.fields(*slot)),
-                    &mut updates.values,
-                    numbers,
-                )
-            };
-            let (ready, mut reads) = if fixed {
-                refresh(scope).map(|ready| (ready, BTreeSet::new()))
-            } else {
-                reading_with(scope, core::mem::take(&mut empty), refresh)
-            }
-            .map_err(|e| e.at(exact_core_eval::ReadSite::Region(self.region)))?;
-            if !ready {
+        let projection = self.projection.as_deref();
+        let numbers = projection.map_or(&[][..], |p| &p.numbers);
+        let values = &mut updates.values;
+        let at_region = |e: Trap| e.at(exact_core_eval::ReadSite::Region(self.region));
+        // Projection setup checked each row has a single leaf and one shared slot.
+        if plan.prepared(numbers) {
+            let items = self.kept.iter().map(|k| &k.item);
+            if !plan
+                .refresh_numbers(p, scope, items, numbers, values)
+                .map_err(at_region)?
+            {
                 return Ok(None);
             }
-            if !fixed && reads != kept.reads {
-                updates.changed_reads.push((index, reads));
-            } else if reads.len() <= 1 {
-                // Removing the single shared input keeps the root allocation.
-                reads.pop_first();
-                empty = reads;
+        } else {
+            let mut empty = BTreeSet::new();
+            for (index, kept) in self.kept.iter().enumerate() {
+                let ([slot], []) = (kept.slots.as_slice(), kept.nested.as_slice()) else {
+                    return Ok(None);
+                };
+                let fields = Some(previous.fields(*slot));
+                let refresh = |scope: &mut dyn Scope| {
+                    plan.refresh(p, scope, &kept.item, index, fields, values, numbers)
+                };
+                let (ready, mut reads) =
+                    reading_with(scope, core::mem::take(&mut empty), refresh).map_err(at_region)?;
+                if !ready {
+                    return Ok(None);
+                }
+                if reads != kept.reads {
+                    updates.changed_reads.push((index, reads));
+                } else if reads.len() <= 1 {
+                    // Removing the single shared input keeps the root allocation.
+                    reads.pop_first();
+                    empty = reads;
+                }
             }
         }
         turn.table_work().count(|c| {
@@ -432,6 +430,7 @@ fn observes_geometry(p: &Plan) -> bool {
 }
 
 fn eligible(p: &Plan) -> Option<()> {
+    use StyleId::*;
     let [region] = p.regions.as_slice() else {
         return None;
     };
@@ -471,29 +470,22 @@ fn eligible(p: &Plan) -> Option<()> {
             let literal = || crate::literal_value(p, &b);
             let keyword = |k| literal().and_then(|v| v.as_str().map(|s| s == k)) == Some(true);
             let style = StyleId::from_bit(b.id.into())?;
-            if child
-                && !matches!(style, StyleId::Top | StyleId::Left)
-                && !Forest::invariant(p.code(b.expr))
-            {
+            if child && !matches!(style, Top | Left) && !Forest::invariant(p.code(b.expr)) {
                 return None;
             }
             match style {
-                StyleId::PositionType if child => absolute = keyword("absolute"),
-                StyleId::PositionType if owner => container[0] = keyword("relative"),
-                StyleId::OverflowX if owner => container[1] = keyword("hidden"),
-                StyleId::OverflowY if owner => container[2] = keyword("hidden"),
-                StyleId::Top | StyleId::Left if child && b.written => (),
-                StyleId::Width | StyleId::Height if child => (),
-                StyleId::Display | StyleId::FlexDirection | StyleId::Width | StyleId::Height
-                    if !child =>
-                {
-                    literal()?;
-                }
-                StyleId::BackgroundColor
-                | StyleId::BorderRadiusTopLeft
-                | StyleId::BorderRadiusTopRight
-                | StyleId::BorderRadiusBottomLeft
-                | StyleId::BorderRadiusBottomRight => (),
+                PositionType if child => absolute = keyword("absolute"),
+                PositionType if owner => container[0] = keyword("relative"),
+                OverflowX if owner => container[1] = keyword("hidden"),
+                OverflowY if owner => container[2] = keyword("hidden"),
+                Top | Left if child && b.written => (),
+                Width | Height if child => (),
+                Display | FlexDirection | Width | Height if !child && literal().is_some() => (),
+                BackgroundColor
+                | BorderRadiusTopLeft
+                | BorderRadiusTopRight
+                | BorderRadiusBottomLeft
+                | BorderRadiusBottomRight => (),
                 _ => return None,
             }
         }
@@ -519,13 +511,8 @@ fn position(fields: &[(Field, Option<Value>)]) -> Option<(i16, i16)> {
             }
             let n = value.as_ref()?.as_number()?;
             match prop {
-                P::LEFT | P::TOP => {
-                    if prop == P::LEFT {
-                        x = pixel(n)
-                    } else {
-                        y = pixel(n)
-                    }
-                }
+                P::LEFT => x = pixel(n),
+                P::TOP => y = pixel(n),
                 P::WIDTH | P::HEIGHT if n > 0. && n <= i16::MAX as f64 => size += 1,
                 _ => return None,
             }
@@ -572,15 +559,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     pub fn presentation_offsets(&self) -> Option<(u64, &[Position])> {
-        let rows = self
-            .state
-            .as_ref()?
-            .region
-            .as_ref()?
-            .rows
-            .as_ref()?
-            .1
-            .downcast_ref::<Rows>()?;
+        let region = self.state.as_ref()?.region.as_ref()?;
+        let rows = region.rows.as_ref()?.1.downcast_ref::<Rows>()?;
         let p = rows.projection.as_deref()?;
         Some((p.revision, &p.offsets))
     }
