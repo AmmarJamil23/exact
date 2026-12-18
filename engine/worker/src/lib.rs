@@ -236,33 +236,32 @@ impl<C> Call<C> {
 
     #[cfg(exact_host_appkit)]
     fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, scroll: &Observation) -> bool {
-        let active = (scroll.phase == Phase::Changed as u32).then_some(scroll);
+        let changed = scroll.phase == Phase::Changed as u32;
         #[cfg(exact_native)]
         let mut run = WheelRun::default();
         (0..queue.len()).all(|i| {
             let call = &mut queue[i].1;
             #[cfg(exact_native)]
             if let Some((target, kind, _)) = call.pointer(&mut run) {
-                if let Some(scroll) = active {
-                    if target.revision < scroll.revision {
-                        return false;
-                    }
-                    if target.node == scroll.node {
-                        return target.generation == scroll.node_generation;
-                    }
-                    // Other listeners have independent node generations. Compare
-                    // only occurrences of the same listener, without allocating.
-                    return queue.range(..i).all(|(_, earlier)| {
-                        let Self::Post(Event::Shown { generation, input, .. }, _) = earlier else {
-                            return true;
-                        };
-                        *generation == target.generation
-                            || !matches!(input.as_ref(), Event::Native { target: t, .. } if t.node == target.node)
-                    });
+                if target.revision < scroll.revision
+                    || (!changed && kind != NativeEvent::PointerMove)
+                {
+                    return false;
                 }
-                return kind == NativeEvent::PointerMove;
+                if target.node == scroll.node {
+                    return target.generation == scroll.node_generation;
+                }
+                // Other listeners have independent node generations. Compare
+                // only occurrences of the same listener, without allocating.
+                return queue.range(..i).all(|(_, earlier)| {
+                    let Self::Post(Event::Shown { generation, input, .. }, _) = earlier else {
+                        return true;
+                    };
+                    *generation == target.generation
+                        || !matches!(input.as_ref(), Event::Native { target: t, .. } if t.node == target.node)
+                });
             }
-            active.is_some_and(|scroll| call.follows_scroll(scroll)) || call.motion_observer()
+            (changed && call.follows_scroll(scroll)) || call.motion_observer()
         })
     }
 

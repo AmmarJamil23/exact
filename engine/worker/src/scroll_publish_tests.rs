@@ -68,15 +68,32 @@ fn appkit_scroll_completion_publishes_past_queued_observers_and_deliveries() {
 
 #[test]
 fn appkit_acknowledge_mid_scroll_publishes_deferred_refill_without_starvation() {
-    deferred_refill(false);
+    deferred_refill(false, None);
 }
 
 #[test]
 fn appkit_acknowledgement_after_scroll_completion_releases_the_last_refill() {
-    deferred_refill(true);
+    deferred_refill(true, None);
 }
 
-fn deferred_refill(completed: bool) {
+#[cfg(exact_native)]
+#[test]
+fn final_refill_cannot_cross_a_stale_pointer_or_a_new_wheel_run() {
+    for target in [Target::new(3, 7, 1), Target::new(4, 7, 2)] {
+        deferred_refill(true, Some(native(target, NativeEvent::PointerMove, 0, "8")));
+    }
+    deferred_refill(
+        true,
+        Some(native(
+            Target::new(4, 7, 1),
+            NativeEvent::Wheel,
+            3,
+            "1,2,0,-3,0,0,changed,0",
+        )),
+    );
+}
+
+fn deferred_refill(completed: bool, boundary: Option<Event>) {
     struct RefillEngine {
         dirty: u8,
         published: u8,
@@ -187,12 +204,16 @@ fn deferred_refill(completed: bool) {
         worker.post_scroll_or_wake(motion(1, 4, 300.)).unwrap();
     }
     let delivery = worker.deliver(3, reply()).unwrap();
+    let last = boundary.map(|event| worker.post_pointer_coalesced(event).unwrap().0);
     release_ack.send(()).unwrap();
 
     wakes.recv_timeout(Duration::from_secs(2)).unwrap();
     let rev2 = worker.drain();
     assert!(seq2 < ack_seq && ack_seq < delivery);
-    assert_eq!(rev2.revision_through, ack_seq);
-    assert_eq!(rev2.revision.unwrap().unwrap().utf8, [2]);
+    assert_eq!(rev2.revision_through, last.unwrap_or(ack_seq));
+    assert_eq!(
+        rev2.revision.unwrap().unwrap().utf8,
+        [if last.is_some() { 3 } else { 2 }]
+    );
     drop(worker);
 }
