@@ -600,35 +600,41 @@ pub fn plan_uses_link_role(p: &Plan) -> bool {
     use exact_kernel_style::generated::PropId;
     let images = plan_uses_images(p) || plan_uses_vectors(p);
     p.nodes.iter().any(|n| {
-        let mut href = false;
-        let mut implicit = true;
+        let (mut href, mut role) = (None, None);
         for id in n.bindings.iter() {
             let b = p.binding(id);
-            if b.kind != exact_plan::BindingKind::Prop {
-                continue;
-            }
-            match PropId::from_wire(b.id) {
-                Some(PropId::Href) => {
-                    if !closed_string_words(p, &b, |s| href |= !s.is_empty()) {
-                        href = true;
-                    }
+            if b.kind == exact_plan::BindingKind::Prop {
+                match PropId::from_wire(b.id) {
+                    Some(PropId::Href) => href = Some(b),
+                    Some(PropId::AccessibilityRole) => role = Some(b),
+                    _ => {}
                 }
-                Some(PropId::AccessibilityRole) => {
-                    implicit = false;
-                    let mut link = false;
-                    let closed = closed_string_words(p, &b, |s| match role_token(s, images) {
-                        Some(t) => link |= t.eq_ignore_ascii_case("link"),
-                        None => implicit = true,
-                    });
-                    // Restored state, fetched data and open expressions can supply other roles.
-                    if !closed || link {
-                        return true;
-                    }
-                }
-                _ => {}
             }
         }
-        href && implicit
+        let link = |word: &str| word.eq_ignore_ascii_case("link");
+        if let Some(role) = role {
+            if let Some(choices) = href
+                .as_ref()
+                .and_then(|h| exact_core_plan::paired_string_choices(p, h, &role))
+            {
+                return choices
+                    .into_iter()
+                    .any(|(url, word)| role_token(word, images).map_or(!url.is_empty(), link));
+            }
+            let (mut explicit, mut implicit) = (false, false);
+            let closed = closed_string_words(p, &role, |s| match role_token(s, images) {
+                Some(t) => explicit |= link(t),
+                None => implicit = true,
+            });
+            // Restored state, fetched data and open expressions can supply other roles.
+            if !closed || explicit || !implicit {
+                return !closed || explicit;
+            }
+        }
+        href.is_some_and(|b| {
+            let mut nonempty = false;
+            !closed_string_words(p, &b, |url| nonempty |= !url.is_empty()) || nonempty
+        })
     })
 }
 

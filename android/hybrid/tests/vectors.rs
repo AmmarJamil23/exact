@@ -272,6 +272,34 @@ fn role_fallbacks_use_the_product_image_catalogue() {
 }
 
 #[test]
+fn role_and_href_choices_respect_a_shared_condition() {
+    for (guard, yes, no, link) in [
+        ("active", "button", "", false),
+        ("active", "", "button", true),
+        ("active", "button", "link", true),
+        ("separate", "button", "", true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state active = true
+  state separate = false
+  view
+    link href=(active ? "https://example.com" : "") role=({guard} ? "{yes}" : "{no}") testId="target"
+      text "Details"
+"#
+        )).unwrap();
+        assert!(exact_core_link::plan_uses_hrefs(&plan));
+        assert_eq!(
+            exact_core_link::plan_uses_link_role(&plan),
+            link,
+            "{guard} {yes} {no}"
+        );
+        #[cfg(all(exact_native, exact_hrefs))]
+        check_role(&plan.encode(), guard == "separate" || yes.is_empty());
+    }
+}
+
+#[test]
 fn role_overrides_only_its_own_implicit_link() {
     for (role, link) in [
         (r#""button""#, false),

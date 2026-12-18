@@ -51,7 +51,7 @@ pub fn role_token(word: &str, images: bool) -> Option<&str> {
     })
 }
 
-/// A named value that cannot produce the first revision in this catalogue.
+/// Whether this catalogue accepts the named value on the first revision.
 #[inline(never)]
 pub(super) fn first_word(rule: Lower, word: &str) -> bool {
     use exact_core::scene_delta::StringProperty;

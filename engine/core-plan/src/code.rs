@@ -1206,6 +1206,27 @@ pub(crate) fn offset_values(
     .is_some()
 }
 
+/// Paired literal outcomes for bindings on one node that test the same Boolean slot.
+/// Independent slots and derived conditions must be considered separately.
+pub fn paired_string_choices<'a>(
+    p: &'a exact_plan::Plan,
+    left: &exact_plan::BindingsRow,
+    right: &exact_plan::BindingsRow,
+) -> Option<[(&'a str, &'a str); 2]> {
+    let flag = |b: &exact_plan::BindingsRow| {
+        let mut ops = exact_plan::bytecode::instructions(p.code(b.expr));
+        let first = ops.next()?.ok()?;
+        (first.op == Opcode::LoadSlot && ops.next()?.ok()?.op == Opcode::JumpIfFalse)
+            .then_some(first.args[0])
+    };
+    if flag(left)? != flag(right)? {
+        return None;
+    }
+    let a = string_choice(p, left)?;
+    let b = string_choice(p, right)?;
+    Some([(a[0].1, b[0].1), (a[1].1, b[1].1)])
+}
+
 /// Both literal arms of a slot test in the binding or its settled derive,
 /// with their string offsets. Admission prepares the arms with `guarded_values`.
 pub(crate) fn string_choice<'a>(
