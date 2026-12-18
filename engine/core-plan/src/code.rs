@@ -695,12 +695,7 @@ mod domain {
             return values.into_iter().try_for_each(add);
         };
         let row = p.slot(slot);
-        // A restored line height can introduce a unit absent from the plan's writers.
-        let line_height = b.kind == exact_plan::BindingKind::Style
-            && b.id == crate::vocab::StyleId::LineHeight as u16;
-        if Some(slot) == p.router
-            || row.owner.is_some()
-            || ((strict_slots || line_height) && host_supplied(p, slot))
+        if Some(slot) == p.router || row.owner.is_some() || (strict_slots && host_supplied(p, slot))
         {
             return None;
         }
@@ -742,7 +737,11 @@ mod domain {
                 last = literal(p, op, args[0]);
             }
         }
-        Some(())
+        // Keep the declarations a restored height can still read, without closing its domain.
+        let restored = b.kind == exact_plan::BindingKind::Style
+            && b.id == crate::vocab::StyleId::LineHeight as u16
+            && host_supplied(p, slot);
+        (!restored).then_some(())
     }
 
     /// Select the conditional store proof only where a display slot needs it.

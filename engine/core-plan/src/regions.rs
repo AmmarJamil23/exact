@@ -153,7 +153,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                     if let Field::Style(property, _) = f {
                         if !scalar {
                             let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
-                                crate::baked::region_value(p, b, property, &v, unit)
+                                crate::baked::region_value(p, b, property, &v, styles)
                             });
                             if closed.is_none()
                                 && (super::code::guarded_values::<ROWS>(p, b, |_| Some(()))

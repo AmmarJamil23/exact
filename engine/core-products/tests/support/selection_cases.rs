@@ -219,6 +219,79 @@ component App:
         "width=`${size}px`",
     ),
     (
+        "persist-calc-leading",
+        r#"component App:
+  state height = "calc(2rem + 4px)" persist
+  action change:
+    height = "calc(3rem + 2px)"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height=height
+      if true:
+        text "B" testId="mounted" line-height=height
+"#,
+        " persist",
+        "",
+    ),
+    (
+        "open-helper-leading",
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  state height = "26px"
+  action change:
+    height = named("md")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Helper" line-height=named("md")
+      text "A" testId="direct" line-height=height
+      if true:
+        text "B" testId="mounted" line-height=height
+"#,
+        "line-height=named(\"md\")",
+        "line-height=named(\"sm\")",
+    ),
+    (
+        "number-helper-leading",
+        r#"fn leading(s: string) -> number = 1.5
+component App:
+  view:
+    column font-size=20:
+      text "A" testId="direct" line-height=leading("a" + "b")
+      if true:
+        text "B" testId="mounted" line-height=leading("a" + "b")
+"#,
+        "1.5",
+        "2.5",
+    ),
+    (
+        "metric-choice-leading",
+        r#"component App:
+  state tall = true
+  action change:
+    tall = !tall
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height=(tall ? "space.md" : "20px")
+      if true:
+        text "B" testId="mounted" line-height=(tall ? "space.md" : "20px")
+"#,
+        "space.md",
+        "space.sm",
+    ),
+    (
+        "direct-helper-leading",
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  view:
+    text "A" testId="direct" line-height=named("md")
+"#,
+        "md",
+        "sm",
+    ),
+    (
         "restored-leading",
         r#"component App:
   state height = "20px" persist

@@ -830,3 +830,179 @@ fn fixed_line_height_helpers_read_base_lengths_in_the_host_column() {
         );
     }
 }
+
+fn verify_heights<const D: bool, const E: bool, const R: bool, const S: u32>(
+    mut engine: CoreEngine<D, E, R, S>,
+    ids: &[&str],
+    expected: &[f32],
+    restore: bool,
+) where
+    CoreEngine<D, E, R, S>: exact_core_engine::DataPath,
+{
+    use exact_plan::{SlotsId, Value};
+    struct Saved;
+    impl exact_core_plan::RootSettings for Saved {
+        fn load(&self, p: &Plan, slot: SlotsId) -> Option<Value> {
+            (p.str(p.slot(slot).name) == "height").then(|| Value::str("1.5rem"))
+        }
+        fn save(&self, p: &Plan, slot: SlotsId, value: &Value) {
+            assert_eq!(p.str(p.slot(slot).name), "height");
+            assert_eq!(value.as_str(), Some("calc(3rem + 2px)"));
+        }
+    }
+    if restore {
+        engine.set_root_settings(std::sync::Arc::new(Saved));
+    }
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (i, &height) in expected.iter().enumerate() {
+        if i != 0 {
+            let node = find(&mut engine, "go");
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+        }
+        drain_scene(&mut engine, &mut scene);
+        for id in ids {
+            let node = find(&mut engine, id);
+            assert_eq!(
+                scene.item(node).unwrap().node.height,
+                height,
+                "{id} step {i}"
+            );
+        }
+    }
+}
+
+macro_rules! columns {
+    ($name:literal, $base:ident, $ids:expr, $heights:expr) => {
+        columns!($name, $base, $ids, $heights, false)
+    };
+    ($name:literal, $base:ident, $ids:expr, $heights:expr, $restore:expr) => {{
+        const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/", $name, ".with.rs"));
+        let plan = Plan::decode(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/",
+            $name,
+            ".plan"
+        )))
+        .unwrap();
+        for (column, $base) in [
+            (StyleColumn::Mac, 10.),
+            (StyleColumn::Ios, 16.),
+            (StyleColumn::Material, 16.),
+        ] {
+            let inputs = || HostInputs { column, ..host() };
+            verify_heights(
+                CoreEngine::new(&plan, 7, inputs()).unwrap(),
+                $ids,
+                $heights,
+                $restore,
+            );
+            let generated = CoreEngine::<
+                { LINKS.data.is_some() },
+                { edits(&LINKS) },
+                { routes(&LINKS) },
+                { LINKS.selection() },
+            >::product(&plan, 7, inputs(), LINKS.in_column(column))
+            .unwrap();
+            verify_heights(generated, $ids, $heights, $restore);
+        }
+        LINKS
+    }};
+}
+
+#[test]
+fn persisted_line_height_keeps_its_initial_calculation_and_writer() {
+    columns!(
+        "persist-calc-leading",
+        _base,
+        &["direct", "mounted"],
+        &[38., 53.]
+    );
+    columns!(
+        "persist-calc-leading",
+        _base,
+        &["direct", "mounted"],
+        &[25.5, 53.],
+        true
+    );
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/persist-calc-leading.with.rs"));
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            font_math: None,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/persist-calc-leading.plan"
+    )))
+    .unwrap();
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
+}
+
+#[test]
+fn direct_open_height_uses_the_fixed_helpers_metric() {
+    columns!(
+        "open-helper-leading",
+        base,
+        &["direct", "mounted"],
+        &[26., base]
+    );
+}
+
+#[test]
+fn fixed_height_accepts_a_numeric_result_after_string_concatenation() {
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/number-helper-leading.plan"
+    )))
+    .unwrap();
+    let numeric = plan.bindings.iter().filter(|b| {
+        b.kind == exact_plan::BindingKind::Style
+            && b.id == exact_kernel_style::StyleId::LineHeight as u16
+            && exact_core_plan::fixed_template(&plan, b) == Some(exact_plan::Value::Number(1.5))
+    });
+    assert_eq!(numeric.count(), 2);
+    columns!(
+        "number-helper-leading",
+        _base,
+        &["direct", "mounted"],
+        &[30.]
+    );
+}
+
+#[test]
+fn guarded_line_height_uses_the_host_metric_column() {
+    columns!(
+        "metric-choice-leading",
+        base,
+        &["direct", "mounted"],
+        &[base, 20., base]
+    );
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/metric-choice-leading.with.rs"));
+    const OLD: Links = include!(concat!(
+        env!("OUT_DIR"),
+        "/metric-choice-leading.without.rs"
+    ));
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            metric: OLD.styles.unwrap().metric,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/metric-choice-leading.plan"
+    )))
+    .unwrap();
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
+}
+
+#[test]
+fn direct_helper_height_needs_no_mount_table() {
+    let links = columns!("direct-helper-leading", base, &["direct"], &[base]);
+    assert_eq!(links.selection() & MOUNTED_STYLE, 0);
+}

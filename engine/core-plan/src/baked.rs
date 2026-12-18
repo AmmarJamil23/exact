@@ -52,15 +52,13 @@ impl Mounted {
             Literal::Str(s) => Value::str(s),
             Literal::Bool(b) => Value::Bool(b),
         };
-        if prop != StylePropId::LINE_HEIGHT {
-            return (unit.parse)(&self.plan, binding, &value);
-        }
-        let declaration = column
-            .and_then(|c| unit.metric?(&self.plan, binding, &value, c))
-            .or_else(|| (unit.parse)(&self.plan, binding, &value))
-            .or_else(|| (unit.line_height?.open?)(&self.plan, binding, &value))?;
-        match declaration {
-            Declaration::Set(v) if unit.missing_environment(prop, v).is_some() => None,
+        match unit.reader(*column)(&self.plan, binding, &value)? {
+            Declaration::Set(v)
+                if prop == StylePropId::LINE_HEIGHT
+                    && unit.missing_environment(prop, v).is_some() =>
+            {
+                None
+            }
             d => Some(d),
         }
     }
@@ -269,14 +267,14 @@ pub(crate) fn region_value(
     b: &BindingsRow,
     prop: StylePropId,
     v: &Value,
-    unit: Option<&crate::StyleUnit>,
+    styles: crate::regions::Styles<'_>,
 ) -> Option<()> {
-    let names = unit.and_then(|unit| unit.named);
+    let names = styles.and_then(|(unit, _)| unit.named);
     if scalar(prop, v, names).is_some() {
         return Some(());
     }
-    let unit = unit?;
-    match (unit.parse)(p, b, v)? {
+    let (unit, column) = styles?;
+    match unit.reader(column)(p, b, v)? {
         Declaration::Set(value) if unit.missing_environment(prop, value).is_some() => None,
         Declaration::Clear if table_clear(v).is_none() => Some(()),
         Declaration::Clear | Declaration::Set(_) => unit.baked.map(drop),
@@ -366,7 +364,8 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                 {
                     continue;
                 }
-                if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, unit.parse) {
+                let parse = unit.reader(links.style_column);
+                if let Some(forms) = crate::guarded_forms::<SELECT>(p, &b, parse) {
                     for (v, d) in forms {
                         let value = match d {
                             Declaration::Clear if table_clear(&v).is_some() => None,

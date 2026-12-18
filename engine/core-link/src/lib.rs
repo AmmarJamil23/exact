@@ -910,7 +910,7 @@ fn style_entries(
     // A product whose plan has a guard that calls reads each binding's alternatives, and
     // bakes them, by the links that admit the call.
     let guarded = choices & exact_core_plan::GUARD_CALLS != 0;
-    for (index, b) in p.bindings.iter().enumerate() {
+    'bindings: for (index, b) in p.bindings.iter().enumerate() {
         if exact_core_plan::bound_overflow(p, &b)
             && !used_overflows.get(index).copied().unwrap_or(false)
         {
@@ -1104,53 +1104,62 @@ fn style_entries(
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
         let field = paint::field(id.name());
         let paint = field.is_some() || id == StyleId::PlaceholderColor;
-        // A straight-line helper can name a base length even without a literal sibling.
-        let fixed = (id == StyleId::LineHeight && literal.is_none())
-            .then(|| exact_core_plan::fixed_template(p, &b))
-            .flatten();
-        if let Some(v) = literal.as_ref().or(fixed.as_ref()) {
+        let mut emit = |v: &Value, d: Declaration, column: Option<StyleColumn>| -> Option<()> {
+            let expr = render_decl(d)?;
+            let (rows, inputs, pattern) = if let Some(col) = column {
+                let not = if b.written { "" } else { "!" };
+                let pattern = format!("({}, {col:?}) if {not}b.written", b.id);
+                (&mut metrics, &mut metric_inputs, pattern)
+            } else {
+                let pattern = format!("{} if b.written == {}", b.id, b.written);
+                (&mut arms, &mut theme_inputs, pattern)
+            };
+            for (alias, guard) in style::guards(p, &b, v, inputs)? {
+                rows.insert((alias, format!("{pattern} && {guard} => Some({expr}),")));
+            }
+            Some(())
+        };
+        let forms = || exact_core_plan::guarded_forms::<STYLE_CHOICES>(p, &b, parse_fn);
+        let height = id == StyleId::LineHeight && literal.is_none() && forms().is_none();
+        // A restored slot can name both authored calculations and new scalar lengths.
+        // Base lengths need their own declaration in every supported host column.
+        let (known, closed) = if height {
+            exact_core_plan::LineHeights::known(p, &b)
+        } else {
+            Default::default()
+        };
+        for v in literal.iter().chain(&known) {
             let mut decided = false;
             for &col in metric_cols {
                 if let Some(decl) = metric(p, &b, v, col) {
                     named |= matches!(decl, Declaration::Set(v) if v.named_font().is_some());
                     lengths |= matches!(decl, Declaration::Set(StyleValue::LengthRamp(_)));
                     paints |= paint && matches!(decl, Declaration::Paint(_));
-                    let expr = render_decl(decl)?;
-                    let not = if b.written { "" } else { "!" };
-                    for (alias, guard) in style::guards(p, &b, v, &mut metric_inputs)? {
-                        metrics.insert((
-                            alias,
-                            format!(
-                                "({}, {col:?}) if {not}b.written && {guard} => Some({expr}),",
-                                b.id
-                            ),
-                        ));
-                    }
+                    emit(v, decl, Some(col))?;
                     decided = true;
                 }
             }
-            if decided {
-                if fixed.is_some() {
-                    computed = true;
-                    line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
-                }
+            if decided && literal.is_some() {
                 baked = true;
-                continue;
+                continue 'bindings;
+            }
+            if !decided && height {
+                emit(v, parse_fn(p, &b, v)?, None)?;
             }
         }
-        let mut arm = |v: &Value, d: Declaration| -> Option<()> {
-            let expr = render_decl(d)?;
-            for (alias, guard) in style::guards(p, &b, v, &mut theme_inputs)? {
-                arms.insert((
-                    alias,
-                    format!(
-                        "{} if b.written == {} && {guard} => Some({expr}),",
-                        b.id, b.written
-                    ),
-                ));
+        if height {
+            computed = true;
+            table_choices.insert(exact_plan::BindingsId(index as u32));
+            if closed {
+                line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
+            } else {
+                open_scalar = true;
+                body |= exact_core_plan::may_return_unit(p, &b, "rem");
+                line_height = Some(style::line_height_reader(p));
             }
-            Some(())
-        };
+            continue;
+        }
+        let mut arm = |v: &Value, d| emit(v, d, None);
         if let Some(declaration) = exact_core_plan::linked_declaration(p, &b, base_links) {
             let v = literal.as_ref()?;
             baked |= !matches!(declaration, Declaration::Clear)
@@ -1180,8 +1189,7 @@ fn style_entries(
         }
         let edge = style_operand(id)
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());
-        let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
-        let Some(forms) = forms(p, &b, parse_fn) else {
+        let Some(forms) = forms() else {
             if literal.is_none() {
                 if let Some(field) = field.filter(|f| f.supports_open_scalar()) {
                     paints = true;
@@ -1206,17 +1214,6 @@ fn style_entries(
                         && exact_core_plan::may_return_unit(p, &b, "%")
                     {
                         table_choices.insert(binding);
-                    }
-                    if id == StyleId::LineHeight {
-                        table_choices.insert(binding);
-                        if let Some(v) = fixed {
-                            arm(&v, parse_fn(p, &b, &v)?)?;
-                            line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
-                        } else {
-                            body |= exact_core_plan::may_return_unit(p, &b, "rem");
-                            line_height = Some(style::line_height_reader(p));
-                        }
-                        continue;
                     }
                     if let Some(v) = exact_core_plan::fixed_template(p, &b) {
                         if let Some(

@@ -90,6 +90,18 @@ impl LineHeights {
             prepare: StyleUnit::prepare_height::<true, true>,
         }
     }
+    /// Collect authored line heights and report whether the list is exhaustive.
+    /// A restored setting can still read its initializer and the plan's literal writes.
+    pub fn known(p: &Plan, b: &BindingsRow) -> (Vec<Value>, bool) {
+        let mut values = Vec::new();
+        let mut add = |v| {
+            values.push(v);
+            Some(())
+        };
+        let closed = guarded_values::<{ crate::GUARD_CALLS }>(p, b, &mut add)
+            .or_else(|| crate::fixed_template(p, b).and_then(add));
+        (values, closed.is_some())
+    }
     pub fn needs_theme(p: &Plan) -> bool {
         p.theme.iter().any(|row| matches!(row.kind, 1 | 2))
     }
@@ -159,28 +171,44 @@ impl StyleUnit {
         bind(p, b, self.parse)
     }
 
+    pub(crate) fn reader(
+        &self,
+        column: Option<crate::StyleColumn>,
+    ) -> impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration> {
+        let (metric, parse) = (self.metric, self.parse);
+        let open = self.line_height.and_then(|reader| reader.open);
+        move |p, b, v| {
+            if b.id != crate::vocab::StyleId::LineHeight as u16 {
+                return parse(p, b, v);
+            }
+            column
+                .and_then(|c| metric?(p, b, v, c))
+                .or_else(|| parse(p, b, v))
+                .or_else(|| open?(p, b, v))
+        }
+    }
+
     fn prepare_height<const OPEN: bool, const THEMED: bool>(
         &self,
         p: &Plan,
         b: &BindingsRow,
         column: Option<crate::StyleColumn>,
     ) -> Option<Binding> {
-        if guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some() {
-            return self.bind?(p, b, self.parse);
-        }
-        if let Some(value) = crate::fixed_template(p, b) {
-            let declaration = column
-                .and_then(|c| self.metric?(p, b, &value, c))
-                .or_else(|| (self.parse)(p, b, &value))?;
-            match declaration {
+        let parse = self.reader(column);
+        let (known, closed) = LineHeights::known(p, b);
+        let mut forms = Alternatives::default();
+        for v in known {
+            let d = parse(p, b, &v)?;
+            match d {
                 Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
                 Declaration::Clear => {}
                 _ => return None,
             }
-            let mut forms = Alternatives::default();
-            forms
-                .strings
-                .insert(value.as_str()?.to_owned(), declaration);
+            if closed {
+                forms.insert(v, d)?;
+            }
+        }
+        if closed {
             return Some(Box::new(forms));
         }
         if !OPEN
@@ -191,8 +219,7 @@ impl StyleUnit {
         }
         Some(Box::new(DynamicStyle {
             binding: *b,
-            parse: self.parse,
-            open_height: self.line_height?.open,
+            parse,
             tracked: None,
         }))
     }
@@ -341,7 +368,6 @@ fn dynamic_style(
         Box::new(DynamicStyle {
             binding: *b,
             parse,
-            open_height: None,
             tracked,
         }) as Binding
     })
@@ -817,14 +843,13 @@ fn choice_scalar(d: &Declaration, height: bool) -> Result<u32, CoreFault> {
     }
 }
 
-struct DynamicStyle {
+struct DynamicStyle<F> {
     binding: BindingsRow,
-    parse: StyleLink,
-    open_height: Option<StyleLink>,
+    parse: F,
     tracked: Option<(u16, bool)>,
 }
 
-impl BoundStyle for DynamicStyle {
+impl<F: Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>> BoundStyle for DynamicStyle<F> {
     fn publish(
         &self,
         plan: &Plan,
@@ -839,16 +864,7 @@ impl BoundStyle for DynamicStyle {
         let d = if matches!(value, Value::Option(None)) {
             Declaration::Clear
         } else {
-            (self.parse)(plan, &self.binding, value)
-                .or_else(|| {
-                    let read = self.open_height?;
-                    read(plan, &self.binding, value).or_else(|| {
-                        let word = literal::Literal::Str(value.as_str()?);
-                        turn.baked_style(None, P::LINE_HEIGHT, self.binding.written, word)
-                            .map(Declaration::Set)
-                    })
-                })
-                .ok_or(CoreFault::InvalidPlan)?
+            (self.parse)(plan, &self.binding, value).ok_or(CoreFault::InvalidPlan)?
         };
         if let Some((id, height)) = self.tracked {
             let scalar = choice_scalar(&d, height)?;
@@ -881,6 +897,15 @@ pub fn bind_guarded_border(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Optio
 struct BorderBinding(u16, bool, Alternatives);
 
 impl Alternatives {
+    fn insert(&mut self, value: Value, d: Declaration) -> Option<()> {
+        match value {
+            Value::Option(None) => self.none.replace(d),
+            Value::Number(n) => self.numbers.insert(n.to_bits(), d),
+            s => self.strings.insert(s.as_str()?.to_owned(), d),
+        };
+        Some(())
+    }
+
     fn get(&self, value: &Value) -> Result<&Declaration, CoreFault> {
         match value {
             Value::Option(None) => self.none.as_ref(),
@@ -961,7 +986,7 @@ impl Declaration {
 pub(crate) fn alternatives<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
-    parse: StyleLink,
+    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Alternatives> {
     let mut out = Alternatives::default();
     guarded_values::<SELECT>(p, b, |v: Value| {
@@ -970,12 +995,7 @@ pub(crate) fn alternatives<const SELECT: u32>(
         if matches!(d, Declaration::Invalid(_)) && !p.regions.is_empty() {
             return None;
         }
-        match v {
-            Value::Option(None) => out.none.replace(d),
-            Value::Number(n) => out.numbers.insert(n.to_bits(), d),
-            s => out.strings.insert(s.as_str()?.to_owned(), d),
-        };
-        Some(())
+        out.insert(v, d)
     })?;
     Some(out)
 }
@@ -999,7 +1019,7 @@ pub fn forms(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Vec<(Value, 
 pub fn guarded_forms<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
-    parse: StyleLink,
+    parse: impl Fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>,
 ) -> Option<Vec<(Value, Declaration)>> {
     let a = alternatives::<SELECT>(p, b, parse)?;
     let numbers = a
