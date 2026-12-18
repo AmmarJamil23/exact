@@ -131,8 +131,27 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
       captureSnapshot(game, out, { delivery });
       expect(readFileSync(join(out, 'dist'), 'utf8')).toContain('RADIUS');
       expect(readFileSync(join(out, 'web', 'dist'), 'utf8')).toBe('level one');
-      expect(existsSync(join(out, 'dist-kept'))).toBe(false);
+      expect(existsSync(join(out, 'dist-kept'))).toBe(delivery);
     }
+  });
+
+  test('level data in dist reaches both Mac builds even when the page writes elsewhere', () => {
+    const dir = makeTemp('exact-levels-');
+    const checked = makeTemp('exact-checked-');
+    const player = makeTemp('exact-player-');
+    const game = { dir, own: true, engine: ENGINE };
+    for (const root of ['dist', 'web/dist']) {
+      mkdirSync(join(dir, root), { recursive: true });
+      writeFileSync(join(dir, root, 'levels.bin'), root);
+    }
+    const first = captureSnapshot(game, checked, { delivery: true });
+    const second = captureSnapshot({ ...game, dir: checked }, player, { delivery: true });
+    expect(first.digest).toBe(second.digest);
+    for (const root of ['dist', 'web/dist']) {
+      expect(readFileSync(join(player, root, 'levels.bin'), 'utf8')).toBe(root);
+    }
+    writeFileSync(join(checked, 'dist/levels.bin'), 'edited');
+    expect(captureSnapshot({ ...game, dir: checked }, player, { delivery: true }).digest).not.toBe(first.digest);
   });
 
   test('a test linked from elsewhere is never silently omitted from a delivery', () => {

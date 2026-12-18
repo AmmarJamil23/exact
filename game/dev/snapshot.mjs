@@ -21,9 +21,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ownManifest, seedLock } from './new.mjs';
 import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
-const SKIP_DIRS = new Set(['dist', 'dist-kept', 'web/dist', 'web/dist-kept', 'node_modules', '.git']);
-
-/** The source and any stale files at the destination must use the same spelling. */
+/** A delivery may compile data from dist even when the web page writes elsewhere. */
 function collectTree(root, mode, dir = root, out = new Map()) {
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
@@ -34,8 +32,9 @@ function collectTree(root, mode, dir = root, out = new Map()) {
     const reserved = rel.toLowerCase();
     if ((reserved === 'engine' || reserved === 'target') &&
         (rel === reserved || lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === lstatSync(full).ino)) continue;
-    if (mode !== 'existing' && entry.isDirectory() && SKIP_DIRS.has(rel)) continue;
     if (entry.isDirectory()) {
+      if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules')) continue;
+      if (mode === 'preview' && /^(web\/)?dist(-kept)?$/.test(rel)) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
       collectTree(root, mode, full, out);
       if (mode === 'existing') out.set(rel, 'directory');
