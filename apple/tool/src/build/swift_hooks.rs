@@ -390,6 +390,7 @@ impl SwiftHooks {
     }
 
     pub(super) fn emit(&self, out: &mut String) {
+        self.emit_scroll_positions(out);
         let base = if self.scroll_touch {
             "SceneTapScroll"
         } else {

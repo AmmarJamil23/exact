@@ -203,11 +203,7 @@ extension SessionView {
       var containers = Set<Int64>()
       let (entryNodes, navChanged) = (Set<UInt32>(), false)
     #endif
-    #if SCROLL && NATIVE_HINTS
-      let writes = ScrollPositionWrites(revision.scroll_positions, replacing: replaced) {
-        snapshot.row($0, .scrollposition)
-      }
-    #endif
+    let writes = ScrollPositionWrites(revision, snapshot, replacing: replaced)
     let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map {
       UInt32(truncatingIfNeeded: $0.key)
     }
@@ -698,9 +694,7 @@ extension SessionView {
         for scroll in shortened { revealResizedEditor(scroll, in: self) }
       #endif
     #endif
-    #if SCROLL && NATIVE_HINTS
-      writes.apply(to: views)
-    #endif
+    writes.apply(to: views)
     #if NAV_CHROME
       let coverage =
         whole
