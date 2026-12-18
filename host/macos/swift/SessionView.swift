@@ -18,6 +18,7 @@ final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
+  var resolvedFonts = MacUpdateFonts()
   var views: [UInt32: NSView] = [:]
   var retiredViews = MacRetiredViews()
   var testIdSlots: [UInt32: UInt32] = [:]
@@ -161,6 +162,7 @@ final class SessionView: NSView {
     cancelAppScrollReports(self)
     fieldStorage = nil
     retiredViews = MacRetiredViews()
+    resolvedFonts = MacUpdateFonts()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
@@ -844,7 +846,9 @@ final class SessionView: NSView {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil && (v is SceneTextView || v is SceneBoxView) {
+      if v.wantsUpdateLayer && v.layer != nil
+        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v))
+      {
         v.updateLayer()
       }
       materials.prepare(v)
@@ -922,6 +926,24 @@ final class SessionView: NSView {
         let parts = rawStep.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
           .map(String.init)
         guard let op = parts.first, !op.isEmpty else { continue }
+        let nodeId = parts.count >= 2 ? nodeByTestId(parts[1]) : nil
+        func timed(_ body: () -> Void) {
+          let t0 = CFAbsoluteTimeGetCurrent()
+          body()
+          timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+          stepsRun += 1
+        }
+        func finish(_ ok: Bool) {
+          if ok { stepsRun += 1 } else { missedSteps.append(rawStep) }
+        }
+        func onNode(_ body: (UInt32) -> Void) {
+          if let nodeId {
+            body(nodeId)
+            stepsRun += 1
+          } else {
+            missedSteps.append(rawStep)
+          }
+        }
         switch op {
         case "wait":
           if parts.count >= 2, let ms = Double(parts[1]), ms > 0 {
@@ -939,40 +961,23 @@ final class SessionView: NSView {
             return
           }
         case "press":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            let t0 = CFAbsoluteTimeGetCurrent()
-            _ = performAccessiblePress(id)
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          if let nodeId { timed { _ = performAccessiblePress(nodeId) } } else { finish(false) }
         case "bench-press":
           if parts.count >= 3, let count = Int(parts[2]) {
             for _ in 0..<count {
-              if let id = nodeByTestId(parts[1]) {
-                let t0 = CFAbsoluteTimeGetCurrent()
-                _ = performAccessiblePress(id)
-                timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-                stepsRun += 1
-              }
+              if let id = nodeByTestId(parts[1]) { timed { _ = performAccessiblePress(id) } }
             }
           }
         case "type":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]),
-            let session, let snapshot, let node = snapshot.node(id)
-          {
+          if let id = nodeId, let session, let snapshot, let node = snapshot.node(id) {
             // Allow empty value (`type:<testId>:`) so scripts can clear fields and verify
             // empty-state transitions (`B16`).
             let val = parts.count >= 3 ? parts[2] : ""
-            let t0 = CFAbsoluteTimeGetCurrent()
             let target = ExactSceneTarget(
               revision: snapshot.header.revision, node: id, generation: node.generation)
-            if postAppText(session, target, val, snapshot) { take() }
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-            stepsRun += 1
+            timed { if postAppText(session, target, val, snapshot) { take() } }
           } else {
-            missedSteps.append(rawStep)
+            finish(false)
           }
         case "resize":
           if parts.count >= 3, let w = Double(parts[1]), let h = Double(parts[2]), w > 0, h > 0,
@@ -989,7 +994,7 @@ final class SessionView: NSView {
             stepsRun += 1
           }
         case "scroll":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]), let y = Double(parts[2]) {
+          if parts.count >= 3, let id = nodeId, let y = Double(parts[2]) {
             let t0 = CFAbsoluteTimeGetCurrent()
             if scriptAppScroll(self, id, y) {
               timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
@@ -997,15 +1002,9 @@ final class SessionView: NSView {
             }
           }
         case "scroll-settle":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            if scriptAppScrollSettle(self, id) {
-              stepsRun += 1
-            }
-          }
+          if let id = nodeId, scriptAppScrollSettle(self, id) { stepsRun += 1 }
         case "hover":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]), let v = views[id],
-            v.window === pointerRoot.window
-          {
+          if let id = nodeId, let v = views[id], v.window === pointerRoot.window {
             let mid = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
             updatePointerTarget(windowPoint: mid)
             stepsRun += 1
@@ -1020,81 +1019,42 @@ final class SessionView: NSView {
               windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars,
               charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
             {
-              let t0 = CFAbsoluteTimeGetCurrent()
-              _ = dispatchMacKeyEvent(ev)
-              timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-              stepsRun += 1
+              timed { _ = dispatchMacKeyEvent(ev) }
             }
           }
         case "submit":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            let t0 = CFAbsoluteTimeGetCurrent()
-            deliverAppFieldSubmit(self, id)
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          if let nodeId { timed { deliverAppFieldSubmit(self, nodeId) } } else { finish(false) }
         case "focus":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            focusMacNodeById(id, notifyEngine: true)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          onNode { focusMacNodeById($0, notifyEngine: true) }
         case "blur":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
+          onNode {
             _ = window?.makeFirstResponder(self)
-            deliverMacNodeFocus(id, focused: false)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
+            deliverMacNodeFocus($0, focused: false)
           }
         case "select":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]),
-            let v = views[id], scriptMacSelectControl(v, parts[2])
-          {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          finish(
+            parts.count >= 3
+              && nodeId.flatMap({ views[$0] }).map({ scriptMacSelectControl($0, parts[2]) }) == true
+          )
         case "toggle":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]),
-            let v = views[id], scriptMacToggleControl(v)
-          {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          finish(nodeId.flatMap({ views[$0] }).map(scriptMacToggleControl) == true)
         case "range":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]),
-            let v = views[id], scriptMacRangeControl(v, parts[2])
-          {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          finish(
+            parts.count >= 3
+              && nodeId.flatMap({ views[$0] }).map({ scriptMacRangeControl($0, parts[2]) }) == true)
         case "contextmenu":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]), let v = views[id] {
-            let pt = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: self)
-            _ = triggerContextMenu(for: id, at: pt)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          finish(
+            nodeId.flatMap { id in
+              views[id].map { v in
+                _ = triggerContextMenu(
+                  for: id, at: v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: self))
+                return true
+              }
+            } == true)
         case "shortcut":
-          if parts.count >= 2, dispatchAppShortcutSpec(self, parts[1]) {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          finish(parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]))
         case "request-close":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            requestCloseAppDialog(self, id)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          onNode { requestCloseAppDialog(self, $0) }
         case "tab":
           window?.selectNextKeyView(nil)
           stepsRun += 1
