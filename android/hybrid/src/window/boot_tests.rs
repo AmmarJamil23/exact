@@ -304,3 +304,34 @@ fn root_settings_and_clock_belong_to_the_opening_window() {
     );
     assert!(!first.refresh_wall_clock(clock, 0));
 }
+
+#[test]
+fn restored_roles_keep_the_android_link_description() {
+    for role in ["kind", "displayRole"] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state kind = "button" persist
+  derive displayRole = kind
+  view:
+    text "Details" role={role} testId="details"
+"#
+        ))
+        .unwrap();
+        let store = Store::default();
+        store
+            .lock()
+            .unwrap()
+            .insert("kind".into(), r#""link""#.into());
+        let mut host = open_with_kept(&store, &plan, None);
+        host.take_and_acknowledge_delta().unwrap();
+        let snapshot = host.snapshot();
+        assert!(
+            snapshot
+                .all_reading_order()
+                .into_iter()
+                .any(|id| snapshot.role(id) == Some(exact_scene::Role::Link)),
+            "{role}"
+        );
+        assert!(exact_core_link::plan_uses_link_role(&plan), "{role}");
+    }
+}

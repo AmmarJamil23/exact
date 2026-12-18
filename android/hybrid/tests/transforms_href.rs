@@ -605,3 +605,18 @@ fn transforms_only_build_still_encodes_pointer_none_without_hrefs_cfg() {
         "wire textFlags bit 5 must encode pointer-events=none even when exact_hrefs is off"
     );
 }
+
+#[test]
+fn role_fallbacks_select_the_first_recognized_word() {
+    for (role, link) in [
+        ("button link", false),
+        ("future LINK", true),
+        ("link button", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    text \"Details\" role=\"{role}\"\n"
+        ))
+        .unwrap();
+        assert_eq!(exact_core_link::plan_uses_link_role(&plan), link, "{role}");
+    }
+}

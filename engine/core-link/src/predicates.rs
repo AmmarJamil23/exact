@@ -603,14 +603,14 @@ pub fn plan_uses_link_role(p: &Plan) -> bool {
         }
         let matches: fn(&str) -> bool = match PropId::from_wire(b.id) {
             Some(PropId::Href) => |word| !word.is_empty(),
-            Some(PropId::AccessibilityRole) => |word| {
-                word.split_ascii_whitespace()
-                    .any(|token| token.eq_ignore_ascii_case("link"))
-            },
+            Some(PropId::AccessibilityRole) => {
+                |word| exact_scene::Role::authored(word) == Ok(Some(exact_scene::Role::Link))
+            }
             _ => return false,
         };
+        // A restored role may differ from every literal in the new plan.
         let mut found = false;
-        !exact_core_plan::closed_words(p, &b, |word| found |= matches(word)) || found
+        !exact_core_plan::closed_string_words(p, &b, |word| found |= matches(word)) || found
     })
 }
 
