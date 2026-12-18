@@ -35,6 +35,14 @@ fn a_trailing_region_preserves_the_direct_line_height_diagnostic() {
     );
 }
 
+fn first_row_height(session: &Session) -> f32 {
+    let root = session.reader().node_at(0).unwrap().id;
+    let row = session.reader().child_order(root).get(0).unwrap();
+    let style = session.core().computed_style(row).unwrap();
+    let font = style.text.size(style.font_size);
+    style.text.start.line_height(font).unwrap()
+}
+
 #[test]
 fn regional_line_heights_check_restored_defaults_before_mount_and_open_writes_at_commit() {
     let source = r#"component App:
@@ -49,7 +57,9 @@ fn regional_line_heights_check_restored_defaults_before_mount_and_open_writes_at
     let plan = compile(source);
     let mut session =
         exact_core_link::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
+    assert_eq!(first_row_height(&session), 20.);
     session.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(first_row_height(&session), 24.);
     let direct = compile(
         &source
             .replace("24px", "1.5")
@@ -75,6 +85,7 @@ fn regional_line_heights_check_restored_defaults_before_mount_and_open_writes_at
     let mut session =
         exact_core_link::boot(&bad_write, 1, Default::default(), StyleColumn::Web).unwrap();
     let refused = session.action(ActionsId(0), &[]).unwrap_err();
+    assert_eq!(first_row_height(&session), 20.);
     assert!(
         format!("{refused:?}").contains("MalformedStyle"),
         "{refused:?}"
@@ -222,7 +233,9 @@ component App:
     let plan = compile(&source.replace("1.${s}", "1.${s}rem"));
     let mut session =
         exact_core_link::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
+    assert_eq!(first_row_height(&session), 24.);
     session.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(first_row_height(&session), 20.);
 }
 
 #[test]
