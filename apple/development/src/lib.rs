@@ -113,7 +113,7 @@ fn plan_alerts(plan: &exact_plan::Plan) -> bool {
 
 fn code_names_role(plan: &exact_plan::Plan, code: exact_plan::Code, role: &str) -> bool {
     use exact_plan::{Opcode, Operand, StrId};
-    let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
+    let bytes = plan.code_at(code);
     let mut at = 0;
     while at < bytes.len() {
         let Some(op) = Opcode::from_wire(bytes[at]) else {

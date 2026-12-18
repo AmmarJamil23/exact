@@ -100,8 +100,8 @@ fn scan_required_links(
         surface_answer |= name == "exactSurface";
     }
     each_unit(&mut |code| {
-        let (bytes, _) = plan.read_code(plan.code(code));
-        let mut reader = Reader::new(bytes);
+        let (bytes, _) = plan.read_code_at(code);
+        let mut reader = Reader::new(&bytes);
         while !reader.is_empty() {
             let Some(op) = reader.u8().ok().and_then(Opcode::from_wire) else {
                 break;
@@ -221,6 +221,8 @@ apple_links!(names);
 
 mod canvas;
 #[cfg(test)]
+mod paged_tests;
+#[cfg(test)]
 pub(crate) use canvas::canvas;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use canvas::drawing_worker;
@@ -228,7 +230,8 @@ pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, Canv
 
 pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
     use exact_plan::{Opcode, StrId};
-    let [op, index @ .., ret] = plan.read_code(plan.code(expr)).0 else {
+    let (bytes, _) = plan.read_code_at(expr);
+    let [op, index @ .., ret] = &*bytes else {
         return None;
     };
     if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
@@ -831,7 +834,7 @@ pub(crate) fn style_refusals_for_product(
                             StyleId::from_bit(b.id.into()),
                             Some(StyleId::OverflowWrap | StyleId::TextAlign)
                         )
-                        && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
+                        && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
                             .is_none()
                 })
             {
@@ -1050,7 +1053,7 @@ fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
 /// token, or it reads anything but constants.
 fn names_role(plan: &exact_plan::Plan, code: exact_plan::Code, roles: &[String]) -> bool {
     use exact_plan::{Opcode, Operand};
-    let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
+    let bytes = plan.code_at(code);
     let mut at = 0;
     while at < bytes.len() {
         let Some(op) = Opcode::from_wire(bytes[at]) else {
@@ -1428,7 +1431,7 @@ pub(crate) fn style_reads(
         .any(|b| {
             let code = b.expr;
             use exact_plan::{Opcode, Operand};
-            let bytes = &plan.code[code.offset as usize..(code.offset + code.len) as usize];
+            let bytes = plan.code_at(code);
             let mut at = 0;
             while at < bytes.len() {
                 let Some(op) = Opcode::from_wire(bytes[at]) else {

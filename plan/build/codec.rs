@@ -370,8 +370,8 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
     }
     let _ = writeln!(w, "        for r in &self.theme {{ if !design(r) {{ values[r.value.0 as usize] = false; }} }}");
     w.push_str(
-        r#"        let raw_code = self.code_pages.as_ref().map(|p| p.to_vec());
-        let code_slice: &[u8] = raw_code.as_deref().unwrap_or(&self.code);
+        r#"        let raw_code = self.code_bytes();
+        let code_slice: &[u8] = &raw_code;
         let mut r = Reader::new(code_slice);
         let mut whole = true;
         let mut code_strings = Vec::new();
@@ -495,7 +495,7 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
             }
         }
         if !code_slice.is_empty() {
-            let mut code = raw_code.unwrap_or_else(|| self.code.to_vec());
+            let mut code = raw_code.into_owned();
             if whole {
                 for (at, id) in code_strings {
                     code[at..at + 4].copy_from_slice(&ids[id].to_le_bytes());

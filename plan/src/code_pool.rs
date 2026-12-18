@@ -6,8 +6,33 @@
 //! block codec when that saves meaningful memory, and served through a small
 //! bounded LRU hot-page cache.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec::Vec};
 use core::{fmt, ops::Deref};
+
+impl crate::Plan {
+    /// Read the entire pool without retaining a flat copy or warming the page cache.
+    /// Use [`Self::code_at`] for a single body.
+    pub fn code_bytes(&self) -> Cow<'_, [u8]> {
+        match &self.code_pages {
+            Some(pages) => Cow::Owned(pages.to_vec()),
+            None => Cow::Borrowed(&self.code),
+        }
+    }
+
+    /// Detach this plan's bytecode for editing. Shared plans keep their pages.
+    pub fn code_mut(&mut self) -> &mut Vec<u8> {
+        if let Some(pages) = self.code_pages.take() {
+            self.code = Cow::Owned(pages.to_vec());
+        }
+        self.code.to_mut()
+    }
+
+    /// Install a rewritten pool without first decompressing the old one.
+    pub fn replace_code(&mut self, bytes: Vec<u8>) {
+        self.code_pages = None;
+        self.code = Cow::Owned(bytes);
+    }
+}
 
 /// Minimum bytecode pool size in bytes before paged compression is attempted.
 pub(crate) const PAGED_CODE_THRESHOLD: usize = 64 * 1024;

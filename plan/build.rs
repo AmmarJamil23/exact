@@ -844,7 +844,7 @@ fn main() {
     let _ = writeln!(w, "    pub strings: crate::pool::Strings,");
     let _ = writeln!(
         w,
-        "    /// Bytecode pool: borrowed from a static plan's bytes, else owned."
+        "    /// Flat storage only. Read with `code_at` or `code_bytes` and edit with `code_mut` or `replace_code`."
     );
     let _ = writeln!(w, "    pub code: alloc::borrow::Cow<'static, [u8]>,");
     let _ = writeln!(

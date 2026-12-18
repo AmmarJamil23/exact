@@ -70,7 +70,7 @@ pub fn interface(plan: &Plan) -> Result<Plan, String> {
     if !valid {
         return Err("Invalid code in a drawing plan.".into());
     }
-    fixed.code = code.into();
+    fixed.replace_code(code);
     for (index, used) in keep.into_iter().enumerate() {
         if !used {
             fixed.strings.set(index, "");

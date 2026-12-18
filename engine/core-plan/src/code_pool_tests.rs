@@ -160,3 +160,37 @@ fn owned_decode_compresses_cold_bytecode_while_mapped_stays_borrowed() {
         );
     }
 }
+
+#[test]
+fn resuming_a_paged_plan_appends_without_warming_the_original() {
+    let plan = large_action_plan(4, 20_000);
+    let paged =
+        Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&plan.encode()).unwrap();
+    assert!(paged.is_code_paged());
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(paged.clone());
+    let body = builder.constant(&Value::Bool(true));
+    assert_eq!(body.offset as usize, plan.code_len());
+    assert_eq!(
+        builder.plan().code_at(body),
+        [Opcode::Bool as u8, 1, Opcode::Return as u8]
+    );
+    assert_eq!(&*paged.code_bytes(), &*plan.code);
+    assert_eq!(paged.structure(), plan.structure());
+    assert_eq!(paged.code_cache_pages(), 0);
+    assert!(!paged.is_code_materialized());
+    assert_eq!(paged, plan);
+}
+
+#[test]
+fn the_presentation_interface_replaces_the_paged_pool() {
+    let plan = large_action_plan(4, 20_000);
+    let paged =
+        Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&plan.encode()).unwrap();
+    assert!(paged.is_code_paged());
+    let interface = crate::presentation::literals::interface;
+    let fixed = interface(&paged).unwrap();
+    let expected = interface(&plan).unwrap();
+    assert_eq!(fixed.code_len(), expected.code_len());
+    assert_eq!(fixed, expected);
+    assert!(!paged.is_code_materialized());
+}
