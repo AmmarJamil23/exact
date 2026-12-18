@@ -1025,6 +1025,8 @@ func macLabelInk(_ drawing: NSAppearance) -> CGColor {
   return ink ?? NSColor.labelColor.cgColor
 }
 
+private let macAppearanceNames: [NSAppearance.Name] = [.darkAqua, .aqua]
+
 func macViewIsDark(_ view: NSView) -> Bool {
-  macViewAppearance(view).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+  macViewAppearance(view).bestMatch(from: macAppearanceNames) == .darkAqua
 }
