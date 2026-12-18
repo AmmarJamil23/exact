@@ -249,7 +249,7 @@ pub(crate) fn prune_dead_mutation_runtime(
     }
     if !runtime.contains("field(") || runtime.matches("field(").count() == 1 {
         runtime = runtime.replace(
-            "function field(value,name,decode){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));if(!Object.hasOwn(value,name))throw Error('field `'+name+'` is missing');try{return decode(value[name]);}catch(error){throw Error('field `'+name+'`: '+error.message);}}",
+            "function field(value,name,decode,def){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));if(!Object.hasOwn(value,name)){if(def)return def();throw Error('field `'+name+'` is missing');}try{return decode(value[name]);}catch(error){throw Error('field `'+name+'`: '+error.message);}}",
             "",
         );
     }

@@ -72,6 +72,10 @@
         {
           "name": "ty",
           "codec": "idx:types"
+        },
+        {
+          "name": "default",
+          "codec": "bytes"
         }
       ]
     },

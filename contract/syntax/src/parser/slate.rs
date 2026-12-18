@@ -81,6 +81,13 @@ impl Parser<'_> {
                 shape: shape_name.clone(),
                 field: fname.clone(),
             })?;
+            if self.eat_punct("=") {
+                let def = self.expr()?;
+                self.names
+                    .vnext_mut()
+                    .field_defaults
+                    .insert((shape_name.clone(), fname.clone()), def);
+            }
             fields.push(Field {
                 name: fname,
                 ty,

@@ -40,39 +40,8 @@ pub fn typescript_exporting(
     // First-party storage declaration source; compiler needs no native runtime.
     out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
-    for (i, row) in plan.types.iter().enumerate() {
-        write!(out, "type T{i} = ").unwrap();
-        match row.kind {
-            TypeKind::Number => out.push_str("number"),
-            TypeKind::Bool => out.push_str("boolean"),
-            TypeKind::String => out.push_str(&string_type(plan, row)),
-            TypeKind::Unit => out.push_str("null"),
-            TypeKind::Option | TypeKind::List => {
-                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
-                write!(
-                    out,
-                    "T{}{}",
-                    elem.0,
-                    if row.kind == TypeKind::Option {
-                        " | null"
-                    } else {
-                        "[]"
-                    }
-                )
-                .unwrap();
-            }
-            TypeKind::Record => {
-                out.push_str("{ ");
-                for field in &plan.fields
-                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
-                {
-                    write!(out, "{}: T{}; ", quoted(plan.str(field.name)), field.ty.0).unwrap();
-                }
-                out.push('}');
-            }
-        }
-        out.push_str(";\n");
-    }
+    emit_type_rows(plan, 'T', false, &mut out)?;
+    emit_type_rows(plan, 'A', true, &mut out)?;
     emit_named_record_exports(plan, &mut out);
     let mutation_sources: BTreeSet<_> = plan
         .actions
@@ -142,7 +111,7 @@ pub fn typescript_exporting(
             }
             write!(out, "T{}", param.ty.0).unwrap();
         }
-        writeln!(out, "]; result: T{} }};", row.ty.0).unwrap();
+        writeln!(out, "]; result: A{}; settled: T{} }};", row.ty.0, row.ty.0).unwrap();
     }
     out.push_str(
         "}\n\n\
@@ -202,10 +171,12 @@ pub fn typescript_exporting(
          }\n\
          export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };\n\
          export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n\
+         /** A source's settled answer, with every defaulted field filled in (received by overlays and write replies). */\n\
+         export type Settled<S extends Source> = SourceMap[S]['settled'];\n\
          /** A send shown over a resource it `refreshes`, in send order: `reply` once its reply has landed. `answered`: it landed and this answer was asked after it, so the answer should include it; call `keep()` to go on showing it when the answer does not include it yet. */\n\
-         export type Write = { [S in Source]: { readonly id: number; readonly mutation: string; readonly source: S; readonly args: Args<S>; readonly reply?: Result<S>; readonly answered: boolean; keep(): void } }[Source];\n\
+         export type Write = { [S in Source]: { readonly id: number; readonly mutation: string; readonly source: S; readonly args: Args<S>; readonly reply?: Settled<S>; readonly answered: boolean; keep(): void } }[Source];\n\
          /** What a resource shows while writes affect it: its answer with them laid over it. Synchronous, with no effects; `undefined` shows the answer and stops showing every answered write. */\n\
-         export type Overlay = <S extends Source>(source: S, args: Args<S>, answer: Result<S>, writes: readonly Write[]) => Result<S> | undefined;\n",
+         export type Overlay = <S extends Source>(source: S, args: Args<S>, answer: Settled<S>, writes: readonly Write[]) => Result<S> | undefined;\n",
     );
     let rust: BTreeSet<_> = rust_sources.iter().map(|s| quoted(s)).collect();
     writeln!(
@@ -484,6 +455,60 @@ fn string_type(plan: &Plan, row: &TypesRow) -> String {
     string_union(&values)
 }
 
+fn emit_type_rows(
+    plan: &Plan,
+    prefix: char,
+    optional_defaults: bool,
+    out: &mut String,
+) -> Result<(), String> {
+    let quoted = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    for (i, row) in plan.types.iter().enumerate() {
+        write!(out, "type {prefix}{i} = ").unwrap();
+        match row.kind {
+            TypeKind::Number => out.push_str("number"),
+            TypeKind::Bool => out.push_str("boolean"),
+            TypeKind::String => out.push_str(&string_type(plan, row)),
+            TypeKind::Unit => out.push_str("null"),
+            TypeKind::Option | TypeKind::List => {
+                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
+                write!(
+                    out,
+                    "{prefix}{}{}",
+                    elem.0,
+                    if row.kind == TypeKind::Option {
+                        " | null"
+                    } else {
+                        "[]"
+                    }
+                )
+                .unwrap();
+            }
+            TypeKind::Record => {
+                out.push_str("{ ");
+                for field in &plan.fields
+                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
+                {
+                    let opt = if optional_defaults && field.default.len > 0 {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    write!(
+                        out,
+                        "{}{opt}: {prefix}{}; ",
+                        quoted(plan.str(field.name)),
+                        field.ty.0
+                    )
+                    .unwrap();
+                }
+                out.push('}');
+            }
+        }
+        out.push_str(";\n");
+    }
+    Ok(())
+}
+
 fn string_union(values: &[&str]) -> String {
     if values.is_empty() {
         "string".into()
@@ -626,6 +651,7 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
     const BUILTIN_EXPORTS: &[&str] = &[
         "Sources",
         "Answer",
+        "Settled",
         "MutationSource",
         "ResourceSource",
         "SourceMap",
