@@ -1065,3 +1065,170 @@ fn an_empty_page_can_start_reading_a_second_condition() {
         }
     }
 }
+
+#[test]
+fn keyed_rows_beside_virtual_window_reuse_unchanged_items() {
+    let p = contract::compile(
+        r#"component App:
+  state selected = 0
+  derive flags = range(30).map(i => i == selected)
+  action select:
+    selected = (selected + 1) % 30
+  view:
+    row:
+      column:
+        for active, i in flags key=i:
+          row:
+            text `item ${i}`
+            text (active ? "on" : "off") testId=`flag-${i}`
+      list virtualized=true height=96 width=120 estimated-item-height=24 testId="port":
+        for i in range(40) key=i:
+          view height=24:
+            text `row ${i}` testId=`wrow-${i}`
+"#,
+    )
+    .unwrap();
+    let mut sessions = core::array::from_fn(|_| panel_session(&p));
+    compare(&mut sessions);
+    refill(&mut sessions, 0.);
+    for _ in 0..3 {
+        let saved = action(&mut sessions, 0);
+        // 28 unchanged keyed rows (3 nodes each) plus the unchanged window column.
+        assert!(saved >= 28 * 3, "expected keyed row reuse, saved {saved}");
+    }
+}
+
+#[test]
+fn single_node_conditional_and_stateless_component_reuse_inner_siblings() {
+    let p = contract::compile_at_tier(
+        r#"component App:
+  state ready = true
+  state note = "a"
+  action edit:
+    note = note == "a" ? "b" : "a"
+  action toggle:
+    ready = !ready
+  view:
+    column:
+      if ready:
+        Shell(note=note)
+component Shell(note: string):
+  view:
+    row:
+      text note testId="note"
+      column:
+        for i in range(20) key=i:
+          text `fixed ${i}` testId=`fixed-${i}`
+      list virtualized=true height=96 width=120 estimated-item-height=24 testId="port":
+        for i in range(40) key=i:
+          view height=24:
+            text `row ${i}`
+"#,
+        contract::ComponentTier::Frames,
+    )
+    .unwrap();
+    let mut sessions = pair(&p, FRAMES);
+    refill(&mut sessions, 0.);
+    let saved = action(&mut sessions, 0);
+    assert!(saved >= 20, "expected inner sibling reuse, saved {saved}");
+    // Unmount and remount cleanly without losing parity or subsequent reuse.
+    action(&mut sessions, 1);
+    assert!(sessions[0].target("note").is_none());
+    action(&mut sessions, 1);
+    assert!(sessions[0].target("note").is_some());
+    refill(&mut sessions, 0.);
+    let saved_after_remount = action(&mut sessions, 0);
+    assert!(
+        saved_after_remount >= 20,
+        "expected reuse after remount, saved {saved_after_remount}"
+    );
+}
+
+#[test]
+fn tabbed_window_without_tab_props_preserves_sibling_reuse() {
+    let p = contract::compile(
+        r#"component App:
+  state open = false
+  action toggle:
+    open = !open
+  view:
+    main navigationKey="none" navigationBack="back" position="relative":
+      row role="tablist":
+        button role="tab" aria-selected=true aria-controls="panel-main" press=toggle:
+          text "Main"
+      if open:
+        text "drawer" testId="drawer"
+      column:
+        for i in range(20) key=i:
+          text `side ${i}`
+      column position="static" role="tabpanel" id="panel-main":
+        column navigationKey="none":
+          list virtualized=true height=96 width=120 estimated-item-height=24 testId="port":
+            for i in range(40) key=i:
+              view height=24:
+                text `row ${i}`
+"#,
+    )
+    .unwrap();
+    let links = crate::Links {
+        regions: Some(crate::TAB_REGIONS),
+        columns: Some(&crate::TAB_COLUMNS),
+        ..crate::DYNAMIC
+    };
+    let mut sessions = pair(&p, links);
+    refill(&mut sessions, 0.);
+    // First turn after boot's panel-opening pass seeds sibling parts; later turns reuse them.
+    action(&mut sessions, 0);
+    let saved = action(&mut sessions, 0);
+    assert!(
+        saved >= 20,
+        "non-tab window should not disable sibling reuse, saved {saved}"
+    );
+    let saved = action(&mut sessions, 0);
+    assert!(
+        saved >= 20,
+        "subsequent turns should keep reusing siblings, saved {saved}"
+    );
+}
+
+#[test]
+fn window_row_with_multiple_reactive_checks_skips_unchanged_hover_rows() {
+    let p = contract::compile(
+        r##"component App:
+  state hovered = 0
+  action next:
+    hovered = (hovered + 1) % 6
+  view:
+    column width=300 height=264:
+      text "Header" height=24
+      list virtualized=true height=240 width=300 estimated-item-height=24 testId="port":
+        for i in range(60) key=i:
+          row height=24 background-color=(i == hovered ? "#222222" : "#111111"):
+            text `item ${i}` color=(i == hovered ? "#ffffff" : "#888888")
+            if i == hovered:
+              text "active" testId=`act-${i}`
+"##,
+    )
+    .unwrap();
+    let mut s = boot_selected(&p, 1, Default::default(), "/", 0., crate::DYNAMIC).unwrap();
+    let port = s.target("port").unwrap();
+    let _ = s.report_window(port, 0.).unwrap();
+    if let Some(rev) = s.take_revision() {
+        s.acknowledge(rev.epoch).unwrap();
+    }
+    for next_idx in [1usize, 2, 3] {
+        let before = s.state.as_ref().unwrap().evaluations;
+        s.action(ActionsId(0), &[]).unwrap();
+        if let Some(rev) = s.take_revision() {
+            s.acknowledge(rev.epoch).unwrap();
+        }
+        let evaluated = s.state.as_ref().unwrap().evaluations - before;
+        // Only the old hovered row (3 nodes) and new hovered row (4 nodes) render.
+        assert!(
+            evaluated <= 8,
+            "unchanged mounted rows should skip re-render, evaluated {evaluated} nodes"
+        );
+        assert!(s.target(&format!("act-{next_idx}")).is_some());
+        assert!(s.target(&format!("act-{}", next_idx - 1)).is_none());
+    }
+}

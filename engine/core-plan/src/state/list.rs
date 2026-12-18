@@ -382,9 +382,7 @@ const FNS: rows::Fns = rows::Fns {
         let (nodes, list) = List::new(site, program, p, scope, previous, writes, live, MAX_STRING)?;
         Ok((nodes, Box::new(list)))
     },
-    placed: |stored, turn, parent| {
-        list_mut(stored).prime(turn, parent);
-    },
+    placed: |stored, turn, parent| list_mut(stored).prime(turn, parent),
     turn: |stored, program, p, turn, parent, scope, changed, previous, writes| {
         let patch = list(stored).stage(
             None, program, p, turn, parent, scope, changed, previous, writes,
@@ -392,13 +390,9 @@ const FNS: rows::Fns = rows::Fns {
         Ok(Some(Box::new(patch)))
     },
     install: |stored, patch, live| {
-        let patch = *patch.downcast::<Patch>().expect("window patch");
-        patch.install(list_mut(stored), live);
+        (*patch.downcast::<Patch>().expect("window patch")).install(list_mut(stored), live);
     },
-    reads_any: |stored, cells| {
-        let list = list(stored);
-        list.reads_any(cells)
-    },
+    reads_any: |stored, cells| list(stored).reads_any(cells),
     reads_index: rows::reads_index,
     #[cfg(test)]
     rendered: |patch| {
@@ -752,24 +746,25 @@ impl List {
     /// Take the rows whose keys ran or were pushed/popped into the membership, in place
     /// once this list alone holds it.
     fn fold(&mut self) {
-        if self.staged_pop_front > 0 {
-            let prefix = Rc::make_mut(&mut self.prefix);
-            let keep = prefix.len() - self.staged_pop_front;
-            prefix.truncate(keep);
-            self.staged_pop_front = 0;
-        }
-        if !self.staged_prefix.is_empty() {
-            Rc::make_mut(&mut self.prefix).extend(self.staged_prefix.drain(..));
-        }
-        if self.staged_pop_back > 0 {
-            let suffix = Rc::make_mut(&mut self.suffix);
-            let keep = suffix.len() - self.staged_pop_back;
-            suffix.truncate(keep);
-            self.staged_pop_back = 0;
-        }
-        if !self.staged_suffix.is_empty() {
-            Rc::make_mut(&mut self.suffix).extend(self.staged_suffix.drain(..));
-        }
+        let fold_end = |buf: &mut Rc<Vec<Keyed>>, pop: &mut usize, staged: &mut Vec<Keyed>| {
+            if *pop > 0 {
+                let target = Rc::make_mut(buf);
+                target.truncate(target.len() - core::mem::take(pop));
+            }
+            if !staged.is_empty() {
+                Rc::make_mut(buf).extend(staged.drain(..));
+            }
+        };
+        fold_end(
+            &mut self.prefix,
+            &mut self.staged_pop_front,
+            &mut self.staged_prefix,
+        );
+        fold_end(
+            &mut self.suffix,
+            &mut self.staged_pop_back,
+            &mut self.staged_suffix,
+        );
         if self.fresh.is_empty() {
             return;
         }
@@ -840,17 +835,24 @@ impl List {
                         (count > 0).then(|| old.clamp(old_start, old_start + count - 1))
                     });
                 }
-                let finish = |list: &mut Self, index: &SizeIndex, ran| -> Result<_, Trap> {
-                    if let (Some(anchor), Some((port, ..))) = (&run_anchor, list.port) {
-                        let resolve = |i: usize| (count > 0).then(|| new_start + (i - old_start));
-                        list.apply_anchor(
-                            index
-                                .restore_anchor(anchor, port, resolve)
-                                .map_err(corrupt)?,
-                        );
-                    }
-                    Ok((ran, visits))
-                };
+                let finish =
+                    |list: &mut Self, index: &mut SizeIndex, shift: bool, ran| -> Result<_, Trap> {
+                        if body_changed
+                            || shift && (program.positions || !list.measured_reads.rows.is_empty())
+                        {
+                            list.invalidate(index).map_err(corrupt)?;
+                        }
+                        if let (Some(anchor), Some((port, ..))) = (&run_anchor, list.port) {
+                            let resolve =
+                                |i: usize| (count > 0).then(|| new_start + (i - old_start));
+                            list.apply_anchor(
+                                index
+                                    .restore_anchor(anchor, port, resolve)
+                                    .map_err(corrupt)?,
+                            );
+                        }
+                        Ok((ran, visits))
+                    };
                 // Pure append: `old_start == 0, new_start == 0, count == old_len < found.len`.
                 if old_start == 0 && new_start == 0 && count == old_len && found.len > old_len {
                     let ran = found.keyed.len() as u64;
@@ -861,10 +863,7 @@ impl List {
                         self.staged_suffix.push(row);
                     }
                     self.edge_armed = true;
-                    if body_changed {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, ran);
+                    return finish(self, &mut index, false, ran);
                 }
                 // Pure prepend: `old_start == 0, new_start == delta, count == old_len`.
                 if old_start == 0
@@ -881,10 +880,7 @@ impl List {
                     }
                     self.start_armed = true;
                     // Measured reads are held by index, which a prepend shifts.
-                    if body_changed || program.positions || !self.measured_reads.rows.is_empty() {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, ran);
+                    return finish(self, &mut index, true, ran);
                 }
                 // Pure pop_back from suffix buffer.
                 if old_start == 0
@@ -893,16 +889,12 @@ impl List {
                     && found.len < old_len
                     && old_len - found.len <= self.suffix.len() - self.staged_pop_back
                 {
-                    let pop = old_len - found.len;
                     for row in found.len..old_len {
                         index.pop_back().map_err(corrupt)?;
                         self.measured_reads.forget(row);
                     }
-                    self.staged_pop_back += pop;
-                    if body_changed {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, 0);
+                    self.staged_pop_back += old_len - found.len;
+                    return finish(self, &mut index, false, 0);
                 }
                 // Pure pop_front from prefix buffer.
                 if new_start == 0
@@ -916,10 +908,7 @@ impl List {
                     }
                     self.staged_pop_front += old_start;
                     // Measured reads are held by index, which a removal at the front shifts.
-                    if body_changed || program.positions || !self.measured_reads.rows.is_empty() {
-                        self.invalidate(&mut index).map_err(corrupt)?;
-                    }
-                    return finish(self, &index, 0);
+                    return finish(self, &mut index, true, 0);
                 }
             }
         }
@@ -1206,6 +1195,7 @@ impl List {
         #[cfg(debug_assertions)]
         let mut item_comparisons = 0;
         let mut children = Vec::with_capacity(window.len());
+        let mut scratch = exact_core_eval::Scratch::default();
         for child in window {
             let prior = prior_mount(child);
             let held = prior.map(|at| &old.mounted[at]);
@@ -1233,8 +1223,9 @@ impl List {
                         })
                         || enclosing_changed
                         || self.row_written(b, writes)
-                        || held
-                            .is_some_and(|m| m.facts.changed(self, b, program, p, scope, changed))
+                        || held.is_some_and(|m| {
+                            m.facts.changed(self, b, p, scope, &mut scratch, changed)
+                        })
                 }
                 (a, b) => a != Some(b),
             };
