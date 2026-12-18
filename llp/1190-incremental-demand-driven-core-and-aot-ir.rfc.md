@@ -229,6 +229,12 @@ levels suffice for a 32-bit count. Iteration allocates nothing, including
 across split blocks and rows with no rendered width. A reconciliation
 reuses one buffer of child slots across the sibling groups it visits.
 
+A placement takes only the receipt fields from each edit before
+applying the keyed receipt. It then reads the bindings and children
+from the same edits in order. Placing 16 unchanged labels needs at
+most 17 allocations, one for the receipt and one per row for its
+scalars (`keyed_placement_reuses_the_edits_for_publication`).
+
 Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
 for the row, including zero (`seeded_bound_field_capacity_excludes_text_and_test_id`).
@@ -889,6 +895,14 @@ the same key updates the item used on the next shared edit
 Nested regions can switch readers even at the same charge, so a render
 that replaces one rebuilds the occurrence record
 (`stationary_row_switches_its_nested_readers_at_equal_charge`).
+
+Stationary leaves with matching fields may keep their field storage.
+Compare field order, presence and value bits. Stop checking after the
+first mismatch in a render so that only one changing row repeats a
+comparison during publication. Labels and test identifiers still go
+through the keyed receipt. When two leaf labels change and the second
+height changes, the first leaf keeps its field storage
+(`stationary_labels_keep_only_identical_field_storage`).
 
 When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.
