@@ -196,10 +196,12 @@ pub(super) fn boot_question<const SELECT: u32>(
             state.graph.slots[index].value =
                 exact_core_data::Failure::option(data.cause(resource, &question));
         }
-        if matches!(
-            question,
-            Question::Sample(_) | Question::Baked { .. } | Question::Rejected { .. }
-        ) {
+        if !state.route_guards.is_empty()
+            && matches!(
+                question,
+                Question::Sample(_) | Question::Baked { .. } | Question::Rejected { .. }
+            )
+        {
             state.settled_guard_resources.insert(resource);
         }
         questions.insert(resource, question);
