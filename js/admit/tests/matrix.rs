@@ -4,6 +4,25 @@
 use exact_js_admit::*;
 
 #[test]
+fn seeded_native_intl_distinguishes_type_names_and_runtime_values() {
+    let check = |src: &str| check_standalone(src, GrantedCapabilities::default());
+    check("export function read(Intl: string): string { return Intl; }").unwrap();
+    check("export function read(f: Intl.NumberFormat) { return f.format(1); }").unwrap();
+    for expression in [
+        "globalThis.Intl.NumberFormat",
+        "globalThis['Intl'].DateTimeFormat",
+        "Intl.DateTimeFormat",
+        "value.toLocaleDateString('en-US')",
+        "value.toLocaleTimeString('en-US')",
+    ] {
+        let source = format!("export function read(value: Date) {{\n  return {expression};\n}}");
+        let finding = check(&source).expect_err(expression);
+        assert_eq!(finding.line, 2);
+        assert!(finding.reason.contains("formatDate"), "{finding:?}");
+    }
+}
+
+#[test]
 fn seeded_sqlite_open_is_refused_only_as_a_grant() {
     let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
     let control = r#"
@@ -77,6 +96,34 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
         assert!(rep.passed(), "expected pass for {origin:?}: {rep:?}");
         assert_eq!(rep.guarded_probes.len(), 3);
         assert_eq!(rep.bridged_e14.len(), 3);
+    }
+}
+
+#[test]
+fn seeded_stateless_entry_refuses_timer_grants() {
+    let path = std::path::Path::new("app.ts");
+    let delay = r#"export const grants = "clock\ntimers\ncrypto.random";
+        export async function delay() {
+            return new Promise(done => setTimeout(() => done("ready"), 10));
+        }"#;
+    let error = check_app_grants(delay).unwrap_err();
+    assert_eq!(&delay[error.range], delay.lines().next().unwrap());
+    assert!(error.message.contains("timers") && error.message.contains("stateless"));
+    assert!(error.message.contains("after("));
+
+    let supplied = GrantedCapabilities {
+        timers: true,
+        ..Default::default()
+    };
+    for (source, grants) in [
+        (delay, Default::default()),
+        ("export const grants = `timers`;", Default::default()),
+        ("export function run() {}", supplied),
+    ] {
+        assert_eq!(
+            entry_source(path, source, grants).unwrap_err(),
+            error.message
+        );
     }
 }
 

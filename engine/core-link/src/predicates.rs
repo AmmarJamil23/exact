@@ -140,7 +140,7 @@ pub fn plan_uses_material(p: &Plan) -> bool {
             _ => false,
         },
         BindingKind::Style => {
-            b.id == StyleId::ControlSize as u16
+            exact_core_plan::button_size_binding(&b)
                 || b.id == StyleId::GlassTint as u16 && word_binding_active(&b, active_text)
         }
     })
@@ -225,6 +225,10 @@ fn all_closed(p: &Plan, b: &BindingsRow, check: &dyn Fn(&BindingsRow, &Value) ->
 
 /// An unresolved border style can draw a pattern after the initial paint.
 pub fn plan_uses_border_patterns(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| border_pattern(p, &b))
+}
+
+pub(super) fn border_pattern(p: &Plan, b: &BindingsRow) -> bool {
     use exact_core::style_ir::StyleValue;
     use exact_core_plan::Declaration;
     use exact_kernel_style::StyleId::*;
@@ -243,14 +247,12 @@ pub fn plan_uses_border_patterns(p: &Plan) -> bool {
             _ => false,
         }
     };
-    p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_kernel_style::StyleId::from_bit(b.id.into()),
-                Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
-            )
-            && !all_closed(p, &b, &plain)
-    })
+    b.kind == BindingKind::Style
+        && matches!(
+            StyleId::from_bit(b.id.into()),
+            Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
+        )
+        && !all_closed(p, b, &plain)
 }
 
 /// Whether `p` can emit `Table::ColourRoles` or `ColourScope.accent` at runtime (`P9`, `P13`).

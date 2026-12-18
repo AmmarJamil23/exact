@@ -37,7 +37,7 @@ use exact_kernel_style::style::roles;
 use exact_kernel_style::{Env, PropId};
 use exact_plan::{EventKind, Plan};
 use exact_route::Router;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[path = "test_kernel.rs"]
 mod test_kernel;
@@ -160,26 +160,34 @@ impl ControlValue {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct KeyboardEvent {
     pub key: String,
     pub alt: bool,
     pub ctrl: bool,
     pub meta: bool,
     pub shift: bool,
+    pub code: String,
     pub repeat: bool,
+    pub is_composing: bool,
 }
 
 impl KeyboardEvent {
-    pub fn chord(key: &str) -> Self {
-        Self {
-            key: key.into(),
-            alt: false,
-            ctrl: false,
-            meta: false,
-            shift: false,
-            repeat: false,
+    pub fn chord(mut key: &str) -> Self {
+        let mut event = Self::default();
+        while let Some((modifier, rest)) = key.split_once('+').filter(|(_, rest)| !rest.is_empty())
+        {
+            match modifier {
+                "Alt" => event.alt = true,
+                "Control" => event.ctrl = true,
+                "Meta" => event.meta = true,
+                "Shift" => event.shift = true,
+                _ => break,
+            }
+            key = rest;
         }
+        event.key = key.into();
+        event
     }
 }
 
@@ -270,45 +278,7 @@ impl Event {
     }
 
     pub fn key(spec: &str) -> Self {
-        let mut alt = false;
-        let mut ctrl = false;
-        let mut meta = false;
-        let mut shift = false;
-        let mut key = spec;
-        if let Some((prefix, rest)) = spec.rsplit_once('+') {
-            if !rest.is_empty() {
-                for m in prefix.split('+') {
-                    match m {
-                        "Alt" => alt = true,
-                        "Control" => ctrl = true,
-                        "Meta" => meta = true,
-                        "Shift" => shift = true,
-                        _ => {}
-                    }
-                }
-                key = rest;
-            } else if prefix.ends_with('+') {
-                let p = &prefix[..prefix.len() - 1];
-                for m in p.split('+') {
-                    match m {
-                        "Alt" => alt = true,
-                        "Control" => ctrl = true,
-                        "Meta" => meta = true,
-                        "Shift" => shift = true,
-                        _ => {}
-                    }
-                }
-                key = "+";
-            }
-        }
-        Self::Key(KeyboardEvent {
-            key: key.into(),
-            alt,
-            ctrl,
-            meta,
-            shift,
-            repeat: false,
-        })
+        Self::Key(KeyboardEvent::chord(spec))
     }
 
     pub fn of_host_kind(kind: u32, payload: &str) -> Result<Self, &'static str> {
@@ -410,7 +380,17 @@ pub struct PendingRequest {
     pub target: String,
     pub request: Request,
     pub forced: bool,
+}
+
+struct SourceCall {
+    target: String,
+    source: String,
+    args: Items,
+}
+
+struct InFlight {
     cap: EngineCapability,
+    call: Option<SourceCall>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -448,8 +428,7 @@ pub struct Runner<D: DataSource = ()> {
     kernel: TestKernel,
     store: Store,
     pending_http: Vec<PendingRequest>,
-    live_caps: BTreeMap<Ticket, EngineCapability>,
-    cancelled: BTreeSet<Ticket>,
+    in_flight: BTreeMap<Ticket, InFlight>,
     viewport: AnalysisViewport,
     page: Page,
     root_font_size: f32,
@@ -555,8 +534,7 @@ impl<D: DataSource> Runner<D> {
             kernel,
             store,
             pending_http: Vec::new(),
-            live_caps: BTreeMap::new(),
-            cancelled: BTreeSet::new(),
+            in_flight: BTreeMap::new(),
             viewport,
             page: Page::default(),
             root_font_size: 16.0,
@@ -615,24 +593,26 @@ impl<D: DataSource> Runner<D> {
     fn pump_data(&mut self) {
         for _ in 0..32 {
             for ticket in self.engine.take_cancelled() {
-                self.live_caps.remove(&ticket);
-                self.cancelled.insert(ticket);
+                self.in_flight.remove(&ticket);
             }
             for work in self.engine.take_work() {
                 let ticket = work.capability.ticket();
-                self.live_caps.insert(ticket, work.capability.clone());
-                let forced = work.forced;
-                let target = work.target.clone();
+                self.in_flight.insert(
+                    ticket,
+                    InFlight {
+                        cap: work.capability,
+                        call: None,
+                    },
+                );
                 let mut req = Request::get(&work.url);
                 req.method = work.method;
                 req.headers = work.headers;
                 req.body = work.body;
                 self.pending_http.push(PendingRequest {
                     ticket,
-                    target,
+                    target: work.target,
                     request: req,
-                    forced,
-                    cap: work.capability,
+                    forced: work.forced,
                 });
             }
             let calls = self.engine.take_calls();
@@ -640,42 +620,56 @@ impl<D: DataSource> Runner<D> {
                 break;
             }
             for call in calls {
-                let ticket = call.capability.ticket();
-                let target = call.target.clone();
-                let args = match Value::from_bytes(&call.args) {
-                    Ok(Value::List(items)) => items.to_vec(),
-                    _ => Vec::new(),
+                let Ok(Value::List(items)) = Value::from_bytes(&call.args) else {
+                    panic!("invalid arguments for {}", call.source);
                 };
-                match self.data.answer(&mut self.store, &call.source, &args) {
-                    Ok(Answer::Now(val)) => {
-                        let _ = self
-                            .engine
-                            .deliver(&call.capability, EngineReply::Called(Ok(val.to_bytes())));
-                    }
-                    Ok(Answer::Later(req)) => {
-                        self.live_caps.insert(ticket, call.capability.clone());
-                        self.pending_http.push(PendingRequest {
-                            ticket,
-                            target,
-                            request: req,
-                            forced: false,
-                            cap: call.capability,
-                        });
-                    }
-                    Err(e) => {
-                        let kind = match &e {
-                            DataError::UnknownSource(_) => CallFailureKind::UnknownSource,
-                            DataError::BadArguments(_) => CallFailureKind::BadArguments,
-                            _ => CallFailureKind::Unavailable,
-                        };
-                        let _ = self.engine.deliver(
-                            &call.capability,
-                            EngineReply::Called(Err(CallFailure::new(kind, format!("{e:?}")))),
-                        );
-                    }
-                }
+                let answer = self.data.answer(&mut self.store, &call.source, &items);
+                let source = SourceCall {
+                    target: call.target,
+                    source: call.source,
+                    args: items,
+                };
+                self.answer_call(call.capability, source, answer);
             }
         }
+    }
+
+    // A source may ask for more than one request before returning its typed reply.
+    fn answer_call(
+        &mut self,
+        cap: EngineCapability,
+        call: SourceCall,
+        answer: Result<Answer, DataError>,
+    ) -> Option<Verdict> {
+        let result = match answer {
+            Ok(Answer::Now(value)) => Ok(value.to_bytes()),
+            Ok(Answer::Later(request)) => {
+                let ticket = cap.ticket();
+                self.pending_http.push(PendingRequest {
+                    ticket,
+                    target: call.target.clone(),
+                    request,
+                    forced: false,
+                });
+                self.in_flight.insert(
+                    ticket,
+                    InFlight {
+                        cap,
+                        call: Some(call),
+                    },
+                );
+                return None;
+            }
+            Err(error) => {
+                let kind = match error {
+                    DataError::UnknownSource(_) => CallFailureKind::UnknownSource,
+                    DataError::BadArguments(_) => CallFailureKind::BadArguments,
+                    _ => CallFailureKind::Unavailable,
+                };
+                Err(CallFailure::new(kind, format!("{error:?}")))
+            }
+        };
+        Some(self.engine.deliver(&cap, EngineReply::Called(result)))
     }
 
     pub fn plan(&self) -> &Plan {
@@ -778,7 +772,8 @@ impl<D: DataSource> Runner<D> {
         self.host_go(location)
     }
 
-    pub fn store_changed(&mut self, _entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    pub fn store_changed(&mut self, entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
+        self.store.refresh_snapshot(entries);
         self.refresh();
         Ok(())
     }
@@ -894,8 +889,11 @@ impl<D: DataSource> Runner<D> {
         if !size.is_finite() || size <= 0.0 {
             return Err("invalid root font size".into());
         }
-        self.root_font_size = size;
+        if size == self.root_font_size {
+            return Ok(None);
+        }
         self.kernel.set_root_font_size(size)?;
+        self.root_font_size = size;
         Ok(Some(()))
     }
 
@@ -950,13 +948,42 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn set_page(&mut self, page: Page) -> Result<Option<()>, String> {
+        if self.page == page {
+            return Ok(None);
+        }
+        let verdict = self
+            .engine
+            .update_host_facts(|facts| facts.window_page = Some(page));
+        if verdict != Verdict::Accepted {
+            return Err(format!("{verdict:?}"));
+        }
         self.page = page;
+        self.refresh();
         Ok(Some(()))
     }
 
-    pub fn set_fold(&mut self, fold: Fold) -> Result<Option<()>, String> {
-        self.viewport.fold = fold;
-        Ok(Some(()))
+    pub fn set_fold(&mut self, fold: exact_engine_api::ViewportFold) -> Result<(), String> {
+        let mut sample = self.engine.viewport_sample();
+        sample.fold = fold;
+        let verdict = self.engine.resize_with_sample(sample);
+        if verdict != Verdict::Accepted {
+            return Err(format!("fold refused: {verdict:?}"));
+        }
+        self.viewport.fold = Fold {
+            posture: Posture::from_bits(fold.posture.into()),
+            cols: fold.cols.into(),
+            rows: fold.rows.into(),
+        };
+        self.refresh();
+        self.kernel.set_segments(
+            fold.cols,
+            fold.rows,
+            fold.segments[..usize::from(fold.segment_count)]
+                .iter()
+                .map(|r| exact_kernel_style::Rect::new(r.x, r.y, r.width, r.height))
+                .collect(),
+        )?;
+        Ok(())
     }
 
     pub fn take_commands(&mut self) -> Vec<Command> {
@@ -980,37 +1007,50 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn holds(&self, ticket: Ticket) -> bool {
-        self.live_caps
+        self.in_flight
             .get(&ticket)
-            .is_some_and(|cap| self.engine.admits_reply(cap).is_ok())
+            .is_some_and(|pending| self.engine.admits_reply(&pending.cap).is_ok())
     }
 
     pub fn fulfill(&mut self, ticket: Ticket, outcome: Outcome) -> Result<Option<()>, String> {
-        let Some(cap) = self.live_caps.remove(&ticket) else {
+        let Some(InFlight { cap, call }) = self.in_flight.remove(&ticket) else {
             return Ok(None);
         };
-        let reply = match outcome {
-            Outcome::Response(Response {
-                status,
-                headers,
-                body,
-            }) => EngineReply::Response {
-                status,
-                headers,
-                body,
-            },
-            Outcome::Failed { kind, message } => EngineReply::Failed {
-                kind: match kind {
-                    FailureKind::Network => exact_engine_api::FailureKind::Network,
-                    FailureKind::Timeout => exact_engine_api::FailureKind::Timeout,
-                    FailureKind::Refused => exact_engine_api::FailureKind::Refused,
-                    _ => exact_engine_api::FailureKind::Status,
+        let verdict = if let Some(call) = call {
+            if self.engine.admits_reply(&cap).is_err() {
+                return Ok(None);
+            }
+            let answer = self
+                .data
+                .parse(&mut self.store, &call.source, &call.args, outcome);
+            let Some(verdict) = self.answer_call(cap, call, answer) else {
+                return Ok(None);
+            };
+            verdict
+        } else {
+            let reply = match outcome {
+                Outcome::Response(Response {
+                    status,
+                    headers,
+                    body,
+                }) => EngineReply::Response {
+                    status,
+                    headers,
+                    body,
                 },
-                message,
-            },
-            other => return Err(format!("unsupported outcome: {other:?}")),
+                Outcome::Failed { kind, message } => EngineReply::Failed {
+                    kind: match kind {
+                        FailureKind::Network => exact_engine_api::FailureKind::Network,
+                        FailureKind::Timeout => exact_engine_api::FailureKind::Timeout,
+                        FailureKind::Refused => exact_engine_api::FailureKind::Refused,
+                        _ => exact_engine_api::FailureKind::Status,
+                    },
+                    message,
+                },
+                other => return Err(format!("unsupported outcome: {other:?}")),
+            };
+            self.engine.deliver(&cap, reply)
         };
-        let verdict = self.engine.deliver(&cap, reply);
         self.refresh();
         if verdict == Verdict::Accepted {
             Ok(Some(()))
@@ -1116,6 +1156,31 @@ impl<D: DataSource> Runner<D> {
         res
     }
 
+    fn dispatch_key(
+        &mut self,
+        view: ViewId,
+        kind: EventKind,
+        event: KeyboardEvent,
+    ) -> Result<(), String> {
+        let key = Value::str(&event.key);
+        if self.handler_extra_arity(view, kind) != 2 {
+            return self.dispatch_event(view, kind, Some(key));
+        }
+        // Field order follows KeyboardEvent in contract/types/src/selection.rs.
+        let record = Value::record(vec![
+            key.clone(),
+            Value::Bool(event.shift),
+            Value::Bool(event.ctrl),
+            Value::Bool(event.alt),
+            Value::Bool(event.meta),
+            Value::str(&event.code),
+            Value::Bool(event.repeat),
+            Value::Bool(event.is_composing),
+        ]);
+        self.engine
+            .dispatch_node_event_args(self.core_node(view), kind, &[key, record])
+    }
+
     pub fn dispatch(&mut self, view: ViewId, event: Event) -> Result<CommitReceipt, String> {
         let node = self.snapshot.map_back(view);
         let result = match event {
@@ -1167,13 +1232,9 @@ impl<D: DataSource> Runner<D> {
             Event::Hover(over) => {
                 self.dispatch_event(view, EventKind::Hover, Some(Value::Bool(over)))
             }
-            Event::Key(k) => self.dispatch_event(view, EventKind::Key, Some(Value::str(&k.key))),
-            Event::Keyup(k) => {
-                self.dispatch_event(view, EventKind::Keyup, Some(Value::str(&k.key)))
-            }
-            Event::Keycapture(k) => {
-                self.dispatch_event(view, EventKind::Keycapture, Some(Value::str(&k.key)))
-            }
+            Event::Key(k) => self.dispatch_key(view, EventKind::Key, k),
+            Event::Keyup(k) => self.dispatch_key(view, EventKind::Keyup, k),
+            Event::Keycapture(k) => self.dispatch_key(view, EventKind::Keycapture, k),
             Event::Focusin { .. } => self.dispatch_event(view, EventKind::Focusin, None),
             Event::Focusout { .. } => self.dispatch_event(view, EventKind::Focusout, None),
             Event::Scroll(s) => {
@@ -1335,7 +1396,12 @@ pub mod agent {
                 }
             }
         }
-        json!({ "slots": slots, "derives": derives }).to_string()
+        let head = r.head();
+        let mut fields = json!({"status": head.status, "edited": head.edited});
+        for (name, value) in head.fields() {
+            fields[name] = json!(value);
+        }
+        json!({ "slots": slots, "derives": derives, "head": fields }).to_string()
     }
 
     pub fn tree<D: DataSource>(r: &Runner<D>) -> String {

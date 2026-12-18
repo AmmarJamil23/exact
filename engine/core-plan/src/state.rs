@@ -60,12 +60,17 @@ enum Destination {
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
-    links: crate::RegionLinks,
+    render: crate::RegionRender,
+    tree: &'static crate::RegionTree,
+    descriptions: Option<&'static crate::DescriptionMargins>,
+    kept_links: Option<crate::KeptLinks>,
+    #[cfg(not(exact_core_product))]
+    hostless_lists: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
     program: Box<dyn core::any::Any>,
-    reads: Subscriptions,
+    reads: Subscriptions<Value>,
     /// The kept occurrences, when the region is the root's only content, behind the link
     /// that keeps them.
     rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
@@ -75,7 +80,7 @@ struct MountedRegion {
 enum RegionChange {
     Unread(LocalWrites<Value>),
     Whole {
-        reads: Subscriptions,
+        reads: Subscriptions<Value>,
         live: Instances<Value>,
         rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
     },
@@ -879,7 +884,7 @@ impl MountedRegion {
             .and_then(|p| (p.links.rows)(p.program));
         let (nodes, mut live, kept) = Self::whole(
             plan,
-            self.links.render,
+            self.render,
             self.program::<SELECT>(),
             program,
             keyed,
@@ -905,7 +910,7 @@ impl MountedRegion {
                 image.siblings.as_deref(),
             )?;
         } else {
-            (self.links.tree.reconcile)(
+            (self.tree.reconcile)(
                 turn,
                 self.position.parent,
                 nodes,
@@ -1101,7 +1106,7 @@ struct Image<'a, const DATA: bool> {
     journal: Vec<String>,
     context: Context<Value>,
     state: &'a State,
-    siblings: Option<Box<Siblings>>,
+    siblings: Option<Box<Siblings<Value>>>,
     deriving: u32,
     questions: Option<&'a BTreeMap<usize, exact_core_data::Question>>,
     changes: &'a BTreeMap<usize, Value>,
@@ -1136,7 +1141,7 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
-    fn siblings(&mut self) -> Option<(&mut Siblings, &mut BTreeSet<usize>)> {
+    fn siblings(&mut self) -> Option<(&mut Siblings<Value>, &mut BTreeSet<usize>)> {
         Some((self.siblings.as_deref_mut()?, &mut self.reads))
     }
     fn note_route_reset(&mut self) {
