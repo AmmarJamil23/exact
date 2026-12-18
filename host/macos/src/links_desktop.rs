@@ -14,12 +14,8 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     });
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
-    if let Some(captured) = selected.captured.filter(|_| selected.route_inspectors) {
-        let source = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            captured.prefix()
-        };
+    if selected.route_inspectors && selected.captured.is_some() {
+        let source = selected.session_prefix();
         header.push_str(&format!(
             "ExactColumnRect {source}inspector_column(void *);\n"
         ));
@@ -58,11 +54,7 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
         });
     }
     if selected.archive_plan.clipboard_writer {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            selected.captured.map_or("exact_session_", |c| c.prefix())
-        };
+        let prefix = selected.session_prefix();
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
@@ -1338,26 +1330,18 @@ struct MacPointerInput {
     }
 
     if selected.host_commands && !selected.worker_engine && !selected.origin && !selected.no_std {
-        let (take_sym, ack_sym) = if let Some(captured) = selected.captured {
-            let prefix = captured.prefix();
-            let t = format!("{prefix}take_host_commands");
-            let a = format!("{prefix}acknowledge_host_commands");
+        let prefix = selected.session_prefix();
+        if selected.captured.is_some() {
             header.push_str(&format!(
-                "uint32_t {t}(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
-                 uint32_t {a}(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
+                "uint32_t {prefix}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
+                 uint32_t {prefix}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
             ));
-            (t, a)
-        } else {
-            (
-                "exact_session_take_host_commands".to_owned(),
-                "exact_session_acknowledge_host_commands".to_owned(),
-            )
-        };
+        }
         swift.push_str(&format!(
             r#"func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
   var cmds: [(UInt32, UInt32)] = []
   _ = withUnsafeMutablePointer(to: &cmds) {{ buf in
-    {take_sym}(session, buf) {{ ctx, kind, arg in
+    {prefix}take_host_commands(session, buf) {{ ctx, kind, arg in
       ctx!.assumingMemoryBound(to: [(UInt32, UInt32)].self).pointee.append((kind, arg))
     }}
   }}
@@ -1368,7 +1352,7 @@ struct MacPointerInput {
 func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {{
   var cmds: [(UInt32, UInt32)] = []
   _ = withUnsafeMutablePointer(to: &cmds) {{ buf in
-    {ack_sym}(session, &ack, buf) {{ ctx, kind, arg in
+    {prefix}acknowledge_host_commands(session, &ack, buf) {{ ctx, kind, arg in
       ctx!.assumingMemoryBound(to: [(UInt32, UInt32)].self).pointee.append((kind, arg))
     }}
   }}

@@ -225,6 +225,15 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn session_prefix(&self) -> &'static str {
+        if self.worker_engine {
+            "exact_worker_"
+        } else {
+            self.captured
+                .map_or("exact_session_", CapturedInputs::prefix)
+        }
+    }
+
     pub(crate) fn collects_menu_rows(&self) -> bool {
         self.native_hints && (self.context_menus || (self.status_items && self.dialogs))
     }
@@ -535,7 +544,7 @@ pub(crate) fn select_with_modules(
         handles(&[Pan, Pointerdown, Pointermove, Pointerup]) || has_style(StyleId::Cursor);
     let hover = handles(&[Hover]);
     let key_capture = handles(&[Keycapture]);
-    let field_keys = key_capture || handles(&[Key, Focus, Blur]);
+    let field_keys = key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
     let node_has = |kind: NodeType, prop| {
         plan.nodes.iter().any(|n| {
             n.node_type == kind as u8

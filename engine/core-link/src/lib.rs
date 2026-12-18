@@ -18,6 +18,10 @@ use exact_core_plan::{
 mod development;
 mod fonts;
 mod grid;
+mod layout;
+pub(crate) use exact_core_plan::literal_value;
+use layout::driver;
+pub use layout::layout_link;
 mod native;
 use exact_core_plan::AdmissionHost;
 pub use native::{
@@ -366,59 +370,6 @@ pub fn boot_at_with_facts(
     admitted.boot_with_facts(inputs, space, location, now, host_facts)
 }
 
-/// The layout driver a plan's product links, as the path the generated links name.
-/// Each solver is linked where a display form names it: a literal's keyword, or a
-/// closed alternative of a computed binding. An open domain names them all.
-pub fn layout_link(p: &Plan) -> &'static str {
-    let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
-    let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    driver(p, flex, grid, buttons, false)
-}
-
-/// Of the flex solver's drivers the plan takes one whose frames lay a column out again from
-/// the layout it kept only where a container of it may be a column.
-fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool, tier2: bool) -> &'static str {
-    if !exact_core_plan::needs_layout(p) {
-        return "None";
-    }
-    if flex && !exact_core_plan::flex_columns(p) {
-        return match (tier2, grid, buttons) {
-            (false, true, true) => {
-                "Some(exact_core_layout::driver_grid_rows_buttons_without_inline)"
-            }
-            (false, true, false) => "Some(exact_core_layout::driver_grid_rows_without_inline)",
-            (false, false, true) => "Some(exact_core_layout::driver_rows_buttons_without_inline)",
-            (false, false, false) => "Some(exact_core_layout::driver_rows_without_inline)",
-            (true, true, true) => "Some(exact_core_layout::driver_grid_rows_buttons_tier2)",
-            (true, true, false) => "Some(exact_core_layout::driver_grid_rows_tier2)",
-            (true, false, true) => "Some(exact_core_layout::driver_rows_buttons_tier2)",
-            (true, false, false) => "Some(exact_core_layout::driver_rows_tier2)",
-        };
-    }
-    match (tier2, grid, flex, buttons) {
-        (false, true, true, true) => "Some(exact_core_layout::driver_all_without_inline)",
-        (false, true, true, false) => "Some(exact_core_layout::driver_grid_flex_without_inline)",
-        (false, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_without_inline)",
-        (false, true, false, false) => "Some(exact_core_layout::driver_grid_without_inline)",
-        (false, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_without_inline)",
-        (false, false, true, false) => "Some(exact_core_layout::driver_flex_without_inline)",
-        (false, false, false, true) => {
-            "Some(exact_core_layout::driver_block_buttons_without_inline)"
-        }
-        (false, false, false, false) => "Some(exact_core_layout::driver_block_without_inline)",
-        (true, true, true, true) => "Some(exact_core_layout::driver_all_tier2)",
-        (true, true, true, false) => "Some(exact_core_layout::driver_grid_flex_tier2)",
-        (true, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_tier2)",
-        (true, true, false, false) => "Some(exact_core_layout::driver_grid_tier2)",
-        (true, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_tier2)",
-        (true, false, true, false) => "Some(exact_core_layout::driver_flex_tier2)",
-        (true, false, false, true) => "Some(exact_core_layout::driver_block_buttons_tier2)",
-        (true, false, false, false) => "Some(exact_core_layout::driver_block_tier2)",
-    }
-}
-
-pub(crate) use exact_core_plan::literal_value;
-
 // The Android build uses the general emitters. Its compiled configuration
 // selects the canvas tables. An explicit terminal or Apple target takes precedence.
 fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
@@ -545,8 +496,8 @@ fn emit_for_with_sites(
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    let layout = if terminal_surface {
-        "Some(exact_core_layout::driver_terminal)"
+    let (layout, layout_mask) = if terminal_surface {
+        ("Some(exact_core_layout::driver_terminal)", 0)
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
@@ -768,7 +719,7 @@ fn emit_for_with_sites(
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = choices & DISPLAY_CHOICES;
+    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES);
     if clipboard_writer {
         property_mask |= exact_core_plan::CLIPBOARD_WRITER;
     }
@@ -870,7 +821,7 @@ fn style_entries(
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Option<String> {
     use exact_kernel_style::StyleId;
-    use std::fmt::Write;
+    use paint::PaintField as F;
     let styles = base_links.styles?;
     let parse_fn = styles.parse;
     let metric = styles.metric?;
@@ -899,6 +850,7 @@ fn style_entries(
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
+    let mut open_srgb = false;
     let mut line_height = None;
     let mut open_edge = false;
     let mut paints = false;
@@ -998,7 +950,7 @@ fn style_entries(
                 }
                 Declaration::Set(v) => format!("Set({v:?})"),
                 Declaration::Paint(op) => {
-                    use paint::{PaintField as F, PaintValue as V};
+                    use paint::PaintValue as V;
                     let constructor = match (op.field, op.value) {
                         (F::Background, V::Role(role)) => {
                             format!("role(exact_core_plan::paint::PaintField::Background, {role})")
@@ -1124,7 +1076,8 @@ fn style_entries(
         }
         scale_origin |= id == StyleId::TransformOrigin;
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
-        let paint = paint::field(id.name()).is_some() || id == StyleId::PlaceholderColor;
+        let field = paint::field(id.name());
+        let paint = field.is_some() || id == StyleId::PlaceholderColor;
         // A literal a metric column decides has an answer for each column that gives it
         // one, and none from the column this process shows.
         if let Some(v) = literal.as_ref() {
@@ -1198,20 +1151,22 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
-                if paint
-                    && paint::field(id.name()).is_some_and(paint::PaintField::supports_open_scalar)
-                {
+                if let Some(field) = field.filter(|f| f.supports_open_scalar()) {
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
-                    root_paint |=
-                        matches!(paint::field(id.name()), Some(paint::PaintField::Corner(_)));
+                    root_paint |= matches!(field, F::Corner(_));
+                    open_srgb |= matches!(
+                        field,
+                        F::Background | F::PressBackgroundColor | F::Border(_)
+                    );
                     open_scalar = true;
                 } else if paint {
                     paint_gaps.push(exact_plan::BindingsId(index as u32));
                 } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
+                    open_srgb |= id == StyleId::TextColor;
                     // Regional rows need the mounted table even without baked constants.
                     let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension
@@ -1331,14 +1286,15 @@ fn style_entries(
         writeln!(out, "        {arm}").unwrap();
     }
     if open_scalar {
+        let parse = format!("exact_core_plan::parse_scalar_open_with::<{open_srgb}>(p, b, v)");
         if open_values.is_empty() {
-            out.push_str("        _ => exact_core_plan::parse_scalar_open(p, b, v), } }, bind: ");
+            write!(out, "        _ => {parse}, }} }}, bind: ").unwrap();
         } else {
             out.push_str("        _ => {\n");
             for arm in open_values {
                 writeln!(out, "            {arm}").unwrap();
             }
-            out.push_str("            exact_core_plan::parse_scalar_open(p, b, v) } } }, bind: ");
+            write!(out, "            {parse} }} }} }}, bind: ").unwrap();
         }
     } else {
         out.push_str("        _ => None, } }, bind: ");

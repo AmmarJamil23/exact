@@ -32,21 +32,13 @@ where
             return self.resize_placed_at::<true>(next, gap, None, None, false);
         }
         self.log.resize_refused = None;
-        let mut values = [0; 4];
-        for (out, points) in
-            values
-                .iter_mut()
-                .zip([insets.top, insets.right, insets.bottom, insets.left])
-        {
-            #[cfg(not(exact_core_no_std))]
-            let units = (f64::from(points) * 64.).round();
-            #[cfg(exact_core_no_std)]
-            let units = libm::round(f64::from(points) * 64.);
-            if points < 0. || !(0. ..=f64::from(i32::MAX)).contains(&units) {
-                return Verdict::AppRefused;
-            }
-            *out = units as i32;
-        }
+        let env = exact_core::layout_seam::LayoutEnv {
+            safe_area: inset_edges(insets),
+            ..Default::default()
+        };
+        let Some(values) = env.safe_area_units() else {
+            return Verdict::AppRefused;
+        };
         self.resize_viewport::<true>(viewport, Some(values))
     }
 }
@@ -56,7 +48,7 @@ impl WindowState {
         &self,
     ) -> (
         exact_core::layout_seam::LayoutEnv,
-        Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+        Option<alloc::rc::Rc<[NativeBand]>>,
         bool,
     ) {
         (
@@ -67,12 +59,8 @@ impl WindowState {
     }
 }
 
-pub(super) fn band(
-    relation: u32,
-    rect: SegmentRect,
-    insets: Option<[f32; 4]>,
-) -> exact_core_plan::NativeBand {
-    exact_core_plan::NativeBand {
+pub(super) fn band(relation: u32, rect: SegmentRect, insets: Option<[f32; 4]>) -> NativeBand {
+    NativeBand {
         relation,
         kinds: 0,
         vertical_bar_edge: 0,
@@ -85,15 +73,14 @@ pub(super) fn band(
 pub(super) fn appkit_bands(
     frames: WindowFrames,
     env: &exact_core::layout_seam::LayoutEnv,
-) -> [exact_core_plan::NativeBand; 6] {
+) -> [NativeBand; 6] {
     // The session frame and logical viewport span the same width. Undo
     // the uniform bounds transform only for native hierarchy readers.
     let zoom = f64::from(frames.session.width) / f64::from(env.viewport[0]);
     let points = |edges: [f32; 4]| edges.map(|v| (f64::from(v) * zoom) as f32);
     let session = Some(points(env.safe_area));
     // The content view supplies its own raw safe area, independent of contentLayoutRect.
-    let s = frames.content_safe;
-    let root = Some([s.top, s.right, s.bottom, s.left]);
+    let root = Some(inset_edges(frames.content_safe));
     [
         band(0, frames.session, session),
         band(2, frames.session, session),
