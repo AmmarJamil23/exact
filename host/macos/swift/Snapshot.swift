@@ -78,10 +78,27 @@ final class Snapshot {
     exact_snapshot_parent(raw, UInt32(id))
   }
 
-  func firstChild(_ id: UInt32) -> UInt32? {
+  func firstChild(_ id: UInt32, only: Bool = false) -> UInt32? {
     var count = 0
-    guard let ptr = exact_snapshot_children(raw, id, &count), count > 0 else { return nil }
+    guard let ptr = exact_snapshot_children(raw, id, &count), count > 0,
+      !only || count == 1
+    else { return nil }
     return ptr.pointee
+  }
+
+  // The document can carry all its rows through a change of top clearance.
+  // Keep a single native anchor without giving each direct row a view.
+  private func scrollColumn(_ id: UInt32) -> Bool {
+    guard let port = UInt32(exactly: parent(id)), node(port)?.kind == SceneKind.scroll.rawValue,
+      firstChild(port, only: true) == id
+    else { return false }
+    return childCount(id) > 1
+  }
+
+  func childCount(_ id: UInt32) -> Int {
+    var count = 0
+    _ = exact_snapshot_children(raw, id, &count)
+    return count
   }
 
   func children(_ id: UInt32) -> [UInt32] {
@@ -155,6 +172,7 @@ final class Snapshot {
     }
     if base != .view && n.kind == SceneKind.box.rawValue {
       if MacHeaderFace.pins(n) || role(n.node) == .listbox { return .view }
+      if macosHasScroll && base == .nothing && scrollColumn(n.node) { return .view }
       if macTabContainer(self, n.node) || macHasTitle(self, n.node) || appContextTarget(self, n)
         || macHasPointerTarget(self, n.node)
       {

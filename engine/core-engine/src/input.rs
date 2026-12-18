@@ -4,12 +4,29 @@ use super::*;
 use crate::no_std_prelude::*;
 use exact_plan::{EventKind, Value};
 
+/// Clock batches project each turn immediately but issue window intents together.
+#[derive(Default)]
+pub(super) struct WindowCommit {
+    routed: bool,
+    reset: bool,
+    opened: Vec<(String, Option<String>, bool)>,
+}
+
+impl WindowCommit {
+    pub(super) fn append(&mut self, next: Self) {
+        self.routed |= next.routed;
+        self.reset |= next.reset;
+        self.opened.extend(next.opened);
+    }
+}
+
 #[cfg(not(exact_core_no_std))]
 pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
     use exact_engine_api::FieldAction::*;
     use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
+        Hover(_) => EventKind::Hover,
         Dialog(input) if input.command.is_none() => EventKind::Cancel,
         Dialog(_) => EventKind::Press,
         Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
@@ -173,6 +190,34 @@ where
         .is_some_and(|(id, site)| self.is_secure_slot(session, id, site))
     }
 
+    pub(super) fn test_target(&self, name: &str) -> Option<exact_core::SlotId> {
+        let session = self.session.as_ref()?;
+        let first = session.target(name)?;
+        #[cfg(all(
+            feature = "development",
+            not(exact_core_no_std),
+            not(exact_core_product)
+        ))]
+        if self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
+            && self.visible_mount(first).is_none()
+        {
+            // Visits can repeat an ID. Keep a covered match for inspection and
+            // explicit refusal when the active surface has no copy.
+            let mut active = None;
+            session.for_each_test_identifier(|id, key| {
+                if active.is_none()
+                    && key == name
+                    && id != first
+                    && self.visible_mount(id).is_some()
+                {
+                    active = Some(id);
+                }
+            });
+            return active.or(Some(first));
+        }
+        Some(first)
+    }
+
     /// Each text and input value in the node's subtree, in displayed order. A text node
     /// without a text binding contributes nothing; a password field's value is masked.
     pub(super) fn texts(&self, node: u32) -> Result<Vec<String>, Verdict> {
@@ -245,11 +290,12 @@ where
             not(any(exact_core_no_std, exact_native, exact_core_product))
         ))]
         if let Event::Field { action, .. } = input {
-            // A slider or dialog can receive input without being a press target.
+            // Receiving a crossing or a control action need not grant a press.
             use exact_engine_api::{ControlEdit, FieldAction};
             let kind = match action {
-                FieldAction::Control(ControlEdit::Adjust { .. }) => Kind::Range,
-                FieldAction::Dialog(d) if d.command.is_none() => Kind::Box,
+                FieldAction::Hover(_) => None,
+                FieldAction::Control(ControlEdit::Adjust { .. }) => Some(Kind::Range),
+                FieldAction::Dialog(d) if d.command.is_none() => Some(Kind::Box),
                 _ => {
                     return self
                         .displayed(target, exact_scene::Snapshot::accepts_target)
@@ -262,7 +308,7 @@ where
                         && scene.item(t.node).is_some_and(|item| {
                             let node = &item.node;
                             node.generation == t.generation
-                                && Kind::of(node.kind) == Some(kind)
+                                && (kind.is_none() || Kind::of(node.kind) == kind)
                                 && node.flags & exact_scene::flag::DISABLED == 0
                                 && !scene.inert(t.node)
                         })
@@ -552,7 +598,7 @@ where
                 let Some(id) = self.live_native_slot(target, check) else {
                     return Verdict::Dropped;
                 };
-                self.dispatch_focus(id, check, writes)
+                self.dispatch_focus(id, check, writes, Verdict::Accepted)
             }
             NativeEvent::LocalDrop
             | NativeEvent::LocalDropPreviewed
@@ -786,7 +832,7 @@ where
         }
     }
 
-    fn deliver_action_args(
+    pub(super) fn deliver_action_args(
         &mut self,
         id: exact_core::SlotId,
         kind: exact_plan::EventKind,
@@ -938,42 +984,11 @@ where
         let offset_only = kind == exact_plan::EventKind::Scroll
             && changed.is_empty()
             && session.commands().is_empty();
-        let mut did_route_change = false;
-        for slot in changed {
-            let value = session.slot(slot).unwrap();
-            let write = journal::write(&self.plan, slot, value);
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
-            let write = self
-                .inspect
-                .locate_write(write, session.last_write_pc(slot));
-            writes.push(write);
-            if Some(slot) == self.plan.router {
-                routing::reproject::<DATA, ROUTES, SELECT>(
-                    &self.plan,
-                    session,
-                    self.window.split_geometry(),
-                    &mut self.url,
-                    &mut self.view.entries,
-                    &self.view.covered,
-                );
-                self.view.status.changed(true);
-                did_route_change = true;
-            }
-        }
-        let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, &mut self.view, &self.window);
-        if offset_only {
-            self.view.status.scrolled(session.core());
-        } else {
-            self.view.status.changed(false);
-        }
+        self.append_writes(&changed, writes);
+        let windows = self.project_changes(&changed, offset_only);
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
-        self.apply_window_commit(did_route_change, did_reset, opened_windows);
+        self.apply_changes(windows);
         Verdict::Accepted
     }
 
@@ -1090,6 +1105,40 @@ where
         let mut out = state::take_commands(&mut self.window.in_flight_host_commands, shown);
         out.append(&mut self.window.resolved_host_commands);
         out
+    }
+
+    pub(super) fn project_changes(
+        &mut self,
+        slots: &[exact_plan::SlotsId],
+        offset_only: bool,
+    ) -> WindowCommit {
+        let session = self.session.as_mut().expect("committed session");
+        let routed = ROUTES && self.plan.router.is_some_and(|id| slots.contains(&id));
+        if routed {
+            routing::reproject::<DATA, ROUTES, SELECT>(
+                &self.plan,
+                session,
+                self.window.split_geometry(),
+                &mut self.url,
+                &mut self.view.entries,
+                &self.view.covered,
+            );
+        }
+        let (reset, opened) = Self::collect_window_commit(session, &mut self.view, &self.window);
+        if offset_only {
+            self.view.status.scrolled(session.core());
+        } else {
+            self.view.status.changed(routed);
+        }
+        WindowCommit {
+            routed,
+            reset,
+            opened,
+        }
+    }
+
+    pub(super) fn apply_changes(&mut self, windows: WindowCommit) {
+        self.apply_window_commit(windows.routed, windows.reset, windows.opened);
     }
 
     /// Collect and deliver any host commands on action turns.
