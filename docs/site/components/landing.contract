@@ -31,7 +31,8 @@ component Landing:
       view id="landing-intro":
         text id="landing-copy":
           strong "Exact." id="landing-title" font-weight=600
-          text " Ultra high speed native apps with complete control over every detail. Agent native. Build exactly what you want."
+          text " Ultra high speed native apps with complete control over every detail."
+        text "Agent native. Build exactly what you want." id="landing-detail"
         row id="landing-actions" align-items="center" gap=20 flex-wrap="wrap":
           link href="/docs/agents" color="light-dark(#ffffff, #17181a)" testId="placeholder-agents-link":
             text "For AI agents"

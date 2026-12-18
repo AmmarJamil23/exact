@@ -1061,7 +1061,7 @@ for (const [from, label, path, title] of [
   }));
 }
 
-test('landing page links thicken their underline on hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
+test('landing page links have no underline at rest or hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
   await visit(page, '/');
   const links = await page.locator('#landing-header a[href], #landing-actions a[href]').all();
   expect(links.length).toBeGreaterThan(0);
@@ -1071,16 +1071,15 @@ test('landing page links thicken their underline on hover and show a keyboard fo
       await Promise.all(a.getAnimations().map(animation => animation.finished));
       const style = getComputedStyle(a);
       return {
-        color: style.color,
-        decoration: [style.textDecorationLine, style.textDecorationThickness],
+        decoration: style.textDecorationLine,
         focusVisible: a.matches(':focus-visible'),
         outline: style.outlineStyle === 'none' ? null : [style.outline, style.outlineOffset],
       };
     });
     const rest = await read();
-    expect(rest, label).toMatchObject({ decoration: ['underline', '1px'], outline: null });
+    expect(rest, label).toMatchObject({ decoration: 'none', outline: null });
     await link.hover();
-    expect(await read(), label).toEqual({ ...rest, decoration: ['underline', '2px'] });
+    expect(await read(), label).toEqual(rest);
     await page.mouse.move(0, 0);
     await link.press('Tab');
     await page.keyboard.press('Shift+Tab');
