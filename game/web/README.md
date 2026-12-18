@@ -220,6 +220,15 @@ and the page's animation callbacks. The listener never starts a draw.
 Changing the clock, suspending, losing the device or replacing the listener
 starts a fresh sample. Call `await game.onFrame(null)` to stop measuring.
 
+A development sample also reports `progress` as `{ ticks, spanMs }`. It compares
+the simulation tick after the first and last live turns in the window, even if
+a turn drew nothing. Adjacent windows share their last reading. After rest or a
+reload, the next live turn starts a new span. Without two distinct clock readings
+`progress` is null. Divide `ticks * 1000` by `spanMs` to check the tick rate. For
+example a game can advance 60 ticks per second while showing 18 pictures per
+second. A low rate can also mean the game paused. The span uses the game clock,
+so it cannot tell you when the screen updated or how long a pending turn will take.
+
 Development pages also include each interval in milliseconds in `intervals`.
 `gpuFrames` counts the pictures whose pass timings arrived before the sample
 closed. Among these pictures, `gpuMs` is the mean sum of pass times and
@@ -266,7 +275,18 @@ are separate bounded steps. Each group ends before the next browser starts.
 The visibility check uses its own browser without automation focus emulation.
 Each invocation serves a private build directory on an assigned loopback port, so
 concurrent development and delivery builds cannot replace a page's files.
-`GAME_WEB_DIST` selects the build output directory; its default is `game/web/dist`.
+By default each page writes to its own output directory. Set `GAME_WEB_DIST`
+to choose a different one. A rebuild clears earlier outputs before compilation.
+To keep a playable build available during a revision, leave its server running
+and build the candidate in a separate directory. From the engine checkout run
+
+```sh
+candidate=$(mktemp -d) && GAME_WEB_DIST="$candidate" bun game/web/build.mjs --game drift --development
+```
+
+Serve `"$candidate"` only after the command succeeds. Check movement before
+switching the link you share. An interrupted build can leave a directory with only a partial
+`bytes.json`.
 
 `bun game/web/tests/deadlines.test.mjs` runs four retained nonsettling steps through
 `check.mjs`: launch, page navigation, acceptance and close. Each has a one-second
