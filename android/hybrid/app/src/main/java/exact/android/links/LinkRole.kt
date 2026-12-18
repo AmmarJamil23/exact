@@ -12,6 +12,7 @@ private object LinkRole {
 internal fun applyLinkRole(info: AccessibilityNodeInfo, node: SceneNode, view: View) {
     if (node.role == ROLE_LINK) {
         val label = view.resources.getText(LinkRole.id, "link")
+        // AndroidX AccessibilityNodeInfoCompat.setRoleDescription uses this extras key.
         info.extras.putCharSequence("AccessibilityNodeInfo.roleDescription", label)
     }
 }

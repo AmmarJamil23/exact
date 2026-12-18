@@ -403,6 +403,14 @@ object PlainStubParityTest {
     fs::remove_file(android.join("SettingsStubKt.class")).unwrap();
     assert!(!android.join("SettingsNative.class").exists());
     for (classes, selected) in [(&full_classes, true), (&stub_classes, false)] {
+        for name in ["LinkRole", "LinkRoleKt"] {
+            let link = classes.join(format!("exact/android/{name}.class"));
+            assert_eq!(link.exists(), selected, "{name} in {classes:?}");
+        }
+        let provider = fs::read(classes.join("exact/android/CanvasAccessibility.class")).unwrap();
+        let helper = b"exact/android/LinkRoleKt";
+        let linked = provider.windows(helper.len()).any(|part| part == helper);
+        assert_eq!(linked, selected, "link description call in {classes:?}");
         let app = fs::read(classes.join("exact/android/ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
@@ -412,6 +420,7 @@ object PlainStubParityTest {
     for facade in [
         "exact/android/ExactNativeViewHostStubKt.class",
         "exact/android/ExactWallClockStubKt.class",
+        "exact/android/LinkRoleStubKt.class",
     ] {
         let path = stub_classes.join(facade);
         if path.exists() {
