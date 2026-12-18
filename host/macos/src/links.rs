@@ -88,7 +88,7 @@ func workerTextFrame(
 
     crate::calls::emit(selected, &mut header, &mut swift);
     if selected.archive_plan.localized {
-        crate::links_optional::emit_locale(&mut swift);
+        crate::links_desktop::emit_locale(&mut swift);
     }
     emit_session_and_input_links(selected, &mut header, &mut swift);
     emit_transport_and_clock_links(selected, &mut header, &mut swift);

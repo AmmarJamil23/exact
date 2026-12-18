@@ -97,6 +97,8 @@ The `core` unit in `loop/tables/units/core.toml` checks the family smoke cases. 
 
 The hourly acceptance commands are `cargo test -p exact-core`, `cargo test -p exact-core-http` and `cargo test -p exact-core-plan`. They run the complete suites, including the completion schedules, the ten-thousand-row controls and the plan census. The VM acceptance target is `cargo test -p exact-core --test slot_identity` within the core suite. Each suite keeps its failure seeds as tests. `exact-core-engine` implements the `engine/api` boundary for admitted format-6 plans. The hostless probes also exercise `CoreSession` directly.
 
+When a conditional returns fixed colours, the product generator includes every reachable colour even if only one branch calls a helper. A jump over an inlined helper skips that helper’s local cleanup. The plan reader strips only cleanup shared by both branches. A branch that returns a runtime value keeps the set open (`a_paint_choice_can_call_a_helper_in_just_its_last_arm`).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).
@@ -929,6 +931,17 @@ replacement table copies the verified rank. A changed stacking input
 still requires a new stacking pass. A product without that pass keeps
 the rank computed from the node itself
 (`a_label_update_keeps_the_verified_rank`).
+
+During a list refill, index a published row by slot and check its
+generation before using the stored position. Keep colliding generations
+under their full identities. Layout pages likewise compare the full key
+when a recycled node shares an index with a live node.
+
+A native refill can reuse navigation rows when the edits leave the
+routes, visited entries, back actions, headers and named targets unchanged.
+If the engine cannot establish that, rebuild the projection. The
+`refill_equivalence` tests compare both paths through scrolling, height
+changes, a route push and a tab badge update.
 
 A first mount uses the slot plus one. For reused slots, index the
 generation and number by slot, and the slot identity by number. Keep

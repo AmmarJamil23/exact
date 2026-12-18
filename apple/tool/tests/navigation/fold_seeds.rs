@@ -3,8 +3,20 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 9] {
+) -> [(PathBuf, &'static str, bool); 11] {
     [
+        (
+            "double_exchange",
+            "let before = beforeExchange ?? after",
+            "let before = after",
+            "inset exchange moved",
+        ),
+        (
+            "cross_axis_exchange",
+            "shift.x == 0 ? after.left : before.left",
+            "before.left",
+            "credited inset exchange moved",
+        ),
         (
             "staged_strip",
             "sides == .zero || limit < saved.x",

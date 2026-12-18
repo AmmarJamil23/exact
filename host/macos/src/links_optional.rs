@@ -7,26 +7,6 @@
 use crate::build::SelectedPlan;
 use contract_types::url::{allowed_schemes, UrlSink};
 
-/// The language list and regional settings can have different first choices.
-pub(crate) fn emit_locale(swift: &mut String) {
-    swift.push_str(
-        r#"@_cdecl("exact_mac_locale")
-public func exactMacLocale(
-  _ language: UnsafeMutablePointer<CChar>, _ format: UnsafeMutablePointer<CChar>, _ size: Int
-) -> Bool {
-  let current = Locale.current
-  var components = Locale.Components(locale: current)
-  if current.hourCycle != Locale(identifier: current.identifier).hourCycle {
-    components.hourCycle = current.hourCycle
-  }
-  let tag = Locale.preferredLanguages.first ?? current.identifier(.bcp47)
-  let regional = Locale(components: components).identifier(.bcp47)
-  return strlcpy(language, tag, size) < size && strlcpy(format, regional, size) < size
-}
-"#,
-    );
-}
-
 pub(crate) fn emit_optional_host_links(
     selected: &SelectedPlan,
     header: &mut String,
@@ -113,7 +93,7 @@ struct MacScrollGeometry {
   // Inherited availability is checked at dispatch. Only membership and order are cached.
   _ = host.keyListeners.update(
     whole: revision.header.whole != 0, candidates: candidates, changed: changed, removed: removed,
-    reordered: reordered, refreshAll: false, roots: Array(revision.children.prefix(Int(revision.header.roots))),
+    reordered: reordered, refreshAll: false, roots: revision.children.prefix(Int(revision.header.roots)),
     inherits: false, parent: { snapshot.parent($0) }, children: snapshot.children
   ) { id in
     guard let node = snapshot.node(id), node.flags & SceneFlag.fieldKey != 0 else { return nil }
@@ -495,6 +475,7 @@ fn emit_scroll_and_recycle_links(selected: &SelectedPlan, swift: &mut String) {
     } else {
         swift.push_str(
             r#"struct MacGroupedLines {
+  var shape: CAShapeLayer? { nil }
   @inline(__always) func clear() {}
   @inline(__always) func paint(_ layer: CALayer, _ fill: CALayer?, _ dark: Bool) {}
 }
@@ -506,7 +487,7 @@ fn emit_scroll_and_recycle_links(selected: &SelectedPlan, swift: &mut String) {
         swift.push_str(include_str!("../swift/SectionHeaders.swift"));
     } else {
         swift.push_str(
-            r#"struct MacHeaderFace {
+            r#"struct MacHeaderFace: Equatable {
   static func pins(_ node: ExactSceneNode) -> Bool { false }
   var pinned: Bool { false }
   func ground(_ dark: Bool) -> CGColor? { nil }
@@ -566,7 +547,7 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       track: NSEdgeInsets(
         top: CGFloat(row.vertical_top), left: CGFloat(row.horizontal_left),
         bottom: CGFloat(row.vertical_bottom), right: CGFloat(row.horizontal_right)))
-  })
+  }, placing: true)
 "#,
             );
         }
@@ -661,7 +642,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
 @inline(__always) func updateAppScrollExtent(
   _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, place: () -> Void = {}
+  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
 ) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
 @inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
@@ -933,7 +914,7 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
   }
   let updated = menuHost.commands.update(
     whole: whole, candidates: candidates, changed: changed, removed: removed, reordered: reordered,
-    refreshAll: refresh, roots: Array(revision.children.prefix(Int(revision.header.roots))),
+    refreshAll: refresh, roots: revision.children.prefix(Int(revision.header.roots)),
     parent: { snapshot.parent($0) }, children: snapshot.children
   ) { id in
     let menu: ExactSceneMenuCommand? = snapshot.row(id, .menucommand)
@@ -997,6 +978,7 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
         }
         swift.push_str(
             r#"func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
+func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.dialog.rawValue }
 func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false
 }
@@ -1088,6 +1070,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
     } else {
         swift.push_str(
             r#"@inline(__always) func appDialogRowsChanged(_ revision: Revision) -> Bool { false }
+@inline(__always) func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { false }
 @inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
 @inline(__always) func macInputWindow(_ host: SessionView) -> NSWindow? { host.routeSheets.front ?? host.window }
 @inline(__always) func appDialogsPresentedCount(_ host: SessionView) -> Int { 0 }
@@ -1239,7 +1222,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
   let updated = th.actions.update(
     whole: whole, candidates: candidates, changed: changed, removed: removed, reordered: reordered,
     refreshAll: routesChanged || modalChanged,
-    roots: Array(revision.children.prefix(Int(revision.header.roots))),
+    roots: revision.children.prefix(Int(revision.header.roots)),
     parent: { snapshot.parent($0) }, children: snapshot.children
   ) { id in
     guard let row = appToolbarChromeRow(snapshot, id),
@@ -1380,6 +1363,7 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
              struct MacGlassBackdrops {}\n\
              extension SessionView { @inline(__always) func prepareDialogGlass(_ opening: UInt32? = nil) {} }\n\
              @inline(__always) func removeAppMaterialFromBox(_ box: SceneBoxView, savingFor host: SessionView? = nil) {}\n\
+             @inline(__always) func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }\n\
              @inline(__always) func applyAppMaterialOnBox(_ box: SceneBoxView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, closed: Bool) {}\n\
              @inline(__always) func refreshAppMaterialAppearance(_ box: SceneBoxView, _ ap: NSAppearance?) {}\n",
         );

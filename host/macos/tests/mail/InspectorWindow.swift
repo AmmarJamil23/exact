@@ -180,6 +180,21 @@ extension ExactMacAppDelegate {
     }
     compact()
     let list = reader()
+    if !padded {
+      let clip = list.contentView
+      let initial = clip.scrollRange.height
+      press("trade")
+      until("missing native margin") { clip.contentInsets.bottom == 84 }
+      let end = initial + 84
+      move(end - 21)
+      press("trade")
+      until("spacing did not reach the document") {
+        clip.contentInsets.bottom == 0 && abs(clip.scrollRange.height - end) < 1
+      }
+      precondition(abs(distance() - (end - 21)) < 1, "the sheet lost its reader at \(distance())")
+      press("trade")
+      until("spacing did not clear") { abs(clip.scrollRange.height - initial) < 1 }
+    }
     checkClearance(host.routeSheets.front!.contentView!, at: 69)
     resize(1024)
     until("whole list did not fit") { attached() && list.contentView.scrollRange.height == 0 }

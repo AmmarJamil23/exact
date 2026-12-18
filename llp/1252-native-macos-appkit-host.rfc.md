@@ -257,6 +257,12 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      other views without their own reset use the shared path. Boxes, text
      and images remember identifier assignments, including direct writes.
      Compare the assigned bytes without querying AppKit on every update.
+   - **Reuse within a revision.** Prefer a compatible retiring view under
+     the same parent. Pop each candidate in place so a run of siblings
+     takes one pass. Only a leaf may move to a different parent. A view
+     already claimed through either lookup cannot be claimed again.
+     The AppKit wire and reuse test claims one of 32 siblings through
+     the other parent and takes the other 31 in order.
    - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
@@ -1042,6 +1048,10 @@ Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust
 A change from fixed padding to the same length read from a safe edge can change the credit without publishing a scene. On a successful take with no revision, read the clearance of each mounted primary scroll view again. Use the existing navigation binding and skip unchanged contributions. Apply the same rule on the main thread and on a worker (LLP 1250.001 D3). When a direct session accepts changed window insets without a scene, refresh the binding immediately. For a sheet measurement or withdrawal accepted without a scene, refresh the binding for that route alone. Do so after recording the measurement and before an unrelated scroll report can take another turn. Skip duplicate, refused and queued samples. The worker delivers changed sources and amounts together.
 
 The clip view owns the legal bounds. Its resting origin includes negative leading insets. Report and snap in distances from that origin. Translate back on scripted scrolls and snap settlement. Preserve native elastic scrolling and use the clip view’s own constraint when the document shrinks. Read the used padding and its credit together (LLP 1245.000 S3). Preserve the reading position across a document or credit change. While the document pays for clearance, keep the same row through both AppKit layout and the settled credit update. Before resizing the document, save the clip view’s native origin and which edges it touches. AppKit can lay out a new inset before the final clearance arrives. In the middle of the document, shift the saved origin only by the change in leading padding. Resolve attached edges against the new clip range. Check both axes with full and partial credit in `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`. An indicator change alone must leave the clip position untouched. When the padding on an axis stays fixed and its safe-area credit changes, preserve a pinned end on that axis even if the document grows. Let AppKit control the position during live scrolling. Clamp within the final range.
+
+For a primary scroll view, apply an authored content inset change with the navigation padding from the same scene. Configuration precedes placement. Withdrawing the old inset before the document grows can leave a temporary zero range. Let the clip keep its old inset until placement supplies the document and the navigation binding supplies the new padding. Resolve each axis once. A change in leading padding shifts the document origin. Without that shift a change in policy preserves distance from rest. Apply secondary ports and indicator-only changes immediately.
+
+In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`, exchange 84 points of authored inset with document padding. Keep the start, a 21-point reading position and the end of a 40-point range on both axes. Repeat with AppKit layout during placement. Moving 12 points from the trailing edge to the leading edge moves the interior position to 33. Appending 73 points of content leaves the old end at 40. In both mounted inspector tests, change the bottom inset to equal padding in the sheet while reading 21 points from the end.
 
 AppKit can lay out the resized document before receiving its new padding. Keep the reader off the temporary end while the clip and document both supply clearance. At settlement compare the extent change with the change in padding on each axis. Padding alone keeps the last item visible. Growth beyond that padding keeps the previous document point. For a keyed list retain its row placement decision.
 

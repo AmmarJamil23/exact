@@ -392,6 +392,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [1, "Verify Linux collection menu presenters during packaging (LLP 1231.000 D15)."],
   [2, "Verify collection field support before publishing a Linux application (LLP 1231.000 D10)."],
   [2, "Verify the selected Linux presenter before publishing a routed device collection (LLP 1231.000 D10)."],
   [1, "Preserve the window service policy when adding gestures (LLP 1231.000 D9)."],
@@ -638,6 +639,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [9, "Keep the UIKit reader in place when padding replaces an authored scroll inset (LLP 1245.000 S3)."],
   [11, "Preserve the gallery reader as a sidebar changes width and UIKit leaves an exact fit (LLP 1245.000 S3)."],
   [21, "Apply the pushed page’s measured layout before the bar settles and keep the hold on Back navigation (LLP 1245.000 S3)."],
   [17, "Track queued native view callbacks and detach a reused Mac container until its new viewport is ready (LLP 1252)."],
@@ -2144,6 +2146,7 @@ grow = [
   [13, "Publish listener axes with native scroll extents including short documents (LLP 1172.002 E7)."],
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
+  [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
   [312, "Settle catalog and format slots with exactTime and evaluate bounded text substitutions in Core (LLP 1060)."],
 ]
 
@@ -3656,6 +3659,8 @@ grow = [
   [8, "Schedule Windows layout for Nko and Mandaic even in shorter paragraphs (LLP 1197 D2)."],
   [9, "Keep the previous window size beside the original during a Windows resize within the shared editing budget (LLP 1197 D2)."],
   [74, "Reuse the pixels of saved Windows color text when the layout and palette still match (LLP 1197 D2)."],
+  [129, "Draw adjacent Windows color glyphs together when every pen position stays exact (LLP 1197 D2)."],
+  [11, "Reuse overlapping rows when a Windows color paragraph scrolls in either direction (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3696,6 +3701,9 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [42, "Attach native menus to Linux collection windows and retire them with their screen (LLP 1231.000 D15)."],
+  [36, "Check large launch packages while GTK connects to the display and preserve the first refusal (LLP 1231.000 D2)."],
+  [-1, "Let a retired field release its edit while GTK retains the entry (LLP 1231.000 D27)."],
   [133, "Order collection field actions by focus and check the edit again after a change (LLP 1231.000 D10)."],
   [9, "Check a routed collection without opening its store and exercise navigation against isolated data (LLP 1231.000 D10)."],
   [31, "Wait for account rows, bind Back to the displayed visit and dismiss its dialog first (LLP 1231.000 D23)."],
@@ -3890,6 +3898,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [56, "Distinguish collection menu properties from controls and window requests (LLP 1231.000 D15)."],
   [32, "Check field handlers and distinguish collection presenters that can commit them (LLP 1231.000 D10)."],
   [-1, "Use the existing route support for Linux device collections (LLP 1231.000 D10)."],
   [21, "Select a Linux file picker and admit direct image previews from picked records (LLP 1231.000 D22)."],
@@ -3956,6 +3965,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],
   [29, "Keep the editing responder and selection with a live inspector when it changes windows (LLP 1263.001 D1)."],
   [49, "Recover the AppKit inspector reader through changes in native and shared bottom clearance (LLP 1263.001 D1)."],
   [15, "Keep the inspector reading position through changes in safe-area padding (LLP 1263.001 D1)."],

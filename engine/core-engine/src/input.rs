@@ -4,6 +4,7 @@ use super::*;
 use crate::no_std_prelude::*;
 use exact_plan::Value;
 
+#[cfg(not(exact_core_no_std))]
 pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
     use exact_engine_api::FieldAction::*;
     use exact_plan::EventKind;

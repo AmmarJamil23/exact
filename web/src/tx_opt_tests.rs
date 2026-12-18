@@ -648,10 +648,26 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
         let (html, script) = doc_script(dir.path(), "index.html");
         assert!(html.contains("open-46"));
         assert!(script.contains("kept('n3'"), "the outer list owns its rows");
+        let fixed = !development && count >= 48;
+        assert_eq!(script.contains("kept('n4'"), !fixed);
+        assert!(script.contains("key:'n4'+k,attrs:{"));
         assert_eq!(
-            script.contains("kept('n4'"),
-            development || count < 48,
-            "an item with the same inputs needs no separate cache"
+            script.matches("Object.freeze({})").count(),
+            usize::from(fixed)
         );
+        for step in [
+            "parent.localName==='button'&&parent.childElementCount===1?[parent.firstElementChild]:parent.children",
+            "if(row.key.includes('['))node.setAttribute('data-k',row.key);",
+            "node._k=row.key;node.setAttribute('data-k',row.key);",
+            "node._door=pressDoor.bind(node);",
+            "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}",
+            "key:'n5'+k,attrs:j",
+        ] {
+            assert_eq!(
+                script.contains(step),
+                fixed,
+                "{count} rows, development={development}, {step}"
+            );
+        }
     }
 }

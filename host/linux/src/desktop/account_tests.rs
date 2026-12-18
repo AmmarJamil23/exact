@@ -20,7 +20,7 @@ fn signed_in(
         system: Default::default(),
         entry: Default::default(),
         #[cfg(feature = "commands")]
-        commands: false,
+        commands: true,
         #[cfg(feature = "commands")]
         port: None,
         frames,
@@ -257,5 +257,49 @@ fn seeded_repeated_dialog_back_cannot_leave_the_editor() {
         assert!(shown.dialog.is_none());
         assert_eq!(shown.back, editor.back);
         assert!(target(&shown, "Title").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_commands_expire_with_the_account() {
+    let source = fixture::NOTES.replace(
+        "press=add",
+        r#"press=add -exact-menu="file" aria-keyshortcuts="Meta+S""#,
+    );
+    signed_in(&source, |input, pages, list, retired, store| {
+        let send = |a| input.send(a).unwrap();
+        let field = target(&list, "New note").unwrap();
+        let save = target(&list, "Add note").unwrap();
+        let old = Target {
+            visit: retired,
+            ..save
+        };
+        let key = commands::Chord::authored("Control+S").unwrap();
+        assert!(list.commands.owns(save, Some(&key)));
+        send(Action::Edit(field, 1, "Elm".into()));
+        send(Action::Command(old, Some(key.clone())));
+        send(Action::Command(old, None));
+        send(Action::Size(520, 440));
+        let draft = wait_for(input, pages, |f| f.size == (520, 440));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Edit(field, 2, "Pine".into()));
+        send(Action::Command(save, None));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Pine").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(!blank.commands.owns(save, None));
+        assert!(saved.screen.expired());
+        send(Action::Command(save, Some(key)));
+        send(Action::Command(save, None));
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Pine").is_none());
     });
 }

@@ -247,7 +247,7 @@ fn present(
     store: SharedStore<exact_secrets::LinuxStore>,
     browser: Browser,
     name: String,
-    dev: bool,
+    options: Options,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -259,10 +259,8 @@ fn present(
     let result = window(
         name,
         Options {
-            dev,
-            drain_on_close: true,
             account_window: Some(target),
-            ..Default::default()
+            ..options
         },
         move |font, channels| {
             let input = channels.input.clone();

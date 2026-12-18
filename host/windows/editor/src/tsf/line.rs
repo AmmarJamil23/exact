@@ -2,6 +2,7 @@
 //! editing, composition ranges and hit testing.
 mod bounds;
 mod caret;
+mod color;
 mod visible;
 use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};
 use std::{
@@ -800,7 +801,7 @@ impl Line {
                         RECT::default()
                     } else {
                         frame.colored = ink.colored;
-                        view.edited_pair(&old, ink.colored)
+                        view.repaint_pair(&old, ink.colored)
                             .and_then(|(a, b)| {
                                 visible::retain(self.bitmap.borrow().GetMemoryDC(), a, b, field)
                                     .ok()

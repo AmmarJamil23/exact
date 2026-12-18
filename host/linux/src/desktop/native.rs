@@ -914,16 +914,15 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
-                let observe =
-                    edit.as_ref()
-                        .unwrap()
-                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
+                let editor = edit.as_ref().unwrap();
+                let observe = editor.observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
                 let should_advance = advance.clone();
-                let editor = edit.as_ref().unwrap().clone();
+                let weak = Rc::downgrade(editor);
                 field.connect_activate(move |entry| {
+                    let Some(editor) = weak.upgrade() else { return };
                     let _ = submit.send(Action::Submit(target, editor.focus_serial.get()));
                     if should_advance.get() {
                         if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {

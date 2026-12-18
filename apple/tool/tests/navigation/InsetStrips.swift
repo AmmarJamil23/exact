@@ -642,8 +642,6 @@ extension FoldHostProbeMain {
 
   static func movingScrollGroup() {
     returningList()
-    appendedRows()
-    appendedCards()
     changedLeadingInsets()
     returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -859,7 +857,108 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  private static func exchangedInsets(_ parent: UIView) {
+    let host = SessionView(frame: parent.bounds)
+    host.snapshot?.header.revision = 9
+    let list = MovingList(frame: parent.bounds)
+    list.alwaysBounceHorizontal = true
+    list.alwaysBounceVertical = true
+    parent.addSubview(list)
+    defer { list.removeFromSuperview() }
+    parent.layoutIfNeeded()
+    host.views[11] = list
+    host.locateScrollInset(11, under: parent)
+    let band = list.safeAreaInsets
+    check(band.right >= 84, "missing controller band during inset exchange")
+    host.terms.overlap = ExactSafeAreaInsets(
+      top: Float(band.top), right: Float(band.right), bottom: Float(band.bottom),
+      left: Float(band.left))
+    let width = list.bounds.width - band.left - band.right
+    let height = list.bounds.height - band.top - band.bottom
+    func reader() -> CGPoint {
+      let inset = list.adjustedContentInset
+      return CGPoint(x: list.contentOffset.x + inset.left, y: list.contentOffset.y + inset.top)
+    }
+    for leading: CGFloat in [0, 42, 84] {
+      let trailing = 84 - leading
+      let margin = UIEdgeInsets(top: leading, left: leading, bottom: trailing, right: trailing)
+      func place(_ paid: CGFloat?, append: CGFloat = 0) {
+        let prior = ViewportScrollInsets.Position(list)
+        if let paid {
+          host.policy = nil
+          host.used = ExactSafeAreaInsets(
+            top: Float(paid), right: Float(84 - paid), bottom: Float(84 - paid), left: Float(paid))
+        } else {
+          host.policy = .init(content: margin)
+          host.used = ExactSafeAreaInsets()
+        }
+        let extra = paid == nil ? -44 : 40 + append
+        list.contentSize = CGSize(width: width + extra, height: height + extra)
+        host.applyReportedInsets([11: prior])
+        list.layoutIfNeeded()
+      }
+      for start: CGFloat in [21, 40, 0] {
+        place(nil)
+        let inset = list.adjustedContentInset
+        list.contentOffset = CGPoint(x: start - inset.left, y: start - inset.top)
+        let expected = CGPoint(x: start, y: start)
+        for paid in [leading, nil, leading, nil] {
+          place(paid)
+          check(
+            reader() == expected,
+            "inset exchange moved \(expected) to \(reader()), leading \(leading)")
+          let changes = list.originChanges
+          host.applyReportedInsets()
+          check(changes == list.originChanges, "repeated inset exchange moved the reader")
+        }
+        if start == 21 && leading == 0 {
+          place(12)
+          check(reader() == CGPoint(x: 33, y: 33), "leading padding was lost")
+          place(nil)
+          check(reader() == expected, "returning to trailing insets moved the reader")
+        }
+        place(leading, append: 73)
+        check(reader() == expected, "inset exchange followed appended content: \(reader())")
+      }
+    }
+    // One axis loses a margin. On the other, padding replaces both
+    // a margin and ten points of controller clearance.
+    host.terms.overlap.top += 10
+    host.terms.overlap.left += 10
+    for across in [true, false] {
+      host.policy = .init(
+        mode: .never, content: UIEdgeInsets(top: 12, left: 12, bottom: 0, right: 0))
+      host.used = nil
+      host.padding = ExactSafeAreaInsets()
+      list.contentSize = CGSize(width: width + 100, height: height + 100)
+      host.applyReportedInsets()
+      let inset = list.adjustedContentInset
+      list.contentOffset = CGPoint(x: 21 - inset.left, y: 21 - inset.top)
+      let prior = ViewportScrollInsets.Position(list)
+      // UIKit moves the leading edge after the extent was sampled.
+      list.contentInset.top += 7
+      list.contentInset.left += 7
+      host.policy = nil
+      host.used = ExactSafeAreaInsets(
+        top: across ? 0 : 22, right: 0, bottom: 0, left: across ? 22 : 0)
+      if across {
+        host.padding.left = 10
+        list.contentSize.width += 22
+      } else {
+        host.padding.top = 10
+        list.contentSize.height += 22
+      }
+      host.applyReportedInsets([11: prior])
+      check(
+        reader() == CGPoint(x: 21, y: 21), "credited inset exchange moved the reader to \(reader())"
+      )
+    }
+  }
+
   static func exerciseInsetPolicies(_ parent: UIView) {
+    appendedRows()
+    appendedCards()
+    exchangedInsets(parent)
     let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
     let rows = ProbeRows()
     port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")

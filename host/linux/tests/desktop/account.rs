@@ -100,3 +100,40 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
     let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
     assert!(origin::describe(dir, misplaced, true).is_err());
 }
+
+#[test]
+fn seeded_collection_commands_require_a_matching_presenter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        let file = dir.join("app.contract");
+        std::fs::write(&file, source).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&file).unwrap();
+        origin::describe(dir, compiled.envelope, false)
+    };
+    let (ordinary, plain) = compile(&source).unwrap();
+    assert_eq!(ordinary.provider(&plain).runner(), "exact-linux-origin");
+    let menu = source.replace(
+        "press=save",
+        r#"press=save -exact-menu="file" aria-keyshortcuts="Meta+S""#,
+    );
+    let (app, plan) = compile(&menu).unwrap();
+    assert_eq!(app.provider(&plan).runner(), "exact-linux-origin-commands");
+    origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
+    assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
+    for other in [
+        r#"input type="checkbox" aria-label="Pin""#,
+        r#"input type="date" aria-label="Due""#,
+        r#"button "Other" -exact-menu="file""#,
+    ] {
+        let edited = menu.replace(
+            "button \"Done\"",
+            &format!("{other}\n        button \"Done\""),
+        );
+        assert!(compile(&edited).is_err(), "{other}");
+    }
+}
