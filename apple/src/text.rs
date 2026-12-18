@@ -20,8 +20,12 @@ fn bytes(arena: &mut Vec<u8>, text: &str) -> (u32, u32) {
     range
 }
 fn style(s: exact_scene::text::ResolvedStyle, arena: &mut Vec<u8>) -> ResolvedStyle {
-    let (variations_offset, variations_count) = bytes(arena, &s.font_variations.css());
-    let (features_offset, features_count) = bytes(arena, &s.font_features.css());
+    let (variations_offset, variations_count) = (!s.font_variations.is_empty())
+        .then(|| bytes(arena, &s.font_variations.css()))
+        .unwrap_or_default();
+    let (features_offset, features_count) = (!s.font_features.is_empty())
+        .then(|| bytes(arena, &s.font_features.css()))
+        .unwrap_or_default();
     ResolvedStyle {
         size: s.font_size,
         weight: s.font_weight.into(),
@@ -56,7 +60,7 @@ pub fn styled_measurement(
     r: &Measurement<'_>,
     _single_line: bool,
 ) -> (Vec<MeasureRun>, MeasureParagraph, Vec<u8>, f32) {
-    let mut arena = vec![];
+    let mut arena = Vec::with_capacity(r.runs.iter().map(|run| run.text.len()).sum());
     let runs: Vec<_> = r
         .runs
         .iter()

@@ -21,6 +21,8 @@ pub(super) mod button;
 mod reservation;
 #[cfg(exact_select_control)]
 mod select;
+mod width_cache;
+use width_cache::{MultiRunLeaf, TypographicLeaf};
 
 pub(crate) struct CoreLeaf {
     kind: LayoutKind,
@@ -393,8 +395,7 @@ impl CoreLeaf {
 
         // Plain Text (or hostless AbsentText): fast path when inline width is already known.
         if let Some(w) = known[0] {
-            let m = if let Some((_, cached)) = self.at_width.get().filter(|(cw, _)| *cw == w.raw())
-            {
+            let m = if let Some(cached) = self.cached_at_width(w, typography, runs.is_none()) {
                 cached
             } else {
                 self.asked.set(self.asked.get() + 1);
@@ -404,14 +405,12 @@ impl CoreLeaf {
                 // and that allowance, and the box keeps the offered width.
                 // The hostless grid answers from the text's retained summary.
                 let offer = w.raw().saturating_add(1);
-                let mut m = if runs.is_none() {
-                    self.text
-                        .measure(&measurer, font, offer)
-                        .unwrap_or_else(|| measurer.receipt(&self.text, font, offer).map(|r| r.0))
-                } else {
-                    measurer.receipt(&self.text, font, offer).map(|r| r.0)
-                }
-                .map_err(|_| LeafFailure::InvalidReply)?;
+                let mut m = runs
+                    .is_none()
+                    .then(|| self.text.measure(&measurer, font, offer))
+                    .flatten()
+                    .unwrap_or_else(|| measurer.receipt(&self.text, font, offer).map(|r| r.0))
+                    .map_err(|_| LeafFailure::InvalidReply)?;
                 if let Some((_, res_h)) = self.reservation_bounds(&measurer, font)? {
                     m.height = m.height.max(res_h);
                 }
@@ -508,6 +507,10 @@ impl MeasureLeaf for CoreLeaf {
                 | LayoutKind::Video
                 | LayoutKind::NativeView
         ) && !self.measurer.borrow().uses_custom_measurer()
+    }
+
+    fn width_invariant_from(&self) -> Option<LayoutUnit> {
+        self.width_invariant_floor(None)
     }
 
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
@@ -893,42 +896,10 @@ pub fn with_typography(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDr
     Ok(driver)
 }
 
-struct TypographicLeaf {
-    base: CoreLeaf,
-    typography: TypographyRows,
-}
-
 /// The leaf a node with these measurement typography rows is given.
 #[cfg(test)]
 pub(crate) fn styled(base: CoreLeaf, typography: TypographyRows) -> Rc<dyn MeasureLeaf> {
     Rc::new(TypographicLeaf { base, typography })
-}
-
-impl MeasureLeaf for TypographicLeaf {
-    fn natural_block_is_final(&self) -> bool {
-        self.base.natural_block_is_final()
-    }
-
-    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
-        self.base.measure_with(known, Some(&self.typography), None)
-    }
-}
-
-struct MultiRunLeaf {
-    base: CoreLeaf,
-    typography: Option<TypographyRows>,
-    runs: Rc<[OwnedTextRun]>,
-}
-
-impl MeasureLeaf for MultiRunLeaf {
-    fn natural_block_is_final(&self) -> bool {
-        self.base.natural_block_is_final()
-    }
-
-    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
-        self.base
-            .measure_with(known, self.typography.as_ref(), Some(&self.runs))
-    }
 }
 
 #[cfg(test)]
