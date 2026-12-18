@@ -776,7 +776,7 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) { if let cursor { exact_
     } else {
         swift.push_str(
             "struct MacDeferredWrites { @inline(__always) func remove(_ view: NSView) {}; @inline(__always) func resume(_ view: NSView) {} }\n\
-             struct ScrollPositionWrites { @inline(__always) init(_ revision: Revision, _ snapshot: Snapshot) {}; @inline(__always) func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {} }\n",
+             struct ScrollPositionWrites { @inline(__always) init(_ revision: Revision, _ snapshot: Snapshot) {}; @inline(__always) func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>, inertChanged: Bool = false) {} }\n",
         );
     }
     if selected.snap && selected.scroll {

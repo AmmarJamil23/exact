@@ -1356,6 +1356,7 @@ fn build_window_fixture(
             "WorkspaceRules",
         ),
         (config.store || app.join("app.ts").is_file(), "Calls"),
+        (selected.scroll, "ScrollClip"),
         (selected.scroll, "Scroll"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),

@@ -504,15 +504,6 @@ private func measureAttributedMac(
   return result
 }
 
-private func macLineMetrics(_ line: CTLine) -> (
-  width: CGFloat, asc: CGFloat, desc: CGFloat, lead: CGFloat
-) {
-  var asc: CGFloat = 0
-  var desc: CGFloat = 0
-  var lead: CGFloat = 0
-  return (CGFloat(CTLineGetTypographicBounds(line, &asc, &desc, &lead)), asc, desc, lead)
-}
-
 private func measureMacLines(
   _ frame: CTFrame, font: CTFont, maxW: CGFloat, lineHeight: CGFloat?, clamp: Int
 ) -> ExactSceneMetrics {

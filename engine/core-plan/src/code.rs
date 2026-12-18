@@ -37,8 +37,8 @@ fn action_command(
 
 #[path = "code_wheel.rs"]
 mod wheel;
+pub(crate) use wheel::conditional_wheel_veto;
 pub use wheel::wheel_consumption;
-pub(crate) use wheel::{conditional_wheel_veto, optional_record};
 
 pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};

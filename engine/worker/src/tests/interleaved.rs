@@ -21,7 +21,10 @@ fn check_triplets(fields: &str) {
             } else {
                 Coalesced::Queued
             };
-            assert_eq!(worker.post_pointer_coalesced(event), Ok((sequence, expected)));
+            assert_eq!(
+                worker.post_pointer_coalesced(event),
+                Ok((sequence, expected))
+            );
         }
         assert_eq!(worker.post_scroll_or_wake(motion(1, 4, i.into())), Ok(3));
         assert_eq!(worker.mailbox.shared.state.lock().unwrap().queue.len(), 3);
@@ -45,13 +48,16 @@ fn interleaved_motion_stops_at_a_press_or_scroll_completion() {
     let target = Target::new(4, 7, 1);
     let (record, value) = scroll_observation(1, 1, target, 90., 900., true);
     let tick = || wheel(target, 3, "1,2,0,-3,0,0,changed,0");
-    for edge in [Event::Press { node: 7 }, Event::Observed { record, value }] {
+    for (pass, edge) in [Event::Press { node: 7 }, Event::Observed { record, value }]
+        .into_iter()
+        .enumerate()
+    {
         let (first, _) = worker.post_pointer_coalesced(moved(7, 1)).unwrap();
         worker.post_pointer_coalesced(tick()).unwrap();
         worker.post_scroll_coalesced(motion(1, 4, 2.)).unwrap();
         assert_eq!(
             worker.post_pointer_coalesced(moved(7, 3)),
-            Ok((first, Coalesced::Replaced(1)))
+            Ok((first, Coalesced::Replaced(usize::from(pass == 0))))
         );
         let boundary = match edge {
             Event::Press { .. } => worker.post(edge),

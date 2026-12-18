@@ -197,6 +197,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.workspace, "Workspace"),
         (s.workspace, "Documents"),
         (calls, "Calls"),
+        (s.scroll, "ScrollClip"),
         (s.scroll, "Scroll"),
         (s.scroll, "RowRecycle"),
         (s.router, "Router"),

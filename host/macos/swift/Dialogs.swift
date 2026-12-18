@@ -459,7 +459,7 @@ final class MacDialogHost {
           anchor = (view, view.bounds)
         } else {
           guard let node = snapshot.node(id), snapshot.tier(node) == .nothing else { return }
-          let (parent, frame, _) = host.placement(id, in: snapshot)
+          let (parent, frame, _, _) = host.placement(id, in: snapshot)
           anchor = (parent, frame)
         }
         let visible = anchor.view.window != nil && !anchor.view.isHiddenOrHasHiddenAncestor
@@ -485,7 +485,7 @@ final class MacDialogHost {
       } else {
         content.setFrameSize(spec.size)
         let shown = nativePopovers.show(
-          dialogId, content: macPopoverContent(host, content, anchor), anchor: anchor
+          dialogId, content: macPopoverContent(host, content, anchor.view), anchor: anchor
         ) { [weak self] id in
           self?.popoverClosedByPlatform(id)
         }

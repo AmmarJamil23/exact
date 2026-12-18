@@ -884,12 +884,12 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
 }
 @MainActor func syncAppMenuCommands(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool,
-  changed: Set<UInt32>, removed: [UInt32], reordered: Bool
+  changed: Set<UInt32>, removed: [UInt32], reordered: Bool, inertChanged: Bool = false
 ) {
   guard let menuHost = host.menuHostStorage as? MacMenuHost else { return }
   var candidates = Set(revision.menu_commands.map(\.node))
   candidates.formUnion(revision.shortcuts.map(\.node))
-  var refresh = !revision.entries.isEmpty || !revision.dialogs.isEmpty
+  var refresh = inertChanged || !revision.entries.isEmpty || !revision.dialogs.isEmpty
   for removal in revision.removals {
     switch removal.table {
     case SceneTable.menucommand.rawValue, SceneTable.shortcut.rawValue:
@@ -950,7 +950,7 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
             r#"@inline(__always) func activateAppWindowMenus(_ host: SessionView) {}
 @inline(__always) func syncAppEditorKeys(_ window: ExactWindow) {}
 @inline(__always) func deactivateAppWindowMenus(_ host: SessionView) {}
-@inline(__always) func syncAppMenuCommands(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool, changed: Set<UInt32>, removed: [UInt32], reordered: Bool) {}
+@inline(__always) func syncAppMenuCommands(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool, changed: Set<UInt32>, removed: [UInt32], reordered: Bool, inertChanged: Bool = false) {}
 "#,
         );
     }
@@ -1196,7 +1196,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
       nodeId: id, enabled: enabled, leading: (row.flags & 1) == 0)
     return MacToolbarHost.Action(route: row.route, ordinal: row.ordinal, item: item)
   }
-  let backChanged = appToolbarBack(host).map { changed.contains($0.id) || removed.contains($0.id) } ?? false
+  let backChanged = appToolbarBack(host).map { changed.contains($0.id) || removed.contains($0.id) || $0.enabled == snapshot.inert($0.id) } ?? false
   guard updated || whole || routesChanged || modalChanged || backChanged || fieldChanged else { return }
   host.routeSheets.changedChrome()
   installMacToolbar(host, snapshot, win, th, th, host.routeRoots.toolbarRoutes,

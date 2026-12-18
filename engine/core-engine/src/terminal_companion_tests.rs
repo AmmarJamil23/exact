@@ -19,16 +19,16 @@ component App
   state dim = true
   state lift = false
   action onKey(k: string)
-if k == \"t\"
-  dim = !dim
-if k == \"z\"
-  lift = !lift
+    if k == \"t\"
+      dim = !dim
+    if k == \"z\"
+      lift = !lift
   view
-column display=\"grid\" grid-template-columns=\"80px 1fr\" keydown=onKey
-  text \"dim\" testId=\"dim\" opacity=(dim ? 0.5 : 0.9) white-space=\"nowrap\"
-  view
-    view z-index=(lift ? 2 : 1)
-      text \"static\"
+    column display=\"grid\" grid-template-columns=\"80px 1fr\" keydown=onKey
+      text \"dim\" testId=\"dim\" opacity=(dim ? 0.5 : 0.9) white-space=\"nowrap\"
+      view
+        view z-index=(lift ? 2 : 1)
+          text \"static\"
 ";
     let plan = contract::compile(source).unwrap();
     let mut engine: CoreEngine = CoreEngine::open_terminal(
@@ -105,9 +105,9 @@ fn terminal_admission_refuses_ordinary_absolute_child_under_constrained_root() {
     let source = "\
 component App
   view
-column width=\"100%\" height=\"100%\" max-height=\"10lh\"
-  view position=\"absolute\" bottom=0
-    text \"foot\"
+    column width=\"100%\" height=\"100%\" max-height=\"10lh\"
+      view position=\"absolute\" bottom=0
+        text \"foot\"
 ";
     let plan = contract::compile(source).unwrap();
     let admission = exact_core_link::terminal().admit(&plan).unwrap();
@@ -126,11 +126,11 @@ fn terminal_companion_handles_virtualized_list_without_panicking() {
 component App
   state items = [1, 2, 3, 4, 5]
   view
-column width=300 height=120
-  list virtualized=true height=100
-    for item in items key=item
-      row height=24
-        text `Row ${item}` testId=`row-${item}`
+    column width=300 height=120
+      list virtualized=true height=100
+        for item in items key=item
+          row height=24
+            text `Row ${item}` testId=`row-${item}`
 ";
     let plan = contract::compile(source).unwrap();
     let mut engine: CoreEngine = CoreEngine::open_terminal(

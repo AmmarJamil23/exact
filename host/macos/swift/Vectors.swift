@@ -172,7 +172,11 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       self.label = ax
       setAccessibilityLabel(ax.isEmpty ? nil : ax)
     }
-    if window != nil && !bounds.isEmpty { repaint() } else { needsDisplay = true }
+    if (window != nil || record != nil) && !bounds.isEmpty {
+      repaint()
+    } else {
+      needsDisplay = true
+    }
   }
 
   private func applyRadius(_ value: CGFloat, to layer: CAShapeLayer, shape: VectorShape) {

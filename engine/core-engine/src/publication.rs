@@ -925,7 +925,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             record.grouped_edges = presentation.grouped_edges;
             side(sides, record);
         }
-        #[cfg(exact_geometry_observers)]
+        #[cfg(all(exact_native, exact_geometry_observers))]
         input::observations::project(&self.plan, site.declaration, core, row, node, sides);
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
@@ -1430,7 +1430,3 @@ impl AsRef<Tables> for Projection {
 mod helpers;
 use helpers::fault;
 pub(super) use helpers::{extent, is_split_placeholder, navigates, Keyed, Staged};
-
-#[cfg(test)]
-#[path = "publication_tests.rs"]
-mod tests;

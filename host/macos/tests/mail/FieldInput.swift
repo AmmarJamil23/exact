@@ -1,3 +1,10 @@
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
+struct MacFieldSelection {
+  func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}
+  func reset() {}
+  func refresh() {}
+}
+
 struct MacFieldHints {
   let correctionOff, substitutionsOff, spellingOff: UInt32
 }

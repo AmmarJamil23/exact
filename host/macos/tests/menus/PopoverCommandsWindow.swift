@@ -76,7 +76,7 @@ extension ExactMacAppDelegate {
     precondition(host.dispatchMacKeyEvent(escape))
     check("2/2/1", open: false)
     let box = find("layoutBox")
-    let (parent, frame, _) = host.placement(box, in: scene)
+    let (parent, frame, _, _) = host.placement(box, in: scene)
     precondition(host.views[box] == nil && !frame.isEmpty)
     press("layout")
     check("3/2/1", open: true)

@@ -405,6 +405,7 @@ final class Snapshot {
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
+let macosHasRouter = true
 let macosHasDialogs = false
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
@@ -487,6 +488,7 @@ extension AppRouteRoots {
   }
 }
 func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }
+func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }
 func waitingForDialog(_ host: SessionView) -> Bool { false }
 func macInputWindow(_ host: SessionView) -> NSWindow? { nil }
 func appToolbarBack(_ host: SessionView) -> (id: UInt32, enabled: Bool)? { nil }
@@ -526,7 +528,9 @@ enum MacImageResults {
 }
 
 enum MacParagraph {
-  static func configure(_ t: SceneTextView, _ s: Snapshot, _ id: UInt32, _ e: Bool, _ p: Bool) {}
+  static func configure(
+    _ h: SessionView, _ t: SceneTextView, _ s: Snapshot, _ id: UInt32, _ e: Bool, _ p: Bool
+  ) {}
 }
 
 struct MacEditorIdle { mutating func activity() {} }

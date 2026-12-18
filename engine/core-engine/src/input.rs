@@ -3,7 +3,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use exact_plan::{EventKind, Value};
-#[cfg(exact_geometry_observers)]
+#[cfg(all(exact_native, exact_geometry_observers))]
 pub(crate) mod observations;
 
 /// Clock batches project each turn immediately but issue window intents together.
@@ -708,7 +708,7 @@ where
                 };
                 // A queued edit can disable the target or add the same member.
                 // Only a receiver with an open preview still needs its leave.
-                let Some((id, event, payload)) = delivery(event_kind).or_else(|| {
+                let Some((id, event, payload)) = delivery(event).or_else(|| {
                     if kind == NativeEvent::LocalDropPreviewed {
                         delivery(EventKind::Dragleave)
                     } else {

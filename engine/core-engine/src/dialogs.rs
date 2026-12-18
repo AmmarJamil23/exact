@@ -59,16 +59,19 @@ where
     }
 
     pub(super) fn collect_dialog_commands(&mut self) {
-        let Some(session) = self.session.as_mut().filter(|_| self.view.dialogs.selected) else {
-            return;
+        let commands = match self.session.as_mut().filter(|_| self.view.dialogs.selected) {
+            Some(session) => session.drain_command_overloads(|name, argc| {
+                matches!(name, "showModal" | "showPopover" | "hidePopover")
+                    || (name == "close" && argc != 0)
+            }),
+            None => return,
         };
-        let commands = session.drain_command_overloads(|name, argc| {
-            matches!(name, "showModal" | "showPopover" | "hidePopover")
-                || (name == "close" && argc != 0)
-        });
         if commands.is_empty() {
             return;
         }
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
         // Pin both mounts before a later input can reuse an authored name.
         let (reader, style) = (session.reader(), session.style_reader());
         let mut by_id = std::collections::BTreeMap::new();
@@ -81,26 +84,29 @@ where
             Some((node, style.list_generation(slot).or_else(row)?))
         };
         use DialogAction::{Close, Hide, Show, ShowModal};
-        let parsed = commands.into_iter().filter_map(|(name, args)| {
-            let (target, generation) = resolve(args.first()?)?;
-            let action = match name.as_str() {
-                "showModal" => ShowModal,
-                "showPopover" => Show,
-                "hidePopover" => Hide,
-                _ => Close,
-            };
-            let source = match (action, args.get(1)) {
-                (Show, Some(arg)) if arg.as_str().is_some() => Some(resolve(arg)?),
-                _ => None,
-            };
-            let popover =
-                matches!(action, Show | Hide).then_some(PopoverTarget { generation, source });
-            Some(DialogCommand {
-                target,
-                action,
-                popover,
+        let parsed: Vec<_> = commands
+            .into_iter()
+            .filter_map(|(name, args)| {
+                let (target, generation) = resolve(args.first()?)?;
+                let action = match name.as_str() {
+                    "showModal" => ShowModal,
+                    "showPopover" => Show,
+                    "hidePopover" => Hide,
+                    _ => Close,
+                };
+                let source = match (action, args.get(1)) {
+                    (Show, Some(arg)) if arg.as_str().is_some() => Some(resolve(arg)?),
+                    _ => None,
+                };
+                let popover =
+                    matches!(action, Show | Hide).then_some(PopoverTarget { generation, source });
+                Some(DialogCommand {
+                    target,
+                    action,
+                    popover,
+                })
             })
-        });
+            .collect();
         self.view.dialogs.pending.extend(parsed);
     }
 

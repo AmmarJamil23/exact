@@ -136,6 +136,8 @@ typealias MacChoiceBox = SceneBoxView
 let macHasTabRanks = false
 let macosHasTypography = false
 let macCoreOffMain = false
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
+func deferMacScrollText(_ view: NSView, in scroll: NSScrollView) -> Bool { false }
 
 func macTabRank(_ snapshot: Snapshot, _ id: UInt32) -> Int? { nil }
 func macRetainsFocus(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
