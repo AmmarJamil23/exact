@@ -765,3 +765,166 @@ fn a_hostless_pointer_step_cannot_earn_a_refusal_or_a_press() {
         assert_eq!(out.findings[0].id, "verify.incomplete");
     }
 }
+
+#[test]
+fn seeded_pick_delivers_fixture_metadata_only_to_a_live_file_input() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state selected: Picked[] = []
+  state live = true
+  state log = ""
+  action hide(files: Picked[]):
+    live = false
+  action preview(files: Picked[]):
+    log = log + "input "
+  action picked(files: Picked[]):
+    selected = files
+    log = log + "change "
+  action cancelled:
+    log = log + "cancel"
+  view:
+    column:
+      input aria-label="Photo" type="file" testId="photo-picker"
+      input aria-label="Album" type="file" multiple=true accept="image/*" input=preview change=picked cancel=cancelled testId="album"
+      input aria-label="Disabled" type="file" disabled=true testId="disabled"
+      column display="none":
+        input aria-label="Hidden" type="file" testId="hidden"
+      input aria-label="Title" testId="title"
+      if live:
+        input aria-label="Once" type="file" testId="once" input=hide change=picked
+"#,
+    )
+    .unwrap();
+    let root = dir.0.join("cases");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("photo.jpg"), [0xff, 0xd8, 0xff, 0xd9]).unwrap();
+    std::fs::write(root.join("cover.PNG"), b"cover").unwrap();
+    std::fs::write(root.join("empty.jpg"), b"").unwrap();
+    std::fs::write(root.join("other.txt"), b"other").unwrap();
+    std::fs::write(dir.0.join("outside.jpg"), b"outside").unwrap();
+    std::fs::write(
+        root.join("photos.test.contract"),
+        r#"test "attach":
+  pick "photo-picker" "photo.jpg"
+  pick "album" "cover.PNG" "photo.jpg"
+  expect state log == "input change "
+  expect state selected.length == 2
+  expect state selected.0.name == "cover.PNG"
+  expect state selected.0.type == "image/png"
+  expect state selected.1.name == "photo.jpg"
+  expect state selected.1.type == "image/jpeg"
+  expect state selected.1.size == 4
+  expect state selected.1.width == none
+  pick "album" cancel
+  expect state log == "input change cancel"
+  expect state selected.length == 2
+  pick "once" "photo.jpg"
+  expect state live == false
+  expect state log == "input change cancel"
+test "missing":
+  pick "album" "photo.jpg" "missing.jpg"
+test "outside":
+  pick "album" "../outside.jpg"
+test "wrong kind":
+  pick "title" cancel
+test "disabled":
+  pick "disabled" "photo.jpg"
+test "single":
+  pick "photo-picker" "cover.PNG" "photo.jpg"
+test "hidden":
+  pick "hidden" "photo.jpg"
+test "empty":
+  pick "album" "empty.jpg"
+test "unsupported":
+  pick "album" "other.txt"
+"#,
+    )
+    .unwrap();
+    let out = exact_test(&dir.0, "cases/photos.test.contract");
+    let rows = failures(&out);
+    assert_eq!(out.text, "9 tests, 8 failed", "{rows:?} {:?}", out.findings);
+    assert!(rows[0].1.is_empty(), "{rows:?}");
+    for (row, detail) in rows[1..].iter().zip([
+        "missing.jpg",
+        "../outside.jpg",
+        r#""title" needs a visible, enabled file input"#,
+        r#""disabled" needs a visible, enabled file input"#,
+        r#""photo-picker" requires multiple"#,
+        "hidden",
+        "empty.jpg",
+        "other.txt",
+    ]) {
+        assert!(row.1[0].contains(detail), "{row:?}");
+    }
+}
+
+#[test]
+fn authored_pick_reopens_without_the_fixture_and_cannot_drive_a_live_session() {
+    use exact_engine_api::Engine;
+    let dir = Dir::fresh().unwrap();
+    let file = dir.0.join("fruit.jpeg");
+    std::fs::write(&file, b"photo").unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state name = ""
+  action attach(files: Picked[]):
+    name = match files.at(0) { case some(x) => x.name, case none => "" }
+  view:
+    input aria-label="Photo" type="file" change=attach testId="photo"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let tests = parse(
+        &dir.0,
+        r#"test "attach":
+  pick "photo" "fruit.jpeg"
+  expect state name == "fruit.jpeg"
+"#,
+        mode,
+    )
+    .unwrap();
+    let node = run(
+        &dir.0,
+        crate::built_carrier(),
+        &tests[0],
+        mode,
+        |client, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            let Answer::Record(turns) = call(client, Op::Record(Range::Since(None)))? else {
+                panic!("missing journal")
+            };
+            assert!(
+                turns.iter().any(|turn| {
+                    turn.input.to_string() == "pick photo"
+                        && turn.handler.to_string().contains("attach")
+                }),
+                "{turns:?}"
+            );
+            let after = client.checkpoint();
+            std::fs::remove_file(&file).unwrap();
+            assert!(matches!(
+                call(client, Op::Reopen(after.clone()))?,
+                Answer::Url(_)
+            ));
+            assert_eq!(client.checkpoint(), after);
+            assert!(matches!(
+                call(client, Op::TestValue("name".into()))?,
+                Answer::TestValue(Ok(crate::api::TestValue::Text(name))) if name == "fruit.jpeg"
+            ));
+            Ok(find(client, "photo")?.unwrap())
+        },
+    )
+    .unwrap()
+    .0;
+    let mut live = CompileMode::Development.engine(&dir.0).unwrap();
+    live.open("/").unwrap();
+    assert_eq!(live.post(Event::Pick { node, wire: None }), Verdict::Queued);
+    assert_eq!(live.run(), Verdict::AppRefused);
+}

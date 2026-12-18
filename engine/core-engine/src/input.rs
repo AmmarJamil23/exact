@@ -348,6 +348,16 @@ where
             #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
             Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
+            #[cfg(all(
+                feature = "development",
+                not(any(exact_core_no_std, exact_core_product))
+            ))]
+            Event::Pick { node, wire } => self.authored_pick(*node, wire.as_deref(), writes),
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(feature = "development"), exact_core_product)
+            ))]
+            Event::Pick { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
                     return Verdict::AppRefused;

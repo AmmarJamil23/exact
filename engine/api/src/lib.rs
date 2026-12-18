@@ -204,6 +204,12 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
+    /// An authored file selection in the native metadata format. None cancels the picker.
+    #[cfg(not(exact_core_no_std))]
+    Pick {
+        node: Node,
+        wire: Option<String>,
+    },
     /// A field action from a terminal presenter, addressed through post_shown.
     Field {
         node: Node,

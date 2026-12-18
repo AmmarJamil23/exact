@@ -10,7 +10,7 @@ use exact_engine_api::{Answered, Event, Question, Reply, TestClock, Verdict};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
 use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
@@ -156,7 +156,9 @@ pub fn run<T>(
     if let Some(reason) = host_requirement(test) {
         return Err(reason);
     }
-    run_case(app, carrying, test, mode, None, read)
+    let file = entry(app);
+    let roots = (app, file.parent().unwrap_or(app));
+    run_case(roots, carrying, test, mode, None, read)
 }
 
 // One store per authored test. A fresh engine reads it before dependent initializers run.
@@ -262,7 +264,7 @@ pub(super) fn reloads(test: &TestDecl) -> bool {
 }
 
 pub(crate) fn run_case<T>(
-    app: &Path,
+    roots: (&Path, &Path),
     carrying: Carrying,
     test: &TestDecl,
     mode: CompileMode,
@@ -270,7 +272,8 @@ pub(crate) fn run_case<T>(
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
     let lines @ (initial, _) = Step::split_launch(&test.steps);
-    let dir = Dir::fresh()?;
+    let (app, _) = roots;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
         faults: Faults::default(),
         settings: reloads(test).then(Arc::default),
@@ -284,7 +287,7 @@ pub(crate) fn run_case<T>(
     });
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
-        let ended = crate::close(&dir.0).map_err(|refusal| refusal.message)?;
+        let ended = crate::close(dir.path()).map_err(|refusal| refusal.message)?;
         handle.join();
         warnings.extend(crate::after_close(Ok(()), Ok(ended))?.1);
         Ok(())
@@ -297,11 +300,11 @@ pub(crate) fn run_case<T>(
         let opening = Some((case.clone(), setup));
         let options = (Hosts::default(), suite, opening, None, mode);
         let started =
-            crate::start_chosen(&dir.0, app, options, carrying.clone(), crate::app_calls)?;
+            crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };
-        match Client::connect(&dir.0) {
+        match Client::connect(dir.path()) {
             Ok(client) => {
                 handle = Some(session);
                 Ok(client)
@@ -316,7 +319,7 @@ pub(crate) fn run_case<T>(
     let faults = &case.faults;
     let mut assertions = Vec::new();
     let restart = || launch(&[]);
-    let steps = run_lines(&mut client, lines, faults, app, &mut assertions, restart);
+    let steps = run_lines(&mut client, lines, faults, roots, &mut assertions, restart);
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
@@ -445,7 +448,7 @@ fn run_lines(
     client: &mut Client,
     (launch, steps): (&[Step], &[Step]),
     faults: &Faults,
-    app: &Path,
+    (app, fixtures): (&Path, &Path),
     assertions: &mut Vec<String>,
     mut restart: impl FnMut() -> Result<Client, String>,
 ) -> Result<(), String> {
@@ -721,7 +724,8 @@ fn run_lines(
             }
             _ => {
                 let target = match step {
-                    Step::Tap { target, .. }
+                    Step::Pick { target, .. }
+                    | Step::Tap { target, .. }
                     | Step::TapRefusal { target, .. }
                     | Step::Clipboard { target, .. }
                     | Step::Key { target, .. }
@@ -733,14 +737,11 @@ fn run_lines(
                 {
                     let _ = take_requests(client)?;
                 }
-                if let Err(err) = run_step(client, step) {
-                    let hint = target
-                        .filter(|_| {
-                            err.contains("found no control") || err.contains("found no field")
-                        })
-                        .map(|t| did_you_mean(t, &known_ids))
-                        .unwrap_or_default();
-                    return Err(format!("{err}{hint}"));
+                if let Err(err) = drive(client, step, Some(fixtures)) {
+                    if let Some(t) = target.filter(|_| err.contains("found no ")) {
+                        return Err(format!("{err}{}", did_you_mean(t, &known_ids)));
+                    }
+                    return Err(err);
                 }
             }
         }
@@ -839,12 +840,53 @@ pub fn is_enter(step: &Step) -> bool {
     matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
 }
 
+pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static str, u64)> {
+    if path.contains([':', '\\', '\0']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
+        return None;
+    }
+    let file = root.join(path).canonicalize().ok()?;
+    if !file.starts_with(root) {
+        return None;
+    }
+    let meta = file.metadata().ok()?;
+    let name = Path::new(path).file_name()?.to_str()?;
+    let ext = Path::new(name).extension()?.to_str()?;
+    let mime = match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        _ => return None,
+    };
+    (meta.is_file() && meta.len() > 0).then_some((name, mime, meta.len()))
+}
+
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
+    drive(client, step, None)
+}
+
+fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), String> {
     let field = |target: &str| {
         find(client, target)?.ok_or_else(|| format!("the Contract test found no field {target:?}"))
     };
     let event = match step {
+        Step::Pick { target, paths, .. } => {
+            let node = find(client, target)?
+                .ok_or_else(|| format!("the Contract test found no file input {target:?}"))?;
+            let root = fixtures.ok_or("pick needs a test file")?;
+            let root = root.canonicalize().map_err(|err| err.to_string())?;
+            let batch = step.span().line;
+            let mut rows = Vec::new();
+            for (i, path) in paths.iter().enumerate() {
+                let (name, mime, size) = photo(&root, path).ok_or_else(|| {
+                    format!("invalid fixture {path:?}, choose a nonempty JPEG or PNG under the test directory")
+                })?;
+                rows.push(format!(
+                    "app:/tmp/picked/{batch}/{i}\0{name}\0{mime}\0{size}"
+                ));
+            }
+            let wire = (!rows.is_empty()).then(|| rows.join("\0"));
+            Event::Pick { node, wire }
+        }
         Step::At { location, .. } => return open(client, location),
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
             points: points.map(|n| n as f32),
@@ -935,25 +977,26 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
     let answer = call(client, Op::Input(event))?;
-    if let (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) = (step, &answer) {
-        return Err(format!(
+    match (step, answer) {
+        (Step::TapRefusal { .. } | Step::TypeRefusal { .. }, verdict) => {
+            let kind = if matches!(step, Step::TapRefusal { .. }) { "Tap" } else { "Type" };
+            match verdict {
+                Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped) => settle(client),
+                Answer::Verdict(Verdict::Accepted) => Err(format!(
+                    "the Contract test expected {kind} to be refused, but it was accepted"
+                )),
+                other => Err(format!("the Contract test expected {kind} to be refused, got {other:?}")),
+            }
+        }
+        (_, Answer::Verdict(Verdict::Accepted)) => settle(client),
+        (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) => Err(format!(
             "Enter was refused for {target:?}. Use a visible, enabled input with a submit handler and no keydown handler."
-        ));
-    }
-    let expected_refusal = match step {
-        Step::TapRefusal { .. } => Some("Tap"),
-        Step::TypeRefusal { .. } => Some("Type"),
-        _ => None,
-    };
-    match (expected_refusal, answer) {
-        (None, Answer::Verdict(Verdict::Accepted))
-        | (Some(_), Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped)) => settle(client),
-        (Some(kind), Answer::Verdict(Verdict::Accepted)) => Err(format!(
-            "the Contract test expected {kind} to be refused, but it was accepted"
         )),
-        (Some(kind), other) => Err(format!(
-            "the Contract test expected {kind} to be refused, got {other:?}"
+        (Step::Pick { target, .. }, Answer::Verdict(Verdict::Dropped)) => Err(format!(
+            "pick {target:?} needs a visible, enabled file input"
         )),
+        (Step::Pick { target, paths, .. }, Answer::Verdict(Verdict::AppRefused)) if paths.len() > 1 =>
+            Err(format!("picking several files on {target:?} requires multiple=true")),
         _ => Err(format!("the Contract test's {} was refused", step.kind())),
     }
 }
@@ -1091,37 +1134,6 @@ pub fn settle(client: &Client) -> Result<(), String> {
                 host: None,
             })
             .map_err(|refusal| refusal.message)?;
-    }
-}
-
-pub(crate) struct Dir(PathBuf);
-
-impl Dir {
-    pub(crate) fn fresh() -> Result<Self, String> {
-        use std::hash::{BuildHasher, RandomState};
-
-        let random = RandomState::new();
-        for attempt in 0..100u32 {
-            let name = format!("exact-test-{:016x}", random.hash_one(attempt));
-            let dir = std::env::temp_dir().join(name);
-            match std::fs::create_dir(&dir) {
-                Ok(()) => return Ok(Self(dir)),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        Err("no free directory for a test session".into())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

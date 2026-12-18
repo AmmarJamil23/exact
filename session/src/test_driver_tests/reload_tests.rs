@@ -107,7 +107,7 @@ pub(super) fn single_test_reload(app: &Path, items: &str, build: crate::cli::App
     let tests = parse(app, reload, mode).unwrap();
     let uncached = crate::startup::SuitePlan::new(false, Some(build));
     let error = run_case(
-        app,
+        (app, app),
         crate::built_carrier(),
         &tests[0],
         mode,

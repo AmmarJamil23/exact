@@ -661,7 +661,10 @@ where
             Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
+            Event::Pick { node, wire: None } => (*node, EventKind::Cancel),
+            Event::Text { node, .. } | Event::Paste { node, .. } | Event::Pick { node, .. } => {
+                (*node, EventKind::Input)
+            }
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
@@ -677,7 +680,9 @@ where
             .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
         let kind = match event {
             Event::Text { .. } => self.authored_kind(id, self.edit_kind(id).unwrap_or(kind)),
-            Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+            Event::Paste { .. } | Event::Pick { wire: Some(_), .. } => {
+                self.edit_kind(id).unwrap_or(kind)
+            }
             Event::Press { .. } => self.authored_kind(id, kind),
             _ => kind,
         };
