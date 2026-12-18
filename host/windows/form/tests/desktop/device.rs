@@ -127,6 +127,31 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
             assert!(32 * total < expected.len() as u64);
         }
     }
+
+    drop(_binding);
+    let doc = Document::new(field, 2, &"👍👍🏾👍🏻❤️🎶🤝".repeat(400)).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    gpu.paint_for_navigation(&store, AREA, 96, Motion::Home)?;
+    let first = read_field(hwnd, &store)?;
+    let narrow = RECT { right: 292, ..AREA };
+    let resize = || -> Result<()> {
+        store.invalidate_geometry();
+        gpu.paint_for_navigation(&store, narrow, 96, Motion::Home)?;
+        store.invalidate_geometry();
+        Ok(())
+    };
+    resize()?;
+    assert_eq!(gpu.draw_cost(&store, AREA, 96, 0)?, (0, true));
+    assert!(read_field(hwnd, &store)? == first);
+
+    // The replacement target can keep the layout but must paint its own bitmap.
+    resize()?;
+    device.display_changed();
+    assert_eq!(gpu.draw_cost(&store, AREA, 96, 0)?, (0, false));
+    assert!(device.active());
+    assert!(read_field(hwnd, &store)? == first);
     Ok(())
 }
 
@@ -562,6 +587,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     // A replacement near the top can leave the remaining wraps in place.
     let wrapped = " 👩🏾‍🔬 e\u{301} אב 🦊 12 z ".repeat(32);
     let joined = " 👩🏾‍🔬 e\u{301} 12 z ".repeat(45);
+    let colors = "👍👍🏾👍🏻❤️🎶🤝".repeat(14);
     let changes = &["1", "2", "東", "🦊", ""][..];
     for (wrap, head, edits, after) in [
         (false, "🦊 A 👩🏾‍🔬 ", changes, ""),
@@ -570,6 +596,7 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
         (true, "⚽ ✈️ ", changes, " e\u{301} ☀️"),
         (true, "👩🏾‍🔬 a 🦊 ", changes, " e\u{301} אבג"),
         (true, "Paris ", changes, joined.as_str()),
+        (true, "👍", changes, colors.as_str()),
         (true, "Paris ", changes, wrapped.as_str()),
         (
             true,

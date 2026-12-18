@@ -1,28 +1,8 @@
 //! Queued input belongs to the visit and account that displayed its controls.
 use super::*;
 use exact_secrets::OAuthMemoryStore;
-use futures_channel::mpsc::UnboundedReceiver;
+use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
-
-type Pages = UnboundedReceiver<Result<Frame, String>>;
-
-fn page(frames: &mut Pages) -> Frame {
-    glib::MainContext::new().block_on(async {
-        let limit = glib::timeout_future(Duration::from_secs(8));
-        match select(frames.next(), limit).await {
-            Either::Left((Some(frame), _)) => frame.unwrap(),
-            _ => panic!("account worker did not present a frame"),
-        }
-    })
-}
-
-fn target(frame: &Frame, name: &str) -> Option<Target> {
-    frame
-        .controls
-        .iter()
-        .find(|c| c.name == name)
-        .map(|c| c.target)
-}
 
 fn signed_in(
     source: &str,
@@ -106,6 +86,37 @@ fn signed_in(
 }
 
 #[test]
+fn seeded_submit_only_writes_the_current_account_field() {
+    let source = fixture::NOTES.replace("input=typeDraft", "input=typeDraft submit=add");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let send = |a| input.send(a).unwrap();
+        send(Action::Editor(field, 1, true));
+        send(Action::Edit(field, 1, "Birch".into()));
+        send(Action::Submit(
+            Target {
+                visit: retired,
+                ..field
+            },
+            1,
+        ));
+        send(Action::Editor(field, 1, false));
+        send(Action::Editor(field, 2, true));
+        send(Action::Submit(field, 1));
+        send(Action::Size(520, 460));
+        let draft = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Submit(field, 2));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Birch").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        assert!(target(&saved, "Profile north").is_some());
+    });
+}
+
+#[test]
 fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
     signed_in(
         fixture::NOTES,
@@ -139,16 +150,6 @@ fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
             assert!(target(&locked, "Profile north").is_none());
         },
     );
-}
-
-fn wait_for(input: &Sender<Action>, pages: &mut Pages, ready: fn(&Frame) -> bool) -> Frame {
-    loop {
-        let frame = page(pages);
-        if ready(&frame) {
-            return frame;
-        }
-        input.send(Action::Presented(frame.receipt.id)).unwrap();
-    }
 }
 
 fn note_ids(frame: &Frame) -> Vec<&str> {

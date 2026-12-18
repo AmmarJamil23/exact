@@ -15,7 +15,7 @@ impl CoreLeaf {
         let plain = matches!(self.kind, LayoutKind::Text | LayoutKind::AbsentText)
             && !self.font.field()
             && !self.font.is_markdown()
-            && self.reservation.is_none()
+            && self.reservation().is_none()
             && !self.measurer.borrow().uses_custom_measurer();
         if !plain {
             return None;

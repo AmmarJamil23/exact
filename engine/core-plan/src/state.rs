@@ -46,16 +46,17 @@ enum Alias {
     Slot,
     Projection,
 }
+struct StyleTarget(
+    SlotId,
+    Field,
+    Box<dyn crate::BoundStyle>,
+    u32,
+    exact_plan::BindingsId,
+);
 enum Destination {
     Resource(usize),
     Property(SlotId, Field, exact_plan::BindingsId),
-    Style(
-        SlotId,
-        Field,
-        Box<dyn crate::BoundStyle>,
-        u32,
-        exact_plan::BindingsId,
-    ),
+    Style(Box<StyleTarget>),
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
@@ -104,12 +105,13 @@ struct State {
     now_ms: f64,
     settled_ms: f64,
     change_key: Option<f64>,
-    graph: Bindings<Value, Vec<Step>, Destination>,
+    plan: Option<crate::PlanRef>,
+    graph: Bindings<Value, (), Destination>,
     derives: Vec<Option<Derived>>,
     #[cfg(test)]
     alias_cells: Vec<exact_core::demand::CellId>,
-    executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
-    actions: Bodies,
+    bodies: Bodies,
+    patched_bodies: BTreeMap<usize, alloc::rc::Rc<[Step]>>,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,
@@ -1347,7 +1349,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             .ok_or(Trap::BadScope { pc, depth })
     }
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.state.executable.get(&id).cloned()
+        let plan = self.state.plan.as_deref()?;
+        let row = plan.unsettled_body(id)?;
+        self.state.bodies.resolve(plan, row.body).ok()
     }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         self.context.cut(region)

@@ -494,14 +494,13 @@ extension SessionView {
         var shortened: [UIScrollView] = []
       #endif
       func resizeScroll(_ scroll: UIScrollView, _ id: UInt32, _ size: CGSize) {
-        if scroll.contentSize != size {
-          #if VIEWPORT && SCROLL
-            if positions[id] == nil {
-              if scrollInsets.cover || usesScrollPadding(self) { positions[id] = .init(scroll) }
-            }
-          #endif
-          scroll.contentSize = size
-        }
+        guard scroll.contentSize != size else { return }
+        #if VIEWPORT && SCROLL
+          if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) {
+            positions[id] = .init(scroll)
+          }
+        #endif
+        scroll.contentSize = size
       }
       preGrowScrollExtents(
         revision.scroll_extents, frameSet: frameSet, scrolls: &scrolls, resize: resizeScroll)

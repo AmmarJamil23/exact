@@ -601,12 +601,19 @@ impl Template {
                 (def_arm, slot_arm)
             },
         )?;
-        let read = |id| {
+        let (fact_count, fact_slot) = p.bindings.fact_slots();
+        let mut field_cache = vec![None; fact_count];
+        let mut read = |id| {
             let n = p.node(NodesId(id));
             let kind = kind(&n).ok_or("regions.arm-shape")?;
             let mut fields = Vec::with_capacity(if MOUNT { n.bindings.len as usize } else { 0 });
             for b in n.bindings.iter() {
-                if let Some(f) = field(&p.binding(b))?.filter(|_| MOUNT) {
+                let slot = &mut field_cache[fact_slot(b)];
+                let resolved = match *slot {
+                    Some(f) => f,
+                    None => *slot.insert(field(&p.binding(b))?),
+                };
+                if let Some(f) = resolved.filter(|_| MOUNT) {
                     f.push_binding(&mut fields, (f, b));
                 }
             }

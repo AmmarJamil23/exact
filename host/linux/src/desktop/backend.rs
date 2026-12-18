@@ -79,6 +79,10 @@ pub(super) trait Backend {
     fn pick_files(&mut self, _: u32, _: &str) -> Result<bool, String> {
         Ok(false)
     }
+    #[cfg(feature = "origin")]
+    fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
+        None
+    }
     fn input(&mut self, action: Action) -> Result<(), String>;
     #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
@@ -276,7 +280,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.engine.choose(t.node, &choice)?;
                 self.settle()
             }
-            Action::Submit(t) => self.submit(t.node),
+            Action::Submit(t, _) => self.submit(t.node),
             Action::Editor(t, serial, entered) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,

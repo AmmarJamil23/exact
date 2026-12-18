@@ -338,7 +338,7 @@ impl CoreLayoutDriver {
                 meta.participates = true;
                 meta.size = geometry.size;
                 meta.baseline = geometry.baselines.first.unwrap_or(geometry.size.height);
-                meta.interior = box_interior(geometry, meta.kind).map(Box::new);
+                meta.interior = box_interior(geometry, meta.kind).map(Rc::new);
                 meta.first_baseline = meta.first_line.as_ref().map_or(0, |c| c.get());
             }
             if let Some((parent, offset)) = placement {

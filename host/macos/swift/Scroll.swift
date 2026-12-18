@@ -3,23 +3,21 @@ import QuartzCore
 
 @MainActor func updateAppScrollExtent(
   _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, place: () -> Void = {}
+  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  // A repaint can place a scroll ancestor without changing any input to its extent walk.
-  let size: CGSize
-  if let revision, scroll.measuredPort != .zero, revision.header.whole == 0,
-    revision.nodes.isEmpty, revision.removals.isEmpty, revision.scroll_extents.isEmpty,
-    !appDialogRowsChanged(revision)
-  {
-    size = scroll.flippedDoc.frame.size
-  } else {
-    size = extent()
-  }
-  scroll.updateExtent(size, paneSize: paneSize, place: place)
+  let reuse =
+    scroll.measuredPort != .zero
+    && (extentDirty.map { !$0 }
+      ?? revision.map {
+        $0.header.whole == 0 && $0.nodes.isEmpty && $0.removals.isEmpty
+          && $0.scroll_extents.isEmpty && !appDialogRowsChanged($0)
+      } ?? false)
+  scroll.updateExtent(
+    reuse ? scroll.flippedDoc.frame.size : extent(), paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -436,7 +434,7 @@ final class SceneScrollView: NSScrollView {
     return (listInsets(top), reading)
   }
 
-  private var inspectorReader = MacInspectorReader()
+  var inspectorReader = MacInspectorReader()
   private var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
@@ -496,6 +494,7 @@ final class SceneScrollView: NSScrollView {
     defer { adjustingGeometry = adjusting }
     defer {
       beforeResize = nil
+      if primary { recoverInspectorReader() }
       navigationGeneration = primary ? listAnchor?.generation : nil
       navigationRows = listRowCount
     }
@@ -564,10 +563,18 @@ final class SceneScrollView: NSScrollView {
     if primary && !automaticallyAdjustsContentInsets {
       applyNavigationInsets(previous: documentPadding)
     } else {
+      // AppKit can adjust its own insets without publishing a new document.
+      if primary && beforeResize == nil && !adjusting { recoverInspectorReader() }
       sectionHeaders.position(self)
     }
     if let host { host.scrollGeometry.schedule(host, node: nodeId) }
     refreshReportedRange()
+  }
+
+  private func recoverInspectorReader() {
+    if let y = inspectorReader.recover(self) {
+      moveReadingRow(x: contentView.scrollPosition.x, y: y)
+    }
   }
 
   // A resize can change the range without moving the clip. Preserve

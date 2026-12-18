@@ -24,10 +24,6 @@ private struct MacRowShape: Hashable {
 }
 
 extension SessionView {
-  var rowRecycleAllowed: Bool {
-    !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
-  }
-
   func prepareMacRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32])
     -> MacRowRecyclePlan
   {
@@ -152,6 +148,8 @@ extension SessionView {
     } else if isMacScrollView(view) {
       resetRecycledMacScroll(view, oldId: oldId, newId: newId, host: self)
     } else {
+      // Only the container changes identity. Drop the child and invalidate its callbacks.
+      retireMacNativeView(view)
       // The typed resets above clear appearance and accessibility on direct reuse too.
       view.appearance = nil
       view.setAccessibilityIdentifier("")
@@ -159,7 +157,6 @@ extension SessionView {
         resetRecycledMacFormControl(view, newId: newId)
       }
     }
-    retireAppBoxShadow(self, oldId)
   }
 }
 

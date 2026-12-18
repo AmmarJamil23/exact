@@ -42,8 +42,7 @@ final class WorkerCoreTextMeasurer {
   }
   private var fonts: [FontKey: CTFont] = [:]
   // A stream of long previews must not evict the short labels beside them.
-  private static let labelLimit = 256
-  private static let previewLimit = 64 * 1024
+  private static let labelLimit = 256, previewLimit = 64 * 1024
   private var singleLine: [SingleLineKey: (advance: CGFloat, metrics: ExactSceneMetrics)] = [:]
   private var labels: [CacheKey: ExactSceneMetrics] = [:]
   private var previews: [CacheKey: ExactSceneMetrics] = [:]
@@ -123,10 +122,8 @@ final class WorkerCoreTextMeasurer {
     return stops[lo] + (stops[hi] - stops[lo]) * (p - CGFloat(lo))
   }
 
-  private static let whiteSpacePreWrap: UInt32 = 1
-  private static let whiteSpaceNoWrap: UInt32 = 2
-  private static let whiteSpacePreLine: UInt32 = 3
-  private static let whiteSpacePre: UInt32 = 4
+  private static let whiteSpacePreWrap: UInt32 = 1, whiteSpaceNoWrap: UInt32 = 2
+  private static let whiteSpacePreLine: UInt32 = 3, whiteSpacePre: UInt32 = 4
 
   private func normalizeWhitespace(_ text: String, _ whitespace: UInt32) -> String {
     guard !text.isEmpty else { return "" }
@@ -141,19 +138,13 @@ final class WorkerCoreTextMeasurer {
     var needsCollapse = false
     var prevSpace = true
     for u in text.utf16 {
-      if u == 0x20 {
+      if u == 0x20 || (u == 0x0A && whitespace == Self.whiteSpacePreLine) {
         if prevSpace {
           needsCollapse = true
           break
         }
         prevSpace = true
-      } else if u == 0x0A {
-        if whitespace != Self.whiteSpacePreLine || prevSpace {
-          needsCollapse = true
-          break
-        }
-        prevSpace = true
-      } else if u == 0x09 || u == 0x0C || u == 0x0D {
+      } else if u == 0x0A || u == 0x09 || u == 0x0C || u == 0x0D {
         needsCollapse = true
         break
       } else {
@@ -166,18 +157,11 @@ final class WorkerCoreTextMeasurer {
     var inSpace = false
     for ch in text {
       if ch == "\r" { continue }
-      if ch == "\n" {
-        if whitespace == Self.whiteSpacePreLine {
-          if out.last == " " { out.removeLast() }
-          out.append("\n")
-          inSpace = true
-        } else {
-          if !inSpace && !out.isEmpty {
-            out.append(" ")
-            inSpace = true
-          }
-        }
-      } else if ch == " " || ch == "\t" || ch == "\u{000C}" {
+      if ch == "\n" && whitespace == Self.whiteSpacePreLine {
+        if out.last == " " { out.removeLast() }
+        out.append("\n")
+        inSpace = true
+      } else if ch == "\n" || ch == " " || ch == "\t" || ch == "\u{000C}" {
         if !inSpace && !out.isEmpty {
           out.append(" ")
           inSpace = true
@@ -422,56 +406,42 @@ final class WorkerCoreTextMeasurer {
 /// Session-owned off-main worker host bridge (`LLP 1250.001` D1/D3, `P2`, `P12`).
 /// Attached to `SessionView` via associated object; installs a GCD main-queue wake callback
 /// that triggers `SessionView.take()` whenever the worker publishes a new revision.
-private final class WorkerHostAssocKey {
-  static let token = WorkerHostAssocKey()
-}
-
+private final class WorkerHostAssocKey { static let token = WorkerHostAssocKey() }
 final class WorkerSessionHost {
   private weak var owner: SessionView?
   private let wakeBox: Unmanaged<WorkerWakeTarget>
-
   private final class WorkerWakeTarget {
     weak var host: WorkerSessionHost?
     weak var view: SessionView?
     init(_ view: SessionView) { self.view = view }
   }
-
   init(owner: SessionView, rawSession: UnsafeMutableRawPointer) {
     self.owner = owner
     let target = WorkerWakeTarget(owner)
     self.wakeBox = Unmanaged.passRetained(target)
     target.host = self
-    let ctx = self.wakeBox.toOpaque()
     exact_worker_set_wake(
-      rawSession,
-      ctx,
+      rawSession, self.wakeBox.toOpaque(),
       { rawCtx in
         guard let rawCtx else { return }
-        // Retain target for the async dispatch block so teardown cannot UAF.
         let retained = Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).retain()
         DispatchQueue.main.async {
           let target = retained.takeRetainedValue()
-          // The same view can acquire a different session before this wake runs.
           guard target.host != nil else { return }
           target.view?.take()
         }
       },
       { rawCtx in
-        guard let rawCtx else { return }
-        Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).release()
-      }
-    )
+        if let rawCtx { Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).release() }
+      })
   }
-
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(WorkerHostAssocKey.token).toOpaque())
   }
-
   static func attach(to view: SessionView, session: UnsafeMutableRawPointer) {
     let host = WorkerSessionHost(owner: view, rawSession: session)
     objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
-
   static func detach(from view: SessionView) {
     objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
@@ -481,33 +451,25 @@ final class WorkerSessionHost {
 func createWorkerCoreTextContext() -> UnsafeMutableRawPointer? {
   Unmanaged.passRetained(WorkerCoreTextMeasurer()).toOpaque()
 }
-
 func dropWorkerCoreTextContext(_ raw: UnsafeMutableRawPointer?) {
-  guard let raw else { return }
-  Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(raw).release()
+  if let raw { Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(raw).release() }
 }
-
 func measureWorkerCoreText(
-  _ ctx: UnsafeMutableRawPointer?,
-  _ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: Int,
-  _ paragraph: UnsafePointer<ExactSceneMeasureParagraph>?,
-  _ bytes: UnsafePointer<UInt8>?, _ byteCount: Int,
-  _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?
+  _ ctx: UnsafeMutableRawPointer?, _ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: Int,
+  _ paragraph: UnsafePointer<ExactSceneMeasureParagraph>?, _ bytes: UnsafePointer<UInt8>?,
+  _ byteCount: Int, _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?
 ) {
   guard let ctx, let runs, let paragraph, let bytes, let output else { return }
   let measurer = Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(ctx).takeUnretainedValue()
-  let styles = UnsafeBufferPointer(start: runs, count: count)
-  let arena = UnsafeBufferPointer(start: bytes, count: byteCount)
-  output.pointee = measurer.measure(styles, paragraph.pointee, arena, width)
+  output.pointee = measurer.measure(
+    UnsafeBufferPointer(start: runs, count: count), paragraph.pointee,
+    UnsafeBufferPointer(start: bytes, count: byteCount), width)
 }
-@inline(__always) private func workerLabelText<T: AnyObject>(
-  _: T, _: String, _: UInt32
-) -> String? { nil }
-
+@inline(__always) private func workerLabelText<T: AnyObject>(_: T, _: String, _: UInt32) -> String?
+{ nil }
 @inline(__always) private func workerSingleLabel<T: AnyObject>(
   _: T, _: String, _: CFAttributedString, _: CTFont, _: Float, _: CGFloat, _: Int, _: CGFloat?
 ) -> (metrics: ExactSceneMetrics, singleLineAdvance: CGFloat?)? { nil }
-
 @inline(__always) private func workerTextFrame<T: AnyObject>(
   _: T, _ text: CFAttributedString, _ width: CGFloat, _: Int
 ) -> CTFrame {
@@ -515,14 +477,10 @@ func measureWorkerCoreText(
   let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 100_000), transform: nil)
   return CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)
 }
-
 // AppKit supplies a concrete overload to keep the cached advance independent of the display.
-@inline(__always) private func workerTextAdvance<T: AnyObject>(_ owner: T, _ width: CGFloat)
-  -> CGFloat
-{
+@inline(__always) private func workerTextAdvance<T: AnyObject>(_: T, _ width: CGFloat) -> CGFloat {
   ceil(width)
 }
-
 @inline(__always) private func resolveWorkerCustomFontHook<T: AnyObject>(
   _: T, _: UInt32, _: CGFloat, _: UInt32, _: UInt32
 ) -> CTFont? { nil }

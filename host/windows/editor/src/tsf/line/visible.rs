@@ -1,4 +1,4 @@
-use super::bounds;
+use super::{bounds, color::Batch};
 use crate::tsf::viewport::Paragraph;
 use std::{
     cell::{Cell, RefCell},
@@ -37,8 +37,49 @@ struct Sample {
 
 const MAX_RUNS: usize = 256;
 
+struct Paint {
+    target: ID2D1DeviceContext7,
+    brush: ID2D1SolidColorBrush,
+    width: f32,
+    batch: RefCell<Batch>,
+    previous: Cell<bool>,
+}
+
+impl Paint {
+    unsafe fn draw(
+        &self,
+        at: Vector2,
+        run: &DWRITE_GLYPH_RUN,
+        brush: &ID2D1SolidColorBrush,
+        mode: DWRITE_MEASURING_MODE,
+    ) {
+        self.target.DrawGlyphRunWithColorSupport(
+            at,
+            run,
+            None,
+            brush,
+            None,
+            0,
+            mode,
+            D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT,
+        );
+    }
+
+    unsafe fn plain(&self, at: Vector2, run: &DWRITE_GLYPH_RUN) {
+        self.draw(at, run, &self.brush, DWRITE_MEASURING_MODE_NATURAL);
+    }
+
+    unsafe fn flush(&self) -> Result<()> {
+        self.batch
+            .try_borrow_mut()
+            .map_err(|_| E_UNEXPECTED)?
+            .flush(|at, run| self.plain(at, run));
+        Ok(())
+    }
+}
+
 enum Output {
-    Paint(ID2D1DeviceContext7, ID2D1SolidColorBrush, f32),
+    Paint(Paint),
     Sample(RefCell<Sample>, f32),
 }
 
@@ -89,12 +130,20 @@ pub(super) unsafe fn draw(
     row: &Paragraph,
     area: RECT,
 ) -> Result<bool> {
-    let output = Output::Paint(
-        target.cast()?,
-        brush.clone(),
-        (area.right - area.left) as f32,
-    );
-    let renderer = visit(row, area, output)?;
+    let renderer = visit(
+        row,
+        area,
+        Output::Paint(Paint {
+            target: target.cast()?,
+            brush: brush.clone(),
+            width: (area.right - area.left) as f32,
+            batch: RefCell::default(),
+            previous: Cell::default(),
+        }),
+    )?;
+    if let Output::Paint(paint) = &renderer.output {
+        paint.flush()?;
+    }
     Ok(renderer.colored.get())
 }
 
@@ -194,30 +243,45 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 )
             };
             match &self.output {
-                Output::Paint(target, brush, width) => {
-                    if (x < 0. || x > *width) && !run.glyphAdvances.is_null() {
+                Output::Paint(paint) => {
+                    if (x < 0. || x > paint.width) && !run.glyphAdvances.is_null() {
                         let columns = span();
-                        if columns.end < 0. || columns.start > f64::from(*width) {
+                        if columns.end < 0. || columns.start > f64::from(paint.width) {
                             self.incomplete.set(false);
                             return Ok(());
                         }
                     }
-                    if !self.colored.get() && face.IsColorFont().as_bool() {
+                    let colored = face.IsColorFont().as_bool();
+                    if colored {
                         self.colored.set(true);
                     }
                     let effect = effect_brush(effect)?;
-                    // Only the glyphs and positions enter the paint call. The
-                    // optional text description is absent on both passes.
-                    target.DrawGlyphRunWithColorSupport(
-                        origin,
-                        run,
-                        None,
-                        effect.as_ref().unwrap_or(brush),
-                        None,
-                        0,
-                        mode,
-                        D2D1_COLOR_BITMAP_GLYPH_SNAP_OPTION_DEFAULT,
-                    );
+                    let n = run.glyphCount as usize;
+                    let mut batch = paint.batch.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
+                    let draw = |at, glyphs: &DWRITE_GLYPH_RUN| paint.plain(at, glyphs);
+                    let plain = colored
+                        && mode == DWRITE_MEASURING_MODE_NATURAL
+                        && run.bidiLevel == 0
+                        && effect.is_none()
+                        && !run.glyphIndices.is_null()
+                        && !run.glyphAdvances.is_null()
+                        && offsets.iter().all(|o| *o == DWRITE_GLYPH_OFFSET::default());
+                    // Draw an isolated picture directly. Start copying only
+                    // when the preceding run was a candidate too.
+                    let queued = paint.previous.replace(plain)
+                        && plain
+                        && batch.push(
+                            run.fontFace.as_ref().ok_or(E_UNEXPECTED)?,
+                            origin,
+                            run.fontEmSize,
+                            std::slice::from_raw_parts(run.glyphIndices, n),
+                            std::slice::from_raw_parts(run.glyphAdvances, n),
+                            draw,
+                        );
+                    if !queued {
+                        batch.flush(draw);
+                        paint.draw(origin, run, effect.as_ref().unwrap_or(&paint.brush), mode);
+                    }
                 }
                 Output::Sample(data, _) => {
                     let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
@@ -299,10 +363,13 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             bottom: top + strike.thickness,
         };
         match &self.output {
-            Output::Paint(target, brush, _) => {
+            Output::Paint(paint) => unsafe {
                 let effect = effect_brush(effect)?;
-                unsafe { target.FillRectangle(&rect, effect.as_ref().unwrap_or(brush)) };
-            }
+                paint.flush()?;
+                paint
+                    .target
+                    .FillRectangle(&rect, effect.as_ref().unwrap_or(&paint.brush));
+            },
             Output::Sample(data, _) if rect.bottom >= -2. && rect.top <= self.height + 2. => {
                 let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
                 if data.runs.len() >= MAX_RUNS {
