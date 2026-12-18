@@ -504,6 +504,15 @@ private func measureAttributedMac(
   return result
 }
 
+private func macLineMetrics(_ line: CTLine) -> (
+  width: CGFloat, asc: CGFloat, desc: CGFloat, lead: CGFloat
+) {
+  var asc: CGFloat = 0
+  var desc: CGFloat = 0
+  var lead: CGFloat = 0
+  return (CGFloat(CTLineGetTypographicBounds(line, &asc, &desc, &lead)), asc, desc, lead)
+}
+
 private func measureMacLines(
   _ frame: CTFrame, font: CTFont, maxW: CGFloat, lineHeight: CGFloat?, clamp: Int
 ) -> ExactSceneMetrics {
@@ -558,14 +567,14 @@ struct MacLabel: Hashable {
   let ellipsis: Bool
 }
 
-final class SceneTextView: SceneTextLayerView, MacBorderSurface {
+final class SceneTextView: SceneTextLayerView, MacBorderSurface, MacAccessibilityLeaf {
   var edgeLayers: MacBorderLayers?
   var backgroundTransition = MacBackground()
   private(set) var label: MacLabel?
   private var lightInk: UInt32 = 0
   private var darkInk: UInt32 = 0
-  private var hasAuthoredInk: Bool = false
-  var axHidden: Bool = false
+  private var hasAuthoredInk = false
+  var axHidden = false
 
   // Only a painted label retains a scene paint row.
   private final class LabelPaint {
@@ -591,11 +600,9 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
   func resetForRecycle() {
     MacParagraph.reader(self)?.removeFromSuperview()
     backgroundTransition.reset()
-    label = nil
-    axHidden = false
+    (label, axHidden, boxPaint) = (nil, false, nil)
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
-    boxPaint = nil
     clearBitmap(resetMetrics: true)
     clearBoxPaint()
   }
@@ -703,6 +710,10 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
   }
 
   override func updateLayer() {
+    updateLayer(allowDefer: true)
+  }
+
+  func updateLayer(allowDefer: Bool) {
     guard let layer else { return }
     let drawing = macViewAppearance(self)
     let dark = drawing.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -724,6 +735,10 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
     let scale = rasterScale
     let space = macOutputColorSpace(window)
     if matchesBitmap(size: bounds.size, scale: scale, appearance: drawing, space: space) { return }
+    if allowDefer, let scroll = enclosingScrollView, deferMacScrollText(self, in: scroll) {
+      clearBitmap()
+      return
+    }
     let ink =
       hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor : macLabelInk(drawing)
     let draw = { self.drawText(label, ink, scale, space) }
@@ -767,8 +782,7 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
       }
       if edge > 0 && edge < bounds.width { pw = min(pw, Int(ceil(edge * scale)) + 2) }
     }
-    guard let ctx = macTextBitmap(width: pw, height: ph, space: colorSpace) else { return nil }
-    ctx.scaleBy(x: scale, y: scale)
+    guard let ctx = macBitmapContext(pw, ph, scale, colorSpace) else { return nil }
     ctx.textMatrix = .identity
 
     // Center text within padded painted boxes (`Wave 2 B3`).
@@ -929,6 +943,15 @@ func macTextBitmap(width: Int, height: Int, space: CGColorSpace) -> CGContext? {
     data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
       | CGBitmapInfo.byteOrder32Little.rawValue)
+}
+
+func macBitmapContext(
+  _ width: Int, _ height: Int, _ scale: CGFloat = 1,
+  _ space: CGColorSpace = CGColorSpaceCreateDeviceRGB()
+) -> CGContext? {
+  guard let ctx = macTextBitmap(width: width, height: height, space: space) else { return nil }
+  if scale != 1 { ctx.scaleBy(x: scale, y: scale) }
+  return ctx
 }
 
 class SceneTextLayerView: SceneIdentifiedView {

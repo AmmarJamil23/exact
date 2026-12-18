@@ -185,21 +185,24 @@ extension SessionView {
   }
 
   // Only inherited input and accessibility changed. Leave the content and frame alone.
-  private func applyInheritedState(_ id: UInt32, _ snapshot: Snapshot) -> Bool {
-    guard let view = views[id], !macHeaderCovered(snapshot, id) else { return false }
+  private func applyInheritedState(
+    _ id: UInt32, _ snapshot: Snapshot, inert: Bool, hidden: Bool
+  ) -> Bool {
+    guard let view = views[id] else { return true }
+    guard !macHeaderCovered(snapshot, id) else { return false }
     if let box = view as? SceneBoxView, !macTabContainer(snapshot, id),
       let node = snapshot.node(id)
     {
       // The default glass interaction follows the pressable owner's enabled state.
       if box.isPressable && macHasMaterial(snapshot, id) { return false }
-      let inert = snapshot.inert(id)
       box.isDisabled = inert || node.flags & SceneFlag.disabled != 0
-      box.syncAccessibilityState(
-        enabled: !box.isDisabled, hidden: inert || snapshot.hiddenByAuthor(id))
+      box.syncAccessibilityState(enabled: !box.isDisabled, hidden: hidden)
       return true
     }
-    guard let artwork = view as? MacAccessibilityLeaf else { return false }
-    artwork.axHidden = snapshot.isAccessibilityHidden(id)
+    guard let artwork = view as? MacAccessibilityLeaf,
+      !(artwork is SceneTextView && !view.subviews.isEmpty)
+    else { return false }
+    artwork.axHidden = hidden
     return true
   }
 
@@ -233,19 +236,19 @@ extension SessionView {
     }
     var transitions = MacTransitions(self, snapshot, revision)
     var focusTopologyChanged = whole || !removed.isEmpty || macTabRanksChanged(revision)
-    var inertRoots: [UInt32] = []
-    var accessibilityRoots: [UInt32] = []
-    var reorderedParents: [UInt32] = []
+    var inertRoots = [UInt32]()
+    var accessibilityRoots = [UInt32]()
+    var reorderedParents = [UInt32]()
+    var changedColumns = [UInt32]()
+    var resnapRoots = [UInt32]()
     var placementSet = Set<UInt32>()
     var movedParents = Set<UInt32>()
-    var changedColumns: [UInt32] = []
-    var motion = MacDocumentMotion()
     var extentTriggers = Set<UInt32>()
     var scrollExtentDirty = Set<UInt32>()
+    var motion = MacDocumentMotion()
     let grid = PixelGrid(scale: textScale)
     let newScale = grid.scale != placementScale
     let hasSurfaces = routeOwners.hasMounts || (macosHasDialogs && appOpenDialogsCount(self) > 0)
-    var resnapRoots: [UInt32] = []
     func markScrollAncestors(_ ids: some Sequence<UInt32>) {
       var seen = Set<UInt32>()
       for id in ids {
@@ -457,13 +460,28 @@ extension SessionView {
       if inertRoots.isEmpty && accessibilityRoots.isEmpty {
         touched = set
       } else {
-        let inherited = snapshot.subtree(inertRoots + accessibilityRoots)
-        touched = set.union(inherited)
-        for id in inherited where !set.contains(id) {
-          if placementSet.contains(id) || !applyInheritedState(id, snapshot) {
+        let direct = !macosHasRouter && !macosHasNavChrome && !macosHasDialogs
+        let hasHidden = snapshot.hasHiddenRoots
+        var seen = Set<UInt32>()
+        var stack = (inertRoots + accessibilityRoots).map {
+          ($0, snapshot.inert($0), hasHidden && snapshot.hiddenByAuthor($0))
+        }
+        while let (id, upInert, upHidden) = stack.popLast() {
+          guard seen.insert(id).inserted else { continue }
+          let inert =
+            direct
+            ? (upInert || ((snapshot.node(id)?.flags ?? 0) & SceneFlag.authoredInert) != 0)
+            : snapshot.inert(id)
+          let hidden = upHidden || (hasHidden && snapshot.hiddenByAuthor(id))
+          if !set.contains(id)
+            && (placementSet.contains(id)
+              || !applyInheritedState(id, snapshot, inert: inert, hidden: inert || hidden))
+          {
             set.insert(id)
           }
+          for child in snapshot.children(id) { stack.append((child, inert, hidden)) }
         }
+        touched = set.union(inertRoots).union(accessibilityRoots)
       }
       updates = Array(set)
       placementSet.formUnion(set)
@@ -687,7 +705,7 @@ extension SessionView {
     let reordered = !reorderedParents.isEmpty
     syncAppMenuCommands(
       self, snapshot, revision, whole: whole, changed: touched.union(resnapRoots), removed: removed,
-      reordered: reordered)
+      reordered: reordered, inertChanged: !inertRoots.isEmpty)
     if macosHasNavChrome {
       syncAppToolbarChrome(
         self, snapshot, revision, whole: whole, changed: touched, removed: removed,
@@ -700,7 +718,7 @@ extension SessionView {
     }
     syncMacTabs(self, snapshot, placementIds)
     syncMacWorkspace(self, snapshot, whole, touched, removed, revision)
-    positions.apply(self, revision, touched)
+    positions.apply(self, revision, touched, inertChanged: !inertRoots.isEmpty)
     drainMacWorldCommands(self)
 
     for id in newlyMountedIds {

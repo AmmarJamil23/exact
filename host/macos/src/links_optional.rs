@@ -652,6 +652,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
   _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
   paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
 ) { place() }
+@inline(__always) func deferMacScrollText(_ view: NSView, in scroll: NSScrollView) -> Bool { false }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
 @inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
 @inline(__always) func forwardBoxWheelToScrollOwner(_ box: NSView, _ event: NSEvent) -> Bool { false }

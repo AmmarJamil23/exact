@@ -187,10 +187,7 @@ final class SessionView: SessionViewBase {
 
   /// Resolves the live light/dark appearance synchronously even right after `window.appearance = ...`
   /// before AppKit's next display pass propagates `effectiveAppearance` (`Wave 2 B1`).
-  var isDarkAppearance: Bool {
-    let ap = window?.appearance ?? appearance ?? effectiveAppearance
-    return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-  }
+  var isDarkAppearance: Bool { macViewIsDark(self) }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
     draggingUpdated(sender)
@@ -775,8 +772,10 @@ final class SessionView: SessionViewBase {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil
-        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v) || isMacGlyphTextView(v))
+      if let text = v as? SceneTextView, text.layer != nil {
+        text.updateLayer(allowDefer: false)
+      } else if v.wantsUpdateLayer && v.layer != nil
+        && (v is SceneBoxView || v is MacButtonFace || isMacVectorView(v) || isMacGlyphTextView(v))
       {
         v.updateLayer()
       }
@@ -866,6 +865,7 @@ final class SessionView: SessionViewBase {
           if ok { stepsRun += 1 } else { missedSteps.append(rawStep) }
         }
         func targetId() -> UInt32? { parts.count >= 2 ? nodeByTestId(parts[1]) : nil }
+        func targetView() -> NSView? { targetId().flatMap { views[$0] } }
         func withTarget(_ body: (UInt32) -> Void) {
           if let id = targetId() { body(id) } else { missedSteps.append(rawStep) }
         }
@@ -957,18 +957,12 @@ final class SessionView: SessionViewBase {
           }
         case "select":
           record(
-            parts.count >= 3
-              && targetId().flatMap { views[$0] }.map { scriptMacSelectControl($0, parts[2]) }
-                == true
-          )
+            parts.count >= 3 && targetView().map { scriptMacSelectControl($0, parts[2]) } == true)
         case "toggle":
-          record(targetId().flatMap { views[$0] }.map(scriptMacToggleControl) == true)
+          record(targetView().map { scriptMacToggleControl($0) } == true)
         case "range":
           record(
-            parts.count >= 3
-              && targetId().flatMap { views[$0] }.map { scriptMacRangeControl($0, parts[2]) }
-                == true
-          )
+            parts.count >= 3 && targetView().map { scriptMacRangeControl($0, parts[2]) } == true)
         case "contextmenu":
           if let id = targetId(), let v = views[id] {
             _ = triggerContextMenu(

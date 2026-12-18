@@ -237,6 +237,11 @@ class SceneBoxView: SceneIdentifiedView {
     painted = (dark, scale, clips, -1, p, headerFace)
   }
 
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil { needsDisplay = true }
+  }
+
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     painted = nil
@@ -426,6 +431,13 @@ final class MacButtonFace: NSView {
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
+  private var cached: (size: CGSize, scale: CGFloat, appearance: NSAppearance)?
+
+  override var wantsUpdateLayer: Bool { true }
+  override func setNeedsDisplay(_ invalidRect: NSRect) {
+    cached = nil
+    super.setNeedsDisplay(invalidRect)
+  }
 
   // The push bezel has a fixed height even when the button has ample space.
   // Use the cell's own metrics so a later smaller caption can restore it.
@@ -443,7 +455,61 @@ final class MacButtonFace: NSView {
     }
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    let scale = macRasterScale(self, window?.backingScaleFactor ?? 2.0)
+    if cached?.scale != scale { needsDisplay = true }
+  }
+
+  override func layout() {
+    super.layout()
+    if cached?.size != bounds.size { needsDisplay = true }
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    layer?.contents = nil
+    cached = nil
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    needsDisplay = true
+  }
+
+  override func updateLayer() {
+    guard let layer, !isHiddenOrHasHiddenAncestor, bounds.width > 0.5, bounds.height > 0.5 else {
+      self.layer?.contents = nil
+      cached = nil
+      return
+    }
+    let drawing = macViewAppearance(self)
+    let scale = macRasterScale(
+      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+    if cached?.size == bounds.size, cached?.scale == scale, cached?.appearance === drawing,
+      layer.contents != nil
+    {
+      return
+    }
+    let w = max(1, Int(ceil(bounds.width * scale)))
+    let h = max(1, Int(ceil(bounds.height * scale)))
+    guard let ctx = macBitmapContext(w, h, scale) else { return }
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+    drawing.performAsCurrentDrawingAppearance { cell.draw(withFrame: bounds, in: self) }
+    cached = (bounds.size, scale, drawing)
+    layer.contentsScale = scale
+    layer.contents = ctx.makeImage()
+  }
+
   override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
+
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func isAccessibilityElement() -> Bool { false }
 }
@@ -501,6 +567,8 @@ class SceneControlView: MacChoiceBox {
     let view = face ?? MacButtonFace(frame: bounds)
     if face == nil {
       view.translatesAutoresizingMaskIntoConstraints = false
+      view.wantsLayer = true
+      view.layerContentsRedrawPolicy = .onSetNeedsDisplay
       addSubview(view)
       face = view
     }
@@ -600,12 +668,10 @@ class SceneControlView: MacChoiceBox {
   override func resetForRecycle(newId: UInt32) {
     super.resetForRecycle(newId: newId)
     bindDragLink(self, nil, nil)
-    onPress = nil
-    pressed = false
+    (onPress, pressed) = (nil, false)
     if choiceSelected { setAccessibilitySelected(false) }
     clearNativeButton()
-    isPressable = true
-    isFocusableNode = true
+    (isPressable, isFocusableNode) = (true, true)
   }
 }
 
