@@ -525,29 +525,47 @@ pub unsafe extern "C" fn exact_worker_shortcut(
     }
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+pub struct WindowBatch {
+    _hold: exact_engine_worker::RevisionHold<WorkerCapability>,
+}
+
 /// # Safety
 /// Main owns the worker session. The receiver only copies updates during the call.
+/// Release the returned batch after applying its commands, including on window retirement.
 /// A non-null, readable receipt selects just the instant reveals for that scene.
 /// Kind zero carries a dialog command (request zero) or a close decision.
-/// Kinds 1 to 3 and 5 to 8 are host commands. Kind 4 releases a context menu request.
+/// Kind 4 releases a context menu request. Host commands include text range words 62 to 69.
 /// Kind 9 releases input following a keyboard shortcut.
-#[cfg(exact_native)]
+#[cfg(all(exact_native, exact_host_appkit))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_take_window_updates(
     raw: *mut c_void,
     shown: *const Acknowledgement,
     ctx: *mut c_void,
     receive: extern "C" fn(*mut c_void, u32, u32, bool, u64, u32),
-) {
+) -> Option<Box<WindowBatch>> {
     let session = &*raw.cast::<WorkerSession>();
     if let Some(ack) = shown.as_ref() {
         let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
         for (kind, arg) in wire {
             receive(ctx, kind, arg, false, 0, 0);
         }
-        return;
+        return None;
     }
     let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
+    // Word 69 commits a range command. Two replacements can post separate
+    // input turns against the same displayed scene (LLP 1258.001 D3.1).
+    let batch = updates
+        .iter()
+        .filter(|u| matches!(u, WindowUpdate::Host((69, 3..=6))))
+        .nth(1)
+        .and(session.worker.as_ref())
+        .map(|worker| {
+            Box::new(WindowBatch {
+                _hold: worker.hold_revisions(),
+            })
+        });
     for update in updates {
         match update {
             WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, false, 0, 0),
@@ -561,6 +579,13 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
             }
         }
     }
+    batch
+}
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[no_mangle]
+pub extern "C" fn exact_worker_finish_window_updates(batch: Option<Box<WindowBatch>>) {
+    drop(batch);
 }
 
 /// # Safety

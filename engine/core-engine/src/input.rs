@@ -406,12 +406,10 @@ where
                     }
                     #[cfg(any(not(exact_core_product), exact_date_input))]
                     let session = self.session.as_ref().expect("mounted target");
-                    let input = session.handler_row(id, Input);
-                    let kind = if input.is_none() && session.handler(id, Change).is_some() {
-                        Change
-                    } else {
-                        Input
-                    };
+                    let handler = session
+                        .handler_row(id, Input)
+                        .or_else(|| session.handler_row(id, Change));
+                    let kind = handler.as_ref().map_or(Input, |h| h.event);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
@@ -431,7 +429,7 @@ where
                     } else {
                         let value = Value::str(text);
                         #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-                        if input
+                        if handler
                             .is_some_and(|h| self.plan.action(h.action).params.len > h.args.len + 1)
                         {
                             // Plain text edits such as undo carry no selection or replacement data.

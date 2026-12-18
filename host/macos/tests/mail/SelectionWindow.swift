@@ -78,6 +78,17 @@ extension ExactMacAppDelegate {
     precondition(window.makeFirstResponder(note))
     precondition(window.makeFirstResponder(area))
     until("no second commit") { text("visits") == "CBB" }
+    let scalar = host.views[find("scalar")!] as! SceneTextField
+    precondition(window.makeFirstResponder(scalar))
+    command("scalar", NSRange(location: 1, length: 1), "K\r\n", 4)
+    precondition(scalar.draftText == "aKcde" && scalar.lastAuthoredValue == "abcde")
+    precondition(text("visits") == "CBB")
+    precondition(window.makeFirstResponder(area))
+    until("scalar commit before blur") { text("visits") == "CBBSB" && text("scalar") == "aKcde" }
+    press("twice")
+    until("both replacements") {
+      text("line") == "axy" && field.draftText == "axy" && macEditsSettled(host)
+    }
     press("replace")
     until("replacement") {
       area.string == "aoéz" && area.editorUndo.canUndo && text("draft") == "aoéz"

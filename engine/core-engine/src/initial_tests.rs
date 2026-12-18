@@ -446,6 +446,48 @@ fn selection_replacement_publishes_the_final_input_once() {
     );
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+#[test]
+fn change_only_text_uses_the_commit_handlers_arity() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state visits = ""
+  action scalar(value: string):
+    visits = visits + value
+  action commit(value: string, e: InputEvent):
+    match e.data:
+      some(data):
+        visits = "unexpected replacement"
+      none:
+        if value == e.value && e.inputType == "" && e.selectionStart == 0 && e.selectionEnd == 0 && e.selectionDirection == "none" && !e.checked && !e.cancelable && !e.isComposing:
+          visits = visits + value
+  view:
+    column:
+      input testId="scalar" change=scalar aria-label="Scalar"
+      input testId="record" change=commit aria-label="Record"
+      text visits
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    for field in ["scalar", "record"] {
+        host.apply(&Op::Present);
+        assert_eq!(
+            host.apply(&Op::Type(field, field.into())),
+            "(Queued, Accepted)",
+            "{field}"
+        );
+    }
+    let session = host.engine.session.as_ref().unwrap();
+    assert_eq!(
+        session.slot(exact_plan::SlotsId(0)),
+        Some(&exact_plan::Value::str("scalarrecord"))
+    );
+}
+
 /// A collapsing title repeats its report with the entire stack still mounted.
 #[cfg(not(exact_native))]
 #[test]

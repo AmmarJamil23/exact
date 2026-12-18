@@ -9,7 +9,7 @@ struct AppWindowUpdates {
   ) -> Bool {
     guard !applying else { return false }
     var updates: [Update] = []
-    withUnsafeMutablePointer(to: &updates) { buffer in
+    let batch = withUnsafeMutablePointer(to: &updates) { buffer in
       exact_worker_take_window_updates(session, shown, buffer) {
         context, kind, arg, value, request, generation in
         context!.assumingMemoryBound(to: [Update].self).pointee.append(
@@ -17,6 +17,7 @@ struct AppWindowUpdates {
       }
     }
     guard !updates.isEmpty else { return true }
+    defer { exact_worker_finish_window_updates(batch) }
     host.windowUpdates.applying = true
     defer { host.windowUpdates.applying = false }
     var reveal = MacReveal()

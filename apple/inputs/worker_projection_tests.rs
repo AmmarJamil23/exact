@@ -15,6 +15,87 @@ unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
     meta.appkit.visible.clone().unwrap()
 }
 
+#[cfg(all(exact_host_appkit, exact_native))]
+#[test]
+fn range_commands_keep_one_displayed_revision_across_worker_turns() {
+    extern "C" fn receive(ctx: *mut c_void, kind: u32, mode: u32, _: bool, _: u64, _: u32) {
+        if kind == 69 && mode >= 3 {
+            unsafe { *ctx.cast::<usize>() += 1 };
+        }
+    }
+    let plan = contract::compile(
+        r#"component App:
+  state draft = "ab"
+  state edits = ""
+  action replace:
+    setRangeText("draft", "x", 0, 1, "select")
+    setRangeText("draft", "y", 1, 2, "select")
+  action edit(value: string, e: InputEvent):
+    draft = value
+    match e.data:
+      some(data):
+        if e.inputType == "insertReplacementText" && e.value == value:
+          edits = edits + `${data}:${e.value}:${e.selectionStart}:${e.selectionEnd};`
+      none:
+        edits = "missing replacement"
+  view:
+    column:
+      button "Replace" press=replace
+      input id="draft" value=draft input=edit aria-label="Draft"
+      text edits
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let guard = WorkerGuard(grid_worker(&plan, 12, 16.));
+        let s = guard.0;
+        let wake = attach_wake(s);
+        let frame = wait_revision(s, &wake);
+        let target =
+            |n: exact_scene::Node| Target::new(frame.header.revision, n.node, n.generation);
+        let button = target(node(&frame, exact_scene::flag::PRESSABLE));
+        let field = target(node(&frame, exact_scene::flag::FIELDINPUT));
+        let shown = visible(s).shown.unwrap();
+        assert!(exact_worker_press(s, &button, &shown, ptr::null_mut()));
+        settle_ack(s);
+        let mut commands = 0usize;
+        let batch = exact_worker_take_window_updates(
+            s,
+            ptr::null(),
+            ptr::addr_of_mut!(commands).cast(),
+            receive,
+        );
+        assert_eq!(commands, 2);
+        let replace = |request, record: &str| {
+            let mut queued = false;
+            exact_worker_native(
+                s,
+                &field,
+                &shown,
+                exact_scene::NativeEvent::RangeReplacement as u32,
+                request,
+                record.as_ptr(),
+                record.len(),
+                &mut queued,
+            ) && queued
+        };
+        assert!(replace(1, "1\nx0 1 none measure\nxb"));
+        // The turns reply follows publish, even when the queue emptied after the first edit.
+        settle_ack(s);
+        assert!(!exact_worker_settled(s, false));
+        assert!(replace(2, "1\ny1 2 none measure\nxy"));
+        settle_ack(s);
+        exact_worker_finish_window_updates(batch);
+        let result = wait_revision(s, &wake);
+        let texts = revision_texts(&result);
+        assert!(texts.contains(&"x:xb:0:1;y:xy:1:2;".into()), "{texts:?}");
+        assert!(texts.contains(&"xy".into()));
+        assert!(exact_worker_field_settled(s, field.node, field.generation));
+        assert!(!replace(3, "1\nz0 1 none measure\nzy"));
+    }
+}
+
 #[test]
 fn text_updates_skip_static_identifiers_and_plain_scroll_queries() {
     let plan = contract::compile(
