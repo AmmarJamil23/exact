@@ -40,6 +40,7 @@ pub struct Node {
     pub frame: [f32; 4],
     pub inert: bool,
     pub reports_scroll_x: bool,
+    pub requested_scroll: [Option<f32>; 2],
     pub ax_value: u32,
     pub clip: Option<[f32; 4]>,
     pub content_width: f32,
@@ -203,6 +204,7 @@ impl Mirror {
                 let geometry = r.u8();
                 node.inert = geometry & 1 != 0;
                 node.reports_scroll_x = geometry & 2 != 0;
+                node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
                 if node.flags & exact_android::FLAG_AX_VALUED != 0 {
                     expected_valued.insert(id);
                 } else {

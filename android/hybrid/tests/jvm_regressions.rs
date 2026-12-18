@@ -487,7 +487,9 @@ object PlainStubParityTest {
         stdlib.display(),
     );
     let stdout = run_checked(
-        Command::new("java").args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"]),
+        Command::new("java")
+            .args(["-cp", &run_cp, "exact.android.AndroidHybridRegressionTest"])
+            .arg(root.join("android/hybrid/app/proguard-rules.pro")),
         "java AndroidHybridRegressionTest",
     );
     assert!(

@@ -1458,8 +1458,10 @@ component Choice(id: string, choose: action):
             let plan = contract::compile_at_tier(&src, tier).unwrap();
             let selected = select_for_plan(&plan, &config, true);
             let (_, swift) = emit_links(&selected);
+            let activation = "SceneNativeEvent.activate.rawValue";
             assert_eq!(swift.contains("macMouseActivation: UInt32? = nil"), !wants);
-            assert_eq!(swift.contains("SceneNativeEvent.activate.rawValue"), wants);
+            assert_eq!(swift.contains(activation), wants);
+            assert!(!include_str!("../swift/Input.swift").contains(activation));
             if wants {
                 assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
             }

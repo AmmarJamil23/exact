@@ -6,8 +6,7 @@ import QuartzCore
 struct PixelGrid {
   let scale: CGFloat
   func snap(_ value: CGFloat) -> CGFloat {
-    guard scale > 0 else { return value }
-    return floor(value * scale + 0.5) / scale
+    scale > 0 ? floor(value * scale + 0.5) / scale : value
   }
   func changesAlignment(from old: ExactSceneNode, to new: ExactSceneNode) -> Bool {
     let dx = CGFloat(new.x) - CGFloat(old.x)
@@ -41,12 +40,10 @@ func includeMacOwners(
       let aid = UInt32(at)
       // Each path needs only its nearest button but every enclosing scroll and select.
       // A sibling can reach this ancestor without passing through the same button.
-      if shared {
-        if foundButton {
-          if !aboveButton.insert(aid).inserted { break }
-        } else if !seekingButton.insert(aid).inserted {
-          break
-        }
+      if shared,
+        foundButton ? !aboveButton.insert(aid).inserted : !seekingButton.insert(aid).inserted
+      {
+        break
       }
       if let pn = node(aid) {
         if MacInlineRuns.enabled && pn.kind == SceneKind.text.rawValue { set.insert(aid) }
@@ -67,11 +64,77 @@ func includeMacOwners(
   }
 }
 
+// Matched rows keep their hierarchy. Only detached leaves reach these stacks.
+@MainActor struct MacRetiredViews {
+  private static let limit = 128
+  private static let defaultBorder = CALayer().borderColor
+  fileprivate var boxes: [SceneBoxView] = []
+  fileprivate var labels: [SceneTextView] = []
+  fileprivate var glyphs: [NSView] = []
+
+  var isEmpty: Bool { boxes.isEmpty && labels.isEmpty && glyphs.isEmpty }
+
+  mutating func save(_ view: NSView) {
+    func prepare() -> Bool {
+      guard view.superview == nil, view.subviews.isEmpty, view.constraints.isEmpty,
+        view.gestureRecognizers.isEmpty, view.menu == nil,
+        !view.isRotatedOrScaledFromBase, view.nextKeyView == nil, let layer = view.layer
+      else { return false }
+      // AppKit installs a tracking area for a tooltip. Anything left has another owner.
+      if view.toolTip != nil {
+        view.toolTip = nil
+        view.setAccessibilityHelp(nil)
+      }
+      guard view.trackingAreas.isEmpty else { return false }
+      if view.focusRingType != .default { view.focusRingType = .default }
+      if view.isAccessibilityHidden() { view.setAccessibilityHidden(false) }
+      if view.alphaValue != 1 { view.alphaValue = 1 }
+      if view.isHidden { view.isHidden = false }
+      if view.bounds.origin != .zero { view.setBoundsOrigin(.zero) }
+      view.frame = .zero
+      layer.removeAllAnimations()
+      if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
+      layer.contents = nil
+      layer.backgroundColor = nil
+      layer.borderWidth = 0
+      layer.borderColor = Self.defaultBorder
+      layer.cornerRadius = 0
+      layer.cornerCurve = .circular
+      layer.opacity = 1
+      layer.zPosition = 0
+      layer.shadowOpacity = 0
+      layer.shadowPath = nil
+      layer.mask = nil
+      layer.masksToBounds = false
+      return true
+    }
+    if let box = view as? SceneBoxView {
+      guard type(of: box) == SceneBoxView.self, boxes.count < Self.limit,
+        !box.translatesAutoresizingMaskIntoConstraints, !box.headerFace.pinned,
+        !box.isFocusableNode, prepare()
+      else { return }
+      box.resetForRecycle(newId: 0)
+      if box.accessibilityValue() != nil { box.setAccessibilityValue(nil) }
+      if box.layer?.sublayers == nil { boxes.append(box) }
+    } else if let label = view as? SceneTextView, labels.count < Self.limit, prepare() {
+      label.resetForRecycle()
+      if label.layer?.sublayers == nil { labels.append(label) }
+    } else if isMacGlyphTextView(view), glyphs.count < Self.limit, prepare() {
+      resetRecycledMacGlyphText(view, nil, 0)
+      if view.layer?.sublayers == nil { glyphs.append(view) }
+    }
+  }
+}
+
 protocol MacAccessibilityLeaf: AnyObject {
   var axHidden: Bool { get set }
 }
 
 extension SessionView {
+  var rowRecycleAllowed: Bool {
+    !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
+  }
+
   // Only inherited input and accessibility changed. Leave the content and frame alone.
   private func applyInheritedState(_ id: UInt32, _ snapshot: Snapshot) -> Bool {
     guard let view = views[id], !macHeaderCovered(snapshot, id) else { return false }
@@ -79,11 +142,7 @@ extension SessionView {
       let node = snapshot.node(id)
     {
       // The default glass interaction follows the pressable owner's enabled state.
-      if macosHasMaterial && box.isPressable,
-        let _: ExactSceneMaterial = snapshot.row(id, .material)
-      {
-        return false
-      }
+      if box.isPressable && macHasMaterial(snapshot, id) { return false }
       let inert = snapshot.inert(id)
       box.isDisabled = inert || node.flags & SceneFlag.disabled != 0
       box.syncAccessibilityState(
@@ -97,10 +156,9 @@ extension SessionView {
 
   func apply(_ revision: Revision) throws {
     let whole = revision.header.whole != 0
-    let removed =
-      revision.removals
-      .filter { $0.table == SceneTable.node.rawValue }
-      .map { UInt32(truncatingIfNeeded: $0.key) }
+    let removed = revision.removals.compactMap {
+      $0.table == SceneTable.node.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
+    }
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -131,35 +189,78 @@ extension SessionView {
     var reorderedParents: [UInt32] = []
     var placementSet = Set<UInt32>()
     var movedParents = Set<UInt32>()
+    var extentTriggers = Set<UInt32>()
+    var scrollExtentDirty = Set<UInt32>()
     let grid = PixelGrid(scale: textScale)
     let newScale = grid.scale != placementScale
     var resnapRoots: [UInt32] = []
+    func markScrollAncestors(_ ids: some Sequence<UInt32>) {
+      var seen = Set<UInt32>()
+      for id in ids {
+        var at = snapshot.parent(id)
+        while at >= 0, seen.insert(UInt32(at)).inserted {
+          let aid = UInt32(at)
+          if let pn = snapshot.node(aid),
+            pn.kind == SceneKind.scroll.rawValue || (pn.flags & SceneFlag.scrolls) != 0
+          {
+            scrollExtentDirty.insert(aid)
+          }
+          at = snapshot.parent(aid)
+        }
+      }
+    }
+    func isSubseq<A: Collection, B: Collection>(_ a: A, _ b: B) -> Bool
+    where A.Element == UInt32, B.Element == UInt32 {
+      var i = a.startIndex
+      for x in b where i < a.endIndex && x == a[i] { a.formIndex(after: &i) }
+      return i == a.endIndex
+    }
     if !whole {
+      var preTriggers = removed
       let children = revision.children
+      for r in children.prefix(Int(revision.header.roots)) where snapshot.parent(r) >= 0 {
+        preTriggers.append(r)
+      }
       let focusFlags =
         SceneFlag.disabled | SceneFlag.focusable | SceneFlag.pressable
         | SceneFlag.fieldPolicy | SceneFlag.fieldReadonly | SceneFlag.fieldEditable
         | SceneFlag.fieldInput | SceneFlag.fieldChange
       for row in revision.nodes {
         let before = snapshot.node(row.node)
+        if before.map({
+          ($0.x, $0.y, $0.width, $0.height, $0.flags & SceneFlag.scrolls)
+            != (row.x, row.y, row.width, row.height, row.flags & SceneFlag.scrolls)
+        }) ?? true {
+          extentTriggers.insert(row.node)
+        }
         if row.children_count > 0 {
           let next = children.dropFirst(Int(row.children_offset)).prefix(Int(row.children_count))
-          let reordered = row.children_count > 1 && !snapshot.children(row.node).elementsEqual(next)
-          if reordered { reorderedParents.append(row.node) }
-          if reordered || row.children_count == 1 {
-            // A retained subtree can inherit a different pixel origin or hidden ancestor.
-            for child in next
-            where snapshot.parent(child) != Int64(row.node) && snapshot.node(child) != nil {
-              resnapRoots.append(child)
-              if snapshot.hasHiddenRoots { accessibilityRoots.append(child) }
+          let oldKids = snapshot.children(row.node)
+          let changedKids = !oldKids.elementsEqual(next)
+          var reparented = false
+          if changedKids || row.children_count == 1 {
+            for child in next {
+              let oldParent = snapshot.parent(child)
+              if oldParent != Int64(row.node) && snapshot.node(child) != nil {
+                reparented = true
+                resnapRoots.append(child)
+                extentTriggers.insert(child)
+                if oldParent >= 0 { preTriggers.append(child) }
+                if snapshot.hasHiddenRoots { accessibilityRoots.append(child) }
+              }
             }
+          }
+          let sameOrder =
+            oldKids.count != next.count
+            && (oldKids.count < next.count ? isSubseq(oldKids, next) : isSubseq(next, oldKids))
+          if row.children_count > 1 && changedKids && (reparented || !sameOrder) {
+            reorderedParents.append(row.node)
           }
           if before?.generation != row.generation { movedParents.insert(row.node) }
           if let before, before.x != row.x || before.y != row.y {
             if grid.changesAlignment(from: before, to: row) {
               resnapRoots.append(row.node)
             } else if views[row.node] == nil {
-              // A mounted parent carries its children by whole pixels.
               movedParents.insert(row.node)
             }
           }
@@ -175,6 +276,7 @@ extension SessionView {
           focusTopologyChanged = true
         }
       }
+      if !preTriggers.isEmpty { markScrollAncestors(preTriggers) }
     }
     restoreMacCovers(self, snapshot, revision, &inertRoots)
     restoreMacScaleVisibility(self, snapshot, revision)
@@ -182,9 +284,7 @@ extension SessionView {
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
     let changedRoots = routeRoots.update(self, snapshot, revision)
     refreshShownAuthority(session!, snapshot)
-    if macosHasDialogs {
-      syncAppDialogs(self, snapshot)
-    }
+    if macosHasDialogs { syncAppDialogs(self, snapshot) }
 
     if let session, macosHasTestIdentifiers {
       collectTestIdentifiers(session, &identifierCursor, &testIdSlots, &testIds)
@@ -194,14 +294,17 @@ extension SessionView {
     revisitAppScrollOrder(self, &dirtyParentViews)
     let detachedRecycled = detachAppRecycledViews(self, recyclePlan)
     let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
+    let recycle = (!retiring.isEmpty || !retiredViews.isEmpty) && rowRecycleAllowed
+    if !recycle && !retiredViews.isEmpty { retiredViews = MacRetiredViews() }
     for id in retiring {
       if hoveredNode == id { hoveredNode = nil }
       if fieldFocus?.node == id { fieldFocus = nil }
       retireAppBoxShadow(self, id)
-      retireView(id)
+      retireView(id, recycle: recycle)
     }
     adoptAppRecycledViews(self, detachedRecycled)
 
+    var dialogsChanged = !whole && appDialogRowsChanged(revision)
     let updates: [UInt32]
     let touched: Set<UInt32>
     if whole {
@@ -216,8 +319,15 @@ extension SessionView {
       // `TextStyle`/`ClipRect`/`Effect` being removed) must reconfigure the owning node (`B4`).
       for r in revision.removals
       where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
-        set.insert(UInt32(truncatingIfNeeded: r.key))
+        let id = UInt32(truncatingIfNeeded: r.key)
+        set.insert(id)
+        if r.table == SceneTable.scrollextent.rawValue { scrollExtentDirty.insert(id) }
+        if r.table == SceneTable.cliprect.rawValue { extentTriggers.insert(id) }
+        if r.table == SceneTable.dialog.rawValue { dialogsChanged = true }
       }
+      for row in revision.scroll_extents { scrollExtentDirty.insert(row.node) }
+      for row in revision.clips { extentTriggers.insert(row.node) }
+      if !extentTriggers.isEmpty { markScrollAncestors(extentTriggers) }
       addGlyphTextTouched(&set, revision)
       addVectorTouched(&set, revision, snapshot)
       includeMacOwners(&set, &placementSet, parent: snapshot.parent, node: snapshot.node)
@@ -251,7 +361,8 @@ extension SessionView {
     var newlyMountedIds: [UInt32] = []
     var demoted: [NSView] = []
     func detachDemotedViews() {
-      while let view = demoted.popLast() { detachView(view) }
+      let allow = !demoted.isEmpty && (recycle || rowRecycleAllowed)
+      while let view = demoted.popLast() { detachView(view, recycle: allow) }
     }
     defer { detachDemotedViews() }
 
@@ -288,8 +399,7 @@ extension SessionView {
       syncMacFocusRing(view, node.flags)
       applyMacTitle(view, snapshot, id)
       applyMacPointerTarget(view, snapshot, id)
-      let nextZ = view.layer?.zPosition ?? 0
-      if prevZ != nextZ, let parent = view.superview {
+      if prevZ != (view.layer?.zPosition ?? 0), let parent = view.superview {
         dirtyParentViews[ObjectIdentifier(parent)] = parent
       }
     }
@@ -309,15 +419,37 @@ extension SessionView {
     let placementIds = whole ? updates : newlyMountedIds + placementSet
 
     // Mount and frame strictly `placementIds` (`O(changed)` on incremental revisions; `LLP 1253.000` D1).
+    var parentCache: [UInt32: (NSView, CGPoint, CGPoint)] = [:]
+    func cachedPlacement(_ id: UInt32) -> (NSView, CGRect, CGPoint) {
+      let up = snapshot.parent(id)
+      guard !routeOwners.hasMounts, up >= 0, let node = snapshot.node(id) else {
+        return placement(id, in: snapshot)
+      }
+      let pid = UInt32(up)
+      let (parent, local, abs) =
+        parentCache[pid]
+        ?? {
+          let (p, f, a) = placement(pid, in: snapshot)
+          let v = views[pid].map { (containerView($0), CGPoint.zero, a) } ?? (p, f.origin, a)
+          parentCache[pid] = v
+          return v
+        }()
+      return (
+        parent, node.frame.offsetBy(dx: local.x, dy: local.y),
+        CGPoint(x: CGFloat(node.x) + abs.x, y: CGFloat(node.y) + abs.y)
+      )
+    }
     var placedCount = 0
     for id in placementIds {
       guard let view = views[id], let node = snapshot.node(id) else { continue }
       placedCount += 1
+      let extentDirty = whole || dialogsChanged || scrollExtentDirty.contains(id)
       if macosHasDialogs && isExternallyHostedAppDialog(self, id) {
-        updateAppScrollExtent(view, snapshot.scrollExtent(id), revision: revision)
+        updateAppScrollExtent(
+          view, snapshot.scrollExtent(id), revision: revision, extentDirty: extentDirty)
         continue
       }
-      let (targetParent, frame, absOrigin) = placement(id, in: snapshot)
+      let (targetParent, frame, absOrigin) = cachedPlacement(id)
       let snapped = grid.snapRect(frame, origin: absOrigin)
       if !whole { transitions.placing(self, snapshot, id) }
       var attachedOrMoved = false
@@ -333,15 +465,14 @@ extension SessionView {
         attachedOrMoved = true
       }
       updateAppScrollExtent(
-        view, snapshot.scrollExtent(id), revision: revision, paneSize: snapped.size
+        view, snapshot.scrollExtent(id), revision: revision, paneSize: snapped.size,
+        extentDirty: extentDirty
       ) {
         if !placedBeforeAttachment && placeMacView(view, snapped, id, snapshot) {
           attachedOrMoved = true
         }
       }
-      if node.kind == SceneKind.field.rawValue {
-        fieldMaterials.place(view, node, snapshot)
-      }
+      if node.kind == SceneKind.field.rawValue { fieldMaterials.place(view, node, snapshot) }
       if let box = view as? SceneBoxView, attachedOrMoved || whole || touched.contains(id) {
         applyAppBoxShadow(box, id, snapshot, self)
       }
@@ -355,18 +486,14 @@ extension SessionView {
 
     // Keyed siblings can trade places without changing their frames, superview or z-index.
     for id in reorderedParents {
-      let parent =
-        views[id].map { macScrollDocumentContainer($0) ?? macGlassContent($0) ?? $0 }
-        ?? placement(id, in: snapshot).0
+      let parent = views[id].map(containerView) ?? cachedPlacement(id).0
       dirtyParentViews[ObjectIdentifier(parent)] = parent
       focusTopologyChanged = true
     }
 
     lastApplyReorderParentCount = reorderSubviews(
       in: snapshot, revision: revision, onlyParents: whole ? nil : dirtyParentViews)
-    if macosHasRouter {
-      syncEntryVisibility(in: snapshot)
-    }
+    if macosHasRouter { syncEntryVisibility(in: snapshot) }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
     // Reparented subtrees can inherit new command eligibility without changing their own rows.
@@ -404,90 +531,73 @@ extension SessionView {
       if isWindowKey { restoreRootResponder() }
     }
 
-    if macosHasSceneAdmission || macosHasNavChrome {
+    if macosHasSceneAdmission || macosHasNavChrome, let window {
       let title = snapshotDocumentTitle(self, snapshot)
-      if !title.isEmpty, let window, window.title != title {
-        window.title = title
-      }
+      if !title.isEmpty, window.title != title { window.title = title }
     }
   }
 
-  private func retireView(_ id: UInt32, detach: Bool = true) {
+  private func retireView(_ id: UInt32, detach: Bool = true, recycle: Bool = false) {
     MacImageResults.reset(self, id: id)
     guard let view = views.removeValue(forKey: id) else { return }
     fieldMaterials.remove(id)
     retireMacNativeView(view)
     retireMacVideo(view)
-    if detach { detachView(view) }
+    if detach { detachView(view, recycle: recycle) }
   }
 
-  private func detachView(_ view: NSView) {
+  private func detachView(_ view: NSView, recycle: Bool = false) {
     if macosHasMaterial, let box = view as? SceneBoxView {
       removeAppMaterialFromBox(box, savingFor: self)
     }
     view.removeFromSuperview()
+    if recycle { retiredViews.save(view) }
   }
 
   private func ensureView(
     for id: UInt32, node: ExactSceneNode, focusChanged: inout Bool
   ) -> NSView {
-    func install(_ view: NSView) -> NSView {
+    func install(_ view: NSView, reused: Bool = false) -> NSView {
       views[id] = view
-      createdViewCount += 1
+      if reused { recycledViewCount += 1 } else { createdViewCount += 1 }
       focusChanged = true
       return view
     }
+    func reuse(_ matches: (NSView) -> Bool, make: () -> NSView) -> NSView {
+      if let existing = views[id], matches(existing) { return existing }
+      retireView(id)
+      return install(make())
+    }
 
-    if isImageSceneKind(node.kind) {
-      if let existing = views[id], isMacImageView(existing) { return existing }
-      retireView(id)
-      return install(makeMacImageView(id))
-    }
-    if isSvgSceneKind(node.kind) {
-      if let existing = views[id], isMacVectorView(existing) { return existing }
-      retireView(id)
-      return install(makeMacVectorView(id))
-    }
+    if isImageSceneKind(node.kind) { return reuse(isMacImageView) { makeMacImageView(id) } }
+    if isSvgSceneKind(node.kind) { return reuse(isMacVectorView) { makeMacVectorView(id) } }
     if let surface = macReaderView(node.kind, views[id]) ?? macNativeView(node.kind, views[id]) {
-      if views[id] !== surface {
-        retireView(id)
-        return install(surface)
-      }
-      return surface
+      return reuse({ $0 === surface }) { surface }
     }
-    if isVideoSceneKind(node.kind) {
-      if let existing = views[id], isMacVideoView(existing) { return existing }
-      retireView(id)
-      return install(makeMacVideoView(id))
-    }
-    if isWorldSceneKind(node.kind) {
-      if let existing = views[id], isMacWorldView(existing) { return existing }
-      retireView(id)
-      return install(makeMacWorldView())
-    }
+    if isVideoSceneKind(node.kind) { return reuse(isMacVideoView) { makeMacVideoView(id) } }
+    if isWorldSceneKind(node.kind) { return reuse(isMacWorldView) { makeMacWorldView() } }
     if isFormControlSceneKind(node.kind) {
-      if let existing = views[id], matchesMacFormControlView(existing, kind: node.kind) {
-        return existing
+      return reuse({ matchesMacFormControlView($0, kind: node.kind) }) {
+        makeMacFormControlView(id, kind: node.kind, host: self)
       }
-      retireView(id)
-      return install(makeMacFormControlView(id, kind: node.kind, host: self))
     }
     let kind = SceneKind(rawValue: node.kind) ?? .box
     let wantedType: NSView.Type
     switch kind {
     case .text:
-      let isInteractiveText = (node.flags & SceneFlag.pressable) != 0
-      if isInteractiveText {
-        if let existing = views[id], existing is SceneLinkTextView { return existing }
-        retireView(id)
-        return install(SceneLinkTextView(nodeId: id, frame: .zero))
+      if (node.flags & SceneFlag.pressable) != 0 {
+        return reuse({ $0 is SceneLinkTextView }) { SceneLinkTextView(nodeId: id, frame: .zero) }
       }
       let wantGlyph = snapshot.map { hasGlyphLinesRow($0, id) } ?? false
-      if let existing = views[id] {
-        if wantGlyph && isMacGlyphTextView(existing) { return existing }
-        if !wantGlyph && existing is SceneTextView { return existing }
+      if let existing = views[id],
+        wantGlyph ? isMacGlyphTextView(existing) : (existing is SceneTextView)
+      {
+        return existing
       }
       retireView(id)
+      if let saved = wantGlyph ? retiredViews.glyphs.popLast() : retiredViews.labels.popLast() {
+        return install(saved, reused: true)
+      }
       return install(wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero))
     case .field:
       let multiline = (node.flags & SceneFlag.fieldMultiline) != 0
@@ -499,14 +609,9 @@ extension SessionView {
       }
       retireView(id)
       let (field, reused) = makeMacFieldView(id, multiline: multiline, hints: hints, host: self)
-      views[id] = field
-      if reused { recycledViewCount += 1 } else { createdViewCount += 1 }
-      focusChanged = true
-      return field
+      return install(field, reused: reused)
     case .scroll:
-      if let existing = views[id], isMacScrollView(existing) { return existing }
-      retireView(id)
-      return install(makeMacScrollView(id, host: self))
+      return reuse(isMacScrollView) { makeMacScrollView(id, host: self) }
     case .progress:
       wantedType = SceneProgressView.self
     case .pressable, .button:
@@ -516,24 +621,23 @@ extension SessionView {
         (node.flags & SceneFlag.pressable != 0) ? AppSceneControl.self : SceneBoxView.self
     }
 
-    if let existing = views[id], type(of: existing) == wantedType {
-      return existing
-    }
+    if let existing = views[id], type(of: existing) == wantedType { return existing }
     retireView(id)
-    if wantedType == SceneProgressView.self {
-      return install(SceneProgressView(nodeId: id, frame: .zero))
-    }
-    if wantedType == AppSceneControl.self {
-      return install(AppSceneControl(nodeId: id, frame: .zero))
-    }
-    let box = SceneBoxView(nodeId: id)
+    if wantedType == SceneProgressView.self { return install(SceneProgressView(nodeId: id)) }
+    if wantedType == AppSceneControl.self { return install(AppSceneControl(nodeId: id)) }
     // The applier owns the frame unless a sheet or popover takes it over.
     if let snapshot,
       !isClosedAppDialog(self, id, snapshot) && !isExternallyHostedAppDialog(self, id)
     {
+      if let box = retiredViews.boxes.popLast() {
+        box.nodeId = id
+        return install(box, reused: true)
+      }
+      let box = SceneBoxView(nodeId: id)
       box.translatesAutoresizingMaskIntoConstraints = false
+      return install(box)
     }
-    return install(box)
+    return install(SceneBoxView(nodeId: id))
   }
 
   private struct ButtonCaption {
@@ -592,19 +696,14 @@ extension SessionView {
     let disabled = (node.flags & SceneFlag.disabled) != 0
     let inert = snapshot.inert(id)
     // AppKit can draw a button bezel beyond a zero-size projected header.
-    if inert, !view.isHidden, macHeaderCovered(snapshot, id) {
-      view.isHidden = true
-    }
+    if inert, !view.isHidden, macHeaderCovered(snapshot, id) { view.isHidden = true }
     let axHidden = inert || snapshot.hiddenByAuthor(id)
     let pressable = (node.flags & SceneFlag.pressable) != 0
     let focusable = (node.flags & SceneFlag.focusable) != 0
 
-    var opacity: CGFloat = 1
-    var pointerNone = false
-    if macosHasVisualEffects, let effect = snapshotEffectRow(snapshot, id) {
-      opacity = CGFloat(effect.opacity)
-      pointerNone = effect.interactive == 0
-    }
+    let effect = macosHasVisualEffects ? snapshotEffectRow(snapshot, id) : nil
+    let opacity: CGFloat = effect.map { CGFloat($0.opacity) } ?? 1
+    let pointerNone = effect?.interactive == 0
     if view.alphaValue != opacity { view.alphaValue = opacity }
 
     let order: ExactScenePaintOrder? = snapshot.row(id, .paintorder)
@@ -612,13 +711,10 @@ extension SessionView {
     if let layer = view.layer, layer.zPosition != z { layer.zPosition = z }
 
     let identifier = testIds[id]
-    if configureMacGlyphTextView(view, id, snapshot, self, identifier)
+    if try configureMacGlyphTextView(view, id, snapshot, self, identifier)
       || configureMacImageView(view, id, node, snapshot, self, identifier)
       || configureMacVectorView(view, id, snapshot, self, identifier)
-    {
-      return
-    }
-    if try configureMacNativeView(view, self, node, disabled || inert || pointerNone)
+      || configureMacNativeView(view, self, node, disabled || inert || pointerNone)
       || configureMacReader(view, id, node, snapshot, self, identifier)
       || configureMacVideoView(view, id, snapshot, identifier)
       || configureMacWorldView(view, id, snapshot, self, identifier)
@@ -631,73 +727,33 @@ extension SessionView {
     {
       // AppKit exposes the cell of a field or button, but the view of a switch or text area.
       let target = macFocusTargetView(view)
-      let cell: NSAccessibilityProtocol? = (target as? NSControl)?.cell
-      let element = cell ?? target
+      let element: NSAccessibilityProtocol = (target as? NSControl)?.cell ?? target
       if element.isAccessibilityElement() == axHidden {
         element.setAccessibilityElement(!axHidden)
       }
       return
     }
 
-    if let linkText = view as? SceneLinkTextView {
-      let fontSize = CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize))
-      let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-      let headingRow: ExactSceneHeading? = snapshot.row(id, .heading)
-      let weight = ts?.weight ?? headingRow?.weight ?? 0
-      let clampInfo =
-        ts.map(snapshotTextStyleExtra)
-        ?? MacTextStyleExtra(
-          clamp: 0, overflow: 0, decoration: 0, numeric: 0, spacing: 0, lineHeightSet: 0,
-          lineHeight: 0, slant: 0, whitespace: 0, family: 0)
-      let fontSizePt = headingRow.map { CGFloat($0.size) } ?? fontSize
-      let font =
-        resolveMacCustomFont(
-          self, clampInfo.family, fontSizePt, weight, clampInfo.slant, clampInfo.numeric)
-        ?? fonts.resolve(
-          size: fontSizePt, weight: weight, slant: clampInfo.slant, numeric: clampInfo.numeric,
-          family: clampInfo.family)
-      let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-      let alignment = macTextAlignment(ts)
-      let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
-      let paint: ExactScenePaint? = snapshot.row(id, .paint)
-      let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
-      let defaultLinkLight: UInt32 = 0x0066_CCFF
-      let defaultLinkDark: UInt32 = 0x409C_FFFF
-      linkText.textView.axHidden = true
-      linkText.textView.configure(
-        text: snapshot.text(id), font: font,
-        lightInk: ink?.light ?? defaultLinkLight, darkInk: ink?.dark ?? defaultLinkDark,
-        hasInk: true, alignment: alignment, decoration: clampInfo.decoration,
-        spacing: clampInfo.spacing, lineHeight: lh, clamp: effectiveClamp,
-        ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace, paint: paint)
-      linkText.paint = nil
-      linkText.pointerEventsNone = pointerNone
-      linkText.isDisabled = disabled || inert
-      linkText.isPressable = pressable
-      linkText.isFocusableNode = focusable || pressable
-      linkText.listensHover = (node.flags & SceneFlag.nativeHover) != 0
-      linkText.listensKey = (node.flags & SceneFlag.fieldKey) != 0
-      if let slop: ExactSceneSlop = snapshot.row(id, .slop) {
-        linkText.hitSlop = NSEdgeInsets(
-          top: CGFloat(slop.top), left: CGFloat(slop.left),
-          bottom: CGFloat(slop.bottom), right: CGFloat(slop.right))
-      } else {
-        linkText.hitSlop = NSEdgeInsets()
-      }
-      linkText.applyClip(snapshot.row(id, .cliprect))
-      let role = mapAppKitRole(snapshot.role(id), pressable: true).0
-      let name = snapshot.name(id)
-      linkText.syncAccessibility(
-        role: role, label: name.isEmpty ? snapshot.text(id) : name, identifier: identifier ?? "",
-        enabled: !disabled && !inert, hidden: axHidden)
-      linkText.onPress = { [weak self] mouse in
-        _ = self?.performAccessiblePress(id, mouse: mouse)
-      }
-      return
+    func configureBoxCommon(_ box: SceneBoxView, paint: ExactScenePaint?) {
+      box.paint = paint
+      box.pointerEventsNone = pointerNone
+      box.isDisabled = disabled || inert
+      box.isPressable = pressable
+      box.isFocusableNode = focusable || pressable
+      box.listensHover = (node.flags & SceneFlag.nativeHover) != 0
+      box.listensKey = (node.flags & SceneFlag.fieldKey) != 0
+      box.hitSlop =
+        (snapshot.row(id, .slop) as ExactSceneSlop?).map {
+          NSEdgeInsets(
+            top: CGFloat($0.top), left: CGFloat($0.left),
+            bottom: CGFloat($0.bottom), right: CGFloat($0.right))
+        } ?? NSEdgeInsets()
+      box.applyClip(snapshot.row(id, .cliprect))
     }
 
-    if let textView = view as? SceneTextView {
-      textView.backgroundTransition.configure(snapshot, node)
+    let linkText = view as? SceneLinkTextView
+    if let textView = linkText?.textView ?? (view as? SceneTextView) {
+      if linkText == nil { textView.backgroundTransition.configure(snapshot, node) }
       let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
       let clampInfo =
         ts.map(snapshotTextStyleExtra)
@@ -706,98 +762,82 @@ extension SessionView {
           lineHeight: 0, slant: 0, whitespace: 0, family: 0)
       let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
       let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-      let alignment = macTextAlignment(ts)
-      let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
-      let paint: ExactScenePaint? = snapshot.row(id, .paint)
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       let rawText = snapshot.text(id)
-      let runs = rawText.isEmpty ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
+      let runs =
+        linkText == nil && rawText.isEmpty
+        ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
       let isInsideLink: Bool = {
-        var at = snapshot.parent(id)
-        while at >= 0 {
-          if snapshot.role(UInt32(at)) == .link { return true }
-          at = snapshot.parent(UInt32(at))
-        }
-        return false
+        linkText != nil
+          || sequence(first: snapshot.parent(id)) { $0 >= 0 ? snapshot.parent(UInt32($0)) : nil }
+            .contains { $0 >= 0 && snapshot.role(UInt32($0)) == .link }
       }()
       let defaultLinkLight: UInt32 = 0x0066_CCFF
       let defaultLinkDark: UInt32 = 0x409C_FFFF
-      textView.axHidden = axHidden
+      textView.axHidden = linkText != nil || axHidden
       textView.configure(
         text: rawText, font: font,
         lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
         darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
-        hasInk: ink != nil || isInsideLink,
-        alignment: alignment, decoration: clampInfo.decoration, spacing: clampInfo.spacing,
-        lineHeight: lh, clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1,
-        whitespace: clampInfo.whitespace, paint: paint, runs: runs)
-      textView.syncMacIdentifier(identifier ?? "")
-      MacParagraph.configure(textView, snapshot, id, !inert && !disabled, pointerNone)
+        hasInk: ink != nil || isInsideLink, alignment: macTextAlignment(ts),
+        decoration: clampInfo.decoration, spacing: clampInfo.spacing,
+        lineHeight: clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil,
+        clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace,
+        paint: snapshot.row(id, .paint), runs: runs)
+      guard let linkText else {
+        textView.syncMacIdentifier(identifier ?? "")
+        MacParagraph.configure(textView, snapshot, id, !inert && !disabled, pointerNone)
+        return
+      }
+      configureBoxCommon(linkText, paint: nil)
+      let name = snapshot.name(id)
+      linkText.syncAccessibility(
+        role: mapAppKitRole(snapshot.role(id), pressable: true).0,
+        label: name.isEmpty ? rawText : name, identifier: identifier ?? "",
+        enabled: !disabled && !inert, hidden: axHidden)
+      linkText.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
       return
     }
 
-    if configureMacScrollView(view, id, snapshot, self, identifier, axHidden) {
-      return
-    }
+    if configureMacScrollView(view, id, snapshot, self, identifier, axHidden) { return }
 
     if let box = view as? SceneBoxView {
-      let previous = box.reusablePaint
+      let hadReusable = box.canReusePaint
+      let previous = hadReusable ? box.paint : nil
       NativeGradient.configure(box, snapshot, id)
       box.backgroundTransition.configure(snapshot, node)
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
-      box.paint = paint
-      box.pointerEventsNone = pointerNone
-      box.isDisabled = disabled || inert
-      box.isPressable = pressable
-      box.isFocusableNode = focusable || pressable
-      box.listensHover = (node.flags & SceneFlag.nativeHover) != 0
-      box.listensKey = (node.flags & SceneFlag.fieldKey) != 0
+      configureBoxCommon(box, paint: paint)
       box.listensContextMenu = appContextTarget(snapshot, node)
-      // When an authored control is disabled and sets no explicit opacity row, dim slightly to
-      // match macOS native disabled affordance (`B11`).
       if disabled && opacity == 1 && (pressable || node.kind == SceneKind.button.rawValue) {
         view.alphaValue = 0.45
       }
-      if let slop: ExactSceneSlop = snapshot.row(id, .slop) {
-        box.hitSlop = NSEdgeInsets(
-          top: CGFloat(slop.top), left: CGFloat(slop.left),
-          bottom: CGFloat(slop.bottom), right: CGFloat(slop.right))
-      } else {
-        box.hitSlop = NSEdgeInsets()
+      if !(hadReusable && box.canReusePaint && macPaintMatches(previous, paint)) {
+        box.needsDisplay = true
       }
-      box.applyClip(snapshot.row(id, .cliprect))
-      // Layout and appearance changes invalidate the layer independently.
-      if !macPaintMatches(previous, box.reusablePaint) { box.needsDisplay = true }
 
       // Hide closed `<dialog>` subtrees until opened by `MacDialogHost`.
       let closed = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
       if closed { box.isHidden = true }
-      if macosHasMaterial {
-        applyAppMaterialOnBox(box, id, snapshot, self, closed: closed)
-      }
+      if macosHasMaterial { applyAppMaterialOnBox(box, id, snapshot, self, closed: closed) }
       applyAppBoxShadow(box, id, snapshot, self)
 
       var (role, subrole) = mapAppKitRole(
         snapshot.role(id), pressable: pressable, named: { !snapshot.name(id).isEmpty })
       if let progress = box as? SceneProgressView {
         let authored: ExactSceneAuthored? = snapshot.row(id, .authored)
-        if let authored, authored.state & macValuedMask != 0 {
-          progress.configureProgress(Double(authored.value) / 1_000_000)
-          role = .progressIndicator
-        } else {
-          progress.configureProgress(nil)
-          role = .busyIndicator
+        let value = authored.flatMap {
+          $0.state & macValuedMask != 0 ? Double($0.value) / 1_000_000 : nil
         }
+        progress.configureProgress(value)
+        role = value == nil ? .busyIndicator : .progressIndicator
         subrole = nil
       }
       let caption = node.kind == SceneKind.button.rawValue ? buttonCaption(id, in: snapshot) : nil
-      let label: String
-      if let caption, (snapshot.row(id, .label) as ExactSceneLabel?) == nil {
-        label = caption.title
-      } else {
-        label = snapshot.name(id)
-      }
+      let label =
+        caption.flatMap { (snapshot.row(id, .label) as ExactSceneLabel?) == nil ? $0.title : nil }
+        ?? snapshot.name(id)
       box.syncAccessibility(
         role: role, subrole: subrole, label: label, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
@@ -806,27 +846,27 @@ extension SessionView {
         bindDragLink(control, node, snapshot)
         bindSpringLink(control, node, snapshot)
         syncMacChoice(control, snapshot)
-        control.onPress = { [weak self] mouse in
-          _ = self?.performAccessiblePress(id, mouse: mouse)
-        }
+        control.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
         if let caption {
           let owner = caption.owner
           let size = CGFloat(snapshot.font(owner) ?? Float(NSFont.systemFontSize))
           let ts: ExactSceneTextStyle? = snapshot.row(owner, .textstyle)
-          let ink: ExactSceneTextColour? = snapshot.row(owner, .textcolour)
-          let font = fonts.resolve(
-            size: size, weight: ts?.weight ?? 0, slant: 0, numeric: 0, family: 0)
+          let font = fonts.resolve(size: size, weight: ts?.weight ?? 0, slant: 0, numeric: 0)
           let hasBackdrop =
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
           let face = control.applyNativeButton(
-            title: caption.title, font: font, ink: ink, drawBezel: paint == nil && !hasBackdrop,
-            bezels: buttonBezels)
+            title: caption.title, font: font, ink: snapshot.row(owner, .textcolour),
+            drawBezel: paint == nil && !hasBackdrop, bezels: buttonBezels)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
           control.clearNativeButton()
         }
       }
     }
+  }
+
+  private func containerView(_ v: NSView) -> NSView {
+    macScrollDocumentContainer(v) ?? macGlassContent(v) ?? v
   }
 
   func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
@@ -844,7 +884,7 @@ extension SessionView {
       let pid = UInt32(at)
       let pn = snapshot.node(pid)
       if parent == nil, let pv = views[pid] {
-        parent = macScrollDocumentContainer(pv) ?? macGlassContent(pv) ?? pv
+        parent = containerView(pv)
       } else if parent == nil, let pn {
         frame.origin.x += CGFloat(pn.x)
         frame.origin.y += CGFloat(pn.y)
@@ -889,16 +929,13 @@ extension SessionView {
     // siblings stably by `(zPosition, documentOrder)` so AppKit visual compositing,
     // `cacheDisplay` snapshots, and `hitTest` honor CSS `z-index` (`Wave 4a B1`, `Wave 4b B3`).
     for (_, (parent, rawDesired)) in byParent {
-      let orderedNodes: [(UInt32, NSView)]
-      if rawDesired.count > 1 && rawDesired.contains(where: { ($0.1.layer?.zPosition ?? 0) != 0 }) {
-        orderedNodes = rawDesired.enumerated().sorted { a, b in
+      let orderedNodes =
+        rawDesired.count > 1 && rawDesired.contains { ($0.1.layer?.zPosition ?? 0) != 0 }
+        ? rawDesired.enumerated().sorted { a, b in
           let za = a.element.1.layer?.zPosition ?? 0
           let zb = b.element.1.layer?.zPosition ?? 0
           return za == zb ? a.offset < b.offset : za < zb
-        }.map(\.element)
-      } else {
-        orderedNodes = rawDesired
-      }
+        }.map(\.element) : rawDesired
       var desired: [NSView] = []
       desired.reserveCapacity(orderedNodes.count)
       for (nid, v) in orderedNodes {
@@ -909,7 +946,7 @@ extension SessionView {
         desired.append(v)
       }
       let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }
-      let fullDesired = existingBackdrop + desired
+      let fullDesired = existingBackdrop.isEmpty ? desired : existingBackdrop + desired
       if parent.subviews.elementsEqual(fullDesired, by: ===) { continue }
       if deferAppScrollOrder(parent, fullDesired) { continue }
       reordered += 1
@@ -922,22 +959,15 @@ extension SessionView {
     var rank: [ObjectIdentifier: Int] = [:]
     rank.reserveCapacity(fullDesired.count)
     for (i, v) in fullDesired.enumerated() { rank[ObjectIdentifier(v)] = i }
-    final class RankBox {
-      let rank: [ObjectIdentifier: Int]
-      init(_ r: [ObjectIdentifier: Int]) { rank = r }
+    withUnsafeMutablePointer(to: &rank) { ptr in
+      parent.sortSubviews(
+        { a, b, raw in
+          let table = raw!.assumingMemoryBound(to: [ObjectIdentifier: Int].self).pointee
+          let ra = table[ObjectIdentifier(a)] ?? Int.max
+          let rb = table[ObjectIdentifier(b)] ?? Int.max
+          return ra < rb ? .orderedAscending : (ra > rb ? .orderedDescending : .orderedSame)
+        }, context: ptr)
     }
-    let box = RankBox(rank)
-    let ctx = Unmanaged.passUnretained(box).toOpaque()
-    parent.sortSubviews(
-      { a, b, raw in
-        guard let raw else { return .orderedSame }
-        let table = Unmanaged<RankBox>.fromOpaque(raw).takeUnretainedValue().rank
-        let ra = table[ObjectIdentifier(a)] ?? Int.max
-        let rb = table[ObjectIdentifier(b)] ?? Int.max
-        if ra < rb { return .orderedAscending }
-        if ra > rb { return .orderedDescending }
-        return .orderedSame
-      }, context: ctx)
   }
 
   // The session owns the scene roots. Only layout-only nodes flatten into their parent.
@@ -989,6 +1019,7 @@ extension SessionView {
         linkText.textView.needsDisplay = true
         linkText.needsDisplay = true
       } else if let box = view as? SceneBoxView {
+        box.invalidateLayer()
         box.needsDisplay = true
         applyAppBoxShadow(box, id, snapshot, self)
         refreshAppMaterialAppearance(box, ap)
@@ -1066,10 +1097,10 @@ struct MacUpdateFonts {
   ) -> NSFont {
     let heading: ExactSceneHeading? = snapshot.row(id, .heading)
     let size = CGFloat(heading?.size ?? snapshot.font(id) ?? Float(NSFont.systemFontSize))
-    let weight = row?.weight ?? heading?.weight ?? 0
-    let family = style?.family ?? 0
-    let slant = style?.slant ?? 0
-    let numeric = style?.numeric ?? 0
+    let (weight, family, slant, numeric) = (
+      row?.weight ?? heading?.weight ?? 0, style?.family ?? 0, style?.slant ?? 0,
+      style?.numeric ?? 0
+    )
     return resolveMacCustomFont(host, family, size, weight, slant, numeric)
       ?? resolve(size: size, weight: weight, slant: slant, numeric: numeric, family: family)
   }

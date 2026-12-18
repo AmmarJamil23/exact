@@ -224,6 +224,12 @@ check the top and bottom edges for missing or duplicated text. Try
 resizing and changing scale. On Windows builds without the color
 drawing API, the editor uses the full layout.
 
+In Notes, repeat `👍👍🏾👍🏻❤️🎶🤝` until the text wraps. Place the caret after
+the first thumb, type Z and resize the field. Check that the other
+thumbs keep their skin tones and the heart stays beside the musical
+notes. The [redraw tests](form/tests/desktop/device.rs) compare the
+caret, selection bounds and every pixel at four scales.
+
 In Notes, try a long Japanese or Khmer paragraph. Type in the
 middle, resize the window and undo. Check that the original characters
 and caret return. While measuring a paragraph, the editor can
@@ -922,6 +928,15 @@ and sampled ink on each return. Reverse the drag by one step, then go
 back to the starting width. The field can remember both sizes when
 they fit and Undo and Redo leave both slots free. Then type, resize,
 restore and undo.
+
+For [color text](tests/multiline/reflow/jumps.rs), check the whole
+field after resize, Undo and Redo. A return can reuse pixels until
+a selection needs the same memory. A palette change, a new scroll
+position or a replacement hardware target requires fresh pixels.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_color_views -- --ignored
+```
 
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits

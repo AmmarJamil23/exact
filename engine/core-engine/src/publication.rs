@@ -752,11 +752,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 u64::from(node),
                 self.stacking,
                 &last.tables.sides,
-                &fresh,
+                &mut fresh,
+                true,
                 &mut staged.rows,
                 &mut staged.removals,
             );
-            crate::carried::remove_rows(&mut fresh, node);
             core.table_work().count(|c| c.entries_compared += compared);
             #[cfg(test)]
             if self.refuse_after_row {

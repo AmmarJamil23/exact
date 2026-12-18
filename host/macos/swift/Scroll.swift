@@ -3,23 +3,21 @@ import QuartzCore
 
 @MainActor func updateAppScrollExtent(
   _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, place: () -> Void = {}
+  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
 ) {
   guard let scroll = view as? SceneScrollView else {
     place()
     return
   }
-  // A repaint can place a scroll ancestor without changing any input to its extent walk.
-  let size: CGSize
-  if let revision, scroll.measuredPort != .zero, revision.header.whole == 0,
-    revision.nodes.isEmpty, revision.removals.isEmpty, revision.scroll_extents.isEmpty,
-    !appDialogRowsChanged(revision)
-  {
-    size = scroll.flippedDoc.frame.size
-  } else {
-    size = extent()
-  }
-  scroll.updateExtent(size, paneSize: paneSize, place: place)
+  let reuse =
+    scroll.measuredPort != .zero
+    && (extentDirty.map { !$0 }
+      ?? revision.map {
+        $0.header.whole == 0 && $0.nodes.isEmpty && $0.removals.isEmpty
+          && $0.scroll_extents.isEmpty && !appDialogRowsChanged($0)
+      } ?? false)
+  scroll.updateExtent(
+    reuse ? scroll.flippedDoc.frame.size : extent(), paneSize: paneSize, place: place)
 }
 
 struct MacWheelState {
@@ -407,15 +405,23 @@ final class SceneScrollView: NSScrollView {
 
   // Keep the document's toolbar credit independent of authored indicator margins.
   private var scrollPolicy: MacScrollPolicy?
+  private var policyPending = false
   private var policyCredit: NSEdgeInsets?
   var documentCredit: NSEdgeInsets { policyCredit ?? scrollerInsets }
 
-  func setScrollPolicy(_ next: MacScrollPolicy?) {
-    guard next != scrollPolicy else { return }
+  func setScrollPolicy(_ next: MacScrollPolicy?, placing: Bool = false) {
+    guard next != scrollPolicy || (!placing && policyPending) else { return }
+    // The primary port receives its padding after placement. Applying a
+    // smaller inset now can clamp the reader against the old document.
+    policyPending =
+      placing && primary
+      && !NSEdgeInsetsEqual(
+        scrollPolicy?.content ?? NSEdgeInsets(), next?.content ?? NSEdgeInsets())
+    scrollPolicy = next
+    if policyPending { return }
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
-    scrollPolicy = next
     applyNavigationInsets(previous: documentPadding, replacingPolicy: true)
     refreshReportedRange()
   }
@@ -436,7 +442,7 @@ final class SceneScrollView: NSScrollView {
     return (listInsets(top), reading)
   }
 
-  private var inspectorReader = MacInspectorReader()
+  var inspectorReader = MacInspectorReader()
   private var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
@@ -496,6 +502,7 @@ final class SceneScrollView: NSScrollView {
     defer { adjustingGeometry = adjusting }
     defer {
       beforeResize = nil
+      if primary { recoverInspectorReader() }
       navigationGeneration = primary ? listAnchor?.generation : nil
       navigationRows = listRowCount
     }
@@ -514,7 +521,8 @@ final class SceneScrollView: NSScrollView {
       y: self.creditLimit.top != creditLimit.top || self.creditLimit.bottom != creditLimit.bottom
     )
     guard
-      self.primary != primary || self.readsInset != readsInset || creditChanged.x || creditChanged.y
+      policyPending || self.primary != primary || self.readsInset != readsInset || creditChanged.x
+        || creditChanged.y
         || (beforeResize != nil && !automaticallyAdjustsContentInsets)
         || !NSEdgeInsetsEqual(documentPadding, padding)
     else { return }
@@ -524,7 +532,10 @@ final class SceneScrollView: NSScrollView {
     self.readsInset = readsInset
     self.creditLimit = creditLimit
     documentPadding = padding
-    applyNavigationInsets(previous: previous, creditChanged: creditChanged)
+    let replacing = policyPending
+    policyPending = false
+    applyNavigationInsets(
+      previous: previous, replacingPolicy: replacing, creditChanged: creditChanged)
     refreshReportedRange()
   }
 
@@ -553,7 +564,7 @@ final class SceneScrollView: NSScrollView {
     defer { adjustingGeometry = adjusting }
     // AppKit tiles the tracks during layout. When it supplies the content
     // inset, cancel the incoming band before it positions a fixed track.
-    if primary, automaticallyAdjustsContentInsets, let authored = scrollPolicy,
+    if !policyPending, primary, automaticallyAdjustsContentInsets, let authored = scrollPolicy,
       !authored.automaticIndicators
     {
       let tracks = authored.offsets(safe: safeAreaInsets, inset: safeAreaInsets)
@@ -564,10 +575,18 @@ final class SceneScrollView: NSScrollView {
     if primary && !automaticallyAdjustsContentInsets {
       applyNavigationInsets(previous: documentPadding)
     } else {
+      // AppKit can adjust its own insets without publishing a new document.
+      if primary && beforeResize == nil && !adjusting { recoverInspectorReader() }
       sectionHeaders.position(self)
     }
     if let host { host.scrollGeometry.schedule(host, node: nodeId) }
     refreshReportedRange()
+  }
+
+  private func recoverInspectorReader() {
+    if let y = inspectorReader.recover(self) {
+      moveReadingRow(x: contentView.scrollPosition.x, y: y)
+    }
   }
 
   // A resize can change the range without moving the clip. Preserve
@@ -593,6 +612,7 @@ final class SceneScrollView: NSScrollView {
     previous: NSEdgeInsets?, replacingPolicy: Bool = false,
     creditChanged: (x: Bool, y: Bool) = (false, false)
   ) {
+    guard !policyPending else { return }
     defer { sectionHeaders.position(self) }
     // An inset can grow from zero before the next measurement arrives.
     // Keep the same writer while the padding still reads that edge.
@@ -672,14 +692,15 @@ final class SceneScrollView: NSScrollView {
       if end { return high }
       return min(max(low, value), high)
     }
-    // Keep the distance from rest in the gap and the row's screen position below it.
+    // Preserve distance from rest on a policy change. Where the same
+    // space moves into padding, shift the document origin only once.
     let y =
-      replacingPolicy || (listAnchor != nil && saved.visibleTop <= previous.top)
+      (replacingPolicy && top == 0) || (listAnchor != nil && saved.visibleTop <= previous.top)
       ? range.minY + saved.offsetY : saved.origin.y + top
     let point = CGPoint(
       x: resolve(
         saved.origin.x
-          + (replacingPolicy
+          + (replacingPolicy && left == 0
             ? clip.left - contentView.contentInsets.left
             : left),
         saved.left, saved.right, range.minX, range.maxX),

@@ -454,7 +454,7 @@ fn exercise_inspector(worker: bool) {
         .collect::<Vec<_>>()
         .join("\n");
     let padded = source.replace(
-        r#"list id="info-list""#,
+        r#"list id="info-list" padding-bottom=(spacing == 2 ? 84 : 0)"#,
         r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
     );
     for (contract, chain, pays) in [
