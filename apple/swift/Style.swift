@@ -248,12 +248,16 @@ extension SessionView {
         let clip: ExactSceneClipRect = snapshot?.row(id, .cliprect),
         fullListClip(id, clip)
       else { return rect }
+      if (parent.next as? UIViewController)?.inPresentedSheet == true { return rect }
       if (snapshot?.row(id, .scrollpolicy) as ExactSceneScrollPolicy?) != nil { return rect }
       if let paint: ExactScenePaint = snapshot?.row(id, .paint), hasCornerRadii(paint) {
         return rect
       }
       let bottom = parent.bounds.height
-      let edge = rect.maxY == bottom - parent.safeAreaInsets.bottom ? bottom : rect.maxY
+      // At 3x, adding the snapped origin and height can round differently
+      // from subtracting the safe inset, even at the same physical pixel.
+      let safeBottom = bottom - parent.safeAreaInsets.bottom
+      let edge = abs(rect.maxY - safeBottom) <= bottom.ulp ? bottom : rect.maxY
       return CGRect(x: rect.minX, y: 0, width: rect.width, height: edge)
     }
 
@@ -587,11 +591,9 @@ extension SessionView {
     }
     return result
   }
-  func refreshAppearance() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
+  func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
+    refreshRadioGroups(self)
     refreshHeaderGrounds(self)
     refreshMaterialAppearanceHook(self)
     refreshBoxShadowAppearanceHook(self)
@@ -809,6 +811,7 @@ private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
 private func clipMaterialCornersHook<T: UIView>(_: T, _: UInt32, _: CALayer?) {}
 @inline(__always) private func paintInspectorSheet<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func paintFitSheet<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func refreshRadioGroups<T: UIView>(_: T) {}
 @inline(__always) private func refreshHeaderGrounds<T: UIView>(_: T) {}
 @inline(__always)
 private func refreshMaterialAppearanceHook<T: UIView>(_: T) {}

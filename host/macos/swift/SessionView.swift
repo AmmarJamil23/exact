@@ -41,7 +41,7 @@ final class SessionView: NSView {
   let routeSheets = AppRouteSheets(), readerPreparation = AppReaderPreparation()
   var routeOwners = AppRouteOwners(), windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys(), shortcutInput = AppShortcutInput()
-  var externalLinks = AppExternalLinks()
+  var deferredWrites = MacDeferredWrites(), externalLinks = AppExternalLinks()
   var installedColourScopes: Set<UInt32> = []
   var lastContextMenuItems:
     [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
@@ -100,6 +100,7 @@ final class SessionView: NSView {
   deinit { teardownForTermination() }
 
   private func retirePointerAndSheets() {
+    viewport.stop()
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
       rootTrackingArea = nil
@@ -111,6 +112,7 @@ final class SessionView: NSView {
   func retireWindow() {
     guard !retired else { return }
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     retireMacStatusItems(self)
     callsStorage = nil
@@ -125,6 +127,7 @@ final class SessionView: NSView {
 
   func teardownForTermination() {
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     openingKeys.stop()
     shortcutInput.cancel()
@@ -279,7 +282,7 @@ final class SessionView: NSView {
     // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
-    if appHandle == nil || macCoreOffMain {
+    if appHandle == nil || !macWindowOpensAtCreation {
       guard openAppSession(self, raw, startURL) else { return presentRefusal(sessionError()) }
     } else {
       _ = exact_session_run(raw)
@@ -355,6 +358,7 @@ final class SessionView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    syncMacWakelock(self)
     updateWindowTextScale()
     if session != nil { rearmAppClock(self) }
   }
@@ -373,6 +377,7 @@ final class SessionView: NSView {
     guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
     defer {
+      syncMacWakelock(self)
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)
@@ -485,7 +490,9 @@ final class SessionView: NSView {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var replacement = MacTextReplacement()
     for (kind, arg) in commands {
+      if replacement.consume(self, kind, arg) { continue }
       if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }

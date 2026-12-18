@@ -18,12 +18,17 @@ use exact_core_plan::{
 mod development;
 mod fonts;
 mod grid;
+mod layout;
+pub(crate) use exact_core_plan::literal_value;
+use layout::driver;
+pub use layout::layout_link;
 mod native;
 use exact_core_plan::AdmissionHost;
 pub use native::{
-    admit_ios, app_clipboard_writer, clipboard_writer, emit_appkit, emit_appkit_development,
-    emit_module_development, emit_native, emit_native_with_colours, emit_uikit,
-    emit_uikit_development, emit_uikit_with_sites, UIKIT_PAINT_REPAIR,
+    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
+    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
+    AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
@@ -366,59 +371,6 @@ pub fn boot_at_with_facts(
     admitted.boot_with_facts(inputs, space, location, now, host_facts)
 }
 
-/// The layout driver a plan's product links, as the path the generated links name.
-/// Each solver is linked where a display form names it: a literal's keyword, or a
-/// closed alternative of a computed binding. An open domain names them all.
-pub fn layout_link(p: &Plan) -> &'static str {
-    let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
-    let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    driver(p, flex, grid, buttons, false)
-}
-
-/// Of the flex solver's drivers the plan takes one whose frames lay a column out again from
-/// the layout it kept only where a container of it may be a column.
-fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool, tier2: bool) -> &'static str {
-    if !exact_core_plan::needs_layout(p) {
-        return "None";
-    }
-    if flex && !exact_core_plan::flex_columns(p) {
-        return match (tier2, grid, buttons) {
-            (false, true, true) => {
-                "Some(exact_core_layout::driver_grid_rows_buttons_without_inline)"
-            }
-            (false, true, false) => "Some(exact_core_layout::driver_grid_rows_without_inline)",
-            (false, false, true) => "Some(exact_core_layout::driver_rows_buttons_without_inline)",
-            (false, false, false) => "Some(exact_core_layout::driver_rows_without_inline)",
-            (true, true, true) => "Some(exact_core_layout::driver_grid_rows_buttons_tier2)",
-            (true, true, false) => "Some(exact_core_layout::driver_grid_rows_tier2)",
-            (true, false, true) => "Some(exact_core_layout::driver_rows_buttons_tier2)",
-            (true, false, false) => "Some(exact_core_layout::driver_rows_tier2)",
-        };
-    }
-    match (tier2, grid, flex, buttons) {
-        (false, true, true, true) => "Some(exact_core_layout::driver_all_without_inline)",
-        (false, true, true, false) => "Some(exact_core_layout::driver_grid_flex_without_inline)",
-        (false, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_without_inline)",
-        (false, true, false, false) => "Some(exact_core_layout::driver_grid_without_inline)",
-        (false, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_without_inline)",
-        (false, false, true, false) => "Some(exact_core_layout::driver_flex_without_inline)",
-        (false, false, false, true) => {
-            "Some(exact_core_layout::driver_block_buttons_without_inline)"
-        }
-        (false, false, false, false) => "Some(exact_core_layout::driver_block_without_inline)",
-        (true, true, true, true) => "Some(exact_core_layout::driver_all_tier2)",
-        (true, true, true, false) => "Some(exact_core_layout::driver_grid_flex_tier2)",
-        (true, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_tier2)",
-        (true, true, false, false) => "Some(exact_core_layout::driver_grid_tier2)",
-        (true, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_tier2)",
-        (true, false, true, false) => "Some(exact_core_layout::driver_flex_tier2)",
-        (true, false, false, true) => "Some(exact_core_layout::driver_block_buttons_tier2)",
-        (true, false, false, false) => "Some(exact_core_layout::driver_block_tier2)",
-    }
-}
-
-pub(crate) use exact_core_plan::literal_value;
-
 // The Android build uses the general emitters. Its compiled configuration
 // selects the canvas tables. An explicit terminal or Apple target takes precedence.
 fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
@@ -511,33 +463,18 @@ fn emit_for_with_sites(
 ) -> Result<(String, bool), String> {
     let host = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     // Admission and product emission must ask the same metric reader.
-    let style_links = if terminal_surface {
-        terminal()
-    } else if literal_colours && host == AdmissionHost::AppKit {
-        APPKIT_LITERAL_COLOURS
-    } else if literal_colours {
-        DYNAMIC_LITERAL_COLOURS
-    } else {
-        DYNAMIC
+    let (style_links, column) = match (terminal_surface, literal_colours, host) {
+        (true, _, _) => (terminal(), StyleColumn::Terminal),
+        (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
+        (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
+        _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };
-    let mut base_links = if terminal_surface {
-        style_links
-    } else if literal_colours {
-        style_links.in_column(StyleColumn::Web)
-    } else {
-        style_links.in_column(exact_kernel_style::style::metrics::column())
-    };
+    let mut base_links = style_links.in_column(column);
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }
-    let clipboard_writer = matches!(
-        host,
-        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    ) && exact_core_plan::clipboard_writer_required(p);
-    base_links = base_links.with_clipboard_writer(clipboard_writer);
-    let wakelock = matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas)
-        && exact_core_plan::wakelock_required(p);
-    base_links = base_links.with_wakelock(wakelock);
+    let providers = native::provider_mask(host, p);
+    base_links.property_mask |= providers;
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     native::require_presenters(p, native_target)?;
@@ -545,15 +482,16 @@ fn emit_for_with_sites(
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    let layout = if terminal_surface {
-        "Some(exact_core_layout::driver_terminal)"
+    let (layout, layout_mask) = if terminal_surface {
+        ("Some(exact_core_layout::driver_terminal)", 0)
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
-    let routes = if p.router.is_some() {
-        "Some(exact_core_plan::ROUTES)"
-    } else {
-        "None"
+    let uses_data = exact_core_plan::uses_data(p, &admission.used);
+    let routes = match (p.router.is_some(), uses_data) {
+        (false, _) => "None",
+        (true, true) => "Some(exact_core_plan::ROUTES)",
+        (true, false) => "Some(exact_core_plan::RouteLinks::selected::<false>())",
     };
     let run = if session {
         "Some(exact_core_eval::run)"
@@ -660,7 +598,6 @@ fn emit_for_with_sites(
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
-    let uses_data = exact_core_plan::uses_data(p, &admission.used);
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
@@ -768,13 +705,7 @@ fn emit_for_with_sites(
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = choices & DISPLAY_CHOICES;
-    if clipboard_writer {
-        property_mask |= exact_core_plan::CLIPBOARD_WRITER;
-    }
-    if wakelock {
-        property_mask |= exact_core_plan::WAKELOCK;
-    }
+    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES) | providers;
     if exact_core_plan::needs_property_words(p) {
         property_mask |= exact_core_plan::PROPERTY_WORDS;
     }
@@ -870,7 +801,7 @@ fn style_entries(
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Option<String> {
     use exact_kernel_style::StyleId;
-    use std::fmt::Write;
+    use paint::PaintField as F;
     let styles = base_links.styles?;
     let parse_fn = styles.parse;
     let metric = styles.metric?;
@@ -887,7 +818,7 @@ fn style_entries(
     let mut insets = false;
     let mut font_math = false;
     let mut box_math = false;
-    let mut math_ids: Vec<(u32, Option<style::math::Combine>)> = Vec::new();
+    let mut math_sources = Vec::new();
     let mut math_roots: Vec<u16> = Vec::new();
     let mut math_ops: Vec<exact_core_layout::math::MathOp> = Vec::new();
     let mut metrics = BTreeSet::new();
@@ -899,6 +830,7 @@ fn style_entries(
     let mut table_choices = BTreeSet::new();
     let mut computed = grid_choices;
     let mut open_scalar = false;
+    let mut open_srgb = false;
     let mut line_height = None;
     let mut open_edge = false;
     let mut paints = false;
@@ -945,32 +877,21 @@ fn style_entries(
                 Some(Declaration::Set(StyleValue::Rem(_)))
             );
         }
-        let mut link_math = |orig_id, combine: Option<style::math::Combine>, insets: &mut bool| {
+        let mut link_math = |source: style::math::Source, insets: &mut bool| {
             if style_operand(id).is_some_and(|prop| prop.font_math()) {
                 font_math = true;
                 *insets = true;
             } else {
                 box_math = true;
             }
-            let local_id =
-                if let Some(pos) = math_ids.iter().position(|&id| id == (orig_id, combine)) {
-                    (pos + 1) as u32
-                } else {
-                    let dim = style::math::dimension(orig_id)?;
-                    let start = math_ops.len();
-                    let root = style::math::lower_dimension(&dim, &mut math_ops)?;
-                    if style::math::reads_env(&math_ops[start..]) {
-                        *insets = true;
-                    }
-                    let root = match combine {
-                        Some(op) => op.apply(&mut math_ops, root)?,
-                        None => root,
-                    };
-                    math_ids.push((orig_id, combine));
-                    math_roots.push(root);
-                    math_ids.len() as u32
-                };
-            Some(local_id)
+            if let Some(pos) = math_sources.iter().position(|s| *s == source) {
+                return Some((pos + 1) as u32);
+            }
+            let start = math_ops.len();
+            math_roots.push(source.lower(&mut math_ops)?);
+            *insets |= style::math::reads_env(&math_ops[start..]);
+            math_sources.push(source);
+            Some(math_sources.len() as u32)
         };
         let mut render_decl = |d: Declaration| -> Option<String> {
             body |= matches!(d, Declaration::Set(StyleValue::Rem(_)));
@@ -993,12 +914,12 @@ fn style_entries(
                     format!("Set(Inset(exact_core::style_ir::{v:?}))")
                 }
                 Declaration::Set(StyleValue::Math(orig_id)) => {
-                    let local_id = link_math(orig_id, None, &mut insets)?;
+                    let local_id = link_math(style::math::Source::Dimension(orig_id, None), &mut insets)?;
                     format!("Set(Math({local_id}))")
                 }
                 Declaration::Set(v) => format!("Set({v:?})"),
                 Declaration::Paint(op) => {
-                    use paint::{PaintField as F, PaintValue as V};
+                    use paint::PaintValue as V;
                     let constructor = match (op.field, op.value) {
                         (F::Background, V::Role(role)) => {
                             format!("role(exact_core_plan::paint::PaintField::Background, {role})")
@@ -1115,7 +1036,10 @@ fn style_entries(
             };
             Some(expr)
         };
-        if exact_core_plan::unread_style(id) || exact_core_plan::visibility::declaration(&b) {
+        if exact_core_plan::unread_style(id)
+            || exact_core_plan::implicit_control_size(&b)
+            || exact_core_plan::visibility::declaration(&b)
+        {
             continue;
         }
         styled = true;
@@ -1124,7 +1048,8 @@ fn style_entries(
         }
         scale_origin |= id == StyleId::TransformOrigin;
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
-        let paint = paint::field(id.name()).is_some() || id == StyleId::PlaceholderColor;
+        let field = paint::field(id.name());
+        let paint = field.is_some() || id == StyleId::PlaceholderColor;
         // A literal a metric column decides has an answer for each column that gives it
         // one, and none from the column this process shows.
         if let Some(v) = literal.as_ref() {
@@ -1198,20 +1123,22 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
-                if paint
-                    && paint::field(id.name()).is_some_and(paint::PaintField::supports_open_scalar)
-                {
+                if let Some(field) = field.filter(|f| f.supports_open_scalar()) {
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
-                    root_paint |=
-                        matches!(paint::field(id.name()), Some(paint::PaintField::Corner(_)));
+                    root_paint |= matches!(field, F::Corner(_));
+                    open_srgb |= matches!(
+                        field,
+                        F::Background | F::PressBackgroundColor | F::Border(_)
+                    );
                     open_scalar = true;
                 } else if paint {
                     paint_gaps.push(exact_plan::BindingsId(index as u32));
                 } else if style_operand(id).is_some_and(exact_core_plan::open_style_supported) {
                     computed = true;
                     open_scalar = true;
+                    open_srgb |= id == StyleId::TextColor;
                     // Regional rows need the mounted table even without baked constants.
                     let binding = exact_plan::BindingsId(index as u32);
                     if id.codec() == exact_kernel_style::StyleCodec::Dimension
@@ -1244,9 +1171,7 @@ fn style_entries(
                     for term in style::open_lengths(p, &b, parse_fn)? {
                         let (prefix, suffix, subtract) = (term.prefix, term.suffix, term.subtract);
                         table_choices.insert(binding);
-                        let root =
-                            u16::try_from(link_math(term.id, Some(term.combine), &mut insets)?)
-                                .ok()?;
+                        let root = u16::try_from(link_math(term.source, &mut insets)?).ok()?;
                         open_values.insert(format!(
                             "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ return Some(Set(MathPx({root}, px))); }} }}",
                             b.id, b.written
@@ -1331,14 +1256,15 @@ fn style_entries(
         writeln!(out, "        {arm}").unwrap();
     }
     if open_scalar {
+        let parse = format!("exact_core_plan::parse_scalar_open_with::<{open_srgb}>(p, b, v)");
         if open_values.is_empty() {
-            out.push_str("        _ => exact_core_plan::parse_scalar_open(p, b, v), } }, bind: ");
+            write!(out, "        _ => {parse}, }} }}, bind: ").unwrap();
         } else {
             out.push_str("        _ => {\n");
             for arm in open_values {
                 writeln!(out, "            {arm}").unwrap();
             }
-            out.push_str("            exact_core_plan::parse_scalar_open(p, b, v) } } }, bind: ");
+            write!(out, "            {parse} }} }} }}, bind: ").unwrap();
         }
     } else {
         out.push_str("        _ => None, } }, bind: ");
@@ -1478,7 +1404,7 @@ fn style_entries(
     };
     let font_math = selected(
         font_math,
-        "Some(|id, vp, body, parent| MATH_TABLE.font(id, vp, body, parent))",
+        "Some(|id, px, vp, body, parent| MATH_TABLE.font(id, px, vp, body, parent))",
     );
     let insets = selected(insets, "Some(exact_core::layout_seam::enable_insets)");
     let typography = typography_fn.map_or_else(|| "None".into(), |f| format!("Some({f})"));

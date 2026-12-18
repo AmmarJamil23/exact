@@ -314,37 +314,174 @@ fn equal(candidate: &CanonicalTree, reference: &CanonicalTree) -> bool {
 }
 #[test]
 fn indefinite_cross_stretch_needs_the_line_before_placement() {
-    let child = BoxStyle {
-        size: [
-            LengthValue::Auto,
-            LengthValue::Keyword(SizeKeyword::Stretch),
-        ],
-        align_self: AlignSelf::FlexStart,
-        ..item(20.)
-    };
-    let tall = BoxStyle {
-        size: [LengthValue::Auto, LengthValue::Px(30.)],
-        ..item(20.)
-    };
-    let items = [child, tall];
-    let build = || flat(container(), &items);
-    let (tree, root) = build();
-    let space = ConstraintSpace::default();
-    let exit = diagnose_fast_path_exit(&tree, root, &space)
-        .unwrap()
-        .unwrap();
-    assert_eq!((exit.node.index, exit.property), (1, "height"));
-    let reference = run(tree, root, space, general_flex_factory, 1).0;
-    let first = reference.fragments[reference.root.0 as usize]
-        .children
-        .iter()
-        .next()
-        .unwrap()
-        .fragment;
-    assert_eq!(reference.fragments[first.0 as usize].size.height, px(30.));
-    for budget in [1, u32::MAX] {
+    use LengthValue::{Auto, Keyword, Px};
+    let stretch = Keyword(SizeKeyword::Stretch);
+    for (size, min, max, property, expected) in [
+        (stretch, Auto, Auto, "height", 30.),
+        (Px(10.), stretch, Auto, "min-height", 30.),
+        (Px(50.), Auto, stretch, "max-height", 50.),
+    ] {
+        let child = BoxStyle {
+            size: [Auto, size],
+            min_size: [Px(0.), min],
+            max_size: [Auto, max],
+            align_self: AlignSelf::FlexStart,
+            ..item(20.)
+        };
+        let tall = BoxStyle {
+            size: [LengthValue::Auto, LengthValue::Px(30.)],
+            ..item(20.)
+        };
+        let items = [child, tall];
+        let build = || flat(container(), &items);
         let (tree, root) = build();
-        assert_eq!(run(tree, root, space, flex_factory, budget).0, reference);
+        let space = ConstraintSpace::default();
+        let exit = diagnose_fast_path_exit(&tree, root, &space).unwrap();
+        assert_eq!(
+            exit.map(|e| (e.node.index, e.property)),
+            Some((1, property))
+        );
+        let reference = run(tree, root, space, general_flex_factory, 1).0;
+        let first = reference.fragments[reference.root.0 as usize]
+            .children
+            .iter()
+            .next()
+            .unwrap()
+            .fragment;
+        assert_eq!(
+            reference.fragments[first.0 as usize].size.height,
+            px(expected)
+        );
+        for budget in [1, u32::MAX] {
+            let (tree, root) = build();
+            assert_eq!(run(tree, root, space, flex_factory, budget).0, reference);
+        }
+    }
+}
+
+#[test]
+fn a_stretched_item_with_an_intrinsic_maximum_needs_general_distribution() {
+    use LengthValue::{Auto, Keyword, Px};
+    for (direction, axis, property) in [
+        (FlexDirection::Row, 0, "max-width"),
+        (FlexDirection::Column, 1, "max-height"),
+    ] {
+        let build = || {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(
+                None,
+                BoxStyle {
+                    size: [Px(120.); 2],
+                    flex_direction: direction,
+                    ..container()
+                },
+            );
+            let mut child = BoxStyle {
+                flex_basis: Auto,
+                size: [Px(70.); 2],
+                ..item(0.)
+            };
+            child.size[axis] = Keyword(SizeKeyword::Stretch);
+            child.max_size[axis] = Keyword(SizeKeyword::MaxContent);
+            let key = tree.insert(Some(root), child);
+            tree.insert(
+                Some(key),
+                BoxStyle {
+                    size: [Px(40.); 2],
+                    ..item(40.)
+                },
+            );
+            (tree, root)
+        };
+        let space = ConstraintSpace::default();
+        let (tree, root) = build();
+        let exit = diagnose_fast_path_exit(&tree, root, &space).unwrap();
+        let reference = run(tree, root, space, general_flex_factory, 1).0;
+        let first = reference.fragments[reference.root.0 as usize]
+            .children
+            .iter()
+            .next()
+            .unwrap()
+            .fragment;
+        let size = reference.fragments[first.0 as usize].size;
+        assert_eq!([size.width, size.height][axis], px(40.));
+        for budget in [1, u32::MAX] {
+            let (tree, root) = build();
+            assert_eq!(run(tree, root, space, flex_factory, budget).0, reference);
+        }
+        assert_eq!(
+            exit.map(|e| (e.node.index, e.property)),
+            Some((1, property))
+        );
+    }
+}
+
+#[test]
+fn a_ratio_limits_the_hypothetical_main_size_at_both_budgets() {
+    use LengthValue::{Auto, Keyword, Px};
+    let stretch = Keyword(SizeKeyword::Stretch);
+    for (size, width) in [([stretch, Px(40.)], 80.), ([Auto, stretch], 180.)] {
+        let solve = |factory, budget| {
+            let parent = BoxStyle {
+                size: [Px(180.), Px(120.)],
+                ..container()
+            };
+            let child = BoxStyle {
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                size,
+                flex_basis: Auto,
+                max_size: [Keyword(SizeKeyword::MaxContent), Auto],
+                ..item(0.)
+            };
+            let (tree, root) = flat(parent, &[child]);
+            run(tree, root, ConstraintSpace::default(), factory, budget).0
+        };
+        let tree = solve(general_flex_factory, 1);
+        let child = tree.fragments[tree.root.0 as usize]
+            .children
+            .iter()
+            .next()
+            .unwrap()
+            .fragment;
+        assert_eq!(tree.fragments[child.0 as usize].size.width, px(width));
+        for budget in [1, u32::MAX] {
+            assert_eq!(solve(flex_factory, budget), tree);
+        }
+    }
+}
+
+#[test]
+fn a_ratio_limits_the_stretched_cross_size_at_both_budgets() {
+    use LengthValue::{Auto, Keyword, Px};
+    for (grow, height) in [(0., 100.), (1., 200.)] {
+        let solve = |factory, budget| {
+            let parent = BoxStyle {
+                size: [Px(400.), Px(300.)],
+                ..container()
+            };
+            let child = BoxStyle {
+                size: [Px(200.), Auto],
+                flex_grow: grow,
+                aspect_ratio: Some(AspectRatio::new(2., 1.)),
+                max_size: [Auto, Keyword(SizeKeyword::MaxContent)],
+                ..container()
+            };
+            let (tree, root) = flat(parent, &[child]);
+            run(tree, root, ConstraintSpace::default(), factory, budget).0
+        };
+        let reference = solve(general_flex_factory, 1);
+        let child = reference.fragments[reference.root.0 as usize]
+            .children
+            .get(0)
+            .unwrap()
+            .fragment;
+        assert_eq!(
+            reference.fragments[child.0 as usize].size.height,
+            px(height)
+        );
+        for budget in [1, u32::MAX] {
+            assert_eq!(solve(flex_factory, budget), reference, "{grow} {budget}");
+        }
     }
 }
 

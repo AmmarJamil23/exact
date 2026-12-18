@@ -16,9 +16,35 @@ use exact_store_file_host::{collection_partition, NativeDirectory};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "commands")]
+pub(super) mod links;
+pub(super) mod startup;
+
+impl Options {
+    pub(super) fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
+        Self {
+            dev,
+            collection: Some(opening::Collection::Device),
+            drain_on_close: true,
+            #[cfg(feature = "commands")]
+            commands: _commands.then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    run_presenter(provider, commands)
+}
+
+#[cfg(feature = "script")]
+pub fn run_script_product() -> Result<(), String> {
+    run_presenter(api::Provider::OriginScript, true)
+}
+
+fn run_presenter(provider: api::Provider, commands: bool) -> Result<(), String> {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|bytes| decode(bytes, provider))?;
@@ -30,7 +56,7 @@ pub fn run_product(commands: bool) -> Result<(), String> {
     let mut options = Options::collection(commands, plan.plan(), dev);
     options.entry = entry;
     window(app.name.clone(), options, move |font, channels| {
-        run(data_dir(&app)?, app, plan, catalogue, font, channels)
+        run(data_dir(&app)?, app, plan, catalogue, font, channels, dev)
     })
 }
 
@@ -38,7 +64,11 @@ pub(super) fn decode(
     bytes: &[u8],
     provider: api::Provider,
 ) -> Result<(api::App, exact_plan::collection::CollectionPlan), String> {
-    let (app, plan) = api::origin::decode(bytes)?;
+    let (app, plan) = match provider {
+        #[cfg(feature = "script")]
+        api::Provider::OriginScript => api::origin::decode_script(bytes)?,
+        _ => api::origin::decode(bytes)?,
+    };
     if app.provider(plan.plan()) != provider {
         return Err("wrong Linux collection presenter".into());
     }
@@ -124,65 +154,34 @@ pub(super) fn run(
     catalogue: vector::Catalogue,
     font: text::Font,
     channels: worker::Channels,
+    dev: bool,
 ) -> Result<(), String> {
     let Ok(Action::Size(w, h)) = channels.events.recv() else {
         return Ok(());
     };
-    let mut size = worker::dimensions(w, h)?;
+    let size = worker::dimensions(w, h)?;
     let symbol = font.row;
     let path = directory.join("Origin");
-    let partition = collection_partition(&app.id, &envelope.declaration().name);
-    let collection = CollectionLinks::for_admitted_plan(&envelope);
-    let writer = if collection.has_projected_order() {
-        ProjectedOrigin::LINKS
-    } else {
-        None
+    let mut startup = startup::Startup::new(&channels, size);
+    let Some(mut session) = startup.connect(&app, envelope, path, font, dev)? else {
+        return Ok(());
     };
-    let tell = channels.input.clone();
-    let mut start = exact_origin_start::start_admitted(
-        envelope,
-        ProductLinks { collection, writer },
-        path,
-        move || NativeDirectory::new(partition, Default::default()),
-        exact_engine_origin::descriptor,
-        LIMIT,
-        move || {
-            let _ = tell.send(Action::Wake);
-        },
-        move |launch, selection| {
-            Collecting::from_styled_selection(
-                selection,
-                1,
-                Box::new(font.measurer()),
-                viewport(size),
-                api::desktop_links(),
-                Origin {
-                    app_id: launch.app_id,
-                    epoch: launch.epoch,
-                    draws: Draws::Live(Box::new(draw)),
-                },
-            )
-            .map(Local)
-        },
-    )
-    .map_err(|why| why.message())?;
-    let mut session = loop {
-        let wait = start.deadline().saturating_duration_since(Instant::now());
-        match channels.events.recv_timeout(wait) {
-            Ok(Action::End) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            Ok(Action::Size(w, h)) => size = worker::dimensions(w, h)?,
-            _ => {}
-        }
-        start = match start.pump() {
-            Progress::Waiting(next) => next,
-            Progress::Ready(session) => break session,
-            Progress::Refused(why) => return Err(why.message()),
-        };
+    #[cfg(feature = "script")]
+    let calls = match app.payload {
+        Some(api::Payload::DeviceScript(_, module)) => Some(script::CollectionCalls::open(
+            session.engine.0.engine().plan(),
+            module,
+            channels.input.clone(),
+        )?),
+        _ => None,
     };
+    let size = startup.size;
     let zero = Instant::now();
     open(&mut session.engine.0, zero, channels.entry.url())?;
     session.engine.0.resize(viewport(size));
     let mut host = Device {
+        #[cfg(feature = "script")]
+        calls,
         session,
         input: channels.input.clone(),
         size,
@@ -216,6 +215,10 @@ pub(super) struct Display {
     identity: Option<ShownIdentity>,
     #[cfg(feature = "commands")]
     modal_serial: u64,
+    #[cfg(feature = "commands")]
+    launches: links::Launches,
+    #[cfg(feature = "commands")]
+    pub(super) aim: Vec<(u32, crate::host::Aimed)>,
     focus_serial: u64,
     editor: Option<Edit>,
     scene: Snapshot,
@@ -232,6 +235,8 @@ pub(super) struct Display {
 }
 
 struct Device {
+    #[cfg(feature = "script")]
+    calls: Option<script::CollectionCalls<exact_engine_origin::Capability>>,
     session: Started<Local>,
     input: Sender<Action>,
     size: (u32, u32),
@@ -246,6 +251,11 @@ impl Backend for Device {
     fn provider(&self) -> &impl Http {
         &()
     }
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }
@@ -262,9 +272,20 @@ impl Backend for Device {
         self.settle()
     }
     fn settle(&mut self) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            calls.drain(|capability, reply| {
+                self.session.engine.0.deliver(&capability, reply);
+            });
+        }
         self.session.pump();
         while self.session.engine.0.run() != Verdict::Idle {}
         self.session.post_released();
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            use exact_engine_api::Calls;
+            calls.dispatch(self.session.engine.0.take_calls());
+        }
         self.view.update(&mut self.session.engine.0)
     }
 
@@ -299,6 +320,8 @@ impl Backend for Device {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        drop(self.calls);
         let notify = self.input;
         let closing = self.session.begin_close(move || {
             let _ = notify.send(Action::Wake);
@@ -340,7 +363,7 @@ impl Display {
     pub(super) fn surface<'a>(&'a self, engine: &'a Collecting, size: (u32, u32)) -> Surface<'a> {
         Surface {
             #[cfg(feature = "commands")]
-            modal_serial: self.modal_serial,
+            collection_modal: Some(self.modal_serial),
             view: View {
                 snapshot: &self.scene,
                 companion: &self.companion,
@@ -374,6 +397,7 @@ impl Display {
         if !self.held && self.revision.is_none() {
             #[cfg(feature = "commands")]
             if engine.take_terminal_dialog_change() {
+                self.launches = links::Launches::default();
                 self.modal_serial += 1;
                 self.dirty = true;
             }
@@ -385,6 +409,10 @@ impl Display {
                         || api::origin::field_actions(engine.engine().plan()))
                 {
                     self.identity = Some(engine.shown_identity());
+                }
+                #[cfg(feature = "commands")]
+                {
+                    self.launches = links::Launches::default();
                 }
                 self.scene.apply(&delta)?;
                 if let Some(media) = self.media.as_deref_mut() {
@@ -439,6 +467,13 @@ impl Display {
                 let open = engine.engine().open_modals();
                 if self.companion.open_modals != open {
                     self.companion.open_modals = open;
+                    self.dirty = true;
+                }
+            }
+            #[cfg(feature = "commands")]
+            for (id, edit) in engine.take_editor_commands() {
+                if let Some(node) = crate::host::editor_node(&self.companion, &id) {
+                    self.aim.push((node, crate::host::Aimed::Edit(edit)));
                     self.dirty = true;
                 }
             }
@@ -602,7 +637,33 @@ impl Display {
                 }
                 Event::Back
             }
+            #[cfg(feature = "commands")]
+            Action::Link(t, request) => return self.follow(engine, t, request),
+            #[cfg(feature = "commands")]
+            Action::Hover(t, entered)
+                if self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .is_some_and(|m| m.has_hover && !m.pointer_ignored) =>
+            {
+                return self.field(engine, t, FieldAction::Hover(entered));
+            }
             Action::Press(t) => {
+                #[cfg(feature = "commands")]
+                if let Some(meta) = self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .filter(|m| m.href.is_some())
+                {
+                    // A shortcut can run its declared press handler, never the default link action.
+                    return if meta.has_press {
+                        self.shown(engine, t.generation, Event::Press { node: t.node })
+                    } else {
+                        Ok(())
+                    };
+                }
                 #[cfg(feature = "commands")]
                 if let Some((cmd, id)) = self
                     .companion
