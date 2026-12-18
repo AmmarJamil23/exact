@@ -335,3 +335,41 @@ fn restored_roles_keep_the_android_link_description() {
         assert!(exact_core_link::plan_uses_link_role(&plan), "{role}");
     }
 }
+
+#[cfg(exact_hrefs)]
+#[test]
+fn a_restored_destination_selects_and_reaches_the_external_launcher() {
+    for url in ["destination", "saved"] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state destination = "/home" persist
+  derive saved = destination
+  view:
+    link href={url}:
+      text "Details"
+"#
+        ))
+        .unwrap();
+        let store = Store::default();
+        store
+            .lock()
+            .unwrap()
+            .insert("destination".into(), r#""https://example.com/help""#.into());
+        assert!(exact_core_link::plan_uses_hrefs(&plan), "{url}");
+        let mut host = open_with_kept(&store, &plan, None);
+        host.take_and_acknowledge_delta().unwrap();
+        let scene = host.snapshot();
+        let node = scene
+            .all_reading_order()
+            .into_iter()
+            .find(|&id| scene.role(id) == Some(exact_scene::Role::Link))
+            .unwrap();
+        let generation = scene.item(node).unwrap().node.generation;
+        let revision = scene.header.revision;
+        assert_eq!(
+            host.press_or_external_href(revision, node, generation, 10)
+                .as_deref(),
+            Some("https://example.com/help")
+        );
+    }
+}

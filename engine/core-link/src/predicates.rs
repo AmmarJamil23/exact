@@ -641,7 +641,7 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
             return false;
         }
         let mut may_be_external = false;
-        let closed = exact_core_plan::closed_words(p, &b, |val| {
+        let closed = exact_core_plan::closed_string_words(p, &b, |val| {
             if !val.is_empty() && (!val.starts_with('/') || val.starts_with("//")) {
                 may_be_external = true;
             }
