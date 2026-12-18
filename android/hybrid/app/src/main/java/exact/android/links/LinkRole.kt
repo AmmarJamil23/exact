@@ -4,7 +4,7 @@ import android.content.res.Resources
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 
-// Resolve the ID on the first link. The label follows the view's current language.
+// Resolve the ID on the first link. If Android omits this label, use English.
 private object LinkRole {
     val id = Resources.getSystem().getIdentifier("granularity_label_link", "string", "android")
 }

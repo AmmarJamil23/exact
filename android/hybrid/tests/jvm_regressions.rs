@@ -407,10 +407,22 @@ object PlainStubParityTest {
             let link = classes.join(format!("exact/android/{name}.class"));
             assert_eq!(link.exists(), selected, "{name} in {classes:?}");
         }
-        let provider = fs::read(classes.join("exact/android/CanvasAccessibility.class")).unwrap();
-        let helper = b"exact/android/LinkRoleKt";
-        let linked = provider.windows(helper.len()).any(|part| part == helper);
-        assert_eq!(linked, selected, "link description call in {classes:?}");
+        // The Kotlin source map can name the inlined stub even when no call remains.
+        let code = run_checked(
+            Command::new("javap")
+                .args(["-p", "-c", "-classpath"])
+                .arg(classes)
+                .arg("exact.android.CanvasAccessibility"),
+            "javap on the accessibility provider",
+        );
+        for (helper, expected) in [("LinkRoleKt", selected), ("LinkRoleStubKt", false)] {
+            let call = format!("exact/android/{helper}.applyLinkRole:");
+            assert_eq!(
+                code.contains(&call),
+                expected,
+                "{helper} call in {classes:?}"
+            );
+        }
         let app = fs::read(classes.join("exact/android/ExactApplication.class")).unwrap();
         for name in ["SettingsKt", "createApp", "getSharedPreferences"] {
             let present = app.windows(name.len()).any(|part| part == name.as_bytes());
