@@ -138,3 +138,38 @@ component App:
     assert_eq!(state.engine.turns(before), recorded);
     assert_eq!(state.engine.state(&["saw".into()]).unwrap(), ["true"]);
 }
+
+#[test]
+fn a_test_preference_needs_an_authored_session_and_replays_at_its_checkpoint() {
+    let (_app, mut state) = clock_fixture(
+        "preferences",
+        r#"type Media = { prefersReducedMotion: bool }
+component App:
+  resource media = exactViewport() as shape Media
+  view:
+    text (media.prefersReducedMotion ? "Still" : "Moving")
+"#,
+    );
+    let prefer = Op::TestPreference {
+        name: "prefers-reduced-motion".into(),
+        value: "reduce".into(),
+    };
+    let initial = state.checkpoint();
+    for op in [prefer.clone(), Op::TestSize(640., 800.)] {
+        assert_eq!(wired_verdict(&mut state, op), Verdict::AppRefused);
+    }
+    assert_eq!(state.checkpoint(), initial);
+    state.test_work = Some(Vec::new());
+    assert_eq!(wired_verdict(&mut state, prefer.clone()), Verdict::Accepted);
+    let reduced = state.checkpoint();
+    assert_ne!(reduced, initial);
+    assert_eq!(wired_verdict(&mut state, prefer), Verdict::Idle);
+    assert_eq!(state.checkpoint(), reduced);
+    for (id, text) in [(reduced, "Still"), (initial, "Moving")] {
+        assert!(matches!(
+            state.handle(Op::Reopen(id)).unwrap(),
+            Answer::Url(_)
+        ));
+        assert_eq!(state.engine.screen().unwrap(), [text]);
+    }
+}

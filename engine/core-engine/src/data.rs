@@ -1333,7 +1333,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         (verdict, writes)
     }
 
-    fn window_page(&self) -> exact_plan::page::Page {
+    pub(super) fn window_page(&self) -> exact_plan::page::Page {
         self.host
             .facts
             .as_ref()

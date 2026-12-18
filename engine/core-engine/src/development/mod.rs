@@ -306,6 +306,40 @@ impl CoreEngine {
         Self::development(app, session, accounts, true)
     }
 
+    /// Preserve the live viewport and unrelated host facts across authored changes.
+    pub fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        use exact_plan_analysis::viewport::Preferences;
+        let mut sample = self.viewport_sample();
+        let mut media = Preferences::from_bits(sample.preferences);
+        let before = media.bits();
+        match (name, value) {
+            ("prefers-reduced-motion", "reduce" | "no-preference") => {
+                media.reduced_motion = value == "reduce"
+            }
+            ("prefers-color-scheme", "dark" | "light") => media.dark = value == "dark",
+            ("root-font-size", size) => {
+                let Ok(font) = size.strip_suffix("px").unwrap_or(size).parse() else {
+                    return Verdict::AppRefused;
+                };
+                sample.font = font;
+            }
+            ("visibility-state", "hidden" | "visible") => {
+                let mut page = self.window_page();
+                let hidden = value == "hidden";
+                if page.hidden == hidden && page.has_focus != hidden {
+                    return Verdict::Idle;
+                }
+                page.hidden = hidden;
+                page.has_focus = !hidden;
+                return self.update_host_facts(|facts| facts.window_page = Some(page));
+            }
+            _ => return Verdict::AppRefused,
+        }
+        // The sample also carries pane flags outside the media bit field.
+        sample.preferences ^= before ^ media.bits();
+        self.resize_with_sample(sample)
+    }
+
     fn development(
         app: &Compiled,
         session: u64,

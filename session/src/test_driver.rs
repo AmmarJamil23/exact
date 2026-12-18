@@ -418,12 +418,14 @@ fn run_lines(
             .count(),
     );
     let mut location = "/";
-    let mut viewport = None;
+    let mut environment = std::collections::BTreeMap::new();
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
             Step::BeforeData { .. } | Step::Epoch { .. } | Step::TimeZone { .. } => {}
-            Step::Size { width, height, .. } => viewport = Some((*width, *height)),
+            Step::Size { .. } | Step::Prefer { .. } => {
+                environment.insert(setting(step), step);
+            }
             _ if faults.lock().arm(step) => {}
             _ => {
                 return Err(format!(
@@ -433,13 +435,13 @@ fn run_lines(
             }
         }
     }
-    let open_at_size = |client: &Client, size| {
-        if let Some((width, height)) = size {
-            resize(client, width, height)?;
+    let launch = |client: &Client, settings: &std::collections::BTreeMap<Option<&str>, &Step>| {
+        for step in settings.values() {
+            configure(client, step)?;
         }
         open(client, location)
     };
-    open_at_size(client, viewport)?;
+    launch(client, &environment)?;
     let has_request_assertions = steps.iter().any(|step| {
         matches!(
             step,
@@ -463,7 +465,11 @@ fn run_lines(
                 *client = restart()?;
                 observed_hits = faults.lock().hits.len();
                 watch.reload(observed_hits);
-                open_at_size(client, viewport)?;
+                launch(client, &environment)?;
+            }
+            Step::Resize { .. } | Step::Prefer { .. } => {
+                run_step(client, step)?;
+                environment.insert(setting(step), step);
             }
             Step::ExpectTree {
                 target, present, ..
@@ -702,9 +708,6 @@ fn run_lines(
                         .unwrap_or_default();
                     return Err(format!("{err}{hint}"));
                 }
-                if let Step::Resize { width, height, .. } = step {
-                    viewport = Some((*width, *height));
-                }
             }
         }
     }
@@ -759,17 +762,41 @@ fn open(client: &Client, location: &str) -> Result<(), String> {
     }
 }
 
-fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
-    let viewport = exact_engine_api::Viewport {
-        width: width as f32,
-        height: height as f32,
-        ..exact_engine_api::DEFAULT_VIEWPORT
-    };
-    match call(client, Op::Resize(viewport))? {
-        Answer::Verdict(Verdict::Accepted) => Ok(()),
-        _ => Err(format!(
-            "the session refused the {width} by {height} viewport"
-        )),
+fn setting(step: &Step) -> Option<&str> {
+    match step {
+        Step::Prefer { name, .. } => Some(name),
+        _ => None,
+    }
+}
+
+fn configure(client: &Client, step: &Step) -> Result<(), String> {
+    match step {
+        Step::Size { width, height, .. } | Step::Resize { width, height, .. } => {
+            match call(client, Op::TestSize(*width as f32, *height as f32))? {
+                Answer::Verdict(Verdict::Accepted) => Ok(()),
+                _ => Err(format!(
+                    "the session refused the {width} by {height} viewport"
+                )),
+            }
+        }
+        Step::Prefer { name, value, span } => {
+            let op = Op::TestPreference {
+                name: name.clone(),
+                value: value.clone(),
+            };
+            match call(client, op)? {
+                Answer::Verdict(Verdict::Accepted | Verdict::Idle) => Ok(()),
+                Answer::Verdict(Verdict::AppRefused) => Err(format!(
+                    "line {}: unsupported test preference `prefer {name} {value}`",
+                    span.line
+                )),
+                other => Err(format!(
+                    "line {}: `prefer {name} {value}` returned {other:?}",
+                    span.line
+                )),
+            }
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -780,7 +807,11 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
             points: points.map(|n| n as f32),
         },
-        Step::Resize { width, height, .. } => return resize(client, *width, *height),
+        Step::Resize { .. } => return configure(client, step),
+        Step::Prefer { .. } => {
+            configure(client, step)?;
+            return settle(client);
+        }
         Step::Tap {
             form,
             target,

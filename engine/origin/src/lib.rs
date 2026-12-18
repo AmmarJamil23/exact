@@ -610,11 +610,22 @@ impl Collecting {
     /// Settle every timer due by `cutoff_ms` on the live clock independently of its current
     /// reading, preserving the first refusal, then publish what its turns left owed.
     pub fn clock_to(&mut self, cutoff_ms: f64) -> Verdict {
+        self.turn(|engine| engine.clock_to(cutoff_ms))
+    }
+
+    fn dispatch<T>(&mut self, input: impl FnOnce(&mut CoreEngine) -> T) -> T {
+        while self.engine.posted_len() > 0 {
+            let _ = self.run();
+        }
+        self.turn(input)
+    }
+
+    fn turn<T>(&mut self, input: impl FnOnce(&mut CoreEngine) -> T) -> T {
         let before = self.engine.next_turn_index();
-        let verdict = self.engine.clock_to(cutoff_ms);
+        let answer = input(&mut self.engine);
         self.after_turns(before);
         self.publish_owed();
-        verdict
+        answer
     }
 
     /// Whether `reply` to `capability`'s work fits what is outstanding, as the door checks
@@ -1190,22 +1201,11 @@ impl Engine for Collecting {
     }
 
     fn run(&mut self) -> Verdict {
-        let before = self.engine.next_turn_index();
-        let verdict = self.engine.run();
-        self.after_turns(before);
-        self.publish_owed();
-        verdict
+        self.turn(Engine::run)
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        while self.engine.posted_len() > 0 {
-            let _ = self.run();
-        }
-        let before = self.engine.next_turn_index();
-        let answered = self.engine.sync(question);
-        self.after_turns(before);
-        self.publish_owed();
-        answered
+        self.dispatch(|engine| engine.sync(question))
     }
 
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {

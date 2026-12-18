@@ -80,6 +80,9 @@ impl Engine for AbortingSibling {
 }
 
 impl crate::Carries for AbortingSibling {
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.inner.test_preference(name, value)
+    }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.inner.take_calls()
     }
@@ -125,17 +128,8 @@ impl crate::Carries for AbortingSibling {
 }
 
 impl crate::Resolved for AbortingSibling {
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.inner.state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.inner.state_schema()
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.inner.screen()
-    }
-    fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
-        self.inner.resolved()
+    fn read_engine(&self) -> &CoreEngine {
+        &self.inner
     }
     fn style_trace(
         &mut self,
