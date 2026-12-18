@@ -1,11 +1,10 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Op};
+use crate::api::{Answer, Op, Range, Recorded};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
-use exact_core_engine::{Compiled, CoreEngine};
 use exact_engine_api::{Answered, Event, Question, Reply, TestClock, Verdict};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
@@ -14,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
+pub use crate::startup::SuitePlan;
 pub use crate::test_faults::{Failure, Hit};
 
 mod unarranged;
@@ -27,7 +27,7 @@ pub enum CompileMode {
 }
 
 impl CompileMode {
-    pub(crate) fn compiled(self, app: &Path) -> Result<Compiled, String> {
+    pub(crate) fn compiled(self, app: &Path) -> Result<exact_core_engine::Compiled, String> {
         self.compiled_with_refusal(app, |error| error.to_string())
     }
 
@@ -35,7 +35,8 @@ impl CompileMode {
         self,
         app: &Path,
         refuse: impl FnOnce(contract::CompileError) -> String,
-    ) -> Result<Compiled, String> {
+    ) -> Result<exact_core_engine::Compiled, String> {
+        use exact_core_engine::Compiled;
         let entry = entry(app);
         match self {
             Self::Development | Self::Authored => Compiled::with_refusal(&entry, refuse),
@@ -44,15 +45,19 @@ impl CompileMode {
     }
 
     /// Start a source-backed engine with this mode's development records.
-    pub fn engine(self, app: &Path) -> Result<CoreEngine, String> {
+    pub fn engine(self, app: &Path) -> Result<exact_core_engine::CoreEngine, String> {
         self.start(&self.compiled(app)?, crate::identity(app))
     }
 
-    pub fn start(self, app: &Compiled, session: u64) -> Result<CoreEngine, String> {
+    pub(crate) fn start(
+        self,
+        app: &exact_core_engine::Compiled,
+        session: u64,
+    ) -> Result<exact_core_engine::CoreEngine, String> {
         if matches!(self, Self::Authored) {
-            CoreEngine::compiled_for_test(app, session, false)
+            exact_core_engine::CoreEngine::compiled_for_test(app, session, false)
         } else {
-            CoreEngine::compiled(app, session)
+            exact_core_engine::CoreEngine::compiled(app, session)
         }
     }
 }
@@ -69,7 +74,7 @@ pub(crate) fn entry(app: &Path) -> std::path::PathBuf {
 
 /// A component `root` tested standalone has no app directory, so no data
 /// module to answer the app's own sources: one that asks any is refused.
-pub(crate) fn standalone(root: &str, engine: &CoreEngine) -> Result<(), String> {
+pub(crate) fn standalone(root: &str, engine: &exact_core_engine::CoreEngine) -> Result<(), String> {
     let asked = engine.own_app_sources();
     if asked.is_empty() {
         return Ok(());
@@ -81,15 +86,70 @@ pub(crate) fn standalone(root: &str, engine: &CoreEngine) -> Result<(), String> 
     ))
 }
 
-/// Start an isolated replay with the development records selected by its compile mode.
+/// An app and the build shared by its isolated sessions.
+#[derive(Clone, Copy)]
+pub struct TestApp<'a> {
+    pub path: &'a Path,
+    pub carrying: &'a Carrying,
+    pub suite: Option<&'a SuitePlan<'a>>,
+}
+
+impl<'a> TestApp<'a> {
+    pub fn new(path: &'a Path, carrying: &'a Carrying) -> Self {
+        Self {
+            path,
+            carrying,
+            suite: None,
+        }
+    }
+
+    pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
+        let options = (Hosts::default(), self.suite, None, None, mode);
+        crate::start_chosen(
+            dir,
+            self.path,
+            options,
+            self.carrying.clone(),
+            crate::app_calls,
+        )
+    }
+
+    pub fn run<T>(
+        self,
+        test: &TestDecl,
+        mode: CompileMode,
+        read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
+    ) -> Result<(T, Vec<String>), String> {
+        if let Some(reason) = host_requirement(test) {
+            return Err(reason);
+        }
+        run_case(
+            self.path,
+            self.carrying.clone(),
+            test,
+            mode,
+            self.suite,
+            read,
+        )
+    }
+
+    /// Keep the input record across reloads, including replies served by fixtures.
+    pub fn authored(self, test: &TestDecl) -> Result<(TestResult, Vec<String>), String> {
+        self.run(test, CompileMode::Authored, |client, mut result| {
+            result.turns.extend(recorded(client)?);
+            result.checkpoint = Some(client.checkpoint());
+            Ok(result)
+        })
+    }
+}
+
 pub fn start_replay(
     dir: &Path,
     app: &Path,
     carrying: Carrying,
     mode: CompileMode,
 ) -> Result<Started, String> {
-    let options = (Hosts::default(), None, None, None, mode);
-    crate::start_chosen(dir, app, options, carrying, crate::app_calls)
+    TestApp::new(app, &carrying).start_replay(dir, mode)
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
@@ -113,12 +173,18 @@ pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl
     Ok(tests)
 }
 
+type Request = (String, String, Vec<u8>);
+
 #[derive(Debug, Default)]
 pub struct TestResult {
     pub assertions: Vec<String>,
     pub failures: Vec<String>,
     pub hits: Vec<Hit>,
     pub carrier_asks: usize,
+    /// Preserve exact request bytes for replay, including non-UTF-8 bodies.
+    pub request_mismatches: Vec<(u32, Vec<Request>)>,
+    pub turns: Vec<Recorded>,
+    pub checkpoint: Option<String>,
 }
 
 /// A hostless replay cannot substitute a press for a hit test or a transfer.
@@ -153,10 +219,7 @@ pub fn run<T>(
     mode: CompileMode,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
-    if let Some(reason) = host_requirement(test) {
-        return Err(reason);
-    }
-    run_case(app, carrying, test, mode, None, read)
+    TestApp::new(app, &carrying).run(test, mode, read)
 }
 
 // One store per authored test. A fresh engine reads it before dependent initializers run.
@@ -261,6 +324,13 @@ pub(super) fn reloads(test: &TestDecl) -> bool {
     test.steps.iter().any(|s| matches!(s, Step::Reload { .. }))
 }
 
+fn recorded(client: &Client) -> Result<Vec<Recorded>, String> {
+    match call(client, Op::Record(Range::Since(None)))? {
+        Answer::Record(record) => Ok(record),
+        _ => Err("the session did not return the test record".into()),
+    }
+}
+
 pub(crate) fn run_case<T>(
     app: &Path,
     carrying: Carrying,
@@ -314,13 +384,13 @@ pub(crate) fn run_case<T>(
     };
     let mut client = launch(initial)?;
     let faults = &case.faults;
-    let mut assertions = Vec::new();
+    let mut result = TestResult::default();
     let restart = || launch(&[]);
-    let steps = run_lines(&mut client, lines, faults, app, &mut assertions, restart);
+    let steps = run_lines(&mut client, lines, faults, app, &mut result, restart);
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
-    let result = read(&mut client, report(faults, assertions, steps.err()));
+    let result = read(&mut client, report(faults, result, steps.err()));
     let closed = close(handle);
     let value = result?;
     closed?;
@@ -380,34 +450,30 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn report(faults: &Faults, assertions: Vec<String>, refused: Option<String>) -> TestResult {
+fn report(faults: &Faults, result: TestResult, refused: Option<String>) -> TestResult {
     let mut table = faults.lock();
     let mut failures = table.unmet();
     failures.append(&mut table.errors);
     failures.extend(refused);
     TestResult {
-        assertions,
         failures,
         hits: std::mem::take(&mut table.hits),
         carrier_asks: table.carrier_asks,
+        ..result
     }
 }
-
-pub type Request = (String, String, Vec<u8>);
-
-pub fn released_requests(client: &Client) -> Result<impl Iterator<Item = Request>, String> {
-    let Answer::Work(work) = call(client, Op::TakeWork)? else {
-        return Err("the session did not return its released work".into());
-    };
-    Ok(work.into_iter().map(|w| (w.method, w.url, w.body)))
-}
-
 fn take_work_requests(
     client: &mut Client,
     faults: &Faults,
     observed_hits: &mut usize,
 ) -> Result<Vec<Request>, String> {
-    let mut issued: Vec<_> = released_requests(client)?.collect();
+    let Answer::Work(work) = call(client, Op::TakeWork)? else {
+        return Err("the session did not return its released work".into());
+    };
+    let mut issued: Vec<_> = work
+        .into_iter()
+        .map(|w| (w.method, w.url, w.body))
+        .collect();
     // Injected HTTP requests have already left the session's pending-work queue.
     let table = faults.lock();
     for Hit { work, reply } in &table.hits[*observed_hits..] {
@@ -419,14 +485,7 @@ fn take_work_requests(
     Ok(issued)
 }
 
-pub fn expected_request(method: &str, url: &str, body: Option<&str>) -> String {
-    match body {
-        Some(b) => format!("exactly one {method} {url} {b}"),
-        None => format!("exactly one {method} {url}"),
-    }
-}
-
-pub fn format_requests(issued: &[Request]) -> String {
+fn format_requests(issued: &[Request]) -> String {
     if issued.is_empty() {
         return "no HTTP requests".into();
     }
@@ -441,14 +500,24 @@ pub fn format_requests(issued: &[Request]) -> String {
         .join(", ")
 }
 
+pub fn checks_requests(steps: &[Step]) -> bool {
+    steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. }
+        )
+    })
+}
+
 fn run_lines(
     client: &mut Client,
     (launch, steps): (&[Step], &[Step]),
     faults: &Faults,
     app: &Path,
-    assertions: &mut Vec<String>,
+    result: &mut TestResult,
     mut restart: impl FnMut() -> Result<Client, String>,
 ) -> Result<(), String> {
+    let assertions = &mut result.assertions;
     let mut location = "/";
     let mut viewport = None;
     for step in launch {
@@ -475,12 +544,7 @@ fn run_lines(
         open(client, location)
     };
     open_at_size(client, viewport)?;
-    let has_request_assertions = steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. }
-        )
-    });
+    let has_request_assertions = checks_requests(steps);
     let mut observed_hits = 0;
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     let mut watch = unarranged::Unarranged::default();
@@ -495,6 +559,7 @@ fn run_lines(
                 if faults.lock().watch_failures {
                     watch.observe(client, faults)?;
                 }
+                result.turns.extend(recorded(client)?);
                 *client = restart()?;
                 observed_hits = faults.lock().hits.len();
                 watch.reload(observed_hits);
@@ -692,6 +757,7 @@ fn run_lines(
                         "expected no HTTP requests, released {}",
                         format_requests(&issued)
                     ));
+                    result.request_mismatches.push((step.span().line, issued));
                 }
             }
             Step::ExpectRequest {
@@ -700,7 +766,10 @@ fn run_lines(
                 let expected = crate::request_json::parse_expected(body.as_deref())?;
                 let issued = take_requests(client)?;
                 if !crate::request_json::matches_request(method, url, expected.as_ref(), &issued)? {
-                    let wanted = expected_request(method, url, body.as_deref());
+                    let wanted = match body {
+                        Some(b) => format!("exactly one {method} {url} {b}"),
+                        None => format!("exactly one {method} {url}"),
+                    };
                     let body_hint = match (body, issued.as_slice()) {
                         (None, [(m, u, b)]) if m == method && u == url && !b.is_empty() => {
                             " (request carried a JSON body; include the expected body after the URL)"
@@ -711,6 +780,7 @@ fn run_lines(
                         "expected {wanted}, released {}{body_hint}",
                         format_requests(&issued)
                     ));
+                    result.request_mismatches.push((step.span().line, issued));
                 }
             }
             _ => {
@@ -756,7 +826,7 @@ fn read_text(client: &Client, node: u32, target: &str) -> Result<String, String>
     }
 }
 
-pub fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
+fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     let question = Question::Find {
         test_id: target.into(),
     };
@@ -808,7 +878,7 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
 }
 
 /// Only a complete Enter can stand for a field submission without a keyboard host.
-pub fn is_enter(step: &Step) -> bool {
+fn is_enter(step: &Step) -> bool {
     matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
 }
 

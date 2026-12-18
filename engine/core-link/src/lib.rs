@@ -501,10 +501,11 @@ fn emit_for_with_sites(
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
-    let routes = if p.router.is_some() {
-        "Some(exact_core_plan::ROUTES)"
-    } else {
-        "None"
+    let uses_data = exact_core_plan::uses_data(p, &admission.used);
+    let routes = match (p.router.is_some(), uses_data) {
+        (false, _) => "None",
+        (true, true) => "Some(exact_core_plan::ROUTES)",
+        (true, false) => "Some(exact_core_plan::RouteLinks::selected::<false>())",
     };
     let run = if session {
         "Some(exact_core_eval::run)"
@@ -611,7 +612,6 @@ fn emit_for_with_sites(
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
-    let uses_data = exact_core_plan::uses_data(p, &admission.used);
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
