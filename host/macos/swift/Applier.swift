@@ -620,8 +620,7 @@ extension SessionView {
       guard let node = snapshot.node(id), (node.flags & SceneFlag.autofocus) != 0,
         (node.flags & SceneFlag.disabled) == 0, !snapshot.inert(id)
       else { continue }
-      focusMacNodeById(id, notifyEngine: true)
-      break
+      if focusMacNodeById(id, notifyEngine: true) { break }
     }
 
     if focusTopologyChanged {

@@ -523,7 +523,10 @@ final class SessionView: NSView {
   func flushPendingFocusOut() {}
   func performAccessiblePress(_ id: UInt32, mouse: NSEvent? = nil) -> Bool { false }
   func sequentialKeyView(_ id: UInt32, kind: UInt32) -> NSView? { views[id] }
-  func focusMacNodeById(_ id: UInt32, notifyEngine: Bool) {}
+  func focusMacNodeById(_ id: UInt32, notifyEngine: Bool) -> Bool {
+    guard let view = views[id], view.acceptsFirstResponder else { return false }
+    return window?.makeFirstResponder(view) == true
+  }
   func restoreRootResponder() {}
   func presentRefusal(_ msg: String) { preconditionFailure(msg) }
   func refreshPointerTarget() {}
@@ -941,17 +944,16 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
     makeRevision(&revNum, whole: true, roots: [1]) { rev, add in
       add(1, .box, SceneFlag.fieldKey, 0, 0, 800, 600, [10, 20])
       rev.paints[1] = cardPaint
-      add(10, .box, 0, 0, 0, 240, 600, [11, 12])
+      add(10, .box, SceneFlag.autofocus, 0, 0, 240, 600, [11, 12])
       rev.paints[10] = cardPaint
-      add(
-        11, .pressable, SceneFlag.pressable | SceneFlag.focusable | SceneFlag.fieldKey, 8, 8, 224,
-        32, [])
+      let flags = SceneFlag.pressable | SceneFlag.fieldKey | SceneFlag.autofocus
+      add(11, .pressable, flags | SceneFlag.focusable, 8, 8, 224, 32, [])
       rev.paints[11] = cardPaint
       add(12, .box, 0, 8, 48, 224, 32, [])
       rev.paints[12] = cardPaint
       add(20, .box, 0, 240, 0, 560, 600, [21, 30, 40])
       rev.paints[20] = cardPaint
-      add(21, .pressable, SceneFlag.pressable | SceneFlag.fieldKey, 8, 8, 120, 28, [])
+      add(21, .pressable, flags, 8, 8, 120, 28, [])
       rev.paints[21] = cardPaint
       add(30, .scroll, SceneFlag.scrolls, 8, 44, 544, 240, [31])
       add(31, .box, 0, 0, 0, 544, 150, [100, 101, 102])
@@ -967,6 +969,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   let snap = host.snapshot!
   let scrollA = host.views[30] as! SceneScrollView
   let scrollB = host.views[40] as! SceneScrollView
+  let focused = host.views[11]!
+  precondition(win.firstResponder === focused, "autofocus must skip box 10 and stop at control 11")
   precondition(host.keyListeners.order == [1, 11, 21], "initial key listener order")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 150))
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 40))
@@ -982,10 +986,6 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
     }
   }
   verifyPlacementParity("initial")
-
-  // Make control 11 the window's firstResponder.
-  let focused = host.views[11]!
-  precondition(win.makeFirstResponder(focused) && win.firstResponder === focused)
 
   // 1. Paint/hover-only update inside scrollA: scrollExtent MUST be skipped, focus retained.
   snap.scrollExtentCallCount = 0
