@@ -711,6 +711,23 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
     }
 
+    if selected.scroll && !selected.transform && !selected.pinned_headers {
+        swift.push_str(include_str!("../swift/DocumentMotion.swift"));
+    } else {
+        swift.push_str(
+            r#"extension PixelGrid {
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
+    snapRect(frame, origin: origin)
+  }
+}
+struct MacDocumentMotion {
+  @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode, _ grid: PixelGrid) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>) {}
+}
+"#,
+        );
+    }
+
     if selected.native_hints {
         swift.push_str(
             "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n",
