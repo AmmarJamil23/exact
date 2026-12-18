@@ -275,6 +275,9 @@ fn exercise_scroll_actions(worker: bool) {
         button "Missing" press=seek("absent", 2) testId="missing"
         button "Reveal" press=reveal testId="reveal"
         button "Nudge" press=nudge testId="nudge"
+      scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
+        -exact-scroll-content-inset="10px 84px 10px 16px"
+        column width=220 height=40 flex-shrink=0
       button "Change targets" press=advance testId="advance"
       text `${stage}` testId="stage"
       scroll width=200 height=40 overflow-x="auto" overflow-y="hidden" scroll-snap-type=(stage == 3 ? "x proximity" : "x mandatory") testId="pages"
@@ -431,6 +434,45 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_main() {
+    exercise_inspector(false);
+}
+
+#[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_worker() {
+    exercise_inspector(true);
+}
+
+fn exercise_inspector(worker: bool) {
+    // A hierarchy reader selects a different resize path from a plain window.
+    let source = include_str!("inspector.contract");
+    let plain = source
+        .lines()
+        .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let padded = source.replace(
+        r#"list id="info-list""#,
+        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
+    );
+    for (contract, chain, pays) in [
+        (source, true, false),
+        (plain.as_str(), false, false),
+        (padded.as_str(), true, true),
+    ] {
+        let window = include_str!("InspectorWindow.swift");
+        exercise_list_fixture(
+            worker,
+            "Inspector",
+            contract,
+            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares nested sheets with the immediate presenter and document"]
 fn nested_sheet_chain() {
     for worker in [false, true] {
@@ -458,13 +500,19 @@ component App:
           row height=40:
             text `Message ${i}`
 "#;
+    let nested = source.replace(
+        "testId=\"edges\"",
+        "testId=\"edges\" viewport-fit=\"cover\"",
+    );
     for worker in [false, true] {
-        exercise_list_fixture(
-            worker,
-            "ViewportEdges",
-            source,
-            include_str!("ViewportEdges.swift"),
-        );
+        for document in [source, nested.as_str()] {
+            exercise_list_fixture(
+                worker,
+                "ViewportEdges",
+                document,
+                include_str!("ViewportEdges.swift"),
+            );
+        }
     }
 }
 

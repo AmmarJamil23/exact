@@ -14,11 +14,12 @@ pub use span::{Span, SpanUnit};
 mod viewport;
 mod wheel;
 mod word;
+pub use crate::Decoration;
 use crate::{Document, Edit, Refused};
 pub use binding::{character, Binding};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
-pub use line::{field_offscreen, Contrast, Decoration, Line};
+pub use line::{field_offscreen, Contrast, Line};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -618,17 +619,13 @@ impl Store {
                 }
             }
             ParagraphUp | ParagraphDown => {
-                let doc = self.document.borrow();
-                let text = &doc.text;
-                let ch = text.utf16_cu_to_char(point);
-                let line = text.char_to_line(ch);
-                let target = if matches!(motion, ParagraphDown) {
-                    (line + steps).min(text.len_lines())
+                let count = steps as i32;
+                let count = if matches!(motion, ParagraphDown) {
+                    count
                 } else {
-                    let inside = usize::from(text.line_to_char(line) != ch);
-                    line.saturating_sub(steps - inside)
+                    -count
                 };
-                text.char_to_utf16_cu(text.line_to_char(target))
+                self.span_paragraphs(point, count, false)?.0
             }
             Home => 0,
             End | SelectAll => self.document.borrow().units(),

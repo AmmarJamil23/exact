@@ -108,12 +108,13 @@ pub enum Group {
     Node(u32),
     Arm(u32),
 }
-#[derive(Clone, Copy)]
+/// Equal orders keep the declaration tables' traversal order, then row id.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Site {
-    Node(u32),
     Branch(u32),
     Use(u32),
     Slot(u32),
+    Node(u32),
 }
 #[derive(Clone, Copy)]
 pub struct Place {
@@ -129,7 +130,8 @@ impl Place {
     }
 }
 pub struct Topology {
-    groups: BTreeMap<Group, Vec<(u32, Site)>>,
+    groups: Vec<(Group, usize)>,
+    sites: Vec<(u32, Site)>,
     pub root: Group,
 }
 impl Topology {
@@ -148,64 +150,81 @@ impl Topology {
         slots: &[Place],
         skip_regions: &[bool],
     ) -> Result<Self, &'static str> {
-        let root = Group::Node(span.parent);
-        let mut groups = BTreeMap::<Group, Vec<(u32, Site)>>::new();
-        for (index, r) in regions.iter().enumerate() {
-            if skip_regions.get(index).copied().unwrap_or(false) {
-                continue;
-            }
-            if r.parent.is_some_and(|n| nodes[n as usize].arm != r.arm) {
+        Self::from_places(
+            span,
+            nodes.iter().copied(),
+            |id| nodes[id as usize].arm,
+            regions.iter().copied(),
+            uses.iter().copied(),
+            slots.iter().copied(),
+            skip_regions,
+        )
+    }
+
+    pub fn from_places(
+        span: Interval<u32>,
+        nodes: impl ExactSizeIterator<Item = Place>,
+        node_arm: impl Fn(u32) -> Option<u32>,
+        regions: impl ExactSizeIterator<Item = Place>,
+        uses: impl ExactSizeIterator<Item = Place>,
+        slots: impl ExactSizeIterator<Item = Place>,
+        skip_regions: &[bool],
+    ) -> Result<Self, &'static str> {
+        let mut rows = Vec::with_capacity(nodes.len() + regions.len() + uses.len() + slots.len());
+        let outside = |p: Place| {
+            p.arm.is_none() && p.parent == Some(span.parent) && !span.contains(p.parent, p.order)
+        };
+        let mut add = |p: Place, site| {
+            if p.parent.is_some_and(|n| node_arm(n) != p.arm) {
                 return Err("regions.container");
             }
-            groups
-                .entry(r.group().ok_or("regions.container")?)
-                .or_default()
-                .push((r.order, Site::Branch(index as u32)));
-        }
-        for (index, u) in uses.iter().enumerate() {
-            if u.arm.is_none() && u.parent == Some(span.parent) && !span.contains(u.parent, u.order)
-            {
-                continue;
-            }
-            if u.parent.is_some_and(|n| nodes[n as usize].arm != u.arm) {
-                return Err("regions.container");
-            }
-            groups
-                .entry(u.group().ok_or("regions.container")?)
-                .or_default()
-                .push((u.order, Site::Use(index as u32)));
-        }
-        for (index, sl) in slots.iter().enumerate() {
-            if sl.parent.is_some_and(|n| nodes[n as usize].arm != sl.arm) {
-                return Err("regions.container");
-            }
-            groups
-                .entry(sl.group().ok_or("regions.container")?)
-                .or_default()
-                .push((sl.order, Site::Slot(index as u32)));
-        }
-        for (index, n) in nodes.iter().enumerate() {
-            if n.arm.is_none() && n.parent == Some(span.parent) && !span.contains(n.parent, n.order)
-            {
-                continue;
-            }
-            if let Some(group) = n.group() {
-                groups
-                    .entry(group)
-                    .or_default()
-                    .push((n.order, Site::Node(index as u32)));
+            rows.push((p.group().ok_or("regions.container")?, p.order, site));
+            Ok(())
+        };
+        for (i, p) in regions.enumerate() {
+            if !skip_regions.get(i).copied().unwrap_or(false) {
+                add(p, Site::Branch(i as u32))?;
             }
         }
-        for sites in groups.values_mut() {
-            sites.sort_by_key(|s| s.0);
+        for (i, p) in uses.enumerate() {
+            if !outside(p) {
+                add(p, Site::Use(i as u32))?;
+            }
         }
-        Ok(Self { root, groups })
+        for (i, p) in slots.enumerate() {
+            add(p, Site::Slot(i as u32))?;
+        }
+        for (i, p) in nodes.enumerate() {
+            if !outside(p) {
+                if let Some(group) = p.group() {
+                    rows.push((group, p.order, Site::Node(i as u32)));
+                }
+            }
+        }
+        rows.sort_unstable();
+        let mut groups = Vec::new();
+        let mut sites = Vec::with_capacity(rows.len());
+        for (group, order, site) in rows {
+            if groups.last().map(|&(g, _)| g) != Some(group) {
+                groups.push((group, sites.len()));
+            }
+            sites.push((order, site));
+        }
+        Ok(Self {
+            root: Group::Node(span.parent),
+            groups,
+            sites,
+        })
     }
     pub fn children(&self, group: Group) -> &[(u32, Site)] {
-        self.groups
-            .get(&group)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        let Ok(i) = self.groups.binary_search_by_key(&group, |&(g, _)| g) else {
+            return &[];
+        };
+        let end = self
+            .groups
+            .get(i + 1)
+            .map_or(self.sites.len(), |&(_, end)| end);
+        &self.sites[self.groups[i].1..end]
     }
     pub fn descendants(
         &self,
@@ -253,4 +272,40 @@ impl Topology {
         }
         Ok(nodes)
     }
+}
+
+#[test]
+fn equal_orders_keep_table_then_row_order_inside_the_interval() {
+    let root = Place {
+        arm: None,
+        parent: None,
+        order: 0,
+    };
+    let child = Place {
+        parent: Some(0),
+        order: 2,
+        ..root
+    };
+    let sibling = Place { order: 3, ..child };
+    let span = Interval::new(core::iter::once((child.parent, child.order))).unwrap();
+    let tree = Topology::with_uses(
+        span,
+        &[root, child, sibling, child],
+        &[child, child],
+        &[sibling, child],
+        &[child],
+        &[true, false],
+    )
+    .unwrap();
+    assert!(matches!(
+        tree.children(tree.root),
+        [
+            (_, Site::Branch(1)),
+            (_, Site::Use(1)),
+            (_, Site::Slot(0)),
+            (_, Site::Node(1)),
+            (_, Site::Node(3))
+        ]
+    ));
+    assert!(tree.children(Group::Node(1)).is_empty());
 }

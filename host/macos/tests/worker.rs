@@ -526,6 +526,7 @@ fn open_url_links_independently_of_anchors_and_window_controls() {
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("NSWorkspace.shared.open("), enabled);
         assert_eq!(swift.contains("text.unicodeScalars.append("), enabled);
+        assert!(swift.contains("mutating func consume(_ host: SessionView"));
         assert!(!swift.contains("func appHrefValue("));
         exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
     }
@@ -1371,6 +1372,59 @@ fn only_routed_header_search_links_the_toolbar_editor() {
                 expected
             );
         }
+    }
+}
+
+#[test]
+fn appkit_date_picker_links_with_its_bounds_reader() {
+    let config = MacosAppConfig::defaults_for("Calendar");
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, expected) in [
+        ("date", true),
+        ("time", true),
+        ("range", false),
+        ("text", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    input type=\"{kind}\" aria-label=\"Entry\"\n"
+        ))
+        .unwrap();
+        exact_macos::admit_plan(&plan, dir.path(), false).unwrap();
+        for release in [true, false] {
+            let selected = select_for_plan(&plan, &config, release);
+            assert_eq!(selected.archive_plan.date_picker, expected, "{kind}");
+            let (_, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("NSDatePicker"), expected, "{kind}");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_date_picker_round_trips_native_actions_after_reuse() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.swift");
+    let bin = dir.path().join("picker");
+    std::fs::write(&main, include_str!("DatePickerHarness.swift")).unwrap();
+    assert!(Command::new("xcrun")
+        .args([
+            "swiftc",
+            "../../apple/scene/PickerValue.swift",
+            "swift/MacDatePicker.swift"
+        ])
+        .arg(main)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .unwrap()
+        .success());
+    for zone in ["America/Los_Angeles", "Pacific/Kiritimati"] {
+        assert!(Command::new(&bin)
+            .env("TZ", zone)
+            .status()
+            .unwrap()
+            .success());
     }
 }
 

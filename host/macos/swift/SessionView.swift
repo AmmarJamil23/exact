@@ -3,12 +3,21 @@ import Foundation
 
 @inline(__always) func refreshNavigationInsets<T: NSView>(_: T, route: UInt32? = nil) {}
 
+func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
+  switch scheme {
+  case 1: return NSAppearance(named: .aqua)
+  case 2: return NSAppearance(named: .darkAqua)
+  default: return nil
+  }
+}
+
 /// Flipped, layer-backed AppKit host view owning one Exact 3 session (`LLP 1252` D1/D3, `P12`).
 /// Installs strictly ONE viewport-level `NSTrackingArea` (never per-node tracking areas or
 /// `resetCursorRects()` overrides).
 final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
+  lazy var buttonBezels = MacButtonBezels()
   var views: [UInt32: NSView] = [:]
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
@@ -35,6 +44,7 @@ final class SessionView: NSView {
   var menuHostStorage: AnyObject?
   var dialogHostStorage: AnyObject?
   var glassBackdrops = MacGlassBackdrops()
+  var fieldMaterials = MacFieldMaterials()
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
   let scrollGeometry = MacScrollGeometry()
@@ -151,6 +161,7 @@ final class SessionView: NSView {
     cancelAppScrollReports(self)
     fieldStorage = nil
     glassBackdrops = MacGlassBackdrops()
+    fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
     cancelAppClock(self)
     callsStorage = nil
@@ -420,6 +431,7 @@ final class SessionView: NSView {
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)
+          routeSheets.retry(self)
           scrollGeometry.retry(self)
         }
         pumpAppTransport(self)
@@ -516,6 +528,13 @@ final class SessionView: NSView {
     }
   }
 
+  private func applyWindowScheme(_ scheme: UInt32) {
+    let next = macSchemeAppearance(scheme)
+    window?.appearance = next
+    appearance = next
+    refreshAllAppearances()
+  }
+
   /// Apply host commands in action order after their scene is accepted (LLP 1258.001 D3).
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
@@ -537,13 +556,7 @@ final class SessionView: NSView {
       {
         break
       }
-      let nextAp: NSAppearance? =
-        scheme == 2
-        ? NSAppearance(named: .darkAqua)
-        : (scheme == 1 ? NSAppearance(named: .aqua) : nil)
-      window?.appearance = nextAp
-      self.appearance = nextAp
-      refreshAllAppearances()
+      applyWindowScheme(UInt32(scheme))
     case 10...15, 53:
       sharing.apply(self, kind, arg)
     case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...:
@@ -969,13 +982,7 @@ final class SessionView: NSView {
         case "scheme":
           if parts.count >= 2 {
             let name = parts[1].lowercased()
-            let nextAp: NSAppearance? =
-              name == "dark"
-              ? NSAppearance(named: .darkAqua)
-              : (name == "light" ? NSAppearance(named: .aqua) : nil)
-            window?.appearance = nextAp
-            self.appearance = nextAp
-            refreshAllAppearances()
+            applyWindowScheme(name == "dark" ? 2 : name == "light" ? 1 : 0)
             stepsRun += 1
           }
         case "scroll":

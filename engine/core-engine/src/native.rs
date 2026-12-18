@@ -13,7 +13,7 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn sheet_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+pub(super) fn content_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 
@@ -25,6 +25,7 @@ struct NavNode {
     scrolls: bool,
     implicit_background: bool,
     disabled: bool,
+    readout_kind: bool,
     symbol: Option<String>,
 }
 
@@ -45,6 +46,7 @@ pub(super) struct NavUpdate {
     scrolls: bool,
     implicit_background: bool,
     disabled: bool,
+    readout_kind: bool,
     symbol: Option<String>,
     route: Option<NavRoute>,
 }
@@ -94,28 +96,20 @@ impl Navigation {
         children: Option<Vec<u32>>,
     ) -> Result<NavUpdate, String> {
         let props_read = &host.row.properties;
-        let role = props_read
-            .owned(StringProperty::RoleTokens)
-            .map_err(|e| format!("{e:?}"))?;
-        let semantic_tag = props_read
-            .owned(StringProperty::SemanticTag)
-            .map_err(|e| format!("{e:?}"))?;
+        let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
+        let role = owned(StringProperty::RoleTokens)?;
+        let semantic_tag = owned(StringProperty::SemanticTag)?;
         let has_href = props_read
             .string(StringProperty::Href)
             .is_some_and(|s| !s.with_str(str::is_empty));
-        let bar = props_read
-            .owned(StringProperty::NavigationBar)
-            .map_err(|e| format!("{e:?}"))?;
+        let bar = owned(StringProperty::NavigationBar)?;
         let disabled = props_read
             .carried()
             .is_some_and(|c| matches!(c.get(PropId::Disabled as u16), Some(Value::Bool(true))));
-        let symbol = props_read
-            .owned(StringProperty::ImageSource)
-            .map_err(|e| format!("{e:?}"))?
-            .and_then(|src| {
-                src.strip_prefix("symbol:")
-                    .map(|rest| exact_schema::apple_symbol_name(rest).to_owned())
-            });
+        let symbol = owned(StringProperty::ImageSource)?.and_then(|src| {
+            src.strip_prefix("symbol:")
+                .map(|rest| exact_schema::apple_symbol_name(rest).to_owned())
+        });
         let has_popover = props_read
             .carried()
             .is_some_and(|c| c.get(PropId::Popover as u16).is_some());
@@ -141,15 +135,9 @@ impl Navigation {
             opens,
             back: None,
         });
-        let name = props_read
-            .owned(StringProperty::Id)
-            .map_err(|e| format!("{e:?}"))?;
-        let key = props_read
-            .owned(StringProperty::NavigationKey)
-            .map_err(|e| format!("{e:?}"))?;
-        let scroll_selector = props_read
-            .owned(StringProperty::NavigationScroll)
-            .map_err(|e| format!("{e:?}"))?;
+        let name = owned(StringProperty::Id)?;
+        let key = owned(StringProperty::NavigationKey)?;
+        let scroll_selector = owned(StringProperty::NavigationScroll)?;
         let route = if key.is_some() || bar.is_some() || scroll_selector.is_some() {
             let mode = Properties::navigation_mode(bar.as_deref().unwrap_or("auto")).map_err(
                 |e| match bar.as_deref() {
@@ -159,9 +147,7 @@ impl Navigation {
                     _ => format!("{e:?}"),
                 },
             )?;
-            let back = props_read
-                .owned(StringProperty::NavigationBack)
-                .map_err(|e| format!("{e:?}"))?;
+            let back = owned(StringProperty::NavigationBack)?;
             Some(NavRoute {
                 node: host.node,
                 key: key.and_then(|s| s.parse().ok()),
@@ -182,6 +168,8 @@ impl Navigation {
             scrolls,
             implicit_background,
             disabled,
+            readout_kind: matches!(node_type, NodeType::Text | NodeType::Image)
+                || (node_type == NodeType::Control && site.control(plan) == Some("progress")),
             symbol,
             route,
         })
@@ -229,6 +217,7 @@ impl Navigation {
                 scrolls: update.scrolls,
                 implicit_background: update.implicit_background,
                 disabled: update.disabled,
+                readout_kind: update.readout_kind,
                 symbol: update.symbol,
             },
         );
@@ -355,7 +344,8 @@ impl Navigation {
                     // identifies the one header whose cover the native editor can cross.
                     if let Some(id) = shape.search {
                         let disabled = self.nodes[&id].disabled;
-                        let results = self.search_results(reader, numbers, id, r.node, header);
+                        let (flags, results) =
+                            self.search_item(reader, numbers, id, r.node, header);
                         insert(
                             sides,
                             exact_scene::ChromeItem::new(
@@ -363,8 +353,8 @@ impl Navigation {
                                 r.node,
                                 header,
                                 0,
-                                (u32::from(disabled) << 1) | (u32::from(results.is_some()) << 2),
-                                results.unwrap_or(0),
+                                (u32::from(disabled) << 1) | flags,
+                                results,
                             ),
                             encode_chrome_spec("", "", ""),
                         );
@@ -374,24 +364,34 @@ impl Navigation {
                             let Some(nav_node) = self.nodes.get(&item_id) else {
                                 continue;
                             };
-                            if nav_node.facts
-                                & (fact::PRESS | fact::OPENS | fact::DISABLED | fact::LINK)
-                                == 0
-                            {
+                            // The schema places passive status readouts alongside actions.
+                            // Restrict bar custom-view projection to direct self-sizing leaves.
+                            let action_mask =
+                                fact::PRESS | fact::OPENS | fact::DISABLED | fact::LINK;
+                            let is_action = nav_node.facts & action_mask != 0;
+                            let readout = nav_node.readout_kind
+                                && nav_node.children.is_empty()
+                                && nav_node.facts & fact::STATUS != 0
+                                && !is_action;
+                            if !readout && !is_action {
                                 continue;
                             }
                             let (item_title, item_symbol, item_label) =
                                 self.chrome_item_spec(item_id, sides);
-                            if item_title.is_empty()
+                            if !readout
+                                && item_title.is_empty()
                                 && item_symbol.is_empty()
                                 && item_label.is_empty()
                             {
                                 continue;
                             }
                             let disabled = nav_node.disabled
-                                || (nav_node.facts & (fact::PRESS | fact::OPENS) == 0
+                                || (!readout
+                                    && nav_node.facts & (fact::PRESS | fact::OPENS) == 0
                                     && !sides.hrefs.contains_key(&u64::from(item_id)));
-                            let flags = u32::from(trailing) | (u32::from(disabled) << 1);
+                            let flags = u32::from(trailing)
+                                | (u32::from(disabled) << 1)
+                                | (u32::from(readout) << 5);
                             let spec = encode_chrome_spec(&item_title, &item_symbol, &item_label);
                             insert(
                                 sides,
@@ -447,24 +447,34 @@ impl Navigation {
 
     // An unresolved relation still declares placement. Its controller may
     // already be active when the app first mounts the result list.
-    fn search_results(
+    fn search_item(
         &self,
         reader: &ReaderProjection,
         numbers: &NodeNumbers,
         field: u32,
         route: u32,
         header: u32,
-    ) -> Option<u32> {
-        let row = reader.get(numbers.resolve(reader, field)?)?;
-        let props = row.properties.carried()?;
+    ) -> (u32, u32) {
+        let Some(props) = numbers
+            .resolve(reader, field)
+            .and_then(|slot| reader.get(slot))
+            .and_then(|row| row.properties.carried())
+        else {
+            return (0, 0);
+        };
+        // The resolved field hints alone cannot distinguish inputmode="search"
+        // from the implicit keyboard of an ordinary search input.
+        let authored = |id: PropId| u32::from(matches!(props.get(id as u16), Some(Value::Str(_))));
+        let flags = (authored(PropId::InputMode) << 3) | (authored(PropId::Autocorrect) << 4);
         if !matches!(props.get(PropId::SearchResultsPlacement as u16), Some(Value::Str(s)) if *s == "detail")
         {
-            return None;
+            return (flags, 0);
         }
+        let flags = flags | 4;
         let Some(Value::Str(name)) = props.get(PropId::AccessibilityControls as u16) else {
-            return Some(0);
+            return (flags, 0);
         };
-        Some(name.with_str(|name| {
+        let results = name.with_str(|name| {
             let mut matches = self.nodes[&route].children.iter().copied().filter(|&id| {
                 id != header
                     && !name.is_empty()
@@ -475,7 +485,8 @@ impl Navigation {
                 (Some(id), None) if self.nodes[&id].facts & fact::HIDDEN == 0 => id,
                 _ => 0,
             }
-        }))
+        });
+        (flags, results)
     }
 
     fn find_back_control(&self, route: u32, back_name: &str) -> u32 {
@@ -569,7 +580,6 @@ pub(super) fn publish_drag_offer(
         ..
     }) = offer(props)?
     {
-        let columns = props.carried().expect("a transfer carries its properties");
         let (mut start, mut end) = (0, 0);
         if site.declaration != exact_core_plan::lists::VIEW {
             let declaration = plan.node(exact_plan::NodesId(site.declaration));
@@ -581,26 +591,8 @@ pub(super) fn publish_drag_offer(
                 }
             }
         }
-        let pixels = |key: PropId| match columns.get(key as u16) {
-            Some(Value::Float(bits)) => Some(f64::from_bits(*bits) as f32),
-            Some(Value::Int(value)) => Some(*value as f32),
-            _ => None,
-        };
-        let (shape, inset, radius) = match (pixels(PropId::LiftInset), pixels(PropId::LiftRadius)) {
-            (Some(i), Some(r)) if i.is_finite() && r.is_finite() && r >= 0. => (1, i, r),
-            _ => (0, 0., 0.),
-        };
-        let ground = match columns.get(PropId::LiftBackground as u16) {
-            Some(Value::Str(text)) => text.with_str(|s| match s {
-                "transparent" => 1,
-                "-exact-background" => 2,
-                "-exact-grouped-background" => 3,
-                "-exact-secondary-grouped-background" => 4,
-                "-exact-tertiary-grouped-background" => 5,
-                _ => 0,
-            }),
-            _ => 0,
-        };
+        let lift = crate::transfer::lift(props).unwrap_or_default();
+        let (inset, radius) = lift.shape.unwrap_or_default();
         insert(
             sides,
             exact_scene::DragOffer::new(
@@ -613,10 +605,10 @@ pub(super) fn publish_drag_offer(
                 u32::from(pictures),
                 start,
                 end,
-                shape,
+                u32::from(lift.shape.is_some()),
                 inset,
                 radius,
-                ground,
+                lift.background as u32,
             ),
             payload,
         );
@@ -1196,6 +1188,19 @@ pub(super) fn present<const SELECT: u32>(
     paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
     presentation: exact_core_plan::presentation::Presentation,
 ) -> Result<(), String> {
+    if kind == Kind::Scroll && !cfg!(exact_host_appkit) {
+        let offset = |prop: PropId| match row.properties.carried()?.get(prop as u16)? {
+            Value::Float(bits) => Some(f64::from_bits(*bits) as f32),
+            _ => None,
+        };
+        let left = offset(PropId::ScrollLeft);
+        let top = offset(PropId::ScrollTop);
+        let axes = u32::from(left.is_some()) | (u32::from(top.is_some()) << 1);
+        if axes != 0 {
+            let (x, y) = (left.unwrap_or_default(), top.unwrap_or_default());
+            side(sides, exact_scene::ScrollPosition::new(node, axes, x, y));
+        }
+    }
     // A symbol-only button has no text run to carry its own foreground.
     if kind == Kind::Button {
         if let Some(l) = row.layout.filter(|l| l.text.colour()) {

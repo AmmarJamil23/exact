@@ -9,6 +9,21 @@ func packedNSColor(_ rgba: UInt32) -> NSColor {
     alpha: CGFloat(rgba & 255) / 255.0)
 }
 
+func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
+  guard let row, let p else { return false }
+  return row.background_light == p.background_light && row.background_dark == p.background_dark
+    && (row.top, row.top_light, row.top_dark) == (p.top, p.top_light, p.top_dark)
+    && (row.right, row.right_light, row.right_dark) == (p.right, p.right_light, p.right_dark)
+    && (row.bottom, row.bottom_light, row.bottom_dark) == (
+      p.bottom, p.bottom_light, p.bottom_dark
+    )
+    && (row.left, row.left_light, row.left_dark) == (p.left, p.left_light, p.left_dark)
+    && row.top_left_x == p.top_left_x && row.top_left_y == p.top_left_y
+    && row.top_right_x == p.top_right_x && row.top_right_y == p.top_right_y
+    && row.bottom_left_x == p.bottom_left_x && row.bottom_left_y == p.bottom_left_y
+    && row.bottom_right_x == p.bottom_right_x && row.bottom_right_y == p.bottom_right_y
+}
+
 @MainActor struct MacBoxBorder {
   func matches(_ other: Self) -> Bool {
     widths == other.widths && sideRgba == other.sideRgba && radii.elementsEqual(other.radii, by: ==)
@@ -41,11 +56,9 @@ func packedNSColor(_ rgba: UInt32) -> NSColor {
       dark ? p.bottom_dark : p.bottom_light,
       dark ? p.left_dark : p.left_light,
     ]
-    let sizes = widths
-    let sides = sizes.indices.filter { sizes[$0] > 0 }
+    let sides = widths.indices.filter { [widths] in widths[$0] > 0 }
     activeSides = sides
-    let colors = sideRgba
-    uniformColor = sides.allSatisfy { colors[$0] == colors[sides[0]] }
+    uniformColor = sides.allSatisfy { [sideRgba] in sideRgba[$0] == sideRgba[sides[0]] }
     let radius = radii[0].0
     sameRadius = radii.allSatisfy { $0.0 == radius && $0.1 == radius }
     maxRadius = radii.map { max($0.0, $0.1) }.max() ?? 0
@@ -53,13 +66,15 @@ func packedNSColor(_ rgba: UInt32) -> NSColor {
     uniform = sameRadius && uniformColor && widths.allSatisfy { $0 == width }
   }
 
-  static func suppress(_ l: CALayer) {
-    l.actions = [
-      "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
-      "backgroundColor": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(),
-      "cornerRadius": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull(),
-      "mask": NSNull(), "opacity": NSNull(), "zPosition": NSNull(),
-    ]
+  private static let suppressedActions: NSDictionary = [
+    "position": NSNull(), "bounds": NSNull(), "frame": NSNull(),
+    "backgroundColor": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(),
+    "cornerRadius": NSNull(), "path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull(),
+    "mask": NSNull(), "opacity": NSNull(), "zPosition": NSNull(),
+  ]
+
+  static func suppress(_ layer: CALayer) {
+    layer.setValue(suppressedActions, forKey: #keyPath(CALayer.actions))
   }
 
   static func roundedBoxPath(

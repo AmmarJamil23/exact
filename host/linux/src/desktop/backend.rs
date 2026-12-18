@@ -75,8 +75,12 @@ pub(super) trait Backend {
         Err("Collection plans cannot declare image handlers".into())
     }
     fn settle(&mut self) -> Result<(), String>;
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, _: u32, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     fn input(&mut self, action: Action) -> Result<(), String>;
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, _: &mut drag::Session, _: drag::Event) -> Result<(), String> {
         Ok(())
     }
@@ -176,13 +180,24 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn settle(&mut self) -> Result<(), String> {
         self.settle()
     }
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     fn transfer(&mut self, session: &mut drag::Session, event: drag::Event) -> Result<(), String> {
-        session.apply(&mut self.engine, event)?;
-        self.settle()
+        if let Some(link) = session.apply(&mut self.engine, event)? {
+            self.finish_link(link.path().split_once('#').map(|(_, part)| part.to_owned()))
+        } else {
+            self.settle()
+        }
     }
     fn advance_height(&mut self, ms: f64) -> Result<(), String> {
         self.advance_height(ms)
+    }
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, node: u32, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(node, wire)?;
+        if delivered {
+            self.settle()?;
+        }
+        Ok(delivered)
     }
     fn input(&mut self, action: Action) -> Result<(), String> {
         match action {
@@ -247,6 +262,13 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
             #[cfg(feature = "commands")]
             Action::Control(t, edit) => {
                 self.engine.edit_control(t.node, edit)?;
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                use exact_engine_api::Engine;
+                self.engine
+                    .post(exact_engine_api::Event::Text { node: t.node, text });
                 self.settle()
             }
             #[cfg(feature = "commands")]
