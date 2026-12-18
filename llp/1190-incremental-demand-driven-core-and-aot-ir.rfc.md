@@ -105,6 +105,10 @@ When a conditional returns fixed colours, the product generator includes every r
 
 Only an open border, background, pressed background or text colour links the sRGB parser (`only_open_colours_link_the_srgb_parser`). It shares the literal reader’s hex, named, RGB, HSL and HWB rules and reads both colours of a `light-dark()` pair. A malformed colour refuses the whole turn, including any text change from the same press (`live_border_and_label_commit_together_on_press`).
 
+AppKit selects the dynamic paint reader for an open placeholder colour even when the field has no other paint. It also reads open fill, stroke, caret colour and colour scheme. These use literal colour pairs and fixed theme entries where a colour is required. An open shadow can have up to eight layers with offsets, blur, spread, inset and a colour pair. Commas inside a colour function stay in that layer.
+
+The scalar literal reader accepts signed letter spacing in pixels, em and rem. Line height keeps a numeric factor distinct from a fixed pixel length and from normal leading. The live line-height reader checks pixel precision and requires a number for a unitless factor (LLP 1172.004).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).

@@ -5,21 +5,18 @@
 #![forbid(unsafe_code)]
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
-    Admission, Declaration, Direction, GridLink, Links, Session, StyleColumn, StyleUnit,
-    StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES,
+    binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
+    grid_templates, paint, parse_scalar_open, style_operand, theme_fixed_literal, Admission,
+    AdmissionHost, Declaration, Direction, GridLink, Links, Session, StyleColumn, StyleUnit,
+    StyleValue, COMPONENTS, HIDDEN_TEXT, ROUTES, THEME,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
-use exact_core_plan::{
-    binding_closed_values, grid_column_count, grid_guard_in_scope, grid_template_id,
-    grid_templates, paint, parse_scalar_open, style_operand, theme_fixed_literal, THEME,
-};
 mod development;
 mod fonts;
 mod grid;
 mod native;
-use exact_core_plan::AdmissionHost;
 pub use native::{
     admit_ios, app_clipboard_writer, clipboard_writer, emit_appkit, emit_appkit_development,
     emit_module_development, emit_native, emit_native_with_colours, emit_uikit,
@@ -654,6 +651,7 @@ fn emit_for_with_sites(
         exact_core_plan::needs_offset_bases(&admission.used),
         terminal_surface,
         style_links,
+        host,
         paint_gaps,
     )
     .unwrap_or_else(|| "None".into());
@@ -854,6 +852,7 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
         exact_core_plan::needs_offset_bases(&DYNAMIC.admit(p).ok()?.used),
         false,
         DYNAMIC,
+        AdmissionHost::CURRENT,
         &mut Vec::new(),
     )
 }
@@ -867,6 +866,7 @@ fn style_entries(
     offsets: bool,
     terminal_surface: bool,
     base_links: Links,
+    host: AdmissionHost,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Option<String> {
     use exact_kernel_style::StyleId;
@@ -1200,14 +1200,14 @@ fn style_entries(
         let forms = exact_core_plan::guarded_forms::<STYLE_CHOICES>;
         let Some(forms) = forms(p, &b, parse_fn) else {
             if literal.is_none() {
-                if let Some(field) = field.filter(|f| f.supports_open_scalar()) {
+                if native::supports_open_paint(host, id, field) {
                     paints = true;
                     bound_paint = true;
                     open_paint = true;
-                    root_paint |= matches!(field, F::Corner(_));
+                    root_paint |= matches!(field, Some(F::Corner(_)));
                     open_srgb |= matches!(
                         field,
-                        F::Background | F::PressBackgroundColor | F::Border(_)
+                        Some(F::Background | F::PressBackgroundColor | F::Border(_))
                     );
                     open_scalar = true;
                 } else if paint {

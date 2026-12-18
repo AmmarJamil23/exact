@@ -481,3 +481,40 @@ fn open_srgb_matches_literal_css_and_refuses_malformed_values() {
         assert_eq!(parse_scalar_open(&plan, &binding, &Value::Number(0.)), None);
     }
 }
+
+#[test]
+fn appkit_links_open_placeholder_colour_without_other_paint() {
+    let plan = contract::compile(
+        r##"component App
+  state ink = "#146428"
+  action change(next: string)
+    ink = next
+  view
+    input aria-label="Name"
+      ::placeholder
+        color=(ink)
+"##,
+    )
+    .unwrap();
+    let links = exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap();
+    assert!(links.contains("dynamic_bound_with"));
+    assert!(links.contains("parse_scalar_open_with::<false>"));
+
+    use exact_core_plan::{parse_scalar_open_with, Declaration};
+    use exact_plan::{BindingKind, Value};
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::PlaceholderColor as u16
+        })
+        .unwrap();
+    let parse = |s| parse_scalar_open_with::<false>(&plan, &binding, &Value::str(s));
+    assert_eq!(
+        parse("light-dark(#146428, #ac3085)"),
+        Some(Declaration::PlaceholderColour([0x146428ff, 0xac3085ff]))
+    );
+    assert_eq!(parse("unset"), Some(Declaration::Clear));
+    assert_eq!(parse("not-a-colour"), None);
+}

@@ -226,6 +226,7 @@ final class Snapshot {
   var dialogs: [UInt32: ExactSceneDialog] = [:]
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var inertSet: Set<UInt32> = []
+  var authored: [UInt32: ExactSceneAuthored] = [:]
   var all: [UInt32] = []
   var hasHiddenRoots = false
   var scrollExtentCallCount = 0
@@ -267,6 +268,7 @@ final class Snapshot {
 
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .authored: return authored[id] as? T
     case .paint: return paints[id] as? T
     case .cliprect: return clips[id] as? T
     case .paintorder: return paintorders[id] as? T
@@ -397,6 +399,7 @@ let macCoreOffMain = false
 let macHasTabRanks = false
 let macGroupedLineInset: CGFloat = 10
 let macValuedMask: UInt32 = 1
+let macDisplayNoneMask: UInt32 = 2
 
 struct MacBackground {
   var active = false
@@ -496,6 +499,7 @@ final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: NSView] = [:]
+  var displayNoneHidden: Set<UInt32> = []
   var hoveredNode: UInt32?
   var fieldFocus: (node: UInt32, generation: UInt32)?
   var placementScale: CGFloat = 2.0
@@ -1179,9 +1183,36 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   verifyPlacementParity("final")
 }
 
+@MainActor
+private func checkDisplayNoneOwnership() {
+  let host = SessionView(frame: .zero)
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  var number: UInt64 = 0
+  func update(_ state: UInt32) {
+    host.snapshot?.authored = [
+      1: ExactSceneAuthored(state: state), 2: ExactSceneAuthored(state: state),
+    ]
+    try! host.apply(
+      makeRevision(&number, whole: number == 0, roots: [1, 2]) { _, add in
+        add(1, .text, 0, 0, 0, 50, 20, [])
+        add(2, .text, 0, 0, 20, 50, 20, [])
+      })
+  }
+  update(0)
+  let first = host.views[1]!
+  let second = host.views[2]!
+  second.isHidden = true
+  update(macDisplayNoneMask)
+  update(macDisplayNoneMask)
+  precondition(first.isHidden && second.isHidden)
+  update(0)
+  precondition(!first.isHidden && second.isHidden)
+}
+
 MainActor.assumeIsolated {
   let app = NSApplication.shared
   app.setActivationPolicy(.prohibited)
+  checkDisplayNoneOwnership()
   checkBoxLayerPixelParity()
   checkKeyListenersFocusPlacementAndScrollExtent()
 }
