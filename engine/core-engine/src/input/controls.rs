@@ -156,12 +156,10 @@ where
         input_record: Value,
         writes: &mut Vec<exact_engine_api::Write>,
     ) -> exact_engine_api::Verdict {
-        #[cfg(not(exact_core_no_std))]
-        self.sync_geometry_frames();
-        let sample = self.sample_turn_clock();
+        let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
         let result = session.dispatch_control_event(id, kind, payload, input_record, sample);
-        self.finish_action(id, kind, result, writes)
+        self.finish_input(id, kind, result, writes)
     }
 
     /// Deliver `input` then `change` in one turn, preserving an accepted `input` commit if a

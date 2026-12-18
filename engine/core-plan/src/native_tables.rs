@@ -213,7 +213,7 @@ pub struct NativeTables {
     #[cfg(exact_native)]
     pub field: Option<rows::Field>,
     #[cfg(exact_native)]
-    pub viewport: Option<rows::Reader>,
+    pub viewport: Option<rows::Viewport>,
     #[cfg(all(exact_native, exact_scene_admission))]
     pub title: Option<rows::Reader>,
     #[cfg(exact_native)]
@@ -552,6 +552,8 @@ mod rows {
         }
     }
 
+    pub type Viewport = fn(&Properties, u32, bool, &mut Sides) -> Result<(), String>;
+    #[cfg(exact_scene_admission)]
     pub type Reader = fn(&Properties, u32, &mut Sides) -> Result<(), String>;
     pub type Field = fn(&Properties, &str, &mut FieldHints) -> Result<(), String>;
     pub type Effect = fn(u32, Option<f32>, Option<bool>, bool, &mut Sides);
@@ -692,11 +694,18 @@ mod rows {
         Ok((content, off))
     }
 
-    pub(super) fn viewport(props: &Properties, node: u32, sides: &mut Sides) -> Result<(), String> {
+    pub(super) fn viewport(
+        props: &Properties,
+        node: u32,
+        root: bool,
+        sides: &mut Sides,
+    ) -> Result<(), String> {
         if let Some(value) = word(props, PropId::ViewportFit)? {
             let cover = viewport_cover(&value)?;
-            let row = exact_scene::ViewportFit::new(node, cover);
-            exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+            if root {
+                let row = exact_scene::ViewportFit::new(node, cover);
+                exact_scene::ViewportFit::of_mut(sides).insert(row.key(), (row, String::new()));
+            }
         }
         if let Some(set) = props.carried() {
             // Skip inset declarations for the common case without native inset overrides.

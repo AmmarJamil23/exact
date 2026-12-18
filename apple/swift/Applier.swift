@@ -242,11 +242,11 @@ final class SessionView: UIView {
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 
     func applyViewportFit(cover: Bool, revision: Revision) {
-      fitViewport(cover: cover)
       // Changing fit can leave UIKit’s bounds and safe area unchanged.
       if revision.header.whole != 0 || !revision.viewports.isEmpty
         || revision.removals.contains(where: { $0.table == SceneTable.viewportfit.rawValue })
       {
+        fitViewport(cover: cover)
         refreshMountedOwners(self)
       }
     }

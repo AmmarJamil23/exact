@@ -140,14 +140,23 @@ impl Topology {
         nodes: &[Place],
         regions: &[Place],
     ) -> Result<Self, &'static str> {
-        Self::with_uses(span, nodes, regions, &[], &[], &[])
+        Self::with_uses(
+            span,
+            nodes.iter().copied(),
+            |i| nodes[i as usize].arm,
+            regions.iter().copied(),
+            core::iter::empty(),
+            core::iter::empty(),
+            &[],
+        )
     }
     pub fn with_uses(
         span: Interval<u32>,
-        nodes: &[Place],
-        regions: &[Place],
-        uses: &[Place],
-        slots: &[Place],
+        nodes: impl ExactSizeIterator<Item = Place>,
+        node_arm: impl Fn(u32) -> Option<u32>,
+        regions: impl ExactSizeIterator<Item = Place>,
+        uses: impl ExactSizeIterator<Item = Place>,
+        slots: impl ExactSizeIterator<Item = Place>,
         skip_regions: &[bool],
     ) -> Result<Self, &'static str> {
         let root = Group::Node(span.parent);
@@ -157,29 +166,26 @@ impl Topology {
             p.arm.is_none() && p.parent == Some(span.parent) && !span.contains(p.parent, p.order)
         };
         let mut add = |place: Place, site: Site| {
-            if place
-                .parent
-                .is_some_and(|n| nodes[n as usize].arm != place.arm)
-            {
+            if place.parent.is_some_and(|n| node_arm(n) != place.arm) {
                 return Err("regions.container");
             }
             entries.push((place.group().ok_or("regions.container")?, place.order, site));
             Ok(())
         };
-        for (i, &r) in regions.iter().enumerate() {
+        for (i, r) in regions.enumerate() {
             if !skip_regions.get(i).copied().unwrap_or(false) {
                 add(r, Site::Branch(i as u32))?;
             }
         }
-        for (i, &u) in uses.iter().enumerate() {
+        for (i, u) in uses.enumerate() {
             if !outside(u) {
                 add(u, Site::Use(i as u32))?;
             }
         }
-        for (i, &slot) in slots.iter().enumerate() {
+        for (i, slot) in slots.enumerate() {
             add(slot, Site::Slot(i as u32))?;
         }
-        for (i, &node) in nodes.iter().enumerate() {
+        for (i, node) in nodes.enumerate() {
             if let Some(group) = node.group().filter(|_| !outside(node)) {
                 entries.push((group, node.order, Site::Node(i as u32)));
             }

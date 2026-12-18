@@ -92,6 +92,7 @@ extension SessionView {
     #elseif STATUS_ANNOUNCEMENTS
       let inertRoots: [UInt32]? = nil
     #endif
+    let shapeFlags = viewShapeFlags() | SceneFlag.stickyTopHeader
     for n in revision.nodes {
       let (old, children) = (
         snapshot.node(n.node),
@@ -103,15 +104,9 @@ extension SessionView {
           inertRoots?.append(n.node)
         }
       #endif
-      #if HOVER
-        let shapeFlags =
-          SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline
-      #else
-        let shapeFlags = SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline
-      #endif
       let shape =
         old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation
-        || ((old!.flags ^ n.flags) & (shapeFlags | SceneFlag.stickyTopHeader)) != 0
+        || ((old!.flags ^ n.flags) & shapeFlags) != 0
       if shape || old!.frame != n.frame { geometry.append(n.node) }
       if old == nil || old!.flags != n.flags || old!.kind != n.kind
         || old!.generation != n.generation

@@ -248,7 +248,8 @@ fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeS
 pub(crate) enum Props<'a> {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
-        args: &'a [alloc::rc::Rc<[Step]>],
+        args: &'a [template::ProgramId],
+        programs: &'a template::Programs,
         cache: Vec<Option<(Value, BTreeSet<usize>)>>,
     },
 }
@@ -281,7 +282,11 @@ impl Scope for ComponentFrame<'_> {
         let index = index as usize;
         match &mut self.props {
             Props::Captured(values) if index < values.len() => Ok(Some(values[index].clone())),
-            Props::Lazy { args, cache } if index < args.len() => {
+            Props::Lazy {
+                args,
+                cache,
+                programs,
+            } if index < args.len() => {
                 // A header, key and row can share the value but subscribe separately.
                 if let Some((value, reads)) = &cache[index] {
                     if let Some(cells) = self.outer.reads() {
@@ -292,9 +297,10 @@ impl Scope for ComponentFrame<'_> {
                 if depth >= 64 {
                     return Err(Trap::CallDepth { pc });
                 }
+                let steps = &programs.steps(args[index], plan)?;
                 let prior = self.outer.reads().map(core::mem::take);
                 let value = exact_core_eval::run_at_depth(
-                    &args[index],
+                    steps,
                     plan,
                     &mut Item::inputs(&self.context, self.outer, None),
                     depth + 1,
@@ -389,10 +395,10 @@ fn text(
     budget.charge(value.text_len(), body)?;
     Ok(Some(value))
 }
-impl Region<&[Step]> {
+impl Region<template::Steps<'_>> {
     /// The subject as its items and payload are retained (LLP 1190 C10).
     fn subject(&self, p: &Plan, scope: &mut dyn Scope) -> Result<Value, Trap> {
-        let subject = run(self.subject, p, scope)?;
+        let subject = run(&self.subject, p, scope)?;
         Ok(if self.computed {
             exact_core_eval::one_nan(subject)
         } else {
@@ -419,7 +425,7 @@ impl Region<&[Step]> {
             pc: self.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
-        let Some(key) = self.key else {
+        let Some(key) = self.key.as_deref() else {
             let (branch, value) = match p.regions[region as usize].kind {
                 exact_plan::RegionKind::Match => match &subject {
                     Value::Option(some) => (usize::from(some.is_none()), some.as_deref()),
@@ -498,7 +504,7 @@ impl Region<&[Step]> {
             pc: self.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,
         };
-        let (Value::List(items), Some(key)) = (subject, self.key) else {
+        let (Value::List(items), Some(key)) = (subject, self.key.as_deref()) else {
             return Err(mismatch);
         };
         if let Some(old_len) = kept.unique_len(false) {

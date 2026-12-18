@@ -1410,3 +1410,6 @@ fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
         assert_eq!(error, "worker input QueueFull");
     }
 }
+
+#[path = "worker_clock_tests.rs"]
+mod clock_tests;

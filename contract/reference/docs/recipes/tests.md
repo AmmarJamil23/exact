@@ -57,10 +57,15 @@ with `unknown-source`, `bad-arguments` or `unavailable` for a declared app sourc
 
 Every other form (drags, `perf`, `on web`): [the grammar](../contract-grammar.md#authored-tests).
 
-`expect state` takes `==`, `>=`, `<=` or `in 0 1`. `clock data` after an
-input whose reply the next `expect` reads (iOS needs it); `clock settle` after a sheet, an
-alert or a push. Test the refusal too; never wait in real time (pin `epoch`, `time-zone`); give
-every screen its own ids; tap a tab before reading in it.
+Use `expect state` with `==`, numeric bounds such as `>= 1` and `<= 3`,
+or alternatives such as `in 0 1`. Compare a whole list in order with
+`expect state tags == ["blue", "red"]`. To check that a value is optional,
+write `expect state score == some(5)`. A bare `5` accepts either form.
+
+On iOS, use `clock data` after an input if the next assertion reads its reply.
+Use `clock settle` after a sheet, alert or push. Test the refusal too. Pin
+`epoch` and `time-zone` so the test can advance the clock deterministically.
+Give every screen its own IDs. Tap a tab before reading its contents.
 
 ## Before you call it done
 
