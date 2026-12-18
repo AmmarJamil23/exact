@@ -716,7 +716,7 @@ impl Active {
             let settling_text = control_node
                 && control_hooks
                     .as_ref()
-                    .is_some_and(crate::control::Hooks::input_text);
+                    .is_some_and(|hooks| hooks.input_text() || hooks.ordinary_inputs_only());
             let delivery_node = node;
             let updates: BTreeMap<_, _> = writes
                 .iter()
@@ -918,6 +918,11 @@ pub(crate) fn handler_codes<'a>(
     std::iter::once(plan.action(handler.action).body)
         .chain(handler.args.iter().map(move |id| plan.arg(id).expr))
 }
+pub(crate) fn component_args<'a>(plan: &'a Plan) -> impl Iterator<Item = Code> + 'a {
+    plan.component_uses
+        .iter()
+        .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr))
+}
 pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
@@ -928,11 +933,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
         .collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
     codes.extend(plan.facts.replies.actions().map(|id| plan.action(id).body));
-    codes.extend(
-        plan.component_uses
-            .iter()
-            .flat_map(|u| u.args.iter().map(|a| plan.arg(a).expr)),
-    );
+    codes.extend(component_args(plan));
     codes.extend(plan.component_use_actions.iter().flat_map(|ua| {
         std::iter::once(plan.action(ua.target).body)
             .chain(ua.curried.iter().map(|a| plan.arg(a).expr))
@@ -1035,15 +1036,33 @@ pub(crate) fn depends(plan: &Plan, code: Code) -> bool {
     !access(plan, code, Opcode::LoadSlot).is_disjoint(writable(plan))
 }
 pub(crate) fn changing_regions(plan: &Plan) -> bool {
-    plan.regions.iter().any(|region| {
-        plan.baked_path(region.parent, region.arm)
-            && [region.subject, region.key].into_iter().any(|code| {
-                access(plan, code, Opcode::LoadSlot).into_iter().any(|id| {
-                    plan.router != Some(exact_plan::SlotsId(id))
-                        && !crate::bindings::fixed_slot(plan, id)
-                })
-            })
-    })
+    // The resource runtime already observes its gates and arguments. Only local
+    // reads in the region itself or a derive require the transaction runtime.
+    let mut pending: Vec<_> = plan
+        .regions
+        .iter()
+        .filter(|r| plan.baked_path(r.parent, r.arm))
+        .flat_map(|r| [r.subject, r.key])
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        for op in exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap) {
+            let id = op.args[0] as u32;
+            match op.op {
+                Opcode::LoadDerive if seen.insert(id) => {
+                    pending.push(plan.derives[id as usize].body)
+                }
+                Opcode::LoadSlot
+                    if plan.router != Some(exact_plan::SlotsId(id))
+                        && !crate::bindings::fixed_slot(plan, id) =>
+                {
+                    return true
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 pub(crate) fn reads_state(plan: &Plan, code: Code) -> bool {
     access(plan, code, Opcode::LoadSlot)

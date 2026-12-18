@@ -1157,6 +1157,48 @@ fn seeded_distinct_turns_keep_the_pending_queue_bounded() -> Result<()> {
 
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_backspace_restores_the_previous_wrapped_emoji() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = "불🔥떡🍡호랑이🐯콩🌱".repeat(55);
+    let end = text.encode_utf16().count();
+    let store = Store::multiline(hwnd, Document::new(FIELD, 1, &text).unwrap());
+    store.enable_history();
+    let binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    let picture = || -> Result<_> {
+        let caret = store.owned_caret()?.unwrap();
+        store.clear_caret()?;
+        Ok((
+            caret,
+            query(&binding, end as i32 - 2)?,
+            store.selection(),
+            store.visible_spans()?,
+            pixels_across(hwnd, RECTANGLE, 406)?,
+        ))
+    };
+    for dpi in [96, 144] {
+        store.navigate(Motion::End, false)?;
+        assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (1, false));
+        let initial = picture()?;
+        assert!(initial.3[0].start > 0);
+        for letter in *b"WX" {
+            binding.character(u16::from(letter))?;
+            assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (1, false));
+            assert!(picture()?.4 != initial.4);
+            store.delete(false)?;
+            assert_eq!(line.draw_cost(&store, RECTANGLE, dpi, 0)?, (0, true));
+            assert!(picture()? == initial);
+            assert_eq!(store.value()?, text);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_color_views_restore_pixels_without_painting_again() -> Result<()> {
     use exact_windows_editor::tsf::Contrast;
 

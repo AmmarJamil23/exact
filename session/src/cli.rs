@@ -132,32 +132,36 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     let suite = crate::startup::SuitePlan::new(shared, build);
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
+    let mut unknown = 0;
     let mut findings = Vec::new();
-    let read = |client: &mut Client, result| {
-        let Answer::Record(record) = client
-            .call(Op::Record(Range::Since(None)))
-            .map_err(|r| r.message)?
-        else {
-            return Err("the session did not return the test record".into());
-        };
-        let inputs: Vec<_> = record
+    let cases = crate::test_driver::TestApp {
+        path: &app,
+        carrying: &crate::built_carrier(),
+        suite: Some(&suite),
+    };
+    for test in tests {
+        if let Some(reason) = crate::test_driver::host_requirement(&test) {
+            unknown += 1;
+            findings.push(explained(
+                ids::VERIFY_INCOMPLETE,
+                format!("{}: {reason}", test.name),
+            ));
+            rows.push(json!({
+                "name": test.name, "unknown": reason, "failures": [], "injected": [],
+                "carrier_asks": 0, "inputs": [], "checkpoint": null,
+            }));
+            continue;
+        }
+        let (mut result, said) = cases.authored(&test).unwrap_or_else(|why| {
+            let mut refused = crate::test_driver::TestResult::default();
+            refused.failures.push(why);
+            (refused, vec![])
+        });
+        let inputs: Vec<_> = result
+            .turns
             .into_iter()
             .map(|turn| turn.input.to_string())
             .collect();
-        Ok((result, inputs, client.checkpoint()))
-    };
-    let carrier = crate::built_carrier();
-    for test in tests {
-        let result =
-            crate::test_driver::run_case(&app, carrier.clone(), &test, mode, Some(&suite), read);
-        let (mut result, inputs, checkpoint, said) = match result {
-            Ok(((result, inputs, checkpoint), said)) => (result, inputs, Some(checkpoint), said),
-            Err(why) => {
-                let mut refused = crate::test_driver::TestResult::default();
-                refused.failures.push(why);
-                (refused, vec![], None, vec![])
-            }
-        };
         let hits: Vec<_> = result
             .hits
             .into_iter()
@@ -180,17 +184,18 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         }
         let mut row = json!({
             "name": test.name, "failures": result.failures, "injected": hits,
-            "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": checkpoint,
+            "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": result.checkpoint,
         });
         if !said.is_empty() {
             row["closed"] = json!(said);
         }
         rows.push(row);
     }
-    let mut result = Outcome::new(
-        json!({ "tests": rows }),
-        format!("{} tests, {failed} failed", rows.len()),
-    );
+    let mut summary = format!("{} tests, {failed} failed", rows.len());
+    if unknown > 0 {
+        summary.push_str(&format!(", {unknown} unknown"));
+    }
+    let mut result = Outcome::new(json!({ "tests": rows }), summary);
     result.findings = findings;
     result
 }

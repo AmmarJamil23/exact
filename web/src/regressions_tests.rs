@@ -380,6 +380,29 @@ fn repeated_binding_without_a_repeated_handler_is_refused() {
 }
 
 #[test]
+fn resource_gates_do_not_make_region_reads_local() {
+    let source = r#"source load() -> string:
+  url "https://feed.example/data"
+component App:
+  state enabled = false
+  resource reply = load() when enabled as shape string else empty()
+  derive visible = failed(reply)
+  action toggle:
+    enabled = !enabled
+  view:
+    column:
+      button "Toggle" press=toggle
+      if visible:
+        text "Failed"
+"#;
+    for (condition, local) in [("failed(reply)", false), ("enabled && failed(reply)", true)] {
+        let compiled = contract::compile(&source.replace("failed(reply)", condition)).unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        assert_eq!(active::changing_regions(&plan), local, "{condition}");
+    }
+}
+
+#[test]
 fn regions_reading_local_state_choose_their_publication() {
     let source = r#"component App:
   state rows = [1, 2]
@@ -406,6 +429,33 @@ fn regions_reading_local_state_choose_their_publication() {
     let (_temp, request) = fixture(&source);
     let result = build(&request);
     assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+}
+
+pub(crate) const DAY_BUTTON: &str = r#"component App:
+  state day = 86400000
+  action next:
+    day = day + 86400000
+  view:
+    button press=next testId="run":
+      text formatDay(day, 0, 0, "section") testId="label"
+"#;
+
+#[test]
+fn an_interactive_day_label_publishes_in_the_scalar_page() {
+    let (_temp, mut request) = fixture(DAY_BUTTON);
+    request.development = false;
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("Tomorrow") && html.contains("function $day("));
+
+    let strings = request.app.join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    for locale in ["en", "de"] {
+        std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
+    }
+    request.out = request.out.with_file_name("localized");
+    refused(&request, "format locale's table");
 }
 
 #[test]

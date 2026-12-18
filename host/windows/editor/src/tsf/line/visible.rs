@@ -35,8 +35,6 @@ struct Sample {
     glyphs: usize,
 }
 
-const MAX_RUNS: usize = 256;
-
 struct Paint {
     target: ID2D1DeviceContext7,
     brush: ID2D1SolidColorBrush,
@@ -286,8 +284,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 Output::Sample(data, _) => {
                     let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
                     let n = run.glyphCount as usize;
-                    if n > 2048 - data.glyphs
-                        || data.runs.len() >= MAX_RUNS
+                    if !bounds::can_sample(data.runs.len(), data.glyphs, n)
                         || run.glyphIndices.is_null()
                         || run.glyphAdvances.is_null()
                     {
@@ -372,7 +369,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             },
             Output::Sample(data, _) if rect.bottom >= -2. && rect.top <= self.height + 2. => {
                 let mut data = data.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
-                if data.runs.len() >= MAX_RUNS {
+                if !bounds::can_sample(data.runs.len(), data.glyphs, 0) {
                     return Err(E_UNEXPECTED.into());
                 }
                 let area = RECT {

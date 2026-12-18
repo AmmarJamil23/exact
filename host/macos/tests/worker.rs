@@ -60,7 +60,7 @@ fn layout_pan_selects_captured_input_without_pointer_handlers() {
 }
 
 #[test]
-fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
+fn stopping_a_key_is_local_to_apple_keyboard_dispatch() {
     let config = MacosAppConfig::defaults_for("Keys");
     for (event, allowed) in [("keydown", true), ("keycapture", true), ("press", false)] {
         let arg = if allowed { "(k: string)" } else { "" };
@@ -71,7 +71,11 @@ fn stopping_a_key_is_local_to_appkit_keyboard_dispatch() {
         let result =
             exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission);
         assert_eq!(result.is_ok(), allowed, "{event}: {:?}", result.err());
-        assert!(exact_core_link::admit_ios(&plan, false).is_err());
+        assert_eq!(
+            exact_core_link::admit_ios(&plan, false).is_ok(),
+            allowed,
+            "{event}"
+        );
         assert!(!selected.host_commands);
     }
 }
@@ -96,6 +100,28 @@ fn mac_capture_links_for_a_panel_without_field_keydown() {
         assert_eq!(selected.editor_keys, editor, "{tag}");
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("SceneFlag.keyCapture"), editor);
+    }
+}
+
+#[test]
+fn focus_observers_receive_captured_input_without_keyboard_handlers() {
+    let config = MacosAppConfig::defaults_for("Form");
+    for listener in ["focusin", "focusout"] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state log = ""
+  action visit(e: FocusEvent)
+    log = e.target
+  view
+    column {listener}=visit
+      input id="recipient" aria-label="Recipient"
+"#
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(selected.field_keys && selected.captured.is_some_and(|c| c.shown));
+        assert!(!selected.editor_keys && !selected.key_capture);
+        exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission).unwrap();
     }
 }
 

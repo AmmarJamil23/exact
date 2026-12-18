@@ -224,6 +224,18 @@ fn seeded_offscreen_baselines_keep_marks_that_reach_the_field() {
 }
 
 #[test]
+fn seeded_many_short_runs_fit_a_bounded_repaint() {
+    // Ten rows of Han and flags can reach 269 runs at 96 DPI.
+    assert!(bounds::can_sample(268, 402, 2));
+    assert!(bounds::can_sample(511, 2047, 1));
+    assert!(!bounds::can_sample(512, 400, 1));
+    assert!(!bounds::can_sample(268, 2047, 2));
+    // A strikethrough takes a run slot even without glyphs.
+    assert!(bounds::can_sample(511, 2048, 0));
+    assert!(!bounds::can_sample(512, 2048, 0));
+}
+
+#[test]
 fn seeded_repaint_covers_changed_ink_between_matching_runs() {
     use windows::Win32::Foundation::RECT;
     let band = |left, top, right| RECT {

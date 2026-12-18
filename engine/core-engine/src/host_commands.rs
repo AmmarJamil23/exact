@@ -1,4 +1,5 @@
 use super::*;
+use exact_core_plan::host_facts::NATIVE_SHARE;
 use exact_plan::Value;
 
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
@@ -29,10 +30,7 @@ fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>
     }))
 }
 
-fn reveal<const DATA: bool, const SELECT: u32>(
-    session: &mut exact_core_plan::Session<DATA, SELECT>,
-    args: &[Value],
-) -> Option<PendingHostCommand> {
+pub(super) fn alignment(block: &Value, inline: &Value) -> [u8; 2] {
     let align = |v: &Value, default| match v.as_str() {
         Some("start") => 0,
         Some("center") => 1,
@@ -40,10 +38,20 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         Some("nearest") => 3,
         _ => default,
     };
-    let options = |block: &Value, inline: &Value, behavior: &Value| RevealPosition::Align {
-        block: align(block, 0),
-        inline: align(inline, 3),
-        smooth: behavior.as_str() == Some("smooth"),
+    [align(block, 0), align(inline, 3)]
+}
+
+fn reveal<const DATA: bool, const SELECT: u32>(
+    session: &mut exact_core_plan::Session<DATA, SELECT>,
+    args: &[Value],
+) -> Option<PendingHostCommand> {
+    let options = |block: &Value, inline: &Value, behavior: &Value| {
+        let [block, inline] = alignment(block, inline);
+        RevealPosition::Align {
+            block,
+            inline,
+            smooth: behavior.as_str() == Some("smooth"),
+        }
     };
     let (target, position) = match args {
         [name, block, inline, behavior] => (
@@ -93,17 +101,17 @@ where
         };
         let drained = session.drain_command_overloads(|name, n| {
             matches!(name, "setScheme" | "focus" | "blur")
-                || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "share")
+                || (NATIVE_SHARE && name == "share")
                 || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)
                 || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
-                || (cfg!(exact_host_appkit)
-                    && (exact_core_plan::appkit_command(name) || name == "selectText"))
+                || (cfg!(any(exact_host_appkit, target_os = "ios")) && name == "selectText")
+                || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {
             let command = match (name.as_str(), args.as_slice()) {
-                ("share", args) if cfg!(any(exact_host_appkit, target_os = "ios")) => {
+                ("share", args) if NATIVE_SHARE => {
                     let node = origin.and_then(|slot| {
                         self.view
                             .numbers
