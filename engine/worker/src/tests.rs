@@ -1388,7 +1388,7 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
     let (first, _) = h.worker.post_pointer_coalesced(moved(7, 0)).unwrap();
     for x in 1..128 {
         let posted = h.worker.post_pointer_coalesced(moved(7, x));
-        assert_eq!(posted, Ok((first, true)));
+        assert_eq!(posted, Ok((first, Coalesced::Replaced(0))));
     }
     let press = Event::Shown {
         revision: 4,
@@ -1400,7 +1400,7 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
     let other = h.worker.post_pointer_coalesced(moved(8, 129)).unwrap();
     assert!(first < pressed && pressed < after.0 && after.0 < other.0);
     assert!(
-        !after.1 && !other.1,
+        after.1 == Coalesced::Queued && other.1 == Coalesced::Queued,
         "a move passed a press or another node"
     );
     // Presses never replace, so a full queue still refuses one.
@@ -1439,9 +1439,12 @@ mod wheel {
             )
         };
         let (first, replaced) = worker.post_pointer_coalesced(tick(1)).unwrap();
-        assert!(!replaced);
+        assert_eq!(replaced, Coalesced::Queued);
         for i in 2..=256 {
-            assert_eq!(worker.post_pointer_coalesced(tick(i)), Ok((first, true)));
+            assert_eq!(
+                worker.post_pointer_coalesced(tick(i)),
+                Ok((first, Coalesced::Replaced(0)))
+            );
         }
         assert_eq!(
             worker.post_pointer_coalesced(tick(257)),
@@ -1507,7 +1510,7 @@ mod wheel {
             sequence += 1;
             assert_eq!(
                 h.worker.post_pointer_coalesced(event.clone()),
-                Ok((sequence, false)),
+                Ok((sequence, Coalesced::Queued)),
                 "{event:?}"
             );
         }
@@ -1526,3 +1529,6 @@ mod interleaved;
 #[cfg(exact_host_appkit)]
 #[path = "scroll_publish_tests.rs"]
 mod scroll_publish_tests;
+
+#[path = "batch_coalesce_tests.rs"]
+mod batch_coalesce_tests;

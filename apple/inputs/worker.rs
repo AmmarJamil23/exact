@@ -5,7 +5,7 @@ use exact_apple_session::{
     PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
+use exact_engine_worker::{Coalesced, Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -163,6 +163,7 @@ struct WorkerCore {
     modules: modules::Publisher,
     live_scroll_nodes: BTreeSet<u32>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
+    delivery_pending: bool,
 }
 
 // Ask Darwin to return free boot pages on a background queue. The callback
@@ -190,6 +191,14 @@ fn parse_faults(bytes: &[u8]) -> Option<Faults> {
 }
 
 impl WorkerCore {
+    fn finish_deliveries(&mut self, refresh: bool) {
+        if std::mem::take(&mut self.delivery_pending) {
+            self.settle_and_forget(self.loaded.now());
+            if refresh {
+                self.refresh_meta();
+            }
+        }
+    }
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
         self.recovery.resume();
@@ -402,31 +411,28 @@ impl Engine for WorkerCore {
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        self.finish_deliveries(true);
         self.apply_pending_fixtures();
         self.loaded.sync(question)
     }
 
     fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict {
-        self.new_input();
-        self.advance_loader_clock();
+        if !std::mem::replace(&mut self.delivery_pending, true) {
+            self.new_input();
+            self.advance_loader_clock();
+        }
         #[cfg(exact_mac_modules)]
         if let Some(answer) = capability.module {
             return self.deliver_module(answer, reply);
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
-            let verdict = self.loaded.engine.deliver(ticket, reply);
-            self.settle_and_forget(self.loaded.now());
-            self.refresh_meta();
-            return verdict;
+            return self.loaded.engine.deliver(ticket, reply);
         }
         let Some(exchange) = self.live_exchanges.remove(&capability.ticket) else {
             return Verdict::Dropped;
         };
-        let v = self.loaded.deliver(&exchange, reply);
-        self.loaded.settle(self.loaded.now());
-        self.refresh_meta();
-        v
+        self.loaded.deliver(&exchange, reply)
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
@@ -473,6 +479,7 @@ impl Engine for WorkerCore {
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.finish_deliveries(false);
         #[cfg(all(exact_host_appkit, exact_core_product))]
         self.loaded.engine.sync_auth_fence();
         #[cfg(any(exact_host_appkit, test))]
@@ -497,6 +504,7 @@ impl Engine for WorkerCore {
     }
 
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
+        self.finish_deliveries(true);
         self.apply_pending_fixtures();
         self.advance_loader_clock();
         let mut out = Vec::new();
@@ -666,6 +674,7 @@ impl WorkerSession {
                     modules: modules::Publisher::default(),
                     live_scroll_nodes: BTreeSet::new(),
                     live_exchanges: BTreeMap::new(),
+                    delivery_pending: false,
                 };
                 if open_at_creation {
                     let _opened = core.loaded.open("/");
@@ -1253,13 +1262,22 @@ impl WorkerSession {
         let post = || {
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
             if geometry {
-                return worker.post_before_revision(event).map(|seq| (seq, false));
+                return worker
+                    .post_before_revision(event)
+                    .map(|seq| (seq, Coalesced::Queued));
             }
             worker.post_pointer_coalesced(event)
         };
         match post() {
-            Ok((sequence, _)) => {
-                identities.insert(sequence, identity);
+            Ok((sequence, coalesced)) => {
+                match coalesced {
+                    Coalesced::Queued | Coalesced::Replaced(_) => {
+                        identities.insert(sequence, identity);
+                    }
+                    Coalesced::Cancelled(_) => {
+                        identities.remove(&sequence);
+                    }
+                }
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     self.meta

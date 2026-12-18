@@ -202,14 +202,14 @@ fn deferred_refill(completed: bool, wheels: bool) {
     };
     #[cfg(exact_native)]
     if wheels {
-        assert_eq!(tick(), (3, false));
+        assert_eq!(tick(), (3, Coalesced::Queued));
     }
     let ack_seq = worker.acknowledge(ack(1)).unwrap();
     ack_entered.recv_timeout(Duration::from_secs(2)).unwrap();
     let _ = wakes.try_iter().count();
     if wheels {
         #[cfg(exact_native)]
-        assert_eq!(tick(), (5, false));
+        assert_eq!(tick(), (5, Coalesced::Queued));
     } else if !completed {
         worker.post_scroll_or_wake(motion(1, 4, 300.)).unwrap();
     }
