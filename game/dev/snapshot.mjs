@@ -30,11 +30,11 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     const full = join(dir, entry.name);
     const rel = relative(root, full).split(sep).join('/');
     if (rel === output) continue;
+    if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules' || entry.name === '.DS_Store')) continue;
     const reserved = rel.toLowerCase();
     if ((reserved === 'engine' || reserved === 'target') &&
         (rel === reserved || lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === lstatSync(full).ino)) continue;
     if (entry.isDirectory()) {
-      if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules')) continue;
       if (mode === 'preview' && /^(web\/)?dist(-kept)?$/.test(rel)) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
       collectTree(root, mode, output, full, out);
@@ -42,7 +42,7 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     } else if (mode === 'existing') {
       out.set(rel, entry.isSymbolicLink() ? 'link' : 'file');
     } else if (entry.isFile()) {
-      if (entry.name !== '.DS_Store') out.set(rel, readFileSync(full));
+      out.set(rel, readFileSync(full));
     } else if (mode === 'delivery') {
       throw new Error(`cannot freeze ${rel} for delivery; fix: replace the link or special file with an ordinary file`);
     }

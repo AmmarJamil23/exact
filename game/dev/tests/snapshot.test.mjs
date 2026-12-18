@@ -167,6 +167,23 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(() => check(digest)).toThrow(/changed/);
   });
 
+  test('reserved tool links stay out of the game without hiding links in levels', () => {
+    const dir = makeTemp('exact-tools-');
+    const out = makeTemp('exact-output-');
+    const game = { dir, own: true, engine: ENGINE };
+    const take = () => captureSnapshot(game, out, { delivery: true });
+    mkdirSync(join(dir, 'target/js-deps'), { recursive: true });
+    writeFileSync(join(dir, 'game'), 'start');
+    const before = take();
+    symlinkSync('target/js-deps', join(dir, 'node_modules'), 'dir');
+    writeFileSync(join(dir, '.git'), 'gitdir: other');
+    expect(take().digest).toBe(before.digest);
+    expect(existsSync(join(out, 'node_modules'))).toBe(false);
+    mkdirSync(join(dir, 'levels'));
+    symlinkSync('../target/js-deps', join(dir, 'levels/node_modules'), 'dir');
+    expect(() => take()).toThrow(/levels.*node_modules/);
+  });
+
   test('a test linked from elsewhere is never silently omitted from a delivery', () => {
     const dir = makeTemp('exact-linked-'), out = makeTemp('exact-checked-');
     mkdirSync(join(dir, 'tests'));
