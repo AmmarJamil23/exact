@@ -136,6 +136,7 @@ pub fn host_requirement(test: &TestDecl) -> Option<String> {
                 TapForm::Drop { .. } => "a drop",
                 _ => continue,
             },
+            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
             Step::Drag { .. } => "a drag",
             _ => continue,
         };
@@ -388,7 +389,7 @@ fn take_work_requests(
     Ok(issued)
 }
 
-fn format_requests(issued: &[(String, String, Vec<u8>)]) -> String {
+pub fn format_requests(issued: &[(String, String, Vec<u8>)]) -> String {
     if issued.is_empty() {
         return "no HTTP requests".into();
     }
@@ -685,6 +686,7 @@ fn run_lines(
                 let target = match step {
                     Step::Tap { target, .. }
                     | Step::TapRefusal { target, .. }
+                    | Step::Key { target, .. }
                     | Step::Type { target, .. }
                     | Step::TypeRefusal { target, .. } => Some(target.as_str()),
                     _ => None,
@@ -773,8 +775,16 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
     }
 }
 
+/// Only a complete Enter can stand for a field submission without a keyboard host.
+pub fn is_enter(step: &Step) -> bool {
+    matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
+}
+
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
+    let field = |target: &str| {
+        find(client, target)?.ok_or_else(|| format!("the Contract test found no field {target:?}"))
+    };
     let event = match step {
         Step::At { location, .. } => return open(client, location),
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
@@ -806,6 +816,9 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
                 Event::Press { node }
             }
         }
+        Step::Key { target, .. } if is_enter(step) => Event::Enter {
+            node: field(target)?,
+        },
         Step::Type {
             target,
             text,
@@ -818,8 +831,7 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
             append,
             ..
         } => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no field {target:?}"))?;
+            let node = field(target)?;
             let text = if *append {
                 let current = read_text(client, node, target)?;
                 format!("{current}{text}")
@@ -877,6 +889,11 @@ fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
                 "the Contract test expected {kind} to be refused, got {other:?}"
             )),
         };
+    }
+    if let (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) = (step, &answer) {
+        return Err(format!(
+            "Enter was refused for {target:?}. Use a visible, enabled input with a submit handler and no keydown handler."
+        ));
     }
     let refused = || format!("the Contract test's {} was refused", step.kind());
     let since = match (answer, before) {

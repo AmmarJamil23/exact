@@ -2,12 +2,11 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use exact_plan::Value;
+use exact_plan::{EventKind, Value};
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> EventKind {
     use exact_engine_api::FieldAction::*;
-    use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
         Dialog(input) if input.command.is_none() => EventKind::Cancel,
@@ -339,6 +338,15 @@ where
         Some(id)
     }
 
+    pub(super) fn edit_kind(session: &Session<DATA, SELECT>, id: exact_core::SlotId) -> EventKind {
+        use EventKind::{Change, Input};
+        if session.handler(id, Input).is_none() && session.handler(id, Change).is_some() {
+            Change
+        } else {
+            Input
+        }
+    }
+
     pub(super) fn dispatch(&mut self, event: &mut Event, writes: &mut Vec<Write>) -> Verdict {
         let Some(session) = &mut self.session else {
             return if matches!(event, Event::Observed { .. }) {
@@ -366,8 +374,11 @@ where
                 *by_ms = Some(session.now() - before);
                 Verdict::Accepted
             }
-            Event::Press { node } | Event::Text { node, .. } | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Input, Press};
+            Event::Press { node }
+            | Event::Text { node, .. }
+            | Event::ContextMenu { node }
+            | Event::Enter { node } => {
+                use EventKind::Press;
                 let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
                     return Verdict::CommitRefused;
                 };
@@ -379,31 +390,11 @@ where
                 }
                 let (kind, payload) = if let Event::Text { text, .. } = event {
                     #[cfg(any(not(exact_core_product), exact_date_input))]
-                    let date_or_time = self
-                        .view
-                        .sites
-                        .site(session.core(), id)
-                        .map(|(k, _)| k)
-                        .filter(|k| matches!(k, Kind::Date | Kind::Time));
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    if let Some(node_kind) = date_or_time {
-                        return self.dispatch_date_or_time_text(id, node_kind, text, writes);
+                    if let Some((kind @ (Kind::Date | Kind::Time), _)) =
+                        self.view.sites.site(session.core(), id)
+                    {
+                        return self.dispatch_date_or_time_text(id, kind, text, writes);
                     }
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    let session = self.session.as_ref().expect("mounted target");
-                    let has_input = session.handler(id, Input).is_some();
-                    let has_change = session.handler(id, exact_plan::EventKind::Change).is_some();
-                    let kind = if !has_input && has_change {
-                        exact_plan::EventKind::Change
-                    } else {
-                        Input
-                    };
-                    #[cfg(all(
-                        feature = "development",
-                        not(exact_core_no_std),
-                        not(exact_core_product)
-                    ))]
-                    let kind = self.authored_kind(id, kind);
                     let value = if crate::carried::control_type_of(
                         &self.plan,
                         &self.view.sites,
@@ -420,19 +411,25 @@ where
                     } else {
                         Value::str(text)
                     };
-                    (kind, Some(value))
-                } else {
-                    let context = matches!(event, Event::ContextMenu { .. });
+                    let kind = Self::edit_kind(session, id);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
                         not(exact_core_product)
                     ))]
-                    let session = match self.authored_press(id, context, writes) {
+                    let kind = self.authored_kind(id, kind);
+                    (kind, Some(value))
+                } else {
+                    #[cfg(all(
+                        feature = "development",
+                        not(exact_core_no_std),
+                        not(exact_core_product)
+                    ))]
+                    let session = match self.authored_activation(id, event, writes) {
                         Some(verdict) => return verdict,
                         None => self.session.as_ref().expect("mounted target"),
                     };
-                    if context {
+                    if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
                     if session.handler(id, Press).is_none() {
@@ -527,7 +524,6 @@ where
         value: &mut String,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use exact_plan::EventKind;
         use exact_scene::NativeEvent;
         let session = self.session.as_ref().expect("mounted target");
         match kind {

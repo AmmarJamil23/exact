@@ -540,6 +540,7 @@ where
                 )
             }
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } => (*node, EventKind::Input),
@@ -548,46 +549,32 @@ where
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
-        let (target, handler) = if node != 0 {
-            let reader = session.reader();
-            if let Some(id) = self.view.numbers.resolve(&reader, node) {
-                let target = reader
-                    .get(id)
-                    .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let kind = match event {
-                    Event::Text { .. }
-                        if session.handler(id, kind).is_none()
-                            && session.handler(id, EventKind::Change).is_some() =>
-                    {
-                        EventKind::Change
-                    }
-                    #[cfg(not(exact_native))]
-                    Event::Press { .. }
-                        if session.handler(id, kind).is_none()
-                            && matches!(
-                                self.view.sites.site(session.core(), id),
-                                Some((Kind::Checkbox | Kind::Switch, _))
-                            ) =>
-                    {
-                        [EventKind::Input, EventKind::Change]
-                            .into_iter()
-                            .find(|&fallback| session.handler(id, fallback).is_some())
-                            .unwrap_or(kind)
-                    }
-                    Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
-                    _ => kind,
-                };
-                let handler = session
-                    .handler(id, kind)
-                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
-                (target, handler)
-            } else {
-                (None, None)
-            }
-        } else {
-            (None, None)
-        };
         let old = self.dev_snapshot_slots().unwrap_or_default();
+        let reader = session.reader();
+        let Some(id) = reader.resolve(node) else {
+            return Some((None, None, old));
+        };
+        let target = reader
+            .get(id)
+            .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
+        let kind = match event {
+            Event::Text { .. } => self.authored_kind(id, Self::edit_kind(session, id)),
+            #[cfg(not(exact_native))]
+            Event::Press { .. }
+                if session.handler(id, kind).is_none()
+                    && matches!(
+                        self.view.sites.site(session.core(), id),
+                        Some((Kind::Checkbox | Kind::Switch, _))
+                    ) =>
+            {
+                Self::edit_kind(session, id)
+            }
+            Event::Press { .. } => self.authored_kind(id, kind),
+            _ => kind,
+        };
+        let handler = session
+            .handler(id, kind)
+            .map(|action| self.plan.str(self.plan.action(action).name).to_string());
         Some((target, handler, old))
     }
 

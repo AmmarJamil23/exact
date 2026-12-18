@@ -9,6 +9,7 @@ use exact_engine_api::{Answered, Event, Question, Verdict};
 use exact_session::api::{Answer, Handler, Input, Op, Range};
 use exact_session::client::Client;
 use exact_session::request_json::{self as json, Body};
+use exact_session::test_driver::{format_requests, is_enter};
 use exact_session::{Hosts, Started};
 use std::path::Path;
 use std::time::Instant;
@@ -68,7 +69,7 @@ impl<'a> Schedule<'a> {
                 body: body.as_deref(),
                 value: json::parse_expected(body.as_deref())?,
             }),
-            _ => return Err("place the request assertion immediately after the last tap".into()),
+            _ => return Err("place the request assertion after the final tap or Enter".into()),
         };
         let (mut url, mut before_data, mut inputs) = (None, false, vec![]);
         for step in prefix {
@@ -82,6 +83,9 @@ impl<'a> Schedule<'a> {
                 {
                     inputs.push(Input::Press { target: target.clone() });
                 }
+                Step::Key { target, .. } if is_enter(step) => {
+                    inputs.push(Input::Enter { target: target.clone() });
+                }
                 Step::Type { target, text, append: false, .. } => {
                     inputs.push(Input::Type { target: target.clone(), text: text.clone() });
                 }
@@ -93,10 +97,10 @@ impl<'a> Schedule<'a> {
                 }
             }
         }
-        if !before_data || !matches!(inputs.last(), Some(Input::Press { .. })) {
+        if !before_data || !matches!(inputs.last(), Some(Input::Press { .. } | Input::Enter { .. }))
+        {
             return Err(
-                "the request check needs `before data` and a tap immediately before its assertion"
-                    .into(),
+                "use `before data` and put the assertion directly after a tap or Enter".into()
             );
         }
         Ok(Self { url: url.unwrap_or("/"), inputs, request })
@@ -129,6 +133,7 @@ fn drive(client: &Client, schedule: &Schedule) -> Result<Observation, String> {
         }
         let event = match input {
             Input::Press { target } => Event::Press { node: find(target)? },
+            Input::Enter { target } => Event::Enter { node: find(target)? },
             Input::Type { target, text } => Event::Text { node: find(target)?, text: text.clone() },
             _ => return Err(format!("unsupported request check input: {input}")),
         };
@@ -166,6 +171,7 @@ fn run(
     let dir = Dir(fresh()?);
     let path = app.join("app.contract");
     let bytes = expected.to_vec();
+    let enter = schedule.inputs.iter().any(|i| matches!(i, Input::Enter { .. }));
     let make = move || match built {
         Built::Host(build) => build(&bytes, crate::SESSION),
         Built::Development => {
@@ -173,7 +179,11 @@ fn run(
             if compiled.plan().encode() != bytes {
                 return Err("the app changed during verification".into());
             }
-            CoreEngine::compiled(&compiled, crate::SESSION)
+            if enter {
+                CoreEngine::compiled_for_test(&compiled, crate::SESSION, false)
+            } else {
+                CoreEngine::compiled(&compiled, crate::SESSION)
+            }
         }
     };
     let Started::New(handle) = exact_session::start_for(Some(app), &dir.0, make, Hosts::default())?
@@ -224,26 +234,13 @@ pub fn check(
             fixed: first.inputs.clone(),
             elapsed_ms: start.elapsed().as_millis() as u64,
         });
-        let actual = if first.issued.is_empty() {
-            "no HTTP requests".into()
-        } else {
-            first
-                .issued
-                .iter()
-                .map(|(method, url, body)| {
-                    format!("{method} {url} {}", String::from_utf8_lossy(body))
-                        .trim_end()
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let actual = format_requests(&first.issued);
         let held = match &schedule.request {
             Some(r) => r.matches(&first.issued)?,
             None => first.issued.is_empty(),
         };
         if held {
-            return Ok((Outcome::Held { evidence }, format!("the final tap released {actual}")));
+            return Ok((Outcome::Held { evidence }, format!("the final input released {actual}")));
         }
         let wanted = match schedule.request {
             Some(ref r) => match r.body {
@@ -260,7 +257,7 @@ pub fn check(
         )?;
         Ok((
             Outcome::False { evidence, counterexample },
-            format!("expected {wanted}, the final tap released {actual}"),
+            format!("expected {wanted}, the final input released {actual}"),
         ))
     };
     let fork = format!("app.test.contract line {}", test.span.line);

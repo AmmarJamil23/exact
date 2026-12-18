@@ -186,13 +186,9 @@ fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
 
     let app = copy.0.join("app.contract");
     let src = std::fs::read_to_string(&app).unwrap();
-    let (before, save) = src.split_once("  action save\n").unwrap();
-    let (_, view) = save.split_once("  view\n").unwrap();
-    std::fs::write(
-        app,
-        format!("{before}  action save\n    send saved = rename(openId, title)\n  view\n{view}"),
-    )
-    .unwrap();
+    let guard = "if isOpen && (hasDraft || loaded):";
+    assert!(src.contains(guard));
+    std::fs::write(app, src.replace(guard, "if true:")).unwrap();
     let envelope = run(&copy.0, &["verify"]);
     let property = &envelope["result"]["properties"][0];
     assert_eq!(envelope["exit_code"], 1, "{envelope}");
@@ -271,6 +267,39 @@ fn seeded_lost_clear_replays_each_edit_and_reports_the_missing_patch() {
             ["exact", "type", "title", "--text="],
             ["exact", "press", "save"]
         ])
+    );
+}
+
+#[test]
+fn seeded_enter_checks_the_request_from_submit_and_replays_a_mismatch() {
+    let app = Copy::of("../../apps/notes", "enter");
+    let source = app.0.join("app.contract");
+    let notes = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(source, notes.replace("input=edit", "input=edit submit=save")).unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "send title":
+  at "/notes/1"
+  before data
+  type "title" "Tea"
+  type "title" key "Enter"
+  expect request PATCH "https://notes.example/notes/1" {"id":"1","title":"Tea"}
+test "unexpected send":
+  at "/notes/1"
+  before data
+  type "title" "Tea"
+  type "title" key "Enter"
+  expect no requests
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let claims = &receipt["result"]["properties"];
+    assert_eq!(claims[0]["verdict"], "held", "{claims}");
+    assert_eq!(claims[1]["verdict"], "false", "{claims}");
+    assert_eq!(
+        claims[1]["counterexample"]["inputs"],
+        serde_json::json!(["open /notes/1", "type title \"Tea\"", "enter title"])
     );
 }
 
