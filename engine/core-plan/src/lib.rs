@@ -144,6 +144,14 @@ pub use theme::{family as theme_family, fixed_literal as theme_fixed_literal, FU
 mod theme;
 use columns::rule_of;
 
+/// Keep admission and execution together when a host replaces an evaluator.
+/// Dynamic readers admit by opcode and call in the census instead.
+#[derive(Clone, Copy)]
+pub struct Bodies {
+    pub admits: Option<fn(&[u8]) -> bool>,
+    pub lower: BodyLink,
+}
+
 #[derive(Clone, Copy)]
 pub struct Links {
     pub product: Option<&'static Product>,
@@ -157,7 +165,7 @@ pub struct Links {
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
     /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
-    pub body: BodyLink,
+    pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
     /// dynamic. A product passes every name and links no table: its bodies are selected
     /// from its own plan's instructions, and an instruction of another plan is in a body

@@ -48,9 +48,16 @@ fn main() {
         fs::write(output.join(format!("apple-form-{name}.rs")), links).unwrap();
     }
 
-    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n");
+    let mut source = String::from("component App:\n  state n = 0\n  action pick(v: number):\n    n = v\n  view:\n    column:\n      text (n == 0 ? \"Zero\" : n.toString())\n");
     for i in (0..320).rev().chain([42, 42]) {
         writeln!(source, "      button \"Pick\" press=pick({i})").unwrap();
+    }
+    for i in 0..8 {
+        writeln!(
+            source,
+            "      button \"Pair\" press=pick({i} + n + n + {i})"
+        )
+        .unwrap();
     }
     let plan = contract::compile(&source).unwrap();
     fs::write(output.join("indexed.plan"), plan.encode()).unwrap();

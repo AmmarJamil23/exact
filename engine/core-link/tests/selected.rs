@@ -1489,12 +1489,12 @@ fn development_links_do_not_embed_app_operands_or_change_other_selections() {
     ] {
         let dev = emit(&first, false, false, false, false).unwrap();
         assert_eq!(dev, emit(&second, false, false, false, false).unwrap());
-        assert!(dev.contains("body: exact_core_eval::lower"));
+        assert!(dev.contains("lower: exact_core_eval::lower"));
         assert!(dev.contains("opcodes: exact_core_eval::supports"));
     }
     let android = |p: &Plan| exact_core_link::emit_module_development(p, false, false).unwrap();
     assert_eq!(android(&first), android(&second));
     let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     assert_ne!(android(&first), android(&plain));
-    assert!(!android(&plain).contains("body: exact_core_eval::lower"));
+    assert!(!android(&plain).contains("lower: exact_core_eval::lower"));
 }
