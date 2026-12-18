@@ -84,6 +84,51 @@ fn wait_for_editor_frame(window: &Window) {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_stationary_pointer_can_pick_the_replacement_at_unmap() {
+    use gtk4::StateFlags as Flags;
+    let fixed = Fixed::new();
+    let window = Window::builder().child(&fixed).build();
+    let overlay = gtk4::Overlay::new();
+    let editors = native::Editors::default();
+    for flags in [
+        Flags::NORMAL,
+        Flags::PRELIGHT | Flags::ACTIVE,
+        Flags::PRELIGHT,
+    ] {
+        let old = Button::with_label("Open");
+        old.set_size_request(180, 60);
+        fixed.put(&old, 12., 16.);
+        window.present();
+        wait_for_editor_frame(&window);
+        old.unset_state_flags(Flags::PRELIGHT | Flags::ACTIVE);
+        old.set_state_flags(flags, false);
+
+        let field = gtk4::TextView::new();
+        field.set_size_request(180, 60);
+        fixed.put(&field, 12., 16.);
+        let picked = Rc::new(Cell::new(None));
+        let at_unmap = picked.clone();
+        let parent = fixed.clone();
+        let editor = field.clone();
+        old.connect_unmap(move |_| {
+            let target = parent.pick(30., 40., gtk4::PickFlags::DEFAULT);
+            at_unmap.set(Some(target.as_ref() == Some(editor.upcast_ref())));
+        });
+        native::restack(
+            HashMap::from([(fixed.clone(), vec![field.clone().upcast()])]),
+            [old.upcast_ref()],
+            &overlay,
+            &editors,
+        );
+        assert!(old.parent().is_none());
+        assert_eq!(picked.get(), Some(flags == Flags::PRELIGHT), "{flags:?}");
+        fixed.remove(&field);
+    }
+    window.close();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 fn seeded_composition_protects_the_native_editor_across_app_writes() {
     let host = note();
     let mut frames = replies(host, [Action::End]);

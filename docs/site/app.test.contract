@@ -124,11 +124,12 @@ test "the single Reference group needs no repeated heading":
   expect tree has "nav-diagnostics"
   expect tree missing "nav-platforms"
 
-test "the reference starts with the command list":
+test "the CLI overview opens the first group of commands":
   at "/commands"
   expect state page.prev.href == ""
-  expect state page.next.href == "/docs/reference/diagnostics"
+  expect state page.next.href == "/docs/reference/cli/help-and-feedback"
   expect state page.path == "/docs/reference/cli"
+  expect text "overview-commands" == "/docs/reference/cli"
 
 test "latest pages have no archive label":
   at "/startHere"
