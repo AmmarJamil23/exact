@@ -736,6 +736,28 @@ export function startWebReloadServer({
     ['/dev/ring/reply-schema.mjs', join(engineRoot, 'gpu/ring/reply-schema.mjs')],
     ['/dev/ring/shared/replies.mjs', join(engineRoot, 'gpu/web/shared/replies.mjs')],
   ]);
+  // Use the same page input seam as a delivery. The author still owns the module
+  // that calls open, and only the reload shell transfers a presentation canvas.
+  const host = readFileSync(join(webRoot, 'host.mjs'), 'utf8');
+  const keys = host.match(/\/\* PAGE_KEYS \*\/([\s\S]*?)\/\* PAGE_KEYS_END \*\//);
+  if (!keys) throw new Error('missing page input binding; fix: restore PAGE_KEYS in game/web/host.mjs');
+  // Importing the host reserves startup for the author, even if play waits
+  // for a button. The default for a bare canvas imports it only as needed.
+  const pageHost = `import { mountReloadShell } from '/dev/web-shell.mjs';
+const mounted = Promise.withResolvers();
+window.__exactReloadReady = mounted.promise;
+export async function open(canvas, options = {}) {
+  if (window.__exactReload?.canvas === canvas) return window.__exactReload.ready;
+  const shell = mountReloadShell(canvas, options, ${JSON.stringify({ keyMap, defaultArgs })}, bind);
+  window.__exactReload = shell;
+  mounted.resolve(shell);
+  window.__exactReloadReady = Promise.resolve(shell);
+  return shell.ready;
+}
+function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, listen, request, failure }) {
+  ${keys[1]}
+  listen(document, 'visibilitychange', e => { if (document.hidden) release(e); });
+}`;
   let generation;
   let diagnostic;
 
@@ -783,6 +805,9 @@ export function startWebReloadServer({
           headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' },
         });
       }
+      if (pathname === '/host.mjs') {
+        return new Response(pageHost, { headers: { 'Content-Type': MIME['.mjs'] } });
+      }
       if (modules.has(pathname)) {
         return new Response(Bun.file(modules.get(pathname)), { headers: { 'Content-Type': MIME['.mjs'] } });
       }
@@ -802,14 +827,17 @@ export function startWebReloadServer({
         const rawHtml = existsSync(htmlPath)
           ? readFileSync(htmlPath, 'utf8')
           : '<!doctype html><meta charset="utf-8"><canvas id="game" width="640" height="360"></canvas>';
-        // Strip production `./host.mjs` boot scripts so authorCanvas is never transferred directly.
-        const baseHtml = rawHtml.replace(
-          /<script\b[^>]*type=["']module["'][^>]*>[\s\S]*?from\s+['"]\.\/host\.mjs['"][\s\S]*?<\/script>/g,
-          '',
-        );
-        const shellOpts = JSON.stringify({ keyMap, ...(defaultArgs !== undefined ? { defaultArgs } : {}) });
-        const boot = `\n<script type="module">\nimport { mountReloadShell } from '/dev/web-shell.mjs';\nconst canvas = document.querySelector('canvas');\nif (canvas) {\n  window.__exactReloadReady = mountReloadShell(canvas, ${shellOpts}).then(shell => {\n    window.__exactReload = shell;\n    return shell;\n  });\n}\n</script>\n`;
-        return new Response(baseHtml + boot, { headers: { 'Content-Type': MIME['.html'] } });
+        const html = rawHtml + `
+<script type="module">
+window.addEventListener('load', async () => {
+  const canvas = document.querySelector('canvas');
+  if (canvas && !window.__exactReloadReady) {
+    const { open } = await import('./host.mjs');
+    window.game = open(canvas);
+  }
+}, { once: true });
+</script>`;
+        return new Response(html, { headers: { 'Content-Type': MIME['.html'] } });
       }
       return new Response('Not found', { status: 404 });
     },

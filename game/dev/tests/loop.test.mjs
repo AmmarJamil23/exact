@@ -323,6 +323,34 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     await loop.close();
   });
 
+  test('reload keeps the page bootstrap and substitutes the development host at its import', async () => {
+    const game = makeFakeGame();
+    const author = `<canvas></canvas>
+<script type="module">window.before = true;</script>
+<script type="module">
+import {open} from './host.mjs';
+window.game = open(document.querySelector('canvas')).then(game => {
+  document.title = 'Ready';
+  return game;
+});
+</script>`;
+    mkdirSync(join(game.dir, 'web'), { recursive: true });
+    writeFileSync(join(game.dir, 'web/index.html'), author);
+    const server = startWebReloadServer({ game, cacheRoot: makeTemp('exact-loop-input-') });
+    try {
+      const html = await (await fetch(server.url)).text();
+      expect(html).toContain(author);
+      const host = await fetch(server.url + '/host.mjs');
+      expect(host.status).toBe(200);
+      expect(host.headers.get('content-type')).toContain('text/javascript');
+      const source = await host.text();
+      expect(source).toContain('/dev/web-shell.mjs');
+      expect(source).not.toContain('transferControlToOffscreen');
+    } finally {
+      server.stop();
+    }
+  });
+
   test('web reload server serves shell, worker, generation wasm, SSE stream, and /tune/ coexistence', async () => {
     const game = makeFakeGame();
     const cacheRoot = makeTemp('exact-loop-web-');
@@ -341,7 +369,7 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     });
     try {
       const html = await (await fetch(`${server.url}/`)).text();
-      expect(html).toContain('/dev/web-shell.mjs');
+      expect(html).toContain('./host.mjs');
       for (const path of ['web-shell', 'web-worker', 'wire', 'ring/ring', 'ring/command-reader', 'ring/reply-schema', 'ring/shared/replies']) {
         const response = await fetch(`${server.url}/dev/${path}.mjs`);
         expect(response.status).toBe(200);
@@ -409,12 +437,12 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
   });
 
   test('compactHoldQueue drops key pressed and released during hold (O12 Law 6)', () => {
-    const out = shell.compactHoldQueue([
-      { type: 'keydown', code: 'ArrowLeft', timeStamp: 1 },
-      { type: 'keydown', code: 'ArrowRight', timeStamp: 2 },
-      { type: 'keyup', code: 'ArrowLeft', timeStamp: 3 },
-    ]);
-    expect(out).toEqual([{ type: 'keydown', code: 'ArrowRight', timeStamp: 2 }]);
+    const down = { kind: { name: 'Pressed', 0: 'left' }, at: 1 };
+    const right = { kind: { name: 'Pressed', 0: 'right' }, at: 2 };
+    const pointer = { kind: { name: 'Pointer', 0: { phase: { name: 'Up' } } }, at: 3 };
+    const up = { kind: { name: 'Released', 0: 'left' }, at: 4 };
+    expect(shell.compactHoldQueue([down, right, pointer, up])).toEqual([right, pointer]);
+    expect(shell.compactHoldQueue([up, down])).toEqual([up, down]);
   });
 
   test('timed-out JSONL call discards its late reply so the next call and recovery resume receive their own reply', async () => {
@@ -672,9 +700,9 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(schemaRes.status).toBe(200);
       expect(await schemaRes.text()).toContain('export const argumentsShape');
 
-      const html = await (await fetch(`${server.url}/`)).text();
-      expect(html).toContain('"ArrowLeft":"left"');
-      expect(html).toContain('"stride":7');
+      const host = await (await fetch(`${server.url}/host.mjs`)).text();
+      expect(host).toContain('"ArrowLeft":"left"');
+      expect(host).toContain('"stride":7');
     } finally {
       server.stop();
     }

@@ -121,7 +121,8 @@ In games, author logic lives in Rust (`Sim::step`, physics, AI, cameras, render 
   - Place the browser-side `O14` coordinator (`game/dev/web-shell.mjs`) and dev reload worker (`game/dev/web-worker.mjs`) in `game/dev/`:
     - From generation 0 onward, `web-shell.mjs` stacks each instance's presentation `<canvas>` over the author's `<canvas>` — `transferControlToOffscreen()` is **never** called on the author's `<canvas>` (`O6`), so focus, sizing, and input events stay unbroken across all swaps.
     - Generation workers load from `/gen/<n>/fixture.wasm` and bypass `<script data-worker>`.
-    - `web-shell.mjs` tracks held key codes on the author's `<canvas>`, carries them across the hold, and drives `O14` (`warm`, `hold`, `carry`, `adopt`, `draw`, `show`, `resume`, `end`, `forked`, `content`) over the candidate worker.
+    - The development server provides `./host.mjs` at the page's existing import. It keeps the author's startup code and uses the delivery host's `PAGE_KEYS` block so pointer capture, cancellation, coordinates and key aliases follow the same rules. A bare canvas gets a default call to `open`.
+    - `web-shell.mjs` owns the page handle across workers. It routes `state`, declared button presses and releases, and close to the live session. The shell drives O14 over the candidate worker. The browser check verifies the starter's ready text, a drag, cancellation on blur, an aliased button and listener cleanup across reloads. Use the built page for delivery features such as publications, sound and device bindings.
 - **Desktop (`game/native/src/reload.rs`, gated `#[cfg(debug_assertions)]`):**
   - Compiled strictly under `#[cfg(debug_assertions)]` (zero bytes in release binaries, zero new dependencies in `game/native/Cargo.toml`, keeping `game/native/tests/links.rs` clean).
   - Adds `--reload-stdio` flag to `exact_game_native::run` / `run_with` / `chosen::run`:
