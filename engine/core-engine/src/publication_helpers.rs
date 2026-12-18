@@ -209,3 +209,95 @@ pub(super) fn sort_removals(removals: &mut [exact_scene::Removal]) {
     let rank = |table: u32| order.0.iter().position(|&t| t == table);
     removals.sort_by_key(|r| (rank(r.table), r.key));
 }
+
+impl<const SELECT: u32> Sites<SELECT> {
+    pub(crate) fn check_stacking_updates(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        numbers: Option<&NodeNumbers>,
+        last: &Projection,
+        updates: &[TextNode],
+    ) -> Option<Vec<(SlotId, crate::stacking::Inputs)>> {
+        #[cfg(test)]
+        if self.copy_stacking {
+            drop(last.stacking_inputs.as_deref().cloned());
+        }
+        let inputs = (const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking)
+            .then_some(last.stacking_inputs.as_deref())
+            .flatten();
+        let Some(inputs) = inputs else {
+            return Some(Vec::new());
+        };
+        let reader = core.reader();
+        let mut changed = Vec::new();
+        for row in updates {
+            let Some(held) = inputs.get(&row.id) else {
+                continue;
+            };
+            let (kind, site) = self.site(core, row.id)?;
+            let next = Self::stacking_inputs(core, row, kind, site);
+            if next == *held {
+                continue;
+            }
+            let numbers = numbers.filter(|_| next.own_eq(*held))?;
+            for &child in &last.tables.items[last.rows.index(row.id)?].children {
+                let id = numbers.id(child)?;
+                let (_, s) = self.site(core, id)?;
+                if crate::stacking::Inputs::child_reads_item(core, &reader.get(id)?, s) {
+                    return None;
+                }
+            }
+            changed.push((row.id, next));
+        }
+        Some(changed)
+    }
+}
+
+/// The rows the pending delta rebuilds, held beside the last projection until the revision
+/// they make is published.
+#[derive(Default)]
+pub(crate) struct Staged {
+    #[cfg(exact_native)]
+    pub(super) dialog_updates: Vec<(u32, crate::native::DialogEntry)>,
+    pub(crate) stacking_updates: Vec<(SlotId, crate::stacking::Inputs)>,
+    /// The records that changed, in preorder, with their children.
+    pub items: Vec<(usize, Item)>,
+    pub rows: exact_scene::Sides,
+    pub removals: Vec<exact_scene::Removal>,
+}
+
+impl Staged {
+    /// Seed: leave out the last changed side row, from the revision and the projection.
+    #[cfg(test)]
+    pub(crate) fn drop_last_row(&mut self) {
+        struct Last<'a>(&'a mut exact_scene::Sides, bool);
+        impl exact_scene::Visit for Last<'_> {
+            fn side<R: exact_scene::Side>(&mut self) {
+                if !self.1 {
+                    self.1 = R::of_mut(self.0).pop_last().is_some();
+                }
+            }
+        }
+        exact_scene::each_side(&mut Last(&mut self.rows, false));
+    }
+
+    /// Install only the changed records, upserts, and removals into `last`.
+    pub(crate) fn install(
+        self,
+        last: &mut Projection,
+        rows: exact_scene::Sides,
+        removals: &[exact_scene::Removal],
+    ) {
+        #[cfg(exact_native)]
+        for (node, entry) in self.dialog_updates {
+            last.dialogs.apply(node, entry);
+        }
+        for (at, item) in self.items {
+            last.tables.items[at].node = item.node;
+        }
+        for r in removals {
+            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
+        }
+        crate::carried::merge_sides(&mut last.tables.sides, rows);
+    }
+}

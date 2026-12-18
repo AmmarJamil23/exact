@@ -118,6 +118,9 @@ impl FontSize {
         self.flags = (self.flags & !64) | (u8::from(enabled) << 6);
         self
     }
+    pub fn is_markdown(self) -> bool {
+        self.flags & 64 != 0
+    }
     pub fn white_space(self) -> u8 {
         (self.flags >> 1) & 0x7
     }

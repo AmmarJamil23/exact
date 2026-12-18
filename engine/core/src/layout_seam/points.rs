@@ -313,6 +313,16 @@ impl GridLines {
     }
 }
 
+impl FontSize {
+    pub fn is_no_wrap(self, typography: Option<&crate::style_ir::TypographyRows>) -> bool {
+        match typography.map_or(0, |t| t.whitespace) {
+            2 | 4 => true,
+            0 => matches!(self.white_space(), 1 | 2),
+            _ => false,
+        }
+    }
+}
+
 fn usize_i32(n: usize) -> Result<i32, CoreFault> {
     i32::try_from(n).map_err(|_| CoreFault::IntegerOverflow)
 }
