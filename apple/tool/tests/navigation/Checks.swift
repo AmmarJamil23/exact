@@ -202,7 +202,11 @@ final class NavigationChecks {
     check(
       (c.navigationItem.scrollEdgeAppearance != nil)
         == (reference.navigationItem.scrollEdgeAppearance != nil), "scroll edge appearance")
-    let wanted = covered || mode == 1 ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
+    var wanted = covered ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
+    if !covered && mode == 1 {
+      wanted.size.height = wanted.maxY - c.view.bounds.minY
+      wanted.origin.y = c.view.bounds.minY
+    }
     let actual = actualScroll.map { $0.convert($0.bounds, to: c.view) }
     // The inline header owns the top edge. Compare that edge with the
     // independent label below, including the scroll origin that follows it.

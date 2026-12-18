@@ -9,6 +9,14 @@ class SceneBoxView: SceneIdentifiedView {
   var backgroundTransition = MacBackground()
   var paint: ExactScenePaint?
   var hasAuthoredPaint: Bool { paint != nil }
+
+  var reusablePaint: ExactScenePaint? {
+    guard type(of: self) == SceneBoxView.self, !headerFace.pinned, layer?.masksToBounds == false,
+      !backgroundTransition.active, NativeGradient.current(self) == nil
+    else { return nil }
+    return paint
+  }
+
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
   var pointerEventsNone: Bool = false

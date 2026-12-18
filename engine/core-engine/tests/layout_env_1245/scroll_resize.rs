@@ -116,10 +116,19 @@ component App
 }
 
 #[cfg(exact_native)]
+fn controller_plans(source: &str) -> [Plan; 2] {
+    // A sheet in a cover window and a pushed page in a default window
+    // both start inside the controller’s safe area.
+    let page = source
+        .replace("/sheet\" modal", "/sheet\"")
+        .replace(" viewport-fit=\"cover\"", "");
+    [compile(source), compile(&page)]
+}
+
+#[cfg(exact_native)]
 #[test]
 fn sheet_scroll_under_a_clear_bar_keeps_the_other_controller_edges() {
-    let plan = compile(
-        r#"
+    let source = r#"
 routes nav
   home "/"
     sheet "/sheet" modal
@@ -150,8 +159,14 @@ component App
               column height=1200
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
-"#,
-    );
+"#;
+    for plan in controller_plans(source) {
+        check_controller_edges(plan);
+    }
+}
+
+#[cfg(exact_native)]
+fn check_controller_edges(plan: Plan) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -225,8 +240,7 @@ component App
 #[cfg(exact_native)]
 #[test]
 fn sheet_top_tracks_a_late_scroll_binding_without_another_measurement() {
-    let plan = compile(
-        r#"
+    let source = r#"
 routes nav
   home "/"
     sheet "/sheet" modal
@@ -253,8 +267,14 @@ component App
           column navigationKey=`${e.id}` position="absolute" inset=0
             scroll id="body" height=300
               text "Presenter"
-"#,
-    );
+"#;
+    for plan in controller_plans(source) {
+        check_late_binding(plan);
+    }
+}
+
+#[cfg(exact_native)]
+fn check_late_binding(plan: Plan) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();

@@ -591,20 +591,6 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface {
     var row: ExactScenePaint
 
     init(_ paint: ExactScenePaint) { row = paint }
-
-    func matches(_ p: ExactScenePaint) -> Bool {
-      row.background_light == p.background_light && row.background_dark == p.background_dark
-        && (row.top, row.top_light, row.top_dark) == (p.top, p.top_light, p.top_dark)
-        && (row.right, row.right_light, row.right_dark) == (p.right, p.right_light, p.right_dark)
-        && (row.bottom, row.bottom_light, row.bottom_dark) == (
-          p.bottom, p.bottom_light, p.bottom_dark
-        )
-        && (row.left, row.left_light, row.left_dark) == (p.left, p.left_light, p.left_dark)
-        && row.top_left_x == p.top_left_x && row.top_left_y == p.top_left_y
-        && row.top_right_x == p.top_right_x && row.top_right_y == p.top_right_y
-        && row.bottom_left_x == p.bottom_left_x && row.bottom_left_y == p.bottom_left_y
-        && row.bottom_right_x == p.bottom_right_x && row.bottom_right_y == p.bottom_right_y
-    }
   }
 
   private var boxPaint: LabelPaint?
@@ -621,6 +607,7 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface {
 
   override init(frame: NSRect) {
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
   }
@@ -669,7 +656,7 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface {
     if label == next && lightInk == self.lightInk && darkInk == self.darkInk
       && hasInk == hasAuthoredInk && (boxPaint == nil) == (paint == nil)
     {
-      if let paint, let boxPaint, !boxPaint.matches(paint) {
+      if let paint, let boxPaint, !macPaintMatches(boxPaint.row, paint) {
         boxPaint.row = paint
         needsDisplay = true
       }
