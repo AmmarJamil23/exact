@@ -51,20 +51,6 @@ where
     }
 }
 
-pub(super) fn valid_frames(f: WindowFrames) -> bool {
-    let s = f.content_safe;
-    [f.session, f.content, f.display].iter().all(|r| {
-        r.x.is_finite()
-            && r.y.is_finite()
-            && r.width.is_finite()
-            && r.width >= 0.
-            && r.height.is_finite()
-            && r.height >= 0.
-    }) && [s.top, s.right, s.bottom, s.left]
-        .iter()
-        .all(|n| n.is_finite() && *n >= 0.)
-}
-
 impl WindowState {
     pub(crate) fn geometry(
         &self,
@@ -100,16 +86,20 @@ pub(super) fn appkit_bands(
     frames: WindowFrames,
     env: &exact_core::layout_seam::LayoutEnv,
 ) -> [exact_core_plan::NativeBand; 6] {
-    // The content view is the AppKit window's root. Its own safe area
-    // may differ from the clearance supplied by contentLayoutRect.
+    // The session frame and logical viewport span the same width. Undo
+    // the uniform bounds transform only for native hierarchy readers.
+    let zoom = f64::from(frames.session.width) / f64::from(env.viewport[0]);
+    let points = |edges: [f32; 4]| edges.map(|v| (f64::from(v) * zoom) as f32);
+    let session = Some(points(env.safe_area));
+    // The content view supplies its own raw safe area, independent of contentLayoutRect.
     let s = frames.content_safe;
     let root = Some([s.top, s.right, s.bottom, s.left]);
     [
-        band(0, frames.session, Some(env.safe_area)),
-        band(2, frames.session, Some(env.safe_area)),
+        band(0, frames.session, session),
+        band(2, frames.session, session),
         band(3, frames.content, root),
         band(4, frames.content, root),
-        band(6, frames.content, env.window_content),
-        band(7, frames.display, env.screen),
+        band(6, frames.content, env.window_content.map(points)),
+        band(7, frames.display, env.screen.map(points)),
     ]
 }

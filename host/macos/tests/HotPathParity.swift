@@ -386,6 +386,8 @@ final class Snapshot {
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasDialogs = false
+func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false
 let macosHasRouter = false
@@ -975,7 +977,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   func verifyPlacementParity(_ label: String) {
     for id in snap.all {
       guard let view = host.views[id] else { continue }
-      let (expectedParent, rawFrame, absOrigin) = host.placement(id, in: snap)
+      let (expectedParent, rawFrame, absOrigin, _) = host.placement(id, in: snap)
       let expectedFrame = PixelGrid(scale: host.textScale).snapRect(rawFrame, origin: absOrigin)
       precondition(view.superview === expectedParent, "\(label): wrong superview for \(id)")
       precondition(view.frame == expectedFrame, "\(label): wrong frame for \(id)")

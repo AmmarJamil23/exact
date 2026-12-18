@@ -1,5 +1,12 @@
 final class SessionView: NSView {
   var pageZoom = MacPageZoom()
+  var textScale: CGFloat = 1
+  var snapshot: Snapshot?
+  var keyViewLoopDirty = false
+  var dialog: UInt32?
+  let retired = false
+  var routeOwners = RouteOwners()
+  func containerView(_ view: NSView) -> NSView { view }
   var views: [UInt32: NSView] = [:]
   let dialogHostStorage: AnyObject? = MacDialogHost()
   var changes = 0
@@ -142,5 +149,6 @@ MainActor.assumeIsolated {
     view.zoom(2)
     let zoomed = source.sample(view, safe: view.safeAreaInsets, view.pageZoom)
     precondition(zoomed.content! == plain.content! / 2 && zoomed.screen! == plain.screen! / 2)
+    precondition(zoomed.frames == plain.frames)
   }
 }

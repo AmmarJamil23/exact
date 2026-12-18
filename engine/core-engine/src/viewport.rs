@@ -616,9 +616,6 @@ where
         };
         let prev_env = self.window.layout_env();
         if let Some(window) = window {
-            if window.frames.is_some_and(|f| !window::valid_frames(f)) {
-                return Verdict::AppRefused;
-            }
             let points = |v: SafeAreaInsets| [v.top, v.right, v.bottom, v.left];
             core_env.window_content = window.content.map(points);
             core_env.screen = window.screen.map(points);
@@ -635,6 +632,12 @@ where
         let mac = window
             .and_then(|w| w.frames)
             .map(|f| window::appkit_bands(f, &core_env));
+        if mac
+            .as_ref()
+            .is_some_and(|rows| !exact_core_plan::NativeBand::valid_chain(rows))
+        {
+            return Verdict::AppRefused;
+        }
         let bands = if window.is_some() {
             mac.as_ref().map(|rows| rows.as_slice())
         } else if let Some(entries) = document {

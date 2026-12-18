@@ -463,6 +463,7 @@ final class MacDialogHost {
           self?.popoverClosedByPlatform(closedId)
         }
       }
+      host.resnapDescendants(dialogId, in: snapshot)
       focusInitialField()
       return
     }
@@ -524,6 +525,7 @@ final class MacDialogHost {
     content.autoresizingMask = [.width, .height]
     container.addSubview(content)
     sheetWin.contentView = container
+    host.resnapDescendants(dialogId, in: snapshot)
     refreshSheetSubtreeDisplay(content)
     focusInitialField()
     if background { return }
@@ -596,8 +598,9 @@ final class MacDialogHost {
     } else if alert == nil, let host, let content = host.views[dialogId] {
       content.removeFromSuperview()
       content.isHidden = true
-      let parent = host.snapshot.map { host.placement(dialogId, in: $0).0 } ?? host
+      let parent = host.snapshot.map { host.placement(dialogId, in: $0).parent } ?? host
       parent.addSubview(content)
+      if let scene = host.snapshot { host.resnapDescendants(dialogId, in: scene) }
     }
     openBackgroundOverlays.removeValue(forKey: dialogId)?.removeFromSuperview()
     reportPresentedStack()

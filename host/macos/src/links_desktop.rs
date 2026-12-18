@@ -105,20 +105,18 @@ struct MacInlineRuns: Hashable {
 }
 "#);
     }
-    if selected.gradient && selected.native_hints {
-        swift.push_str(include_str!("../../../apple/gradient/NativeGradient.swift"));
+    swift.push_str(if selected.gradient && selected.native_hints {
+        include_str!("../../../apple/gradient/NativeGradient.swift")
     } else {
-        swift.push_str(
-            r#"
+        r#"
 struct NativeGradient {
   @inline(__always) static func current(_ view: AnyObject) -> NativeGradient? { nil }
   @inline(__always) static func clear(_ view: AnyObject) {}
   @inline(__always) static func configure(_ view: AnyObject, _ snapshot: Snapshot, _ id: UInt32) {}
   @inline(__always) func paint(_ owner: CALayer, dark: Bool) {}
 }
-"#,
-        );
-    }
+"#
+    });
     if selected.share {
         swift.push_str(include_str!("../../../apple/swift/ShareRequest.swift"));
         swift.push_str(include_str!("../swift/Share.swift"));
@@ -145,11 +143,10 @@ struct MacFades {
 "#,
         );
     }
-    if selected.transform {
-        swift.push_str(include_str!("../swift/Transform.swift"));
+    swift.push_str(if selected.transform {
+        include_str!("../swift/Transform.swift")
     } else {
-        swift.push_str(
-            r#"
+        r#"
 @MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
@@ -157,9 +154,8 @@ struct MacFades {
   view.frame = frame
   return true
 }
-"#,
-        );
-    }
+"#
+    });
     if selected.layout_transitions && selected.worker_engine {
         header.push_str("bool exact_worker_frame_resized(void *);\n");
         swift.push_str(
@@ -746,20 +742,18 @@ fn emit_multi_window_and_host_command_links(
     } else {
         "let macAccessory = false\n"
     });
-    if retains_window {
-        swift.push_str(include_str!("../swift/KeptWindow.swift"));
+    swift.push_str(if retains_window {
+        include_str!("../swift/KeptWindow.swift")
     } else {
-        swift.push_str(
-            r#"struct MacKeptWindow {
+        r#"struct MacKeptWindow {
   var active: Bool { false }
   var restores: UInt16 { 0 }
 }
 @inline(__always) func settleMacAccessory(_ host: SessionView) {}
 @inline(__always) func hideMacWindowIfKept(_ window: ExactWindow) -> Bool { false }
 @inline(__always) func clearMacReopen(_ window: ExactWindow) {}
-"#,
-        );
-    }
+"#
+    });
     let has_registry = selected.nav_chrome
         || selected.material
         || selected.router
@@ -922,7 +916,7 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
       registry.appHandle = app.appHandle
       _ = registry.openAuxiliaryWindow(
         planData: app.planData, url: url, title: host.window?.title ?? "Exact",
-        size: host.bounds.size.width > 100 ? host.bounds.size : NSSize(width: 680, height: 500),
+        size: host.frame.width > 100 ? host.frame.size : NSSize(width: 680, height: 500),
         targetId: target?.isEmpty == true ? nil : target, reuse: flag, epoch: epoch)
     } else if kind == 2 {
       if !host.isPrimaryWindow {
@@ -1198,11 +1192,10 @@ extension ExactWindow {
         );
     }
 
-    if selected.pointer {
-        swift.push_str(include_str!("../swift/Pointer.swift"));
+    swift.push_str(if selected.pointer {
+        include_str!("../swift/Pointer.swift")
     } else {
-        swift.push_str(
-            r#"struct MacPointerTarget {
+        r#"struct MacPointerTarget {
   var hits: Bool { false }
   var listens: Bool { false }
 }
@@ -1216,9 +1209,8 @@ struct MacPointerInput {
 }
 @inline(__always) func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @inline(__always) func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {}
-"#,
-        );
-    }
+"#
+    });
     swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
         swift.push_str("    if let host = sessionView, let session = host.session {\n");

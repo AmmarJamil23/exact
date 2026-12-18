@@ -160,3 +160,34 @@ fn page_zoom_drains_in_order_and_repeated_geometry_is_idle() {
     assert_eq!(host.resize_viewport::<false>(logical, None), Verdict::Idle);
     assert!(host.take_revision().unwrap().is_none());
 }
+
+#[test]
+fn page_zoom_keeps_native_chain_edges_in_window_points() {
+    use exact_core::layout_seam::LayoutEnv;
+    use exact_engine_api::{SafeAreaInsets, SegmentRect, WindowFrames};
+
+    for zoom in [0.25, 0.5, 1., 1.25, 2., 5.] {
+        let session = SegmentRect::new(0., 0., 800., 600.);
+        let mut frames = WindowFrames {
+            session,
+            content: session,
+            content_safe: SafeAreaInsets {
+                top: 48.,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let env = LayoutEnv {
+            viewport: [800. / zoom, 600. / zoom],
+            safe_area: [48. / zoom, 0., 0., 0.],
+            window_content: Some([32. / zoom, 0., 0., 0.]),
+            screen: Some([24. / zoom, 0., 0., 0.]),
+            ..Default::default()
+        };
+        for root in [48., 64.] {
+            frames.content_safe.top = root;
+            let bands = super::window::appkit_bands(frames, &env);
+            assert_eq!(bands.map(|b| b.insets[0]), [48., 48., root, root, 32., 24.]);
+        }
+    }
+}
