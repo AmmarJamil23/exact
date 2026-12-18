@@ -30,6 +30,7 @@ pub struct RegionTree {
         Vec<Node<Value>>,
         &Instances<Value>,
         &mut Instances<Value>,
+        Option<&exact_core::keyed::tree::Siblings>,
         &crate::Repeated<'_>,
     ) -> Result<(), CoreFault>,
 }

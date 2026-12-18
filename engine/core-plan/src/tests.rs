@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, path::Path};
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
 mod grid;
+#[path = "paint_tests.rs"]
+mod paint_tests;
 
 #[test]
 fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
@@ -85,6 +87,41 @@ pub(crate) fn admit(plan: &Plan) -> Result<Admission, String> {
 
 pub(crate) fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session, String> {
     boot_selected(plan, session_id, space, "/", 0.0, DYNAMIC)
+}
+
+#[test]
+fn mounted_handlers_keep_distinct_programs_across_slot_pages() {
+    use exact_plan::{EventKind, SlotsId};
+    let mut source = String::from(
+        r#"component App
+  state total = 0
+  action set(n: number)
+    total = n
+  action add(n: number)
+    total = total + n
+  view
+    column
+      button "Set" press=set(5) testId="set"
+"#,
+    );
+    for _ in 0..exact_core::slot::PAGE_SIZE {
+        source.push_str("      text \"gap\"\n");
+    }
+    source.push_str("      button \"Add\" press=add(total + 2) testId=\"add\"\n");
+    let plan = contract::compile(&source).unwrap();
+    let mut session = boot(&plan, 1, Constraints::new(20480, 40960)).unwrap();
+    let set = session.target("set").unwrap();
+    let add = session.target("add").unwrap();
+    assert!(add.slot - set.slot >= exact_core::slot::PAGE_SIZE as u32);
+    let stale = exact_core::SlotId {
+        generation: add.generation + 1,
+        ..add
+    };
+    assert_eq!(session.node_site(stale), None);
+    for (site, want) in [(set, 5.), (add, 12.), (add, 26.), (set, 5.)] {
+        session.dispatch(site, EventKind::Press, None).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(want)));
+    }
 }
 
 fn hello() -> Plan {
@@ -1236,6 +1273,56 @@ fn clip_rule_needs_a_literal_on_a_vector_node() {
             missing.get("value.style.clip_rule"),
             Some(&1),
             "{missing:?}"
+        );
+    }
+}
+
+#[test]
+fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
+    use exact_plan::{ActionsId, SlotsId};
+    const TABLES: u128 = DYNAMIC.inspection_tables::<{ u32::MAX }>();
+    let mut plan = contract::compile(
+        r#"component App
+  state n = 0
+  action add
+    n = n + 1
+  action reset
+    n = 0
+  view
+    text "Ready"
+"#,
+    )
+    .unwrap();
+    plan.data.to_mut().extend(Value::Number(7.).to_bytes());
+    let bytes: &'static [u8] = plan.encode().leak();
+    let input = PlanInput::decode_mapped::<TABLES>(bytes).unwrap();
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, DYNAMIC).unwrap();
+    let decoded = admitted.plan();
+    assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
+    assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
+    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert_eq!(decoded.encode(), bytes);
+    plan.each_code(&mut |range| {
+        assert_eq!(decoded.code(range), plan.code(range));
+    });
+    let mut session = admitted
+        .boot(1, Constraints::new(20480, 40960), "/", 0.)
+        .unwrap();
+    drop(admitted);
+    for (id, expected) in [(0, 1.), (0, 2.), (1, 0.), (0, 1.)] {
+        session.action(ActionsId(id), &[]).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(expected)));
+    }
+
+    let pc = plan.actions[1].body.offset as usize;
+    plan.code.to_mut()[pc] = u8::MAX;
+    for offset in [pc as u32, plan.code.len() as u32, u32::MAX] {
+        plan.actions[1].body.offset = offset;
+        let bad: &'static [u8] = plan.encode().leak();
+        let expected = PlanInput::decode::<TABLES>(bad).err().unwrap();
+        assert_eq!(
+            PlanInput::decode_mapped::<TABLES>(bad).err(),
+            Some(expected)
         );
     }
 }

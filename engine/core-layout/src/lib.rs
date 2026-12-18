@@ -73,6 +73,10 @@ fn slot_key(slot: SlotId) -> NodeKey {
     }
 }
 
+// A repeated row can evict its first style before the next row starts.
+// Search twice this many styles during a turn, then keep only the newest eight.
+const KEPT_STYLES: usize = 8;
+
 type ButtonMap = Rc<RefCell<HashMap<NodeKey, (bool, Solver)>>>;
 
 /// Block-only driver without inline text shaping (links `exact-layout` + `exact-layout-block`
@@ -379,6 +383,8 @@ impl CoreLayoutDriver {
         }
         self.txn_active = false;
         self.observations_before = None;
+        self.styled
+            .drain(..self.styled.len().saturating_sub(KEPT_STYLES));
         self.styled_before = None;
         self.intrinsic_before = None;
         self.reservations_before = None;
@@ -774,18 +780,6 @@ impl CoreLayoutDriver {
         self.nodes.find(&slot_key(slot)).and_then(|meta| meta.key)
     }
 
-    /// Record where the solver placed a box, and whether that is in its parent.
-    fn place(&mut self, slot: SlotId, placed_parent: Option<NodeKey>, offset: LayoutPoint) {
-        let Some(meta) = self.nodes.find_mut(&slot_key(slot)) else {
-            return;
-        };
-        meta.placed_parent = placed_parent;
-        meta.placed_offset = offset;
-        let parent = meta.parent;
-        let in_parent = parent.and_then(|p| self.key_of(p));
-        self.set_abs(slot, parent.is_some() && placed_parent != in_parent);
-    }
-
     fn set_abs(&mut self, slot: SlotId, is_abs: bool) {
         if is_abs {
             if self.abs_nodes.insert(slot) && self.txn_active {
@@ -850,22 +844,19 @@ impl CoreLayoutDriver {
                 return Ok(pair);
             }
         }
-        const KEPT: usize = 8;
+        // Reject distinct widths before comparing the entire style.
         let same = |(k, computed, _): &(LayoutKind, Rc<ComputedStyle>, _)| {
-            *k == kind && **computed == *style
+            *k == kind && computed.width == style.width && **computed == *style
         };
         if self.txn_active && self.styled_before.is_none() {
             self.styled_before = Some(self.styled.clone());
         }
         if let Some(at) = self.styled.iter().rposition(same) {
-            if at + 1 != self.styled.len() {
-                let found = self.styled.remove(at);
-                self.styled.push(found);
-            }
+            self.styled[at..].rotate_left(1);
         } else {
             let mut solved = self.box_style(kind, style)?;
             solved.overflow = Overflow::computed_pair(solved.overflow);
-            if self.styled.len() == KEPT {
+            if self.styled.len() == 2 * KEPT_STYLES {
                 self.styled.remove(0);
             }
             self.styled

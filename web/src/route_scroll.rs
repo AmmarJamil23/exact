@@ -16,12 +16,9 @@ fn item_key(plan: &Plan, code: Code) -> bool {
 }
 
 fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
-    projection(plan, code, op, arg).is_some_and(|load| {
-        load.op == Opcode::LoadSlot
-            && plan
-                .router
-                .is_some_and(|id| load.args[0] == u64::from(id.0))
-    })
+    let router = plan.router.map(|id| u64::from(id.0));
+    projection(plan, code, op, arg)
+        .is_some_and(|load| load.op == Opcode::LoadSlot && Some(load.args[0]) == router)
 }
 
 fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
@@ -263,6 +260,7 @@ pub(crate) fn scroll_session(
     private: bool,
     (keep_rows, document_window): (bool, bool),
 ) -> Result<String, String> {
+    use crate::projection::nodes::{disposition, Disposition::Element, SVG};
     use crate::routes::select_template;
     const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:/*frame-record{*/routeOwner(node)/*}else{*/null/*}frame-record*/}";
     let split = crate::routes::split::selected(plan);
@@ -321,15 +319,8 @@ pub(crate) fn scroll_session(
     let runtime = select_template(&runtime, "scroll-task", task);
     let svg = plan.nodes.iter().enumerate().any(|(site, node)| {
         crate::routes::split::pane(plan, site)
-            && exact_kernel_style::NodeType::from_wire(node.node_type).is_some_and(|kind| {
-                matches!(
-                    crate::projection::nodes::disposition(kind),
-                    crate::projection::nodes::Disposition::Element(
-                        _,
-                        crate::projection::nodes::SVG
-                    )
-                )
-            })
+            && exact_kernel_style::NodeType::from_wire(node.node_type)
+                .is_some_and(|kind| matches!(disposition(kind), Element(_, SVG)))
     });
     let runtime = select_template(&runtime, "split-decl", columns);
     let runtime = select_template(&runtime, "split-top", split);
@@ -364,6 +355,11 @@ const node=/*shell-travel{*/routeOpener(document.activeElement,event)/*}else{*/d
         r#"}
 function routeHeading(node=r,within=false){if(/*split-top{*/node.matches('[data-route-top=false]')||/*}else{*//*}split-top*/node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
 function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}private-rows*/()/*continuation{*//*route-scroll{*/,sameVisit/*}else{*//*}route-scroll*//*}else{*//*}continuation*/){let node=routeNode(record.focus/*frame-record{*/,record.focusVisit,record.focusFrame/*}else{*//*}frame-record*/);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
+        if single && task && !keep_rows && !document_window {
+            "if(r.isConnected&&record.scroll?.visit===routeTop()[0])routeScrollRestore(true,true);"
+        } else {
+            ""
+        },
         restore,
         if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
         "}\n",
@@ -383,6 +379,8 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let source = select_template(&source, "private-rows", paths.is_some());
     let source = select_template(&source, "shell-travel", shell_travel);
     let source = select_template(&source, "route-scroll", !kinds.is_empty());
+    let repeats = plan.regions.iter().any(|row| row.kind == RegionKind::Each);
+    let source = select_template(&source, "wide-lookup", single && repeats);
     let source = select_template(&source, "stack-hash", plan.facts.route_options.stack_hash);
     let source = select_template(&source, "split-decl", columns);
     let source = select_template(&source, "split-scroll-reader", split && !kinds.is_empty());

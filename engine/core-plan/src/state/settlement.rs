@@ -3,6 +3,8 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
+use exact_core_data::cell;
+use exact_core_eval::ResourcePart;
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub(super) fn settle(
@@ -632,11 +634,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 };
                 let reads_changed = match &region.rows {
                     Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
-                    None => changed.iter().any(|id| region.reads.contains(id)),
+                    None => region.reads.reads_any(&changed),
                 };
                 if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
+                    // A family aggregate and each page projection read the
+                    // value cell of the resource whose draft they consult.
+                    if DATA && region.rows.is_none() {
+                        for &resource in questions.keys() {
+                            changed.insert(cell(&self.plan, resource, ResourcePart::Value));
+                        }
+                    }
                     let base = region.links.kept.map(|links| rows::Program {
                         page_append: if const { DATA && SELECT & crate::PAGINATED != 0 }
                             && !self.plan.resource_pages.is_empty()
@@ -677,6 +686,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     });
                     let whole;
                     if reads_changed || !outer.is_empty() {
+                        if region.rows.is_none() {
+                            image.siblings = Some(region.reads.candidate(&changed, &locals));
+                        }
                         let kept = match (&region.rows, &program) {
                             (Some((k, rows)), Some(program)) => (k.fns.turn)(
                                 rows.as_ref(),

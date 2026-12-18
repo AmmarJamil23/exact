@@ -526,6 +526,7 @@ fn open_url_links_independently_of_anchors_and_window_controls() {
         let (_, swift) = emit_links(&selected);
         assert_eq!(swift.contains("NSWorkspace.shared.open("), enabled);
         assert_eq!(swift.contains("text.unicodeScalars.append("), enabled);
+        assert!(swift.contains("mutating func consume(_ host: SessionView"));
         assert!(!swift.contains("func appHrefValue("));
         exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
     }
