@@ -257,6 +257,44 @@ component App:
         "",
     ),
     (
+        "branch-leading",
+        r#"component App:
+  state flag = false
+  state a = "20px"
+  state b = "20px"
+  action change:
+    flag = flag ? false : true
+    a = "calc(3rem + 2px)"
+    b = b == "20px" ? "calc(4rem + 3px)" : "calc(5rem + 1px)"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="following" line-height=a
+      text "B" testId="choice" line-height=b
+"#,
+        "calc(4rem + 3px)",
+        "20px",
+    ),
+    (
+        "owned-leading",
+        r#"component App:
+  view:
+    column font-size=20:
+      for item in [1] key=item:
+        Meter()
+component Meter:
+  state height = "calc(2rem + 4px)"
+  action change:
+    height = "calc(3rem + 2px)"
+  view:
+    column:
+      button "Go" testId="go" press=change
+      text "A" testId="owned" line-height=height
+"#,
+        "calc(2rem + 4px)",
+        "20px",
+    ),
+    (
         "invalid-choice-leading",
         r#"component App:
   state height = "20px"

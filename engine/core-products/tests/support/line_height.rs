@@ -439,16 +439,13 @@ fn live_line_height_keeps_linked_calculations_and_theme_tokens() {
                 );
             } else if i > 1 {
                 if generated && i == 5 {
-                    for id in ["broken", "go"] {
-                        let node = find(&mut engine, id);
-                        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                        assert_eq!(engine.run(), Verdict::CommitRefused);
-                        drain_scene(&mut engine, &mut scene);
-                        for node in nodes {
-                            assert_eq!(scene.item(node).unwrap().node.height, 40.);
-                        }
+                    let node = find(&mut engine, "broken");
+                    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                    assert_eq!(engine.run(), Verdict::CommitRefused);
+                    drain_scene(&mut engine, &mut scene);
+                    for node in nodes {
+                        assert_eq!(scene.item(node).unwrap().node.height, 40.);
                     }
-                    return;
                 }
                 let node = find(&mut engine, "go");
                 assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
@@ -909,6 +906,38 @@ macro_rules! columns {
         }
         LINKS
     }};
+}
+
+#[test]
+fn line_height_collects_literals_after_a_branch_and_on_both_paths() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/branch-leading.with.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/branch-leading.plan"
+    )))
+    .unwrap();
+    fn check(mut engine: impl Engine) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        for expected in [71., 86.] {
+            let node = find(&mut engine, "go");
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            drain_scene(&mut engine, &mut scene);
+            for (id, height) in [("following", 53.), ("choice", expected)] {
+                let node = find(&mut engine, id);
+                assert_eq!(scene.item(node).unwrap().node.height, height, "{id}");
+            }
+        }
+    }
+    check(CoreEngine::new(&plan, 7, host()).unwrap());
+    check(product!(plan, LINKS));
+}
+
+#[test]
+fn framed_heights_keep_their_local_initializer_and_writer() {
+    columns!("owned-leading", _base, &["owned"], &[38., 53.]);
 }
 
 #[test]

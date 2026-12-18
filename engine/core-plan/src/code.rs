@@ -695,15 +695,14 @@ mod domain {
             return values.into_iter().try_for_each(add);
         };
         let row = p.slot(slot);
-        if Some(slot) == p.router || row.owner.is_some() || (strict_slots && host_supplied(p, slot))
-        {
-            return None;
-        }
-        // A live height can still read its initializer and other literal writes after
-        // restoration or a computed write makes the set of choices incomplete.
+        // Even an open height may read its local initializer or a literal write.
         let height = b.kind == exact_plan::BindingKind::Style
             && b.id == crate::vocab::StyleId::LineHeight as u16;
-        let mut closed = !(height && host_supplied(p, slot));
+        let mut closed =
+            row.owner.is_none() && !((height || strict_slots) && host_supplied(p, slot));
+        if Some(slot) == p.router || (!closed && (!height || strict_slots)) {
+            return None;
+        }
         match Scan::default().literal(p.code(row.init)) {
             Ok(super::Value::Number(n)) => add(Value::Number(n))?,
             Ok(super::Value::Str(s)) => add(Value::str(p.str(s)))?,
@@ -738,9 +737,13 @@ mod domain {
                         return None;
                     }
                     closed = false;
-                    continue 'writers;
                 }
-                if op == Opcode::StoreSlot && args[0] == u64::from(slot.0) {
+                let stores = match op {
+                    Opcode::StoreSlot => Some(args[0]),
+                    Opcode::Jump if last.is_some() => joined_store(code, args[0]),
+                    _ => None,
+                };
+                if stores == Some(u64::from(slot.0)) {
                     match last.take() {
                         Some(value) => add(value)?,
                         None if height => closed = false,
@@ -751,6 +754,22 @@ mod domain {
             }
         }
         closed.then_some(())
+    }
+
+    // A literal in a non-final arm can reach its store through nested joins.
+    // Stop at the first other instruction so a predicate or a computed operand
+    // cannot supply an alternative for the destination.
+    fn joined_store(code: &[u8], mut target: u64) -> Option<u64> {
+        for _ in 0..super::MAX_CHOICE_DEPTH {
+            let mut r = exact_plan::bytes::Reader::new(code.get(target as usize..)?);
+            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
+            match op {
+                Opcode::Jump if args[0] > target => target = args[0],
+                Opcode::StoreSlot => return Some(args[0]),
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Select the conditional store proof only where a display slot needs it.
