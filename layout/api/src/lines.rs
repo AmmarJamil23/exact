@@ -83,10 +83,18 @@ impl PartialEq for LineGlyph {
 }
 impl Eq for LineGlyph {}
 impl Hash for LineGlyph {
+    #[inline]
     fn hash<H: Hasher>(&self, hasher: &mut H) {
-        self.words().hash(hasher);
-        self.source.hash(hasher);
-        self.position.hash(hasher);
+        let [a, b, c, d, e, f] = self.words();
+        hasher.write_u64((u64::from(a) << 32) | u64::from(b));
+        hasher.write_u64((u64::from(c) << 32) | u64::from(d));
+        hasher.write_u64((u64::from(e) << 32) | u64::from(f));
+        hasher.write_u64(
+            (u64::from(self.position.x.raw() as u32) << 32)
+                | u64::from(self.position.y.raw() as u32),
+        );
+        hasher.write_usize(self.source.start);
+        hasher.write_usize(self.source.end);
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -450,6 +458,7 @@ impl LineTable for InternedLines {
 /// `FragmentArena` (`LLP 1186.004` D3).
 pub trait InlineCacheTable: core::any::Any {
     fn as_any_mut(&mut self) -> &mut dyn core::any::Any;
+    fn evict_node(&mut self, node: NodeKey, arena: &FragmentArena);
     fn close(self: alloc::boxed::Box<Self>, arena: &FragmentArena);
 }
 
@@ -478,6 +487,12 @@ impl InlineCacheSlot {
             .downcast_mut::<T>()
             .expect("mismatched inline cache table type");
         f(table)
+    }
+
+    pub(crate) fn evict_node(&mut self, node: NodeKey, arena: &FragmentArena) {
+        if let Some(table) = self.0.get_mut().as_mut() {
+            table.evict_node(node, arena);
+        }
     }
 
     pub(crate) fn close(&mut self, arena: &FragmentArena) {

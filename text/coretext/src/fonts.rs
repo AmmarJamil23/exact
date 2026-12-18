@@ -418,8 +418,9 @@ impl Fonts {
             return false;
         };
         text.bytes().all(|b| {
-            (0x20..=0x7E).contains(&b)
-                && (mask[(b as usize) >> 6] & (1u64 << ((b as usize) & 63))) != 0
+            matches!(b, b'\n' | b'\r' | b'\t')
+                || ((0x20..=0x7E).contains(&b)
+                    && (mask[(b as usize) >> 6] & (1u64 << ((b as usize) & 63))) != 0)
         })
     }
     /// The catalogue id of a font Core Text reports for a run. The

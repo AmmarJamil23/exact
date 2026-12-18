@@ -803,13 +803,26 @@ impl PageIndex {
                     let slots = Vec::with_capacity(cap);
                     self.dense.push(DenseChunk { slots, live: 0 });
                 }
-                let chunk = self.dense.last_mut().unwrap();
-                if self.dense_len as u128 == number {
-                    chunk.slots.push(slot);
-                    chunk.live += 1;
+                let n = self.dense_len as u128;
+                let entry = if n == number {
+                    slot
+                } else if let Some(s) = self.sparse.as_deref_mut() {
+                    match s.get(n) {
+                        Some(v) => {
+                            s.remove(n);
+                            if s.root == ABSENT {
+                                self.sparse = None;
+                            }
+                            v as u32
+                        }
+                        None => ABSENT,
+                    }
                 } else {
-                    chunk.slots.push(ABSENT);
-                }
+                    ABSENT
+                };
+                let chunk = self.dense.last_mut().unwrap();
+                chunk.slots.push(entry);
+                chunk.live += usize::from(entry != ABSENT);
                 self.dense_len += 1;
             }
             return;

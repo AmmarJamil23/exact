@@ -23,8 +23,13 @@ pub mod no_std_collections {
     pub struct DefaultHasher(u64);
 
     impl DefaultHasher {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
         pub fn new() -> Self {
             Self(0xcbf29ce484222325)
+        }
+        #[inline(always)]
+        fn mix(&mut self, v: u64) {
+            self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(Self::K);
         }
     }
 
@@ -35,17 +40,42 @@ pub mod no_std_collections {
     }
 
     impl core::hash::Hasher for DefaultHasher {
+        #[inline(always)]
         fn finish(&self) -> u64 {
-            self.0
+            self.0 ^ (self.0 >> 32)
         }
-
+        #[inline]
         fn write(&mut self, bytes: &[u8]) {
-            let mut h = self.0;
-            for &b in bytes {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x100000001b3);
+            let mut chunks = bytes.chunks_exact(8);
+            for chunk in &mut chunks {
+                self.mix(u64::from_ne_bytes(chunk.try_into().unwrap()));
             }
-            self.0 = h;
+            let rem = chunks.remainder();
+            if !rem.is_empty() {
+                let mut buf = [0u8; 8];
+                buf[..rem.len()].copy_from_slice(rem);
+                self.mix(u64::from_ne_bytes(buf) ^ ((rem.len() as u64) << 56));
+            }
+        }
+        #[inline]
+        fn write_u8(&mut self, i: u8) {
+            self.mix(u64::from(i));
+        }
+        #[inline]
+        fn write_i32(&mut self, i: i32) {
+            self.mix(u64::from(i as u32));
+        }
+        #[inline]
+        fn write_u32(&mut self, i: u32) {
+            self.mix(u64::from(i));
+        }
+        #[inline]
+        fn write_u64(&mut self, i: u64) {
+            self.mix(i);
+        }
+        #[inline]
+        fn write_usize(&mut self, i: usize) {
+            self.mix(i as u64);
         }
     }
 }

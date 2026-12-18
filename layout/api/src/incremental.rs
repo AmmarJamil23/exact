@@ -920,6 +920,7 @@ impl LayoutJob {
         } else {
             self.state.caches.remove(&key);
             self.state.leaf_memos.remove(&key);
+            self.state.inline_cache.evict_node(key, &self.state.arena);
             self.state.arena.clear_natural(&key);
             if let Some(mut obs) = observed {
                 obs.release_all(&self.state.arena);
