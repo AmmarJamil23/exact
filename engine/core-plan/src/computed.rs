@@ -437,14 +437,8 @@ pub(crate) fn parse_translate_parts_open(text: &str) -> Option<([f32; 2], [f32; 
     };
     let (x, px) = axis(parts.next()?)?;
     let (y, py) = parts.next().map_or(Some((0.0, 0.0)), axis)?;
-    let z = match parts.next() {
-        None => 0.0,
-        Some(token) => parse_pixel_length_open(token)?,
-    };
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(([x, y], [px, py], z))
+    let z = parts.next().map_or(Some(0.0), parse_pixel_length_open)?;
+    parts.next().is_none().then_some(([x, y], [px, py], z))
 }
 
 /// Read one px term between the exact delimiters linked for this declaration.
@@ -926,18 +920,11 @@ impl Declaration {
         let operand = match self {
             Declaration::Set(v) => Some(StyleOperand::binding(*v, written)),
             Declaration::Clear => None,
-            Declaration::Paint(_)
-            | Declaration::PlaceholderColour(_)
-            | Declaration::Palette(_)
-            | Declaration::Gradient(_)
-            | Declaration::Shadows(_)
-            | Declaration::EmptyShadow
-            | Declaration::KeyframeAnims(_)
-            | Declaration::EmptyAnim(_) => return Err(CoreFault::InvalidPlan),
             Declaration::Invalid(detail) => {
                 journal.push(format!("view {view}: {detail}"));
                 None
             }
+            _ => return Err(CoreFault::InvalidPlan),
         };
         turn.set_style_value(site, property, operand)
     }
