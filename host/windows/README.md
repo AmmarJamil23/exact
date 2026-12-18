@@ -297,6 +297,13 @@ check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
 
+Try the same steps with “école”. Here the e and its accent are
+separate characters. Right moves over both. Shift+Left selects both.
+Typing X should give “Xcole”. Undo should restore the letter with
+its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
+and Shift+Right. Check that replacing or restoring the letter also
+replaces or restores its vowel mark.
+
 Repeat with a separate first paragraph containing a direction
 override. The edit can still go through while the word wraps.
 If the override is in the same paragraph as the word, the arrows

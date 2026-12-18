@@ -1447,6 +1447,7 @@ grow = [
   [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
   [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
   [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
+  [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -3720,6 +3721,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
   [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
   [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
   [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
@@ -4007,6 +4009,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [49, "Move direct AppKit rows together through the document bounds and place later updates in that coordinate system (LLP 1253.000 D1)."],
+  [34, "Carry a scroll column through a top inset change in one AppKit view and recheck its mount when siblings change (LLP 1253.000 D1)."],
   [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
   [-2, "Use the pane size comparison for AppKit placement and inspector scroll recovery (LLP 1263.001 D1)."],
   [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],

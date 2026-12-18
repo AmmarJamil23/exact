@@ -50,7 +50,7 @@ extension SessionView {
       MacInspector.move(page, to: parent, id: id, in: snapshot)
       keyViewLoopDirty = true
     }
-    _ = placeMacView(page, grid.snapRect(frame, origin: origin), id, snapshot)
+    _ = placeMacView(page, grid.snapRect(frame, origin: origin, in: parent), id, snapshot)
     let x = origin.x - old.origin.x
     let y = origin.y - old.origin.y
     if old.grid.scale != grid.scale || grid.snap(x) != x || grid.snap(y) != y {

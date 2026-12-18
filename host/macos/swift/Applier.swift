@@ -13,6 +13,14 @@ struct PixelGrid {
     let dy = CGFloat(new.y) - CGFloat(old.y)
     return snap(dx) != dx || snap(dy) != dy
   }
+  // Snap in scene coordinates before converting to the document's local space.
+  @MainActor func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
+    var rect = snapRect(frame, origin: origin)
+    if macosCanShiftDocument, macScrollDocumentNode(parent) != nil {
+      rect.origin.y += parent.bounds.minY
+    }
+    return rect
+  }
   func snapRect(_ frame: CGRect, origin: CGPoint) -> CGRect {
     // Placement already includes the local offset in the absolute origin.
     let x0 = snap(origin.x)
@@ -236,6 +244,8 @@ extension SessionView {
     var reorderedParents = [UInt32]()
     var placementSet = Set<UInt32>()
     var movedParents = Set<UInt32>()
+    var changedColumns: [UInt32] = []
+    var shifts: [UInt32: (dy: CGFloat, rows: [UInt32])] = [:]
     var extentTriggers = Set<UInt32>()
     var scrollExtentDirty = Set<UInt32>()
     let grid = PixelGrid(scale: textScale)
@@ -265,6 +275,11 @@ extension SessionView {
     }
     if !whole {
       var preTriggers = removed
+      if macosHasScroll {
+        for id in removed where views[id].map(isMacScrollView) == true {
+          if let column = snapshot.firstChild(id, only: true) { changedColumns.append(column) }
+        }
+      }
       let children = revision.children
       for r in children.prefix(Int(revision.header.roots)) where snapshot.parent(r) >= 0 {
         preTriggers.append(r)
@@ -275,16 +290,31 @@ extension SessionView {
         | SceneFlag.fieldInput | SceneFlag.fieldChange
       for row in revision.nodes {
         let before = snapshot.node(row.node)
+        // A sibling can change the document mount without changing the column's frame.
+        if macosHasScroll {
+          let old =
+            before?.kind == SceneKind.scroll.rawValue
+            ? snapshot.firstChild(row.node, only: true) : nil
+          let next =
+            row.kind == SceneKind.scroll.rawValue && row.children_count == 1
+            ? children.dropFirst(Int(row.children_offset)).first : nil
+          if old != next {
+            if let old { changedColumns.append(old) }
+            if let next { changedColumns.append(next) }
+          }
+        }
         if before.map({
           ($0.x, $0.y, $0.width, $0.height, $0.flags & SceneFlag.scrolls)
             != (row.x, row.y, row.width, row.height, row.flags & SceneFlag.scrolls)
         }) ?? true {
           extentTriggers.insert(row.node)
         }
+        var sameChildren = true
         if row.children_count > 0 {
           let next = children.dropFirst(Int(row.children_offset)).prefix(Int(row.children_count))
           let oldKids = snapshot.children(row.node)
           let changedKids = !oldKids.elementsEqual(next)
+          sameChildren = !changedKids
           var reparented = false
           if changedKids || row.children_count == 1 {
             for child in next {
@@ -316,6 +346,20 @@ extension SessionView {
         }
         guard let before else { continue }
         if before.generation != row.generation { transitions.placing(self, snapshot, row.node) }
+        if macosCanShiftDocument, !newScale, before.y != row.y,
+          row.kind == SceneKind.box.rawValue || row.kind == SceneKind.button.rawValue
+            || row.kind == SceneKind.pressable.rawValue || row.kind == SceneKind.text.rawValue,
+          (before.generation, before.kind, before.flags, before.x, before.width, before.height)
+            == (row.generation, row.kind, row.flags, row.x, row.width, row.height),
+          let doc = views[row.node]?.superview, let port = macScrollDocumentNode(doc),
+          snapshot.parent(row.node) == Int64(port), sameChildren,
+          row.children_count > 0 || snapshot.firstChild(row.node) == nil
+        {
+          let dy = CGFloat(row.y) - CGFloat(before.y)
+          if (shifts[port]?.dy ?? dy) == dy {
+            shifts[port, default: (dy, [])].rows.append(row.node)
+          }
+        }
         let changed = before.flags ^ row.flags
         if changed & SceneFlag.authoredInert != 0 { inertRoots.append(row.node) }
         if changed & focusFlags != 0
@@ -394,7 +438,25 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
+      // Only a complete set of direct rows can move the document coordinate system.
+      // Merge side-table updates afterwards so controls still receive content changes.
+      if macosCanShiftDocument && resnapRoots.isEmpty {
+        for (port, shift) in shifts {
+          guard shift.rows.count > 1, snapshot.childCount(port) == shift.rows.count,
+            let scroll = views[port], let doc = macScrollDocumentContainer(scroll),
+            snapshot.node(port)?.kind == SceneKind.scroll.rawValue,
+            doc.subviews.count == shift.rows.count,
+            shift.rows.allSatisfy({ snapshot.parent($0) == Int64(port) })
+          else { continue }
+          let surface = hasSurfaces ? placement(port, in: snapshot).grid : grid
+          guard surface.snap(shift.dy) == shift.dy else { continue }
+          doc.setBoundsOrigin(CGPoint(x: 0, y: doc.bounds.minY - shift.dy))
+          set.subtract(shift.rows)
+          set.insert(port)
+        }
+      }
       set.formUnion(changedRoots)
+      for id in changedColumns where snapshot.node(id) != nil { set.insert(id) }
       set.formUnion(revision.presented)
       set.formUnion(revision.raising)
       // Side-table removals (e.g. a field's `Text` row clearing to `""`, or `Paint`/`TextColour`/
@@ -546,7 +608,7 @@ extension SessionView {
         continue
       }
       let (targetParent, frame, absOrigin, surface) = cachedPlacement(id)
-      let snapped = surface.snapRect(frame, origin: absOrigin)
+      let snapped = surface.snapRect(frame, origin: absOrigin, in: targetParent)
       if !whole { transitions.placing(self, snapshot, id) }
       var attachedOrMoved = false
       var placedBeforeAttachment = false
@@ -1104,8 +1166,8 @@ extension SessionView {
     let ids = snapshot.subtree(snapshot.children(id))
     for child in ids {
       guard let view = views[child], !isExternallyHostedAppDialog(self, child) else { continue }
-      let (_, frame, origin, grid) = placement(child, in: snapshot)
-      _ = placeMacView(view, grid.snapRect(frame, origin: origin), child, snapshot)
+      let (target, frame, origin, grid) = placement(child, in: snapshot)
+      _ = placeMacView(view, grid.snapRect(frame, origin: origin, in: target), child, snapshot)
     }
     applyMacGroupedLines(self, snapshot, ids)
     applyMacSectionHeaders(self, snapshot, ids, changed: nil)

@@ -4,6 +4,9 @@
 }
 
 let macosHasDialogs = true
+let macosCanShiftDocument = true
+final class ShiftedDocument: NSView {}
+func macScrollDocumentNode(_ view: NSView) -> UInt32? { view is ShiftedDocument ? 2 : nil }
 @MainActor func isExternallyHostedAppDialog(_ host: SessionView, _ id: UInt32) -> Bool {
   host.dialog == id
 }
@@ -93,23 +96,26 @@ MainActor.assumeIsolated {
     let scene = Snapshot()
     host.snapshot = scene
     let page = NSView()
-    let container = NSView()
+    let container = ShiftedDocument()
     let rule = NSView()
     host.views = [1: page, 2: container, 3: rule]
     host.addSubview(page)
     page.addSubview(container)
     container.addSubview(rule)
+    container.setBoundsOrigin(CGPoint(x: 0, y: 8))
     rule.frame = host.appliedFrame(3, scene)
     precondition(rule.frame.width == 0)
     let id = ExactContentOwnerId(node: 1, generation: 1)
     precondition(host.attachRoute(id, to: pane) && rule.window === sheet)
     precondition(host.placement(1, in: scene).grid.scale == backing)
+    precondition(rule.frame.minY == 8 && host.appliedFrame(3, scene).minY == 8)
     let moved = rule.frame.width
     container.removeFromSuperview()
     let placed = host.appliedFrame(3, scene).width
     page.addSubview(container)
     rule.frame = scene.node(3)!.frame
     precondition(host.detachRoute(id, from: pane) && rule.window === document)
+    precondition(rule.frame.minY == 8)
     let detached = rule.frame.width
     host.dialog = 1
     pane.addSubview(page)

@@ -1487,9 +1487,10 @@ Replace the document before the measurement returns. Its late arrival
 must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
-grapheme boundaries on both sides and require one scalar. For Latin,
-Greek, Cyrillic, Han and kana letters of class L, Right enters from
-the leading edge. For Hebrew and Arabic letters of class R or AL,
+grapheme boundaries on both sides. Require one strong letter and
+limit the grapheme to 64 UTF-16 units. For Latin, Greek, Cyrillic,
+Han and kana letters of class L, Right enters from the leading
+edge. For Hebrew and Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
 turns AL into R. Under [I1](https://www.unicode.org/reports/tr9/#I1)
 and [I2](https://www.unicode.org/reports/tr9/#I2), L ends at an even
@@ -1499,6 +1500,20 @@ change the letter's type. Wait for layout in that case. Preserve
 the new edge and the selection anchor. Keep screen geometry
 unavailable until paint.
 
+[UAX #9 W1](https://www.unicode.org/reports/tr9/#W1) gives
+nonspacing marks the direction of the preceding letter. Accept
+them on the left-to-right letters above. On Hebrew letters U+05D0
+through U+05EA accept one mark from U+05B0 through U+05BC. On
+Arabic letters U+0621 through U+063A and U+0641 through U+064A
+accept one from U+064B through U+0652. Wait for layout on other
+right-to-left combinations and on letters with joiners.
+
+Direction alone cannot predict every trailing hit. At a width of
+six pixels on Windows 11 x64, step left over alef with U+0301 and
+then right. The painted caret stayed after the mark. Using direction
+alone returned it to the start. [Require layout](../host/windows/tests/multiline/reflow.rs)
+in this case and on shin with two identical vowel points.
+
 [Compare both steps](../host/windows/tests/multiline/bidi.rs) with
 painted text at four scales, with and without Shift. Check that a
 step away from an interior edge still waits when the row is unknown.
@@ -1506,7 +1521,9 @@ In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
 press Ctrl+Left after a paste to reach the last word. Move into the
 first letter, select it with Shift and the opposite arrow, then type
 X. Undo and repeat on painted rows. Require the same edit and caret
-in English, Hebrew and Arabic.
+in English, Hebrew and Arabic. Repeat with a decomposed acute accent
+in `école` and the first vowel marks in `סֵפֶר` and `كُتب`.
+Undo must restore the exact sequence and select the entire letter.
 
 On Windows 11 x64, paste a number and 4,096 copies of
 `Latin עברית كتب ` followed by a word. Press Ctrl+Left. For
@@ -1520,11 +1537,11 @@ reached the form before a layout reply. Every caret matched. The
 interval excludes physical input and display refresh. The final
 layout still exceeds the 16 ms echo target.
 
-During unwrapped layout an arrow can use the shared grapheme stops
-between simple letters of the same strong direction. Follow the
-direction of the run. At a field edge allow movement into a
-left-to-right run. Require a single scalar of grapheme break class
-Other on each occupied side of the caret.
+In a single-line field the arrow can also move away from the
+current edge between simple letters of the same strong direction.
+Follow the direction of the run. At a field edge allow movement
+into a left-to-right run. For this check require a single scalar of
+grapheme break class Other on each occupied side of the caret.
 
 For digits and punctuation require left-to-right bounds on both sides.
 Scan past up to 64 printable ASCII characters or marks from the
@@ -1689,6 +1706,19 @@ With an override around earlier text all 20 edits waited in both
 builds. Without controls all 20 went through before layout in both
 builds. All 100 paired caret rectangles matched. The long paragraph
 still exceeds the 16 ms target.
+
+Repeat with the marked letters in `école`, `סֵפֶר` and `كُتب`.
+Open a left-to-right isolate before the mixed text in the Arabic
+case. All 60 replacements reached the form before layout, up from
+zero. Time from paste through GDI flush fell from 184.7 to
+88.6 ms at the median and from 238.0 to 98.2 ms at p95.
+
+With precomposed é all 20 edits went through early in both builds.
+With a directional override on earlier text in the same paragraph,
+all 20 waited in both builds. All 100 paired caret rectangles
+matched. Both controls also ran about 10% faster, so the timings
+include variation between runs. They exclude physical input and
+display refresh.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include
