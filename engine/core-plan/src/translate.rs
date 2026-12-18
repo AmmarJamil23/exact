@@ -37,6 +37,21 @@ pub(super) fn href(s: &str) -> bool {
         })
 }
 
+/// Pair literal outcomes only when both bindings on the node test the same
+/// Boolean slot or settled derive. Slots and derives have separate id spaces.
+pub fn paired_string_choices<'a>(
+    p: &'a exact_plan::Plan,
+    left: &exact_plan::BindingsRow,
+    right: &exact_plan::BindingsRow,
+) -> Option<[(&'a str, &'a str); 2]> {
+    let (left, a) = code::tested_strings::<true>(p, left)?;
+    let (right, b) = code::tested_strings::<true>(p, right)?;
+    if left? != right? {
+        return None;
+    }
+    Some([(a[0].1, b[0].1), (a[1].1, b[1].1)])
+}
+
 /// First role the selected product recognizes. Its image catalogue can differ
 /// from the one compiled into the tool inspecting the plan.
 pub fn role_token(word: &str, images: bool) -> Option<&str> {
@@ -412,7 +427,7 @@ pub(super) fn scene<const SELECT: u32>(
         }
         for binding_id in n.bindings.iter() {
             let b = p.binding(binding_id);
-            if defer_properties {
+            if defer_properties || SELECT & crate::LISTS != 0 && crate::implicit_control_size(&b) {
                 continue;
             }
             let key = binding_name(&b);
@@ -442,12 +457,7 @@ pub(super) fn scene<const SELECT: u32>(
             }
         }
         if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-            crate::lists::cells::rules(
-                p,
-                id,
-                links.style_column.unwrap_or(crate::StyleColumn::Web),
-                &mut rules,
-            );
+            crate::lists::cells::rules(p, id, &links, &mut rules);
         }
         let kind = if let Some(progress) = crate::sites::progress(p, &n) {
             progress

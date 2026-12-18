@@ -588,10 +588,7 @@ extension SessionView {
     }
     return result
   }
-  func refreshAppearance() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
+  func refreshStyles() {
     for id in Set(views.keys).union(layers.keys) { style(id) }
     refreshHeaderGrounds(self)
     refreshMaterialAppearanceHook(self)

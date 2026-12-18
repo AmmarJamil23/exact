@@ -117,7 +117,7 @@ pub use swift_hooks::{
 pub mod resident;
 pub mod seed_patches;
 mod vectors;
-mod wakelock;
+pub mod wakelock;
 const SWIFT_OPTIMIZATION: &str = "-Osize";
 const SWIFT_FRAMEWORKS: &[&str] = &[
     "-framework",
@@ -269,6 +269,7 @@ fn build_at(
             crate::recorded_canvas::check_plan(&compiled.0)
                 .map_err(|error| Failure::finding(error, &fix))?;
         }
+        own.bar_menus = crate::admit::product_menus(&compiled.0)?;
         let mut refusals = crate::admit::product_refusals(&compiled.0, has_canvas, has_world);
         let tier2_promotions = if resident.is_none() && !reference {
             crate::selection::tier2_text_promotions(&compiled.0)
@@ -562,10 +563,9 @@ fn build_at(
         let fold_env = owner.enabled || resident.is_some() || crate::selection::fold_env(&plan);
         viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
-        let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
-        own.bar_menus = bar_menus;
+        own.bar_menus |= reloadable;
         own.arrangement = owner.arrangement;
-        nav_chrome |= bar_menus
+        nav_chrome |= own.bar_menus
             || search
             || crate::selection::navigation_chrome(&plan)
             || native_tab_bar
@@ -848,6 +848,7 @@ fn build_at(
                 &mut registry,
             );
         }
+        own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
         own.emit_image_sizes(
             images,
             selected_inputs,
@@ -991,6 +992,7 @@ fn build_at(
             sharing::Commands {
                 field_drain: field && field_commands,
                 select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
+                replace_text: (reloadable && captured) || sharing::uses_replace_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1213,7 +1215,7 @@ fn build_at(
             &mut registry,
             &mut sources,
             nav_chrome,
-            bar_menus && alerts,
+            own.bar_menus && alerts,
             hrefs
                 && (resident.is_some()
                     || dynamic_core
@@ -1326,6 +1328,7 @@ fn build_at(
             root().join("apple/swift/ApplierTake.swift"),
             root().join("apple/swift/ApplierApply.swift"),
             root().join("apple/swift/Snapshot.swift"),
+            root().join("apple/scene/SceneReads.swift"),
         ]);
         if transport {
             let carrier_prefix = if worker_engine {
