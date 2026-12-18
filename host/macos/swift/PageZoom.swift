@@ -21,7 +21,7 @@ struct MacPageZoom {
 }
 
 @MainActor func applyMacPageZoom(_ host: SessionView, _ kind: UInt32, _ word: UInt32) {
-  if kind == 66 {
+  if kind == 74 {
     host.pageZoom.low = word
     return
   }

@@ -24,8 +24,8 @@ fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
         (54, u32::MAX),
         (55, x),
         (56, y),
-        (66, 0x9999_999a),
-        (67, 0x3ff1_9999),
+        (74, 0x9999_999a),
+        (75, 0x3ff1_9999),
         (3, 0),
     ]));
 }

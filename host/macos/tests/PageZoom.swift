@@ -22,7 +22,7 @@ final class SessionView: NSView {
     let bits = factor.bitPattern
     var pending: TextReplacement?
     let words: [(UInt32, UInt32)] = [
-      (66, UInt32(truncatingIfNeeded: bits)), (67, UInt32(bits >> 32)),
+      (74, UInt32(truncatingIfNeeded: bits)), (75, UInt32(bits >> 32)),
     ]
     for (kind, word) in words {
       precondition(!TextReplacement.consume(&pending, kind, word) { _ in preconditionFailure() })
