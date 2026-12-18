@@ -23,8 +23,10 @@ struct AppWindowUpdates {
     var reveal = MacReveal()
     var url = MacURLCommand()
     var field = MacFieldCommand()
+    var replacement = MacTextReplacement(host, updates.compactMap { $0.kind == 61 ? $0.arg : nil })
     for update in updates {
-      if !field.consume(host, update.kind, update.arg)
+      let selection = field.consume(host, update.kind, update.arg, replacement)
+      if !replacement.consume(host, update.kind, update.arg) && !selection
         && !url.consume(host, update.kind, update.arg)
       {
         if update.kind == 0 {

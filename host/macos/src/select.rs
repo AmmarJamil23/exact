@@ -184,6 +184,7 @@ selection_flags! {
         field_selection: true,
         document_selection: true,
         range_frame: true,
+        replace_text: true,
         context_menus: true,
         multi_window: true,
         host_commands: true,
@@ -227,6 +228,14 @@ selection_flags! {
 }
 
 impl SelectedPlan {
+    pub(crate) fn session_prefix(&self) -> &'static str {
+        if self.worker_engine {
+            "exact_worker_"
+        } else {
+            self.captured.map_or("exact_session_", |c| c.prefix())
+        }
+    }
+
     pub(crate) fn collects_menu_rows(&self) -> bool {
         self.native_hints && (self.context_menus || (self.status_items && self.dialogs))
     }
@@ -294,7 +303,7 @@ fn plan_uses_form_controls(plan: &Plan) -> bool {
 // A custom face excludes only its own family, so custom radios can coexist with plain tabs.
 fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -> bool {
     use exact_plan::BindingKind;
-    if !plan_uses_prop(plan, state) {
+    if !selection::native_property(plan, &[state]) {
         return false;
     }
     let mut has_group = false;
@@ -380,19 +389,14 @@ fn uses_shared_editor(plan: &Plan) -> bool {
         node.node_type == NodeType::TextInput as u8
             && !node.bindings.iter().any(|id| {
                 let b = plan.binding(id);
-                if b.kind != exact_plan::BindingKind::Prop {
-                    return false;
-                }
-                match PropId::from_wire(b.id) {
-                    Some(PropId::SemanticTag) => {
-                        selection::literal_string(plan, b.expr) == Some("textarea")
+                let literal = || selection::literal_string(plan, b.expr);
+                b.kind == exact_plan::BindingKind::Prop
+                    && match PropId::from_wire(b.id) {
+                        Some(PropId::SemanticTag) => literal() == Some("textarea"),
+                        Some(PropId::Type) => literal() == Some("password"),
+                        Some(PropId::Multiple) => true,
+                        _ => false,
                     }
-                    Some(PropId::Type) => {
-                        selection::literal_string(plan, b.expr) == Some("password")
-                    }
-                    Some(PropId::Multiple) => true,
-                    _ => false,
-                }
             })
     })
 }
@@ -403,20 +407,14 @@ pub(crate) fn handles_event(plan: &Plan, node: &NodesRow, event: EventKind) -> b
         .any(|id| plan.handler(id).event == event)
 }
 
-fn plan_uses_prop(plan: &Plan, prop: PropId) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == prop as u16)
-}
-
-// An action prop can forward a press through several component uses.
+// An action prop can forward an event through several component uses.
 // Only the shortest bound prefix for each action can expose a trailing parameter.
-fn takes_mouse_record(plan: &Plan) -> bool {
+fn takes_event_record(plan: &Plan, event: EventKind, values: u32) -> bool {
     let mut pending: Vec<_> = plan
         .handlers
         .iter()
-        .filter(|h| h.event == exact_plan::EventKind::Press)
-        .map(|h| (h.action, h.args.len))
+        .filter(|h| h.event == event)
+        .map(|h| (h.action, h.args.len + values))
         .collect();
     let mut seen = std::collections::BTreeMap::new();
     while let Some((action, bound)) = pending.pop() {
@@ -480,20 +478,21 @@ pub(crate) fn select_with_modules(
     let visual_effects = selection::visual_effects(plan);
     let snap = selection::snap(plan);
     let dialog_commands = exact_core_link::dialog_commands_required(plan);
-    let context_popover = plan_uses_prop(plan, PropId::ContextPopover);
+    let has_prop = |prop| selection::native_property(plan, &[prop]);
+    let context_popover = has_prop(PropId::ContextPopover);
     use exact_plan::EventKind::*;
     let handles =
         |events: &[exact_plan::EventKind]| plan.handlers.iter().any(|h| events.contains(&h.event));
     let context_menus = context_popover || handles(&[Contextmenu]);
-    let tooltips = plan_uses_prop(plan, PropId::Title);
-    let tab_indices = plan_uses_prop(plan, PropId::TabIndex);
-    let return_presses = plan_uses_prop(plan, PropId::ReturnPresses);
-    let retain_focus = plan_uses_prop(plan, PropId::RetainFocus);
-    let menus = plan_uses_prop(plan, PropId::MenuPlacement)
-        || plan_uses_prop(plan, PropId::MenuRemove)
-        || plan_uses_prop(plan, PropId::MenuKeys)
-        || plan_uses_prop(plan, PropId::AccessibilityKeyShortcuts);
-    let shortcuts = plan_uses_prop(plan, PropId::AccessibilityKeyShortcuts);
+    let tooltips = has_prop(PropId::Title);
+    let tab_indices = has_prop(PropId::TabIndex);
+    let return_presses = has_prop(PropId::ReturnPresses);
+    let retain_focus = has_prop(PropId::RetainFocus);
+    let shortcuts = has_prop(PropId::AccessibilityKeyShortcuts);
+    let menus = shortcuts
+        || has_prop(PropId::MenuPlacement)
+        || has_prop(PropId::MenuRemove)
+        || has_prop(PropId::MenuKeys);
     let dialogs = selection::alerts(plan) || dialog_commands || context_popover;
     let form_controls = plan_uses_form_controls(plan);
     let nav_chrome = selection::navigation_chrome(plan);
@@ -527,7 +526,7 @@ pub(crate) fn select_with_modules(
     let video = exact_core_link::plan_uses_video(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
-    let mouse_press = takes_mouse_record(plan);
+    let mouse_press = takes_event_record(plan, Press, 0);
     let has_style = |id: StyleId| {
         plan.bindings
             .iter()
@@ -573,12 +572,13 @@ pub(crate) fn select_with_modules(
             .filter(move |node| handles_event(plan, node, event))
     };
     let listens = |kind: NodeType, event| listeners(event).any(|node| node.node_type == kind as u8);
+    let replace_text =
+        field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
     let field_selection = field
         && (range_frame
-            || exact_core_plan::any_command(plan, |name, _| {
-                matches!(name, "setSelectionRange" | "setRangeText")
-            })
-            || listens(NodeType::TextInput, Selectionchange));
+            || exact_core_plan::any_command(plan, |name, _| name == "setSelectionRange")
+            || listens(NodeType::TextInput, Selectionchange)
+            || (replace_text && takes_event_record(plan, Input, 1)));
     let document_selection = text_selection
         && (range_frame
             || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
@@ -586,9 +586,8 @@ pub(crate) fn select_with_modules(
     let selection_input = field_selection || document_selection;
     // These inputs need both native hints and captured input.
     let shown_input = selection_input || native_views || dialogs || form_controls || context_menus;
-    let scroll_policy = exact_schema::safe_area::SCROLL_PROPERTIES
-        .iter()
-        .any(|&key| plan_uses_prop(plan, key));
+    let scroll_policy =
+        selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = shown_input
         || !plan.route_inspectors.is_empty()
@@ -675,7 +674,7 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         worker_haptics: false,
-        wakelock: false,
+        wakelock: exact_core_plan::wakelock_required(plan),
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
         arrangement: false,
@@ -711,7 +710,8 @@ pub(crate) fn select_with_modules(
     let select_text =
         host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
     let can_focus = select_text
-        || plan_uses_prop(plan, PropId::Autofocus)
+        || replace_text
+        || selection::autofocus(plan)
         || (host_commands
             && exact_core_plan::any_command(plan, |name, argc| name == "focus" && argc != 0));
     let keyboard_focus = keyboard && can_focus;
@@ -729,7 +729,9 @@ pub(crate) fn select_with_modules(
                     .any(|n| n.arm.is_some())
             })
             || (host_commands
-                && exact_core_plan::any_command(plan, |name, _| matches!(name, "focus" | "blur"))));
+                && exact_core_plan::any_command(plan, |name, _| {
+                    matches!(name, "focus" | "blur" | "setRangeText")
+                })));
     archive_plan.mac_reader = worker_engine && webview;
     SelectedPlan {
         worker_engine,
@@ -777,7 +779,7 @@ pub(crate) fn select_with_modules(
             .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None)),
         symbol_paint: has_style(StyleId::SymbolRendering),
         image_events,
-        image_edges: plan_uses_prop(plan, PropId::SafeAreaExtend),
+        image_edges: has_prop(PropId::SafeAreaExtend),
         field,
         recipient_fields: text_input_has(PropId::Multiple),
         markdown_editor,
@@ -786,13 +788,14 @@ pub(crate) fn select_with_modules(
         form_controls,
         tab_strips: plan_uses_segments(plan, "tablist", "tab", PropId::AccessibilitySelected),
         radio_strips: plan_uses_segments(plan, "radiogroup", "radio", PropId::AccessibilityChecked),
-        choice_states: [
-            PropId::AccessibilityChecked,
-            PropId::AccessibilityPressed,
-            PropId::AccessibilitySelected,
-        ]
-        .into_iter()
-        .any(|id| plan_uses_prop(plan, id)),
+        choice_states: selection::native_property(
+            plan,
+            &[
+                PropId::AccessibilityChecked,
+                PropId::AccessibilityPressed,
+                PropId::AccessibilitySelected,
+            ],
+        ),
         vectors,
         transport,
         clock,
@@ -826,6 +829,7 @@ pub(crate) fn select_with_modules(
         field_selection,
         document_selection,
         range_frame,
+        replace_text,
         context_menus,
         multi_window,
         host_commands,
@@ -834,14 +838,12 @@ pub(crate) fn select_with_modules(
         reveal,
         window_commands: exact_core_link::plan_uses_window_commands(plan),
         nav_chrome,
-        navigation_scroll: nav_chrome
-            && scroll
-            && (viewport || plan_uses_prop(plan, PropId::NavigationScroll)),
+        navigation_scroll: nav_chrome && scroll && (viewport || has_prop(PropId::NavigationScroll)),
         header_search: nav_chrome && field && selection::header_search(plan),
         hrefs,
         drag_links: selection::drag_links(plan),
         local_drops: selection::local_drops(plan),
-        spring_links: plan_uses_prop(plan, PropId::Springload),
+        spring_links: has_prop(PropId::Springload),
         material,
         box_shadow,
         gradient: exact_core_link::plan_uses_gradient(plan),

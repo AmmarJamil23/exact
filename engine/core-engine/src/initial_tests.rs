@@ -241,6 +241,53 @@ fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
     );
 }
 
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+    let plan = contract::compile(
+        r#"component App:
+  state visible = false
+  state draft = "a🌊z"
+  action show:
+    visible = true
+    focus("note")
+    setRangeText("note", "x", 1, 3, "end")
+    setRangeText("missing", "skip")
+    setRangeText("note", "backwards", 2, 1)
+  view:
+    column:
+      button "Show" press=show testId="show"
+      if visible:
+        textarea id="note" testId="editor" bind=draft aria-label="Note"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("show"));
+    assert!(host.apply(&Op::Take).starts_with("taken"));
+    assert!(host.engine.take_host_commands().is_empty());
+    let ack = host.last.take().unwrap();
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    let id = host.node("editor");
+    let expected = [
+        HostCommand::Focus(id),
+        HostCommand::ReplaceText(
+            id,
+            Box::new(TextReplacement {
+                text: "x".into(),
+                range: Some([1, 3]),
+                selection: ReplacementSelection::End,
+            }),
+        ),
+    ];
+    assert_eq!(host.engine.take_acknowledged_host_commands(ack), expected);
+    assert!(host.engine.take_host_commands().is_empty());
+}
+
 #[test]
 fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
     use super::{failure_tests::test_host, CoreEngine, KeyboardPolicy};
@@ -298,7 +345,7 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
 fn selection_only_accepts_the_current_editor_and_measured_range() {
     use super::*;
     use crate::failure_tests::{Host, Op};
-    use HostCommand::{RemoveAllRanges, TextRange};
+    use HostCommand::{RemoveAllRanges, ReplaceText, TextRange};
     let plan = contract::compile(
         r#"component App:
   state width = 0
@@ -331,19 +378,19 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
     host.apply(&Op::Press("select"));
     let _ = host.apply(&Op::Take);
     let cmds = host.engine.take_host_commands();
-    let [TextRange(n, a), TextRange(_, b), TextRange(_, selection), TextRange(_, replacement), RemoveAllRanges] =
+    let [TextRange(n, a), ReplaceText(_, b), TextRange(_, selection), ReplaceText(_, replacement), RemoveAllRanges] =
         &cmds[..]
     else {
         panic!("unexpected command order {cmds:?}");
     };
     assert_eq!(*n, node);
     assert_eq!(a.mode, RangeMode::Backward);
-    assert_eq!(a.offsets, Some([1, 3]));
+    assert_eq!(a.offsets, [1, 3]);
     assert_eq!(a.generation, target.generation);
     assert_eq!(a.revision, target.revision);
-    assert_eq!(b.replacement.as_deref(), Some("é"));
-    assert_eq!(selection.offsets, Some([u32::MAX, 2]));
-    assert_eq!(replacement.offsets, Some([1, 3]));
+    assert_eq!(b.text, "é");
+    assert_eq!(selection.offsets, [u32::MAX, 2]);
+    assert_eq!(replacement.range, Some([1, 3]));
     let send = |host: &mut Host, target, request| {
         let event = Event::Native {
             target,

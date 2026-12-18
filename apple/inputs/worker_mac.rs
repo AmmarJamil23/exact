@@ -331,6 +331,7 @@ pub(super) struct WindowRequests {
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<u64>,
     in_flight: bool,
+    pub(super) input_through: Option<u64>,
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
@@ -406,6 +407,11 @@ impl WorkerCore {
         }
         if self.requests.in_flight {
             return;
+        }
+        // Command-only turns can wake AppKit before the mailbox is drained.
+        // Cover only inputs consumed by this projection, never newer queued edits.
+        if let Some(through) = self.requests.input_through.take() {
+            self.meta.0.lock().unwrap().appkit.settle_edits(through);
         }
         // No older frame is holding up publication. A resize without
         // a visual delta must not suppress the next authored transition.
@@ -535,7 +541,7 @@ pub struct WindowBatch {
 /// Release the returned batch after applying its commands, including on window retirement.
 /// A non-null, readable receipt selects just the instant reveals for that scene.
 /// Kind zero carries a dialog command (request zero) or a close decision.
-/// Kind 4 releases a context menu request. Host commands include text range words 62 to 69.
+/// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
 /// Kind 9 releases input following a keyboard shortcut.
 #[cfg(all(exact_native, exact_host_appkit))]
 #[no_mangle]
@@ -554,11 +560,11 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
         return None;
     }
     let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
-    // Word 69 commits a range command. Two replacements can post separate
+    // Word 65 commits a replacement. Two replacements can post separate
     // input turns against the same displayed scene (LLP 1258.001 D3.1).
     let batch = updates
         .iter()
-        .filter(|u| matches!(u, WindowUpdate::Host((69, 3..=6))))
+        .filter(|u| matches!(u, WindowUpdate::Host((65, 0..=3))))
         .nth(1)
         .and(session.worker.as_ref())
         .map(|worker| {
@@ -858,6 +864,7 @@ type FrameReveals = (Acknowledgement, Vec<(u32, u32)>);
 
 #[derive(Default)]
 pub(super) struct Projection {
+    pub(super) edits: BTreeMap<u32, (u32, u64)>,
     #[cfg(all(exact_host_appkit, exact_native))]
     clears_sent: u64,
     #[cfg(all(exact_host_appkit, exact_core_product))]
@@ -984,6 +991,10 @@ pub unsafe extern "C" fn exact_worker_list_placement_v2(
 }
 
 impl Projection {
+    pub(super) fn settle_edits(&mut self, through: u64) {
+        self.edits.retain(|_, (_, sequence)| *sequence > through);
+    }
+
     pub(super) fn take(&mut self) {
         self.visible = self.pending.take();
         #[cfg(any(exact_native, test))]
@@ -1129,7 +1140,8 @@ pub unsafe extern "C" fn exact_worker_field_settled(
     generation: u32,
 ) -> bool {
     let s = &*raw.cast::<WorkerSession>();
-    !matches!(s.edits.get(&node), Some(&(g, _)) if g == generation)
+    let meta = s.meta.0.lock().unwrap();
+    !matches!(meta.appkit.edits.get(&node), Some(&(g, _)) if g == generation)
 }
 
 /// The store can be idle while an edit is still turning into a checkpoint.

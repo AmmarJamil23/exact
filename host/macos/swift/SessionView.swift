@@ -120,6 +120,7 @@ final class SessionView: NSView {
   func retireWindow() {
     guard !retired else { return }
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     retireMacStatusItems(self)
     callsStorage = nil
@@ -134,6 +135,7 @@ final class SessionView: NSView {
 
   func teardownForTermination() {
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     openingKeys.stop()
     shortcutInput.cancel()
@@ -365,6 +367,7 @@ final class SessionView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    syncMacWakelock(self)
     updateWindowTextScale()
     if session != nil { rearmAppClock(self) }
   }
@@ -383,6 +386,7 @@ final class SessionView: NSView {
     guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
     defer {
+      syncMacWakelock(self)
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)
@@ -497,8 +501,11 @@ final class SessionView: NSView {
     var reveal = MacReveal()
     var url = MacURLCommand()
     var field = MacFieldCommand()
+    var replacement = MacTextReplacement(self, commands.compactMap { $0.0 == 61 ? $0.1 : nil })
     for (kind, arg) in commands {
-      if !field.consume(self, kind, arg) && !url.consume(self, kind, arg) {
+      let selection = field.consume(self, kind, arg, replacement)
+      if replacement.consume(self, kind, arg) || selection { continue }
+      if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
     }
@@ -519,7 +526,7 @@ final class SessionView: NSView {
     case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...: reveal.apply(self, arg, kind)
     case 2: focusMacNodeById(arg, notifyEngine: true)
     case 60: selectMacFieldText(self, arg)
-    case 61: clearMacDocumentSelection(self)
+    case 66: clearMacDocumentSelection(self)
     case 3:
       let prevId = activeFocusedMacNodeId()
       let owner = macInputWindow(self)

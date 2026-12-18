@@ -445,7 +445,6 @@ admission! {
     }
     appkit_selection {
         "command.setSelectionRange",
-        "command.setRangeText",
         "command.removeAllRanges",
         "handlers.event.selectionchange",
         "stdlib.rangeFrame",

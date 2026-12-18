@@ -32,6 +32,9 @@ use commands::HostWake;
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
+    pending_shown: VecDeque<(ShownIdentity, u64)>,
+    #[cfg(exact_wakelock)]
+    wakelock: Option<exact_apple_session::WakeRecord>,
     #[cfg(any(test, feature = "worker-haptics"))]
     haptics: Vec<u8>,
     #[cfg(feature = "clipboard-writer")]
@@ -149,7 +152,6 @@ struct WorkerCore {
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
-    pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(all(exact_host_appkit, exact_native))]
     requests: mac::WindowRequests,
@@ -276,9 +278,14 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some(identity) = self.pending_shown.lock().unwrap().pop_front() else {
+                let pending = self.meta.0.lock().unwrap().pending_shown.pop_front();
+                let Some((identity, _sequence)) = pending else {
                     return Verdict::WrongSession;
                 };
+                #[cfg(all(exact_host_appkit, exact_native))]
+                {
+                    self.requests.input_through = Some(_sequence);
+                }
                 #[cfg(exact_mac_reader)]
                 if !self.reader_event_current(&input) {
                     return Verdict::Dropped;
@@ -522,7 +529,6 @@ pub struct WorkerSession {
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
-    pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     output: String,
     error: String,
@@ -530,8 +536,6 @@ pub struct WorkerSession {
     cancelled_queue: VecDeque<Ticket>,
     pending_replies: VecDeque<(WorkerCapability, Reply)>,
     wait_next_take_ms: u64,
-    #[cfg(any(exact_host_appkit, test))]
-    edits: BTreeMap<u32, (u32, u64)>,
     last_scroll_offset: BTreeMap<u32, f64>,
     viewport_height: f64,
 }
@@ -552,7 +556,6 @@ impl WorkerSession {
             fixtures_rx: Arc::new(Mutex::new(None)),
             clock: Arc::new(Mutex::new(SharedClock::new())),
             pending_signals: Arc::new(Mutex::new(VecDeque::new())),
-            pending_shown: Arc::new(Mutex::new(VecDeque::new())),
             pending_kept_seed: Arc::new(Mutex::new(None)),
             output: String::new(),
             error,
@@ -560,8 +563,6 @@ impl WorkerSession {
             cancelled_queue: VecDeque::new(),
             pending_replies: VecDeque::new(),
             wait_next_take_ms: 0,
-            #[cfg(any(exact_host_appkit, test))]
-            edits: BTreeMap::new(),
             last_scroll_offset: BTreeMap::new(),
             viewport_height: 844.0,
         }
@@ -577,15 +578,12 @@ impl WorkerSession {
         let clock = Arc::new(Mutex::new(SharedClock::new()));
         let pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>> =
             Arc::new(Mutex::new(VecDeque::new()));
-        let pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
         let pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let meta_construct = meta.clone();
         let fixtures_construct = fixtures_rx.clone();
         let clock_construct = clock.clone();
         let clock_core = clock.clone();
         let signals_construct = pending_signals.clone();
-        let shown_construct = pending_shown.clone();
         let kept_construct = pending_kept_seed.clone();
         let meta_wake = meta.clone();
 
@@ -642,7 +640,6 @@ impl WorkerSession {
                     fixtures_rx: fixtures_construct,
                     clock: clock_core,
                     pending_signals: signals_construct,
-                    pending_shown: shown_construct,
                     pending_kept_seed: kept_construct,
                     #[cfg(all(exact_host_appkit, exact_native))]
                     requests: mac::WindowRequests::default(),
@@ -692,7 +689,6 @@ impl WorkerSession {
                 fixtures_rx,
                 clock,
                 pending_signals,
-                pending_shown,
                 pending_kept_seed,
                 output: String::new(),
                 error: String::new(),
@@ -700,8 +696,6 @@ impl WorkerSession {
                 cancelled_queue: VecDeque::new(),
                 pending_replies: VecDeque::new(),
                 wait_next_take_ms: 0,
-                #[cfg(any(exact_host_appkit, test))]
-                edits: BTreeMap::new(),
                 last_scroll_offset: BTreeMap::new(),
                 viewport_height,
             },
@@ -817,9 +811,9 @@ impl WorkerSession {
             Ok(rev) => {
                 #[cfg(any(exact_host_appkit, test))]
                 if rev.is_some() {
-                    self.edits
-                        .retain(|_, (_, sequence)| *sequence > published.revision_through);
-                    self.meta.0.lock().unwrap().appkit.take();
+                    let mut meta = self.meta.0.lock().unwrap();
+                    meta.appkit.settle_edits(published.revision_through);
+                    meta.appkit.take();
                 }
                 rev
             }
@@ -1248,34 +1242,33 @@ impl WorkerSession {
             return false;
         };
         #[cfg(any(exact_host_appkit, test))]
-        let editing = matches!(input, Event::Text { .. });
-        #[cfg(all(exact_native, any(exact_host_appkit, test)))]
-        let editing = editing
-            || matches!(
-                input,
-                Event::Native {
-                    kind: exact_scene::NativeEvent::RangeReplacement,
-                    ..
-                }
-            );
+        let editing = match input {
+            Event::Text { .. } => true,
+            #[cfg(exact_native)]
+            Event::Native {
+                kind: exact_scene::NativeEvent::RangeReplacement,
+                ..
+            } => true,
+            _ => false,
+        };
         let event = Event::Shown {
             revision: target.revision,
             generation: target.generation,
             input: Box::new(input),
         };
-        let mut identities = self.pending_shown.lock().unwrap();
-        identities.push_back(identity);
+        // Keep each shown identity and its edit sequence paired with the queued input.
+        let mut meta = self.meta.0.lock().unwrap();
         match worker.post_pointer_coalesced(event) {
-            Ok((_sequence, replaced)) => {
+            Ok((sequence, replaced)) => {
                 if replaced {
-                    // The replaced move's identity is the one before this.
-                    let replaced = identities.len() - 2;
-                    identities.remove(replaced);
+                    meta.pending_shown.pop_back();
                 }
+                meta.pending_shown.push_back((identity, sequence));
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
-                    self.edits
-                        .insert(target.node, (target.generation, _sequence));
+                    meta.appkit
+                        .edits
+                        .insert(target.node, (target.generation, sequence));
                 }
                 if let Some(q) = queued.as_mut() {
                     *q = true
@@ -1283,7 +1276,6 @@ impl WorkerSession {
                 true
             }
             Err(v) => {
-                identities.pop_back();
                 self.error = format!("worker input {v:?}");
                 false
             }

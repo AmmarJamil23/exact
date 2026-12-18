@@ -1478,6 +1478,12 @@ fn selection_commands_on_appkit() {
     for worker in [false, true] {
         exercise_list_fixture(
             worker,
+            "Replacement",
+            include_str!("replacement.contract"),
+            include_str!("ReplacementWindow.swift"),
+        );
+        exercise_list_fixture(
+            worker,
             "Selection",
             include_str!("selection.contract"),
             include_str!("SelectionWindow.swift"),

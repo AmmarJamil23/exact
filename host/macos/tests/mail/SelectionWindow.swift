@@ -25,13 +25,19 @@ extension ExactMacAppDelegate {
       let scene = host.snapshot!
       let id = find(name)!
       let revision = scene.header.revision
-      var words: [(UInt32, UInt32)] = [
-        (62, id), (63, generation ?? scene.node(id)!.generation),
-        (64, UInt32(truncatingIfNeeded: revision)),
-        (65, UInt32(revision >> 32)), (66, UInt32(range.location)), (67, UInt32(NSMaxRange(range))),
-      ]
-      words += replacement.unicodeScalars.map { (68, $0.value) }
-      words.append((69, mode))
+      let start = UInt32(range.location)
+      let end = UInt32(NSMaxRange(range))
+      if mode <= 2 {
+        host.applyMacHostCommands([
+          (67, id), (68, generation ?? scene.node(id)!.generation),
+          (69, UInt32(truncatingIfNeeded: revision)), (70, UInt32(revision >> 32)),
+          (71, start), (72, end), (73, mode),
+        ])
+        return
+      }
+      var words: [(UInt32, UInt32)] = [(61, id), (62, start), (63, end)]
+      words += replacement.unicodeScalars.map { (64, $0.value) }
+      words.append((65, mode - 3))
       host.applyMacHostCommands(words)
     }
     func flushSelection() {
@@ -53,6 +59,27 @@ extension ExactMacAppDelegate {
     let area = scroll.textArea
     let reader = MacParagraph.reader(host.views[find("reader")!] as! SceneTextView)!
     let wave = NSRange(location: 1, length: 2)
+    // Check command-only turns before any selection listener can author another frame.
+    let quiet = host.views[find("quiet")!] as! SceneTextField
+    precondition(window.makeFirstResponder(quiet))
+    until("focus") { quiet.activeEditor != nil && macEditsSettled(host) }
+    let revision = host.snapshot!.header.revision
+    let first = NSRange(location: 0, length: 1)
+    quiet.activeEditor!.insertText("c", replacementRange: NSRange(location: 2, length: 0))
+    until("command-only input") {
+      quiet.draftText == "abc" && quiet.activeEditor?.selectedRange() == first
+        && macEditsSettled(host)
+    }
+    command("quiet", NSRange(location: 1, length: 1), "x", 4)
+    until("command-only replacement") {
+      quiet.draftText == "axc" && quiet.activeEditor?.selectedRange() == first
+        && macEditsSettled(host)
+    }
+    guard host.snapshot!.header.revision == revision else {
+      FileHandle.standardError.write(Data("unexpected revision after quiet edits\n".utf8))
+      fatalError("command-only edits published a frame")
+    }
+
     press("pick")
     until("field offsets and glyphs") {
       field.activeEditor?.selectedRange() == wave && text("result") == "backward"
@@ -117,7 +144,7 @@ extension ExactMacAppDelegate {
     until("reused") { find("draft") != nil }
     let next = (host.views[find("draft")!] as! SceneTextAreaScroll).textArea
     let wrongGeneration = host.snapshot!.node(find("draft")!)!.generation &+ 1
-    command("draft", wave, "stale", 4, generation: wrongGeneration)
+    command("draft", wave, "", 2, generation: wrongGeneration)
     precondition(next.string == "a🌊éz")
     precondition(next !== area && next.selectedRange().length == 0 && !next.editorUndo.canUndo)
     let rich = (host.views[find("rich")!] as! SceneTextAreaScroll).textArea

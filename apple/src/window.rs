@@ -936,21 +936,25 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
-        HostCommand::RemoveAllRanges => (61, 0),
+        HostCommand::RemoveAllRanges => (66, 0),
         HostCommand::TextRange(node, range) => {
             parts.extend([
-                (63, range.generation),
-                (64, range.revision as u32),
-                (65, (range.revision >> 32) as u32),
+                (68, range.generation),
+                (69, range.revision as u32),
+                (70, (range.revision >> 32) as u32),
+                (71, range.offsets[0]),
+                (72, range.offsets[1]),
+                (73, range.mode as u32),
             ]);
-            if let Some([start, end]) = range.offsets {
-                parts.extend([(66, start), (67, end)]);
+            (67, node)
+        }
+        HostCommand::ReplaceText(node, edit) => {
+            if let Some([start, end]) = edit.range {
+                parts.extend([(62, start), (63, end)]);
             }
-            if let Some(text) = range.replacement {
-                parts.extend(text.chars().map(|c| (68, u32::from(c))));
-            }
-            parts.push((69, range.mode as u32));
-            (62, node)
+            parts.extend(edit.text.chars().map(|c| (64, u32::from(c))));
+            parts.push((65, edit.selection as u32));
+            (61, node)
         }
         HostCommand::Blur => (3, 0),
         // Kind 4 releases a context menu request on the worker.
@@ -983,8 +987,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
 }
 
 #[cfg(test)]
-mod tests;
-
+mod command_tests;
 mod controller;
 mod share;
 pub use controller::{

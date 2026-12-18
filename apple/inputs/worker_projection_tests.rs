@@ -19,7 +19,7 @@ unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
 #[test]
 fn range_commands_keep_one_displayed_revision_across_worker_turns() {
     extern "C" fn receive(ctx: *mut c_void, kind: u32, mode: u32, _: bool, _: u64, _: u32) {
-        if kind == 69 && mode >= 3 {
+        if kind == 65 && mode <= 3 {
             unsafe { *ctx.cast::<usize>() += 1 };
         }
     }
@@ -93,6 +93,96 @@ fn range_commands_keep_one_displayed_revision_across_worker_turns() {
         assert!(texts.contains(&"xy".into()));
         assert!(exact_worker_field_settled(s, field.node, field.generation));
         assert!(!replace(3, "1\nz0 1 none measure\nzy"));
+    }
+}
+
+#[cfg(all(exact_host_appkit, exact_native))]
+#[test]
+fn command_only_edits_settle_before_their_window_updates() {
+    extern "C" fn receive(ctx: *mut c_void, kind: u32, arg: u32, _: bool, _: u64, _: u32) {
+        unsafe { (*ctx.cast::<Vec<(u32, u32)>>()).push((kind, arg)) };
+    }
+    let plan = contract::compile(
+        r#"component App:
+  action edit(value: string):
+    setSelectionRange("draft", 0, 1, "backward")
+  view:
+    input id="draft" value="ab" input=edit aria-label="Draft"
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let guard = WorkerGuard(grid_worker(&plan, 13, 16.));
+        let s = guard.0;
+        let wake = attach_wake(s);
+        let frame = take_unsettled(s, &wake);
+        let node = node(&frame, exact_scene::flag::FIELDINPUT);
+        let field = Target::new(frame.header.revision, node.node, node.generation);
+        let shown = visible(s).shown.unwrap();
+        let settled = || exact_worker_field_settled(s, field.node, field.generation);
+        let commands = || {
+            let mut words = Vec::<(u32, u32)>::new();
+            let batch = exact_worker_take_window_updates(
+                s,
+                ptr::null(),
+                ptr::addr_of_mut!(words).cast(),
+                receive,
+            );
+            assert!(batch.is_none());
+            words
+        };
+        let mut queued = false;
+        assert!(exact_worker_text(
+            s,
+            &field,
+            &shown,
+            b"abc".as_ptr(),
+            3,
+            &mut queued
+        ));
+        assert!(queued);
+        settle_ack(s);
+        assert!(commands().is_empty());
+        assert!(!settled(), "the previous frame still needs acknowledgement");
+        assert!(exact_worker_acknowledge(s, &receipt(&frame)));
+        settle_ack(s);
+        let selection = commands();
+        assert_eq!(selection.first(), Some(&(67, field.node)));
+        assert_eq!(selection.last(), Some(&(73, 2)));
+        assert!(
+            settled(),
+            "selection cannot run while its own edit is pending"
+        );
+        assert!(exact_worker_take(s).is_null());
+
+        let hold = (&*s.cast::<WorkerSession>())
+            .worker
+            .as_ref()
+            .unwrap()
+            .hold_revisions();
+        let record = b"1\nx0 1 none measure\nxbc";
+        assert!(exact_worker_native(
+            s,
+            &field,
+            &shown,
+            exact_scene::NativeEvent::RangeReplacement as u32,
+            1,
+            record.as_ptr(),
+            record.len(),
+            &mut queued,
+        ));
+        assert!(queued);
+        settle_ack(s);
+        assert!(
+            !settled(),
+            "the earlier projection cannot cover a later edit"
+        );
+        drop(hold);
+        settle_ack(s);
+        assert_eq!(commands(), selection);
+        assert!(settled());
+        assert!(exact_worker_take(s).is_null());
     }
 }
 
