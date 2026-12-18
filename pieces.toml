@@ -3721,6 +3721,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
   [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
   [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
   [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],

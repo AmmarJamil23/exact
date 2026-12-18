@@ -939,30 +939,18 @@ where
             && changed.is_empty()
             && session.commands().is_empty();
         let mut did_route_change = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let start_write = writes.len();
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        let mut write_pcs = Vec::with_capacity(changed.len());
         for slot in changed {
+            let value = session.slot(slot).unwrap();
+            let write = journal::write(&self.plan, slot, value);
             #[cfg(all(
                 feature = "development",
                 not(exact_core_no_std),
                 not(exact_core_product)
             ))]
-            write_pcs.push(session.last_write_pc(slot));
-            writes.push(journal::write(
-                &self.plan,
-                slot,
-                session.slot(slot).unwrap(),
-            ));
+            let write = self
+                .inspect
+                .locate_write(write, session.last_write_pc(slot));
+            writes.push(write);
             if Some(slot) == self.plan.router {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
@@ -985,12 +973,6 @@ where
         }
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
-        self.attach_write_sources(&mut writes[start_write..], &write_pcs);
         self.apply_window_commit(did_route_change, did_reset, opened_windows);
         Verdict::Accepted
     }
