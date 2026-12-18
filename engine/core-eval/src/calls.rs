@@ -75,7 +75,8 @@ macro_rules! roster {
         })+
     };
 }
-fn text_of(v: &Value) -> Option<Value> {
+/// Apply the plan’s ToString conversion to a known scalar.
+pub fn text_of(v: &Value) -> Option<Value> {
     Some(match v {
         Value::Number(n) => {
             if n.is_finite() && *n >= -9_999_999.0 && *n <= 9_999_999.0 {

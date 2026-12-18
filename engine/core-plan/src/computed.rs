@@ -451,53 +451,67 @@ pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<De
     open_line_height(resolved.as_ref().unwrap_or(value))
 }
 
-pub(crate) fn fixed_code(p: &Plan, code: &[u8], end: exact_plan::Opcode) -> Option<Value> {
-    use exact_core_eval::{op, Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib, Value};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut steps = Vec::new();
-    let mut joined = false;
-    while !reader.is_empty() {
-        let pc = reader.position();
-        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
-        // Select only the template instructions. A product never links the dynamic resolver.
-        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
-            Opcode::Number => op::number,
-            Opcode::Str => op::string,
-            Opcode::BindLocal => op::bind,
-            Opcode::LoadLocal => op::local,
-            Opcode::DropLocal => op::drop_local,
-            Opcode::Neg => op::neg,
-            // Read the operand of the final store without mutating the slot.
-            terminal if terminal == end && reader.is_empty() => op::finish,
-            Opcode::Call if operand == Stdlib::ToString as u64 => {
-                operand = Stdlib::ToString.arity() as u64;
-                exact_core_eval::calls::to_string
+// A write may follow other stores or be inside an inlined helper. Keep the
+// action's local indices, including unknown arguments. Unsupported instructions
+// invalidate the operand stack, so only a self-contained suffix can contribute.
+#[derive(Default)]
+pub(crate) struct Template {
+    locals: Vec<Option<Value>>,
+    stack: Vec<Value>,
+    joined: bool,
+}
+impl Template {
+    pub(crate) fn step(&mut self, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
+        use exact_plan::{
+            Opcode::{BindLocal, Call, Concat, DropLocal, LoadLocal, Neg, Number, Str},
+            Stdlib,
+        };
+        let value = match op {
+            BindLocal => {
+                self.locals.push(self.stack.pop());
+                return Some(());
             }
-            Opcode::Concat => {
-                joined = true;
-                op::concat
+            DropLocal => {
+                self.locals.pop()?;
+                return Some(());
+            }
+            LoadLocal => self.locals.get(arg as usize)?.clone()?,
+            Str => Value::str(p.strings.get(arg as usize)?),
+            Number => Value::Number(f64::from_bits(arg)),
+            Neg => Value::Number(-self.stack.pop()?.as_number()?),
+            Call if arg == Stdlib::ToString as u64 => {
+                exact_core_eval::calls::text_of(&self.stack.pop()?)?
+            }
+            Concat => {
+                self.joined = true;
+                let right = self.stack.pop()?;
+                let left = self.stack.pop()?;
+                exact_core_eval::op::join_text(left.as_str()?, right.as_str()?)?
             }
             _ => return None,
         };
-        steps.push(Step { run, pc, operand });
+        self.stack.push(value);
+        Some(())
     }
-    if !joined {
-        return None;
+
+    pub(crate) fn finish(&mut self) -> Option<Value> {
+        let value = self.stack.pop();
+        self.stack.clear();
+        value
     }
-    exact_core_eval::run(&steps, p, &mut Closed).ok()
+}
+
+pub(crate) fn fixed_code(p: &Plan, code: &[u8]) -> Option<Value> {
+    let mut reader = exact_plan::bytes::Reader::new(code);
+    let mut template = Template::default();
+    while !reader.is_empty() {
+        let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+        if op == exact_plan::Opcode::Return && reader.is_empty() && template.joined {
+            return template.finish();
+        }
+        template.step(p, op, arg)?;
+    }
+    None
 }
 
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.

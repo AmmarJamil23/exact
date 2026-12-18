@@ -342,6 +342,43 @@ component Meter:
         r#"height = "24px""#,
     ),
     (
+        "local-helper-leading",
+        r#"fn named(s: string, unused: string) -> string = `space.${s}`
+component App:
+  state height = "26px"
+  state note = ""
+  action change:
+    let saved = height
+    note = saved
+    height = named("md", "lg")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height=height
+      if true:
+        text "B" testId="mounted" line-height=height
+"#,
+        r#"named("md", "lg")"#,
+        r#"named("sm", "lg")"#,
+    ),
+    (
+        "branch-helper-leading",
+        r#"fn named(s: string, on: bool) -> string = on ? `space.${s}` : "20px"
+component App:
+  state height = "26px"
+  action change:
+    height = named("md", height == "26px")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height=height
+      if true:
+        text "B" testId="mounted" line-height=height
+"#,
+        r#"named("md", height == "26px")"#,
+        r#"named("sm", height == "26px")"#,
+    ),
+    (
         "open-helper-leading",
         r#"fn named(s: string) -> string = `space.${s}`
 component App:

@@ -1008,6 +1008,26 @@ fn persisted_line_height_keeps_its_initial_calculation_and_writer() {
 }
 
 #[test]
+fn height_uses_helper_locals_after_an_earlier_store() {
+    columns!(
+        "local-helper-leading",
+        base,
+        &["direct", "mounted"],
+        &[26., base]
+    );
+}
+
+#[test]
+fn height_uses_the_selected_template_in_a_helper() {
+    columns!(
+        "branch-helper-leading",
+        base,
+        &["direct", "mounted"],
+        &[26., base]
+    );
+}
+
+#[test]
 fn direct_open_height_uses_the_fixed_helpers_metric() {
     columns!(
         "open-helper-leading",

@@ -720,9 +720,7 @@ mod domain {
             _ if height => {
                 closed = false;
                 if TEMPLATES {
-                    if let Some(value) =
-                        crate::computed::fixed_code(p, p.code(row.init), Opcode::Return)
-                    {
+                    if let Some(value) = crate::computed::fixed_code(p, p.code(row.init)) {
                         add(value)?;
                     }
                 }
@@ -737,7 +735,7 @@ mod domain {
             let code = p.code(action.body);
             let mut r = exact_plan::bytes::Reader::new(code);
             let mut last = None;
-            let mut start = 0;
+            let mut template = crate::computed::Template::default();
             while !r.is_empty() {
                 let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
                 if matches!(
@@ -761,15 +759,15 @@ mod domain {
                 }
                 let stores = match op {
                     Opcode::StoreSlot => Some(args[0]),
-                    Opcode::Jump if last.is_some() => joined_store(code, args[0]),
+                    Opcode::Jump if TEMPLATES || last.is_some() => joined_store(code, args[0]),
                     _ => None,
                 };
-                if TEMPLATES && op == Opcode::StoreSlot {
-                    if args[0] == u64::from(slot.0) && last.is_none() {
-                        last = crate::computed::fixed_code(p, &code[start..r.position()], op);
+                if TEMPLATES && template.step(p, op, args[0]).is_none() {
+                    let value = template.finish();
+                    if stores == Some(u64::from(slot.0)) && last.is_none() {
+                        last = value;
                         closed = false;
                     }
-                    start = r.position();
                 }
                 if stores == Some(u64::from(slot.0)) {
                     match last.take() {
@@ -1343,7 +1341,7 @@ pub fn closed_values(
 /// to locals. Evaluate only straight-line templates with the plan's own text
 /// conversions. The emitted guard still compares the entire runtime string.
 pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
-    crate::computed::fixed_code(p, p.code(b.expr), Opcode::Return)
+    crate::computed::fixed_code(p, p.code(b.expr))
 }
 
 /// [`closed_values`] with the selected guard calls and display option matches.
