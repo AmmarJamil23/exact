@@ -939,7 +939,7 @@ extension SessionView: UINavigationControllerDelegate {
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
   func refreshImages() {}
-  func layoutEntries() {}
+  func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
@@ -1332,7 +1332,7 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
         // UIKit shows the selected slot while the stack is still in the previous one.
         "selects-empty-slot",
         "    let entered = adoptOutletNav(",
-        "    selectTab(tbc: tbc, index: selectedTabIndex)\n    let entered = adoptOutletNav(",
+        "    selectTab(tbc: tbc, index: selectedTabIndex, animate: false)\n    let entered = adoptOutletNav(",
         "switch: UIKit selected a tab before its slot held the navigation controller",
     ),
     (
@@ -1398,6 +1398,9 @@ fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
         );
     }
 }
+
+#[path = "navigation/tab_stacks.rs"]
+mod tab_stacks;
 
 #[test]
 fn reorder_viewport_tracks_the_native_row_during_inset_changes() {

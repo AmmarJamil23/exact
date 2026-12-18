@@ -13,16 +13,22 @@ import UIKit
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
     private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
-      guard !position.left else { return }
+      guard !position.left else {
+        stripReader = nil
+        return
+      }
       let x = position.offset.x + position.leading.x
       stripReader = (contentSize, x, position.right, x)
+    }
+
+    private var canRestoreStrip: Bool {
+      !isTracking && !isDragging && !isDecelerating && contentInsetAdjustmentBehavior == .automatic
     }
 
     fileprivate func stripPosition(
       _ sides: UIEdgeInsets, _ previous: inout ViewportScrollInsets.Position?
     ) {
-      guard !isTracking, !isDragging, !isDecelerating, contentInsetAdjustmentBehavior == .automatic
-      else {
+      guard canRestoreStrip else {
         stripReader = nil
         return
       }
@@ -56,11 +62,21 @@ import UIKit
     }
 
     func stripFrame(_ rect: CGRect) -> CGRect {
+      guard stripInsets != .zero || stripReader != nil else { return rect }
       let next = extendedFrame(rect)
-      // The frame can widen before the same pass withdraws the side bands.
-      if stripInsets != .zero && next.width > bounds.width {
-        rememberStripReader(.init(self))
+      guard next.width > bounds.width else { return next }
+      // Widening can clamp two different positions to the same offset.
+      // Read UIKit before the frame changes, while a swipe is still visible.
+      if !canRestoreStrip {
+        stripReader = nil
+        return next
       }
+      if let saved = stripReader {
+        guard saved.size == contentSize,
+          abs(contentOffset.x + adjustedContentInset.left - saved.expected) > 0.5
+        else { return next }
+      }
+      rememberStripReader(.init(self))
       return next
     }
 
@@ -796,3 +812,8 @@ private func sendViewportSample<T: UIView>(
 @inline(__always) private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+
+@MainActor
+func isFixedCoverViewport(_ session: SessionView) -> Bool {
+  session.bounds.size == session.viewport && session.viewportCover
+}

@@ -202,46 +202,36 @@ where
     ) -> Option<exact_core::SlotId> {
         use exact_scene::NativeEvent as E;
         // Finishing an existing drag needs the original mount, even under a modal.
-        if matches!(kind, E::DragEnd | E::LocalLeave) {
-            let id = self.displayed(target, |scene, t| {
-                t.revision != 0
-                    && t.revision <= scene.header.revision
-                    && scene
-                        .item(t.node)
-                        .is_some_and(|i| i.node.generation == t.generation)
-            })?;
-            self.session.as_ref()?.handler(
-                id,
-                if kind == E::DragEnd {
-                    exact_plan::EventKind::Dragend
-                } else {
-                    exact_plan::EventKind::Dragleave
-                },
-            )?;
-            return Some(id);
+        let finish = match kind {
+            E::DragEnd => Some(exact_plan::EventKind::Dragend),
+            E::LocalLeave => Some(exact_plan::EventKind::Dragleave),
+            _ => None,
+        };
+        let id = self.displayed(target, |scene, t| {
+            let Some(item) = scene.item(t.node) else {
+                return false;
+            };
+            let node = &item.node;
+            let current = (1..=scene.header.revision).contains(&t.revision);
+            if !current || node.generation != t.generation {
+                return false;
+            }
+            if finish.is_some() {
+                return true;
+            }
+            let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
+                || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                    && node.kind == Kind::Field as u32;
+            let refused = &self.receiver.refused;
+            node.flags & exact_scene::flag::DISABLED == 0
+                && (node.kind != Kind::NativeView as u32
+                    || refused.binary_search(&target.revision).is_err())
+                && (!scene.inert(t.node) || chrome && scene.accepts_target(t))
+        })?;
+        if let Some(handler) = finish {
+            self.session.as_ref()?.handler(id, handler)?;
         }
-        self.displayed(target, |scene, t| {
-            let held = scene.header.revision;
-            t.revision != 0
-                && t.revision <= held
-                && scene.item(t.node).is_some_and(|i| {
-                    i.node.generation == t.generation
-                        && i.node.flags & exact_scene::flag::DISABLED == 0
-                        && (i.node.kind != Kind::NativeView as u32
-                            || self
-                                .receiver
-                                .refused
-                                .binary_search(&target.revision)
-                                .is_err())
-                })
-                && (!scene.inert(t.node)
-                    || ((kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some())
-                        || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                            && scene.item(t.node).is_some_and(|item| {
-                                item.node.kind == exact_scene::Kind::Field as u32
-                            }))
-                        && scene.accepts_target(t))
-        })
+        Some(id)
     }
 
     pub(super) fn displayed(
@@ -255,26 +245,41 @@ where
             return None;
         }
         if self.view.status.dirty() && self.plan.router.is_some() {
-            // A timer or reply can require settlement without changing any scene row.
-            // Input sees the latest snapshot, including a revision awaiting its receipt.
-            let base = s.core().scene_base();
-            if !self.view.status.routed() && base.head == base.frozen.unwrap_or(base.acknowledged) {
-                return Some(id);
+            // A design replacement discards the base and requires a fresh walk.
+            if self.view.last.is_some() {
+                let base = s.core().scene_base();
+                if !self.view.status.routed()
+                    && base.head == base.frozen.unwrap_or(base.acknowledged)
+                {
+                    return Some(id);
+                }
+                #[cfg(exact_native)]
+                return self.with_input_scene(|scene| {
+                    target.revision = scene.header.revision;
+                    accepts(scene, &target).then_some(id)
+                })?;
             }
-            let projection = self.view.sites.project::<EDITS>(
+            let tables = self.view.sites.project::<EDITS>(
                 &s.style_reader(),
                 &self.view.entries,
                 &mut self.view.numbers.clone(),
             );
-            let tables = projection.ok()?.tables;
-            let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
             #[cfg(exact_native)]
-            fresh.walked(tables).ok()?;
+            {
+                let mut producer =
+                    Producer::new(self.view.scene.session(), self.view.generation).ok()?;
+                producer.walked(tables.ok()?.tables).ok()?;
+                target.revision = producer.snapshot().header.revision;
+                return accepts(producer.snapshot(), &target).then_some(id);
+            }
             #[cfg(not(exact_native))]
-            fresh.make(None, &tables).ok()?;
-            let shown = fresh.snapshot();
-            target.revision = shown.header.revision;
-            return accepts(&shown, &target).then_some(id);
+            {
+                let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
+                fresh.make(None, &tables.ok()?.tables).ok()?;
+                let shown = fresh.snapshot();
+                target.revision = shown.header.revision;
+                return accepts(&shown, &target).then_some(id);
+            }
         }
         Some(id)
     }

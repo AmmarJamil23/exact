@@ -222,6 +222,12 @@ extension SessionView {
       var scrolls = Set((geometry + removed).compactMap(scrollAncestor))
     #endif
     #if NAV_CHROME
+      let nativeScrollRemoved =
+        nativeViewType(self) != nil
+        && removed.contains {
+          views[$0].map { affectsNativeRootScroll(self, $0) }
+            ?? (snapshot.node($0)?.kind == SceneKind.nativeview.rawValue)
+        }
       var removedChromeItemRoutes = Set<UInt32>()
       let trackReadouts = chromeReadoutsEnabled(self)
       for r in revision.removals
@@ -511,6 +517,7 @@ extension SessionView {
     orderIndex = [:]
     orderKeeps.removeAll(keepingCapacity: true)
     var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
+    var nativeParentChanged = false
     for id in mountOrder(ordered + tailOrdered + frames)
     where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {
       let framing = frameSet.contains(id)
@@ -535,6 +542,9 @@ extension SessionView {
           self.reordered(parent)
         }
       #endif
+      let nativeBefore = views[id].flatMap {
+        affectsNativeRootScroll(self, $0) ? $0.superview : nil
+      }
       let mountedTarget = mount(
         id, ordering: orderSet.contains(id), tail: tailSet.contains(id),
         framing: framing, skipOrder: skipOrder, lastView: &lastView,
@@ -544,6 +554,12 @@ extension SessionView {
           shortened.append(port)
         }
       #endif
+      if !nativeParentChanged, let mountedView = views[id],
+        affectsNativeRootScroll(self, mountedView),
+        mountedView.superview !== nativeBefore
+      {
+        nativeParentChanged = true
+      }
       #if SCROLL && VIEWPORT && NAV_CHROME
         // A reparented group carries its lists without remounting them.
         if !checkScrollRoutes, previousParent !== mountedTarget, let mounting,
@@ -625,7 +641,9 @@ extension SessionView {
             ? outlets
             : outlets.union(
               navigationAncestors.compactMap { $0.value.isDisjoint(with: changed) ? nil : $0.key })
-          if navChanged || navContainer || !affected.isEmpty {
+          if navChanged || navContainer || !affected.isEmpty
+            || !frameSet.isDisjoint(with: navigation.keys)
+          {
             if whole {
               navigationAncestors.removeAll()
             } else {
@@ -634,7 +652,9 @@ extension SessionView {
             layoutEntries()
           }
         #else
-          if navChanged || navContainer { layoutEntries() }
+          if navChanged || navContainer || !frameSet.isDisjoint(with: navigation.keys) {
+            layoutEntries()
+          }
         #endif
       }
     #endif
@@ -703,8 +723,13 @@ extension SessionView {
             + revision.removals.filter { $0.table == SceneTable.covered.rawValue }.map {
               UInt32(truncatingIfNeeded: $0.key)
             })
+      let nativeScrollChanged =
+        nativeScrollRemoved || nativeParentChanged
+        || (nativeViewType(self) != nil
+          && (touched.contains { snapshot.node($0)?.kind == SceneKind.nativeview.rawValue }
+            || revision.removals.contains { $0.table == SceneTable.nativeviewdata.rawValue }))
       let chromeChanged =
-        navChanged || !replaced.isEmpty || !revision.chrome.isEmpty
+        navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || nativeScrollChanged
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
       var itemRoutes = removedChromeItemRoutes.union(readoutRoutes)
       for row in revision.chrome_items { itemRoutes.insert(row.route) }
@@ -1135,15 +1160,6 @@ extension SessionView {
     if n.kind == SceneKind.text.rawValue { drawn.size = frame.size }
     return (resolved, drawn)
   }
-  func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
-    guard
-      layer.superlayer !== parent
-        || parent.sublayers.flatMap({ s in
-          s.firstIndex(of: upper).map { $0 > 0 && s[$0 - 1] === layer }
-        }) != true
-    else { return }
-    parent.insertSublayer(layer, below: upper)
-  }
   private func position(
     _ item: AnyObject, in container: AnyObject, _ children: @autoclosure () -> [AnyObject]
   ) -> Int? {
@@ -1363,6 +1379,8 @@ private func frameNewNativeView<T: UIView>(_: T, _: UIView, _: CGRect) -> Bool {
 private func retireNativeView<T: UIView>(_: T, _: UIView) {}
 @inline(__always)
 private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always)
+private func affectsNativeRootScroll<T: UIView>(_: T, _: UIView) -> Bool { false }
 @inline(__always)
 private func materialFace<T: UIView>(_: T, _: UInt32) {}
 @inline(__always)

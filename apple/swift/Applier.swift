@@ -570,7 +570,11 @@ final class SessionView: UIView {
       #if ROUTED_PAINT
         if changed { navigationAncestors.removeAll() }
       #endif
-      if !navigation.isEmpty { layoutEntries() }
+      // Covered routes use the full bounds. UIKit adjusts their scroll insets, and
+      // scheduleViewportUpdate still updates any layout that reads the changed edges.
+      if !navigation.isEmpty {
+        layoutEntries(containersOnly: !changed && isFixedCoverViewport(self))
+      }
     #endif
     #if RESIDENT
       // The listener sized the first scene.
@@ -821,6 +825,15 @@ final class SessionView: UIView {
     let base = bodyTextFont(self, body, size)
     return resolveFontFamilyHook(self, id, styledFont(id, base))
   }
+  func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
+    guard
+      layer.superlayer !== parent
+        || parent.sublayers.flatMap({ s in
+          s.firstIndex(of: upper).map { $0 > 0 && s[$0 - 1] === layer }
+        }) != true
+    else { return }
+    parent.insertSublayer(layer, below: upper)
+  }
 }
 @inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
@@ -883,8 +896,8 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func closeWakelock<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
-
 @inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
+@MainActor @inline(__always) private func isFixedCoverViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)
   -> UIFont
 { f }
