@@ -207,6 +207,11 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             }
             Cause::Event(Event::Press { node }) => (*node, None),
             Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
+            Cause::Event(Event::Pick { node, wire }) => {
+                let target = label(*node);
+                let cancel = wire.is_none();
+                return (Input::Pick { target, cancel }, action());
+            }
             Cause::Event(Event::Field { .. }) => return other("field"),
             Cause::Event(Event::Shown { .. }) => return other("shown"),
             Cause::Event(Event::Observed { .. }) => return other("observed"),

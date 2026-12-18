@@ -60,6 +60,10 @@ pub enum Input {
     Open {
         url: String,
     },
+    Pick {
+        target: String,
+        cancel: bool,
+    },
     ContextMenu {
         target: String,
     },
@@ -181,6 +185,9 @@ impl Display for Input {
                     "keyboard height {}",
                     points.as_deref().unwrap_or("clear")
                 )
+            }
+            Input::Pick { target, cancel } => {
+                write!(f, "pick {target}{}", if *cancel { " cancel" } else { "" })
             }
             Input::ContextMenu { target } => write!(f, "contextmenu {target}"),
             Input::Press { target } => write!(f, "press {target}"),

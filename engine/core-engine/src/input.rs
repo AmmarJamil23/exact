@@ -353,6 +353,16 @@ where
             #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
             Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
+            #[cfg(all(
+                feature = "development",
+                not(any(exact_core_no_std, exact_core_product))
+            ))]
+            Event::Pick { node, wire } => self.authored_pick(*node, wire.as_deref(), writes),
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(feature = "development"), exact_core_product)
+            ))]
+            Event::Pick { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
                     return Verdict::AppRefused;
@@ -367,36 +377,27 @@ where
                 Verdict::Accepted
             }
             Event::Press { node } | Event::Text { node, .. } | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Input, Press};
-                let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
+                use exact_plan::EventKind::{Change, Input, Press};
+                let reader = session.reader();
+                let Some(id) = reader.resolve(*node) else {
                     return Verdict::CommitRefused;
                 };
-                {
-                    let reader = session.reader();
-                    if self.view.slot_inert(&reader, id) || self.view.slot_disabled(&reader, id) {
-                        return Verdict::Dropped;
-                    }
+                if self.view.slot_inert(&reader, id) || self.view.slot_disabled(&reader, id) {
+                    return Verdict::Dropped;
                 }
+                drop(reader);
                 let (kind, payload) = if let Event::Text { text, .. } = event {
                     #[cfg(any(not(exact_core_product), exact_date_input))]
-                    let date_or_time = self
-                        .view
-                        .sites
-                        .site(session.core(), id)
-                        .map(|(k, _)| k)
-                        .filter(|k| matches!(k, Kind::Date | Kind::Time));
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    if let Some(node_kind) = date_or_time {
-                        return self.dispatch_date_or_time_text(id, node_kind, text, writes);
+                    if let Some((kind @ (Kind::Date | Kind::Time), _)) =
+                        self.view.sites.site(session.core(), id)
+                    {
+                        return self.dispatch_date_or_time_text(id, kind, text, writes);
                     }
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    let session = self.session.as_ref().expect("mounted target");
-                    let has_input = session.handler(id, Input).is_some();
-                    let has_change = session.handler(id, exact_plan::EventKind::Change).is_some();
-                    let kind = if !has_input && has_change {
-                        exact_plan::EventKind::Change
-                    } else {
-                        Input
+                    let control =
+                        carried::control_type_of(&self.plan, &self.view.sites, session, id);
+                    let kind = match session.handler(id, Input) {
+                        None if session.handler(id, Change).is_some() => Change,
+                        _ => Input,
                     };
                     #[cfg(all(
                         feature = "development",
@@ -404,15 +405,7 @@ where
                         not(exact_core_product)
                     ))]
                     let kind = self.authored_kind(id, kind);
-                    let value = if crate::carried::control_type_of(
-                        &self.plan,
-                        &self.view.sites,
-                        session,
-                        id,
-                    )
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("range"))
-                    {
+                    let value = if control.is_some_and(|t| t.eq_ignore_ascii_case("range")) {
                         match text.trim().parse::<f64>() {
                             Ok(n) if n.is_finite() => Value::Number(n),
                             _ => return Verdict::CommitRefused,
