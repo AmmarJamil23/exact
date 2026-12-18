@@ -2,28 +2,14 @@
 // (LLP 1183.008.007 U6, LLP 1183.009 O7/O11, LLP 1229 D4 Slice 2).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  rmdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import * as fs from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ownManifest, seedLock } from './new.mjs';
 import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
 /** A delivery may compile data from dist even when the web page writes elsewhere. */
 function collectTree(root, mode, output, dir = root, out = new Map()) {
-  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   for (const entry of entries) {
@@ -33,7 +19,7 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules' || entry.name === '.DS_Store')) continue;
     const reserved = rel.toLowerCase();
     if ((reserved === 'engine' || reserved === 'target') &&
-        (rel === reserved || lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === lstatSync(full).ino)) continue;
+        (rel === reserved || fs.lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === fs.lstatSync(full).ino)) continue;
     if (entry.isDirectory()) {
       if (mode === 'preview' && /^(web\/)?dist(-kept)?$/.test(rel)) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
@@ -42,7 +28,7 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     } else if (mode === 'existing') {
       out.set(rel, entry.isSymbolicLink() ? 'link' : 'file');
     } else if (entry.isFile()) {
-      out.set(rel, readFileSync(full));
+      out.set(rel, fs.readFileSync(full));
     } else if (mode === 'delivery') {
       throw new Error(`cannot freeze ${rel} for delivery; fix: replace the link or special file with an ordinary file`);
     }
@@ -52,20 +38,20 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
 
 /** Refresh Cargo’s mtime fingerprint when either bytes or executable bits change. */
 function writeIfChanged(file, bytes, execute) {
-  const current = lstatSync(file, { throwIfNoEntry: false });
+  const current = fs.lstatSync(file, { throwIfNoEntry: false });
   const sameMode = execute === undefined || (current?.mode & 0o111) === execute;
-  if (current?.isFile() && sameMode && readFileSync(file).equals(bytes)) return false;
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, bytes);
-  if (execute !== undefined) chmodSync(file, 0o644 | execute);
+  if (current?.isFile() && sameMode && fs.readFileSync(file).equals(bytes)) return false;
+  fs.mkdirSync(dirname(file), { recursive: true });
+  fs.writeFileSync(file, bytes);
+  if (execute !== undefined) fs.chmodSync(file, 0o644 | execute);
   return true;
 }
 
 function ensureSymlink(linkPath, target) {
-  const current = lstatSync(linkPath, { throwIfNoEntry: false });
-  if (current?.isSymbolicLink() && resolve(dirname(linkPath), readlinkSync(linkPath)) === target) return;
-  if (current) rmSync(linkPath, { recursive: true });
-  symlinkSync(target, linkPath);
+  const current = fs.lstatSync(linkPath, { throwIfNoEntry: false });
+  if (current?.isSymbolicLink() && resolve(dirname(linkPath), fs.readlinkSync(linkPath)) === target) return;
+  if (current) fs.rmSync(linkPath, { recursive: true });
+  fs.symlinkSync(target, linkPath);
 }
 
 // Preserve mtimes for Cargo. Turn workspace members into standalone games for the same locked build.
@@ -73,25 +59,25 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
-  mkdirSync(dstDir, { recursive: true });
+  fs.mkdirSync(dstDir, { recursive: true });
 
   const target = join(srcDir, 'target');
-  const output = existsSync(target) ? relative(realpathSync(srcDir), realpathSync(target)).split(sep).join('/') : null;
+  const output = fs.existsSync(target) ? relative(fs.realpathSync(srcDir), fs.realpathSync(target)).split(sep).join('/') : null;
   if (output === '') throw new Error('target points at game source; use a separate Cargo output directory');
   const files = collectTree(srcDir, delivery ? 'delivery' : 'preview', output);
-  const engineRoot = realpathSync(game.engine);
+  const engineRoot = fs.realpathSync(game.engine);
 
   if (!game.own) {
     const commit = engineCommit ?? execFileSync('git', ['-C', engineRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    const workspace = Bun.TOML.parse(readFileSync(join(engineRoot, 'game/Cargo.toml'), 'utf8'));
+    const workspace = Bun.TOML.parse(fs.readFileSync(join(engineRoot, 'game/Cargo.toml'), 'utf8'));
     const rawManifest = files.get('Cargo.toml')?.toString('utf8');
     if (!rawManifest) {
       throw new Error(`snapshot source ${srcDir} is missing Cargo.toml`);
     }
     files.set('Cargo.toml', Buffer.from(ownManifest(rawManifest, workspace, commit), 'utf8'));
     const toolchainPath = join(engineRoot, 'rust-toolchain.toml');
-    if (existsSync(toolchainPath)) {
-      files.set('rust-toolchain.toml', readFileSync(toolchainPath));
+    if (fs.existsSync(toolchainPath)) {
+      files.set('rust-toolchain.toml', fs.readFileSync(toolchainPath));
     }
     files.delete('Cargo.lock');
   }
@@ -107,17 +93,17 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   for (const [prev, kind] of collectTree(dstDir, 'existing')) {
     const path = join(dstDir, prev);
     if (kind === 'directory') {
-      if (!readdirSync(path).length) rmdirSync(path);
+      if (!fs.readdirSync(path).length) fs.rmdirSync(path);
     } else if (kind === 'link' || (!files.has(prev) && (game.own || prev !== 'Cargo.lock'))) {
-      rmSync(path, { force: true });
+      fs.rmSync(path, { force: true });
       filesDeleted += 1;
     }
   }
 
   for (const [rel, bytes] of files) {
-    const execute = delivery && !rel.endsWith('/') ? lstatSync(join(srcDir, rel)).mode & 0o111 : undefined;
+    const execute = delivery && !rel.endsWith('/') ? fs.lstatSync(join(srcDir, rel)).mode & 0o111 : undefined;
     record(rel, bytes, execute);
-    if (rel.endsWith('/')) mkdirSync(join(dstDir, rel), { recursive: true });
+    if (rel.endsWith('/')) fs.mkdirSync(join(dstDir, rel), { recursive: true });
     else if (writeIfChanged(join(dstDir, rel), bytes, execute)) filesChanged += 1;
   }
 
@@ -125,12 +111,12 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     // A path dependency can move without changing the workspace lock. Ask
     // Cargo which packages this standalone manifest reaches on each capture.
     const path = join(dstDir, 'Cargo.lock');
-    const before = existsSync(path) ? readFileSync(path) : null;
+    const before = fs.existsSync(path) ? fs.readFileSync(path) : null;
     const frozen = readGame(dstDir);
     checkCargo(frozen.dir, env);
     const packages = seedLock(frozen.dir, engineRoot, env);
-    const lock = readFileSync(path);
-    const engineLock = readFileSync(join(engineRoot, 'game/Cargo.lock'), 'utf8');
+    const lock = fs.readFileSync(path);
+    const engineLock = fs.readFileSync(join(engineRoot, 'game/Cargo.lock'), 'utf8');
     assertLock(Bun.TOML.parse(lock.toString()).package, Bun.TOML.parse(engineLock).package);
     // The member itself is the one engine package deliberately copied outside the checkout.
     sourced(frozen, packages.filter(p => p.manifest !== frozen.file));
@@ -155,11 +141,11 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
 // Keep generations immutable for rollback and witness runs.
 export function copyGenerationArtifacts(entries, genDir) {
   const outDir = resolve(genDir);
-  mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(outDir, { recursive: true });
   const copied = entries.map(({ from, to }) => {
     const dest = join(outDir, to);
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(from, dest);
+    fs.mkdirSync(dirname(dest), { recursive: true });
+    fs.copyFileSync(from, dest);
     return dest;
   });
   return { genDir: outDir, files: copied };
