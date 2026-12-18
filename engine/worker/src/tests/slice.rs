@@ -620,7 +620,7 @@ fn repaired_revision_wakes_and_publishes_after_draining_an_earlier_error() {
         let done = {
             let s = w.shared.state.lock().unwrap();
             s.queue.is_empty()
-                && s.active.is_none()
+                && s.active.is_empty()
                 && s.published.notifications.iter().any(|n| {
                     matches!(
                         n,

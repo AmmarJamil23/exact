@@ -5,7 +5,7 @@ use exact_apple_session::{
     SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Mailbox, Notification, Worker};
+use exact_engine_worker::{Coalesced, Mailbox, Notification, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -165,9 +165,23 @@ struct WorkerCore {
     modules: modules::Publisher,
     live_scroll_nodes: BTreeSet<u32>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
+    delivery_pending: bool,
 }
 
 impl WorkerCore {
+    fn settle_and_forget(&mut self) {
+        let now = self.loaded.now();
+        self.loaded.settle(now);
+        self.loaded.forget_turns(self.loaded.next_turn_index());
+    }
+    fn finish_deliveries(&mut self, refresh: bool) {
+        if std::mem::take(&mut self.delivery_pending) {
+            self.settle_and_forget();
+            if refresh {
+                self.refresh_meta();
+            }
+        }
+    }
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
         self.recovery.resume();
@@ -361,41 +375,34 @@ impl Engine for WorkerCore {
         self.modules.committed(v);
         #[cfg(all(exact_host_appkit, exact_native))]
         self.finish_window_input(v);
-        let now = self.loaded.now();
-        self.loaded.settle(now);
-        self.loaded.forget_turns(self.loaded.next_turn_index());
+        self.settle_and_forget();
         self.refresh_meta();
         v
     }
 
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        self.finish_deliveries(true);
         self.apply_pending_fixtures();
         self.loaded.sync(question)
     }
 
     fn deliver(&mut self, capability: &Self::Capability, reply: Reply) -> Verdict {
-        self.new_input();
-        self.advance_loader_clock();
+        if !std::mem::replace(&mut self.delivery_pending, true) {
+            self.new_input();
+            self.advance_loader_clock();
+        }
         #[cfg(exact_mac_modules)]
         if let Some(answer) = capability.module {
             return self.deliver_module(answer, reply);
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
-            let verdict = self.loaded.engine.deliver(ticket, reply);
-            let now = self.loaded.now();
-            self.loaded.settle(now);
-            self.loaded.forget_turns(self.loaded.next_turn_index());
-            self.refresh_meta();
-            return verdict;
+            return self.loaded.engine.deliver(ticket, reply);
         }
         let Some(exchange) = self.live_exchanges.remove(&capability.ticket) else {
             return Verdict::Dropped;
         };
-        let v = self.loaded.deliver(&exchange, reply);
-        self.loaded.settle(self.loaded.now());
-        self.refresh_meta();
-        v
+        self.loaded.deliver(&exchange, reply)
     }
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
@@ -437,15 +444,14 @@ impl Engine for WorkerCore {
             None => self.loaded.open(url),
         };
         if res.is_ok() {
-            let now = self.loaded.now();
-            self.loaded.settle(now);
-            self.loaded.forget_turns(self.loaded.next_turn_index());
+            self.settle_and_forget();
         }
         self.refresh_meta();
         res
     }
 
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
+        self.finish_deliveries(false);
         #[cfg(all(exact_host_appkit, exact_core_product))]
         self.loaded.engine.sync_auth_fence();
         #[cfg(any(exact_host_appkit, test))]
@@ -470,6 +476,7 @@ impl Engine for WorkerCore {
     }
 
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
+        self.finish_deliveries(true);
         self.apply_pending_fixtures();
         self.advance_loader_clock();
         let mut out = Vec::new();
@@ -665,6 +672,7 @@ impl WorkerSession {
                     modules: modules::Publisher::default(),
                     live_scroll_nodes: BTreeSet::new(),
                     live_exchanges: BTreeMap::new(),
+                    delivery_pending: false,
                 };
                 core.refresh_meta();
                 {
@@ -1266,13 +1274,13 @@ impl WorkerSession {
             input: Box::new(input),
         };
         let mut identities = self.pending_shown.lock().unwrap();
-        identities.push_back(identity);
         match worker.post_pointer_coalesced(event) {
-            Ok((_sequence, replaced)) => {
-                if replaced {
-                    // The replaced move's identity is the one before this.
-                    let replaced = identities.len() - 2;
-                    identities.remove(replaced);
+            Ok((_sequence, coalesced)) => {
+                let last = identities.len();
+                match coalesced {
+                    Coalesced::Queued => identities.push_back(identity),
+                    Coalesced::Replaced(after) => identities[last - 1 - after] = identity,
+                    Coalesced::Cancelled(after) => _ = identities.remove(last - 1 - after),
                 }
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
@@ -1285,7 +1293,6 @@ impl WorkerSession {
                 true
             }
             Err(v) => {
-                identities.pop_back();
                 self.error = format!("worker input {v:?}");
                 false
             }
