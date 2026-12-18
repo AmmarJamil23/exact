@@ -754,14 +754,15 @@ impl Forest {
     }
 
     // Each slot can read the values initialized before it in this arm.
-    fn initialize_arm(
+    pub(super) fn initialize_slots<S: Scope>(
         &self,
         next: usize,
         p: &Plan,
-        frame: &mut super::Item<'_>,
+        frame: &mut S,
+        initializing: fn(&mut S) -> &mut alloc::collections::BTreeMap<u32, Value>,
     ) -> Result<alloc::collections::BTreeMap<u32, Value>, Trap> {
         for (slot, body) in &self.initializers[next] {
-            let value = exact_core_eval::run(body, p, frame)?;
+            let value = run(body, p, frame)?;
             let ty = p.slot(*slot).ty;
             if !value.conforms(p, ty) {
                 return Err(Trap::SlotValue {
@@ -769,9 +770,9 @@ impl Forest {
                     typed: value.typed(p, ty),
                 });
             }
-            frame.initializing.insert(slot.0, value);
+            initializing(frame).insert(slot.0, value);
         }
-        Ok(core::mem::take(&mut frame.initializing))
+        Ok(core::mem::take(initializing(frame)))
     }
 
     /// One branch of a region at `path`, keyed `key`, in its frame: the arm's state and
@@ -811,7 +812,7 @@ impl Forest {
                 frame.value.cloned(),
                 frame.index,
                 Some(at.region),
-                || self.initialize_arm(next, p, frame),
+                || self.initialize_slots(next, p, frame, |f| &mut f.initializing),
             )?
         } else {
             context.clone()

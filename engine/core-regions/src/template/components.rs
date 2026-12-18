@@ -210,18 +210,9 @@ impl Forest {
                 def.props.start,
                 props,
                 || {
-                    for (slot, body) in &self.initializers[def.arm.0 as usize] {
-                        let value = run(body, p, &mut frame)?;
-                        let ty = p.slot(*slot).ty;
-                        if !value.conforms(p, ty) {
-                            return Err(Trap::SlotValue {
-                                slot: slot.0 as usize,
-                                typed: value.typed(p, ty),
-                            });
-                        }
-                        frame.initializing.insert(slot.0, value);
-                    }
-                    Ok(core::mem::take(&mut frame.initializing))
+                    self.initialize_slots(def.arm.0 as usize, p, &mut frame, |f| {
+                        &mut f.initializing
+                    })
                 },
             )?;
         }

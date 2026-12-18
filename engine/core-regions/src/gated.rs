@@ -197,7 +197,8 @@ impl<G: Gate> Walk<'_, '_, G> {
                 Some(region),
                 || {
                     let mut item = frame.item(scope, self.track_owned);
-                    self.forest.initialize_arm(next, self.p, &mut item)
+                    self.forest
+                        .initialize_slots(next, self.p, &mut item, |f| &mut f.initializing)
                 },
             )?
         } else {
