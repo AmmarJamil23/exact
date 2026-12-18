@@ -1180,6 +1180,7 @@ fn ask<E: Carries + Resolved + Provenance>(
     key: &mut u64,
     faults: Option<&test_faults::Faults>,
 ) {
+    use test_faults::Release;
     loop {
         let mut fetched = false;
         if let Some(faults) = faults {
@@ -1190,7 +1191,7 @@ fn ask<E: Carries + Resolved + Provenance>(
                     table.cancelled(&work);
                     continue;
                 }
-                if table.deliver(&work.url, Some(&work.method), |reply| {
+                if table.deliver(Release::Fetch(&work), |reply| {
                     state.test_delivery(ticket, reply)
                 }) {
                     fetched = true;
@@ -1215,7 +1216,7 @@ fn ask<E: Carries + Resolved + Provenance>(
                         return vec![];
                     }
                     let mut table = faults.lock();
-                    if table.deliver(&asked.source, None, |reply| {
+                    if table.deliver(Release::Call(&asked.source), |reply| {
                         state.test_delivery(asked.ticket, reply)
                     }) {
                         return vec![];

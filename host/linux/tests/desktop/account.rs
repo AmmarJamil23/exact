@@ -359,3 +359,65 @@ fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
         assert!(origin::decode_script(&encode(&app, &plan).unwrap()).is_err());
     }
 }
+
+#[test]
+fn seeded_account_script_binds_its_worker_without_changing_the_login_namespace() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let file = dir.join("app.contract");
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        std::fs::write(&file, source).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let plain = compile(&source);
+    let bytes = compile(&source.replace(
+        "  action typeDraft",
+        "  resource preview = heading(draft) as shape string else empty()\n  action typeDraft",
+    ).replace("          input value=draft", "          text preview\n          input value=draft"));
+    let code = |name| {
+        exact_js_ibex_compile::compile_module(
+            "app.ts",
+            &format!("export function {name}(s: string): string {{ return s; }}"),
+        )
+        .unwrap()
+        .bytes
+    };
+    let prepare = |bytes, module| package::prepare(dir, bytes, login(dir), false, module);
+    assert!(prepare(bytes.clone(), None).is_err());
+    assert!(prepare(plain.clone(), Some(code("heading"))).is_err());
+    assert!(prepare(bytes.clone(), Some(code("whoAmI"))).is_err());
+    let (old, _) = prepare(plain.clone(), None).unwrap();
+    let (app, plan) = prepare(bytes, Some(code("heading"))).unwrap();
+    let bundle = encode(&app, &plan).unwrap();
+    let (installed, loaded) = package::decode_with_plan(&bundle).unwrap();
+    assert_eq!(installed.provider(&loaded), Provider::AccountScript);
+    assert_eq!(bundle, encode(&installed, &loaded).unwrap());
+    assert!(origin::decode_script(&bundle).is_err());
+    assert!(exact_linux_api::script::decode(&bundle).is_err());
+    for system in [true, false] {
+        let namespace = |app: &exact_linux_api::App| {
+            package::get(app)
+                .unwrap()
+                .namespace(&app.id, system, dir)
+                .unwrap()
+        };
+        assert_eq!(namespace(&old), namespace(&installed));
+    }
+    let rejected = |edit: &dyn Fn(&mut package::Account)| {
+        let mut changed = installed.clone();
+        let Some(Payload::Account(account)) = &mut changed.payload else {
+            unreachable!()
+        };
+        edit(account);
+        assert!(package::decode(&encode(&changed, &loaded).unwrap()).is_err());
+    };
+    rejected(&|a| a.module = None);
+    rejected(&|a| a.module = Some(code("other")));
+    rejected(&|a| a.envelope = plain.clone());
+    rejected(&|a| a.auth.access_secret = "auth.other".into());
+}

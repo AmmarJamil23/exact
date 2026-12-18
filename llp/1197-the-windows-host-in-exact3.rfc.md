@@ -592,6 +592,33 @@ the first saved view, if any. Keep an earlier undo group in preference
 to a keystroke. Backspace can then recover the preceding layout if it
 restores the full text.
 
+During a composition, the same spare slot can hold the last candidate
+the field painted. A return to that text can reuse its layout. Keep the
+view from before composition for Undo. Discard the spare view when the
+composition ends if its revision is newer than that starting view.
+
+[Alternate 冬季 and 登記](../host/windows/tests/multiline/reflow/composition.rs)
+in 65,536 UTF-16 units of Latin, Hebrew and Arabic. The original and
+one candidate exactly fill the budget. Returning to とうき requires a
+new layout because the extra unit puts it over. At 8,192 units all
+three candidates can use the spare slot in turn. Repeat after an
+earlier edit. Both Undo steps must restore their original views without
+measuring the paragraph again. Compare text service hits, selection,
+rectangles and pixels, including the removal of the underline.
+
+On Windows 11 x64, replace the last two units of 4,096 copies of
+`Latin עברית كتب ` with 冬季, then 登記. In a 406 × 110 field at
+96 DPI, switch between them 22 more times. Measure from the TSF
+edit request through GDI flush. Compare four pairs of optimized
+processes, with reuse first in the middle two pairs. Omit two
+warmups per process. Across 80 switches per build the median fell
+from 88.88 to 1.25 ms. Median process private commit after the last
+switch rose from 13.8 to 17.5 MiB. After commit and Undo it was
+14.2 and 14.4 MiB respectively. Append Z to the initial paragraph
+and repeat at the same offset. All 80 returns required full layout
+with both builds. These timings exclude input delivery, candidate
+window updates and display refresh.
+
 Typing can start before a paste has a layout. In the
 [mounted form](../host/windows/form/tests/desktop/reflow.rs), paste
 65,536 units of mixed Latin, Hebrew and Arabic. Type W at the end
@@ -2061,6 +2088,14 @@ rectangles, TSF hit, pixels and Redo. Check at 96, 120, 144 and 192 DPI
 and with a layout reply pending at 96 DPI. Without the saved row the
 first visible offset moved from 7,148 to 7,200 at 96 DPI. Using the
 glyph position directly moved the selection one pixel at 120 DPI.
+
+In a single-line field, save the horizontal offset with the matching
+painted selection. On rejection, restore that offset within the usual
+bounds for the text and caret. Repeat the conversion with the last 12
+and 104 characters of a long subject selected backwards. Move the active
+end one character to the right before converting. At 96 DPI the longer
+selection used to move the first visible offset from 688 to 689.
+Check both lengths at all four scales.
 
 On Windows 11, [open the emoji picker](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 with Windows + period. [Search for a fox](../host/windows/tests/emoji.rs)

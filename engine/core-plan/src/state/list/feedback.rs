@@ -380,10 +380,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 
     pub fn hostless_lists(&self) -> bool {
+        #[cfg(exact_core_product)]
+        return false;
+        #[cfg(not(exact_core_product))]
         self.state
             .as_ref()
             .and_then(|s| s.region.as_ref())
-            .is_some_and(|r| r.links.hostless_lists())
+            .is_some_and(|r| r.hostless_lists)
     }
 
     /// With no presenter, apply the measured offset directly. A newly mounted
@@ -856,17 +859,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             self.styles.as_ref().and_then(|s| s.paint()),
-            region.links.descriptions,
+            region.descriptions,
         );
-        let kept = region
-            .rows
-            .as_ref()
-            .map(|(links, _)| *links)
-            .or(region.links.kept)
-            .ok_or_else(|| fault(CoreFault::InvalidPlan))?;
         let program = rows::Program::new(
             state,
-            kept,
+            region
+                .kept_links
+                .ok_or_else(|| fault(CoreFault::InvalidPlan))?,
             region.program::<SELECT>(),
             region.positions,
             &publish_row,

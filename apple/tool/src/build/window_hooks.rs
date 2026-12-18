@@ -330,7 +330,7 @@ pub(super) fn emit_session_hooks(
             "  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] {{ {table} }}"
         );
         out.push_str("  private func ensureSplitHost() -> SplitHost { if let h = splitHost as? SplitHost { return h }; let h = SplitHost(); splitHost = h; return h }\n");
-        out.push_str("  func syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], _ build: (ExactSceneEntry) -> UIViewController, _ makeNav: (UInt32) -> UINavigationController) -> Bool { ensureSplitHost().syncColumns(self, outlet: outlet, entries: entries, buildController: build, makeNavController: makeNav) }\n");
+        out.push_str("  func syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush: Bool, _ build: (ExactSceneEntry) -> UIViewController, _ makeNav: (UInt32) -> UINavigationController) -> Bool { ensureSplitHost().syncColumns(self, outlet: outlet, entries: entries, animatePush: animatePush, buildController: build, makeNavController: makeNav) }\n");
         out.push_str("  func splitColumnCount(_ outlet: UInt32) -> Int { (splitHost as? SplitHost)?.columnCount(outlet: outlet) ?? 0 }\n");
         out.push_str("  func layoutSplitColumns(_ outlet: UInt32) { (splitHost as? SplitHost)?.layoutColumns(self, outlet: outlet) }\n");
         out.push_str("  func splitColumnNavs() -> [UINavigationController] { (splitHost as? SplitHost)?.allSecondaryNavs() ?? [] }\n");
@@ -342,7 +342,7 @@ pub(super) fn emit_session_hooks(
         );
     } else {
         out.push_str("  @inline(__always) func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }\n");
-        out.push_str("  @inline(__always) func syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], _ build: (ExactSceneEntry) -> UIViewController, _ makeNav: (UInt32) -> UINavigationController) -> Bool { false }\n");
+        out.push_str("  @inline(__always) func syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush: Bool, _ build: (ExactSceneEntry) -> UIViewController, _ makeNav: (UInt32) -> UINavigationController) -> Bool { false }\n");
         out.push_str("  @inline(__always) func splitColumnCount(_ outlet: UInt32) -> Int { 0 }\n");
         out.push_str("  @inline(__always) func layoutSplitColumns(_ outlet: UInt32) {}\n");
         out.push_str(

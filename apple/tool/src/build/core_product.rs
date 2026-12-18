@@ -106,7 +106,7 @@ fn product_for(
     } else {
         BuildAction::LinkOwn(own)
     };
-    app_product_at(options, (app, source), true, false, None, action, None)
+    options.link_standalone(app, source, action)
 }
 
 fn hello(options: Options, own: Own, observed: bool) -> Result<Product> {
@@ -147,15 +147,7 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
 
 /// Link a standalone Simulator app under the identity declared in its manifest.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        Options::release(true),
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkSimulatorApp,
-        None,
-    )
+    Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
 
 /// The paired build of any app on the current engine using the core product's own recipe.
