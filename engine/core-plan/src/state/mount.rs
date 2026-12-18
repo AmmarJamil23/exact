@@ -606,7 +606,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let program = (link.lower)(
             p,
             lower,
-            (links.styles, links.style_column),
+            links.styles.map(|unit| (unit, links.style_column)),
             columns,
             template,
         )?;

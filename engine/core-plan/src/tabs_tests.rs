@@ -112,7 +112,7 @@ fn a_region_makes_nothing_of_a_row_with_no_unit() {
     };
     let regions = DYNAMIC.regions.unwrap();
     let work = |p: &exact_plan::Plan| {
-        let styles = (DYNAMIC.styles, DYNAMIC.style_column);
+        let styles = DYNAMIC.styles.map(|unit| (unit, DYNAMIC.style_column));
         let shape = state::work_tests::allocations(|| {
             (regions.shape)(p, styles, DYNAMIC.columns).unwrap();
         });

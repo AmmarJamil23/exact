@@ -380,10 +380,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else {
             unmounted.as_ref()
         };
-        if let Err(r) = shape
-            .ok_or("regions.unlinked")
-            .and_then(|f| f(p, (region_styles, links.style_column), columns))
-        {
+        if let Err(r) = shape.ok_or("regions.unlinked").and_then(|f| {
+            f(
+                p,
+                region_styles.map(|unit| (unit, links.style_column)),
+                columns,
+            )
+        }) {
             record(r, 1);
         }
     }

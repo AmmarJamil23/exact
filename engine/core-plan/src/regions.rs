@@ -10,12 +10,12 @@ use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_regions::template::{component_scopes, Template};
 use exact_plan::{NodesId, Plan, Value};
 
+// A region without a style unit has no use for a host metric column.
+pub(crate) type Styles<'a> = Option<(&'a crate::StyleUnit, Option<crate::StyleColumn>)>;
+
 pub(crate) type RegionTemplate = fn(
     &Plan,
-    (
-        Option<&'static crate::StyleUnit>,
-        Option<crate::StyleColumn>,
-    ),
+    Styles<'static>,
     Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str>;
 
@@ -48,10 +48,7 @@ pub struct RegionLinks {
     pub lower: fn(
         &Plan,
         crate::BodyLink,
-        (
-            Option<&'static crate::StyleUnit>,
-            Option<crate::StyleColumn>,
-        ),
+        Styles<'static>,
         Option<&'static crate::ColumnLink>,
         Option<RegionTemplate>,
     ) -> Result<Box<dyn Any>, String>,
@@ -87,7 +84,7 @@ pub(crate) fn in_forest(
 /// and component calls an arm can declare.
 pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    styles: (Option<&crate::StyleUnit>, Option<crate::StyleColumn>),
+    styles: Styles<'_>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
     describe::<LISTS, ROWS, true>(p, styles, columns)?.ok_or("regions.arm-shape")
@@ -95,10 +92,13 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
 
 fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
     p: &Plan,
-    styles: (Option<&crate::StyleUnit>, Option<crate::StyleColumn>),
+    styles: Styles<'_>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Option<Template>, &'static str> {
-    let (unit, column) = styles;
+    let unit = styles.map(|(unit, _)| unit);
+    let prepare = |b: &exact_plan::BindingsRow, paint| {
+        styles.and_then(|(unit, column)| unit.prepare(p, b, paint, column))
+    };
     let checked = core::cell::RefCell::new(alloc::collections::BTreeMap::new());
     Template::declared::<MOUNT>(
         p,
@@ -138,7 +138,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                     if scalar {
                         return Ok(None);
                     }
-                    unit.and_then(|unit| unit.prepare(p, b, true, column))
+                    prepare(b, true)
                         .map(|_| rule.field(b.written))
                         .ok_or("regions.style-binding.computed")
                 }
@@ -161,7 +161,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                                     // Regional line heights read live values through the mounted table.
                                     || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
                                         && unit.and_then(|u| u.baked).is_none())
-                                    || unit.and_then(|u| u.prepare(p, b, false, column)).is_none())
+                                    || prepare(b, false).is_none())
                             {
                                 return Err("regions.style-binding.computed");
                             }
@@ -207,7 +207,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
 
 pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    styles: (Option<&crate::StyleUnit>, Option<crate::StyleColumn>),
+    styles: Styles<'_>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
     describe::<LISTS, ROWS, false>(p, styles, columns).map(drop)
@@ -216,10 +216,7 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
 pub(super) fn lower<const ROWS: u32>(
     p: &Plan,
     body: crate::BodyLink,
-    styles: (
-        Option<&'static crate::StyleUnit>,
-        Option<crate::StyleColumn>,
-    ),
+    styles: Styles<'static>,
     columns: Option<&'static crate::ColumnLink>,
     template: Option<RegionTemplate>,
 ) -> Result<Box<dyn Any>, String> {

@@ -2,7 +2,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use crate::{regions, sites, state, support, theme, StyleUnit};
+use crate::{regions, sites, state, support, theme};
 use exact_plan::Plan;
 
 pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};
@@ -255,11 +255,8 @@ pub type RunLink = fn(
     &Plan,
     &mut dyn exact_core_eval::Scope,
 ) -> Result<exact_plan::Value, exact_core_eval::Trap>;
-pub type RegionShape = fn(
-    &Plan,
-    (Option<&StyleUnit>, Option<crate::StyleColumn>),
-    Option<&'static crate::ColumnLink>,
-) -> Result<(), &'static str>;
+pub type RegionShape =
+    fn(&Plan, regions::Styles<'_>, Option<&'static crate::ColumnLink>) -> Result<(), &'static str>;
 
 /// The entries that keep a keyed region's rows one occurrence at a time.
 #[derive(Clone, Copy)]
