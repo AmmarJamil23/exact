@@ -433,7 +433,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    #[cfg(not(exact_core_no_std))]
+    #[cfg(any(exact_native, not(exact_core_no_std)))]
     let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
@@ -563,7 +563,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             continue;
         }
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
-            c.check_press_target = crate::active_press_cue(p, &b);
+            c.check_press_target = code::selected_press_cue::<SELECT>(p, &b, links.property_mask);
         } else if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {
@@ -661,7 +661,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         });
                     // The entry's own selection reads the guard, whatever binder its links name.
                     let unchecked_environment = style.zip(styles).filter(|(prop, unit)| {
-                        unit.insets.is_none() || (prop.font_math() && unit.font_math.is_none())
+                        unit.insets.is_none()
+                            || (prop.font_math() && unit.font_math.is_none())
+                            || (*prop == P::LINE_HEIGHT && unit.named.is_none())
                     });
                     let mut environment_gap = None;
                     // Explicit lines and spans can leave holes in an automatic row.
@@ -1336,7 +1338,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     );
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || (host == AdmissionHost::AppKit
+            || ((host == AdmissionHost::AppKit
+                || native_tables::uikit_scene(host, links.style_column))
                 && key == "command.stopPropagation"
                 && code::non_key_stop(p))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
@@ -1391,7 +1394,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
-        native.admit(p, uikit, &mut a);
+        native.admit(p, apple, &mut a);
     }
     #[cfg(not(any(exact_native, exact_core_no_std)))]
     if a.used.contains_key("prop.navigationDetent") || a.used.contains_key("prop.navigationGrabber")
@@ -1399,7 +1402,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         for node in p.nodes.iter() {
             for b in node.bindings.iter().map(|id| p.binding(id)) {
                 if b.kind == BindingKind::Prop {
-                    native_tables::check_sheet(p, &node, &b, host == AdmissionHost::UIKit, &mut a);
+                    native_tables::check_sheet(p, &node, &b, apple, &mut a);
                 }
             }
         }
@@ -1416,9 +1419,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     {
         if SELECT & STATEFUL == 0 {
             a.count_str("evaluator.unlinked", 1, false);
-        } else if links.product.is_some() && a.missing.is_empty() {
+        } else if let Some(admits) = links.body.admits.filter(|_| a.missing.is_empty()) {
             for (offset, len, count) in code_counts.iter_pairs() {
-                if len != 0 && (links.body)(p.code(exact_plan::Code { offset, len })).is_err() {
+                if len != 0 && !admits(p.code(exact_plan::Code { offset, len })) {
                     a.count_str("evaluator.body-unlinked", count, false);
                 }
             }

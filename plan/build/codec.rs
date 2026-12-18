@@ -599,7 +599,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    /// Borrow the two byte pools while keeping the same hot row and string
+        r#"    /// Borrow the byte and validated string pools while keeping the same hot
     /// lookups as an owned plan. The mapping must live for the whole process.
     pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
         Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false)
@@ -741,7 +741,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(
         w,
-        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, lent)? }} else {{ crate::pool::Strings::default() }};"
+        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, pools)? }} else {{ crate::pool::Strings::default() }};"
     );
     w.push_str(
         r#"        let mut pool = |bit| -> Result<alloc::borrow::Cow<'static, [u8]>, PlanError> {
@@ -827,11 +827,17 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         if t.name == "bindings" {
             let _ = writeln!(w, "                    let mut decoded = rows::Bindings::new(if lent.is_none() {{ s.reserve(n, {row}) }} else {{ 0 }});");
         } else if lent {
-            let _ = writeln!(
-                w,
-                "                    if lent.is_none() {{ {}.to_mut().reserve_exact(s.reserve(n, {row})); }}",
-                t.name
-            );
+            // Only rows with no invalid scalar encodings can skip field decoding.
+            // References and ranges are checked by validate_rows in either storage.
+            assert!(t.fields.iter().all(|f| !matches!(
+                parse_codec(&f.codec),
+                Codec::Bool | Codec::Enum(_) | Codec::F64
+            )));
+            let _ = writeln!(w, "                    if s.skip_rows(n, {row}) {{");
+            let _ = writeln!(w, "                        let range = at..s.position();");
+            let _ = writeln!(w, "                        {} = match lent {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
+            let _ = writeln!(w, "                        continue;");
+            let _ = writeln!(w, "                    }}");
         } else {
             let _ = writeln!(
                 w,
@@ -842,7 +848,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         const FAST_TABLES: &[&str] = &[
             "regions", "arms", "handlers", "args", "actions", "derives", "slots",
         ];
-        let fast = lent || FAST_TABLES.contains(&t.name.as_str());
+        let fast = t.name == "bindings" || FAST_TABLES.contains(&t.name.as_str());
         // Check discriminants up front on complete wire rows, avoiding per-field Sticky overhead.
         if fast {
             let mut checks = Vec::new();
@@ -864,11 +870,6 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 "                    if let Some(table) = s.table(n, {row}) {{"
             );
             if lent {
-                let dst = if t.name == "bindings" {
-                    "decoded".to_owned()
-                } else {
-                    format!("{}.to_mut()", t.name)
-                };
                 let _ = writeln!(w, "                        if lent.is_none() {{");
                 let _ = writeln!(
                     w,
@@ -879,7 +880,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 }
                 let _ = writeln!(
                     w,
-                    "                                {dst}.push(<{p}Row as rows::Row>::read(bytes));"
+                    "                                decoded.push(<{p}Row as rows::Row>::read(bytes));"
                 );
                 let _ = writeln!(w, "                            }}");
                 if !checks.is_empty() {
@@ -947,11 +948,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 "                        if lent.is_none() {{ decoded.push(row); }}"
             );
         } else if lent {
-            let _ = writeln!(
-                w,
-                "                        if lent.is_none() {{ {}.to_mut().push(row); }}",
-                t.name
-            );
+            // A truncated final row reaches here only to report its first short field.
+            let _ = writeln!(w, "                        let _ = row;");
         } else {
             let _ = writeln!(w, "                        {}.push(row);", t.name);
         }
@@ -964,8 +962,6 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 w,
                 "                    if lent.is_none() {{ bindings = decoded.finish(); }}"
             );
-        }
-        if lent {
             let _ = writeln!(w, "                    if let Some(bytes) = lent {{ if !s.failed() {{ {} = Rows::lent(&bytes[at..s.position()]); }} }}", t.name);
         }
         let _ = writeln!(w, "                }}");

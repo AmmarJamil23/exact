@@ -61,7 +61,7 @@ pub use leaf::with_typography;
 use leaf::CoreLeaf;
 pub use math::{with_math, MathResolver};
 use modal::{refused, viewport_style};
-use state::{FlushMarks, Receipts, RootMeta};
+use state::{FlushMarks, PublishedDelta, Receipts, RootMeta};
 pub use terminal::driver_terminal;
 use text_edit::{DriverText, TextEdit};
 use undo::{DriverUndo, UndoLog};
@@ -220,7 +220,7 @@ struct NodeMeta {
     placed_offset: LayoutPoint,
     size: LayoutSize,
     baseline: LayoutUnit,
-    interior: Option<Box<LayoutInterior>>,
+    interior: Option<Rc<LayoutInterior>>,
     participates: bool,
     /// The cell its measured leaf writes its first line's baseline to at each
     /// measurement, kept or not.
@@ -229,8 +229,9 @@ struct NodeMeta {
     /// a turn that is rolled back moves the cell and not this.
     first_baseline: i32,
     leaf_stale: bool,
-    last_delta: Option<LayoutDelta>,
+    last_delta: Option<PublishedDelta>,
 }
+const _: () = assert!(core::mem::size_of::<NodeMeta>() <= 176);
 
 /// A box made for a slot: its key, a root's viewport, its shared style and the cell
 /// its measured leaf writes its first line to.

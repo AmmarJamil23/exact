@@ -257,7 +257,7 @@ impl StepContext<'_> {
     pub fn previous_child(&self, child: NodeKey) -> Option<FragmentId> {
         let prior = self.prior.as_ref()?;
         let obs = prior.caches.observation(&child)?;
-        if obs.parent != Some(self.node)
+        if obs.parent() != Some(self.node)
             || obs.parent_run != prior.serial
             || obs.has_patched_descendant
             || obs.ineligible
@@ -265,7 +265,7 @@ impl StepContext<'_> {
         {
             return None;
         }
-        let id = obs.accepted?;
+        let id = obs.accepted()?;
         (self.arena.with(id, |f| f.key.1) == self.tree.epoch(child)).then_some(id)
     }
 }
@@ -293,7 +293,7 @@ impl SavedChildren<'_> {
             epoch,
         } = mark.scroll.as_deref()?;
         let obs = self.state.caches.observation(&self.node)?;
-        if obs.accepted != Some(mark.fragment)
+        if obs.accepted() != Some(mark.fragment)
             || obs.run_serial != mark.serial
             || obs.has_patched_descendant
             || self.state.patched_live.contains_key(&self.node)
@@ -370,7 +370,7 @@ impl SavedChildren<'_> {
         }
         let arena = &self.state.arena;
         let obs = self.state.caches.observation(&self.node)?;
-        if obs.accepted != Some(mark.fragment)
+        if obs.accepted() != Some(mark.fragment)
             || obs.run_serial != mark.serial
             || arena.with(mark.fragment, |f| f.key.0) != self.space
             || mark.first == usize::MAX
@@ -429,9 +429,9 @@ impl SavedChildren<'_> {
                 state
                     .caches
                     .observation(&key)
-                    .filter(|obs| obs.parent == Some(self.node))
+                    .filter(|obs| obs.parent() == Some(self.node))
                     .filter(|obs| obs.parent_run == self.mark.serial)
-                    .and_then(|obs| obs.accepted)
+                    .and_then(ObservedNode::accepted)
             });
             if let Some(fragment) = current {
                 let current = PlacedChild { fragment, ..placed };
@@ -484,9 +484,9 @@ impl ObservedNode {
     fn covers_descendants(&self) -> bool {
         !self.ineligible
             && (self.questions.len() <= 1
-                || self.questions.iter().all(|(_, answer)| match answer {
-                    super::ObservedAnswer::Layout { fragment, .. } => {
-                        Some(*fragment) == self.accepted
+                || self.questions.iter().all(|answer| match answer {
+                    super::ObservedEntry::Box(CacheKind::Layout, _, _, fragment) => {
+                        Some(*fragment) == self.accepted()
                     }
                     _ => true,
                 }))
@@ -540,7 +540,7 @@ impl LayoutJob {
         obs: &'a ObservedNode,
         isolating: bool,
     ) -> Result<(NodeKey, &'a ObservedNode), bool> {
-        let Some(parent) = obs.parent else {
+        let Some(parent) = obs.parent() else {
             return Err(self.state.accepted_roots.contains_key(&node));
         };
         if isolating && !obs.covers_descendants() {
@@ -552,7 +552,7 @@ impl LayoutJob {
         if !self.tree.contains(parent)
             || (self.tree.epoch(parent) != obs.parent_epoch
                 && !(obs.parent_run != 0
-                    && above.accepted.is_some_and(|id| {
+                    && above.accepted().is_some_and(|id| {
                         self.state.arena.with(id, |f| f.key.1) == self.tree.epoch(parent)
                     })))
             || above.run_serial != obs.parent_run
@@ -568,7 +568,7 @@ impl LayoutJob {
         if self.state.caches.observation(&node).is_some() {
             self.save_observed_for_txn(node);
             let obs = self.state.caches.observation_mut(&node).unwrap();
-            obs.parent = None;
+            obs.set_parent(None);
             obs.parent_run = 0;
         }
     }
@@ -580,7 +580,7 @@ impl LayoutJob {
             self.child_changed(child);
             self.touch_local_with_undo(p);
             self.state.txn.mark_dirty(p);
-            if self.tree.deps(p).available_block != u64::from(added) {
+            if self.tree.deps(p).available_block != u32::from(added) {
                 break;
             }
             child = p;

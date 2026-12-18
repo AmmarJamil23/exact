@@ -22,7 +22,7 @@ use super::captured_inputs::{self, CapturedInputs, LinkSelection};
 use super::swift_hooks::{self, SwiftHooks};
 use super::{haptics, sharing};
 use crate::selection;
-use exact_plan::{EventKind, Plan};
+use exact_plan::Plan;
 use std::path::PathBuf;
 
 /// The session services and UIKit implementations linked by your host.
@@ -62,6 +62,7 @@ macro_rules! capabilities {
 
 impl Host {
     /// Acknowledge host commands even when the initial plan has none.
+    /// With [native fields](Self::field), include text selection if the plan uses it.
     pub fn command_drain(mut self) -> Self {
         self.command_drain = true;
         self
@@ -79,7 +80,7 @@ impl Host {
         field => "Use native text fields.",
         padded_fields => "Use InsetTextField with [fields](Self::field) and [native hints](Self::native_hints).",
         field_input => "Link FIELD_INPUT to deliver edits from [fields](Self::field).",
-        field_keys => "Link FIELD_KEYS for keyboard events on [fields](Self::field).",
+        field_keys => "Link FIELD_KEYS for hardware keys, including capture and bubble handlers.",
         textarea => "Use native text areas with the [field](Self::field) presenter.",
         growing_textarea => "Use GrowingTextArea for [text areas](Self::textarea).",
         native_hints => "Link NATIVE_HINTS and the synchronous decision entries for presenters that call nativeInput.",
@@ -116,8 +117,7 @@ impl Host {
         carrier.emit(&mut header, &mut swift, self.links);
 
         let submit = selection::field_submit(plan);
-        let keys =
-            selection::field_handles(plan, EventKind::Key) || selection::separator_keys(plan);
+        let keys = selection::window_keys(plan) || selection::separator_keys(plan);
         let receivers = [
             selection::field_policy(plan),
             submit,
@@ -148,6 +148,7 @@ impl Host {
 
         let mut files = Vec::new();
         if self.command_drain {
+            sharing::select_editor_text(&mut files, hooks.field && sharing::uses_select_text(plan));
             sharing::emit_drain(Some(carrier), &mut files, &mut header, &mut swift);
         }
         hooks.select_menus(&mut swift, &mut files, false, false, false, hooks.images);

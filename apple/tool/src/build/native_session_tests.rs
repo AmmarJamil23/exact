@@ -48,3 +48,29 @@ fn seeded_host_commands_work_with_a_plan_that_has_no_commands_yet() {
         assert_eq!(bindings.required_sources.contains(&file), command_drain);
     }
 }
+
+#[test]
+fn seeded_capture_keys_can_select_a_named_field() {
+    let plan = contract::compile(
+        r#"component App:
+  action find(key: string):
+    if key=="f":
+      selectText("query")
+  view:
+    column keycapture=find:
+      input id="query" aria-label="Search"
+"#,
+    )
+    .unwrap();
+    let field = Host::default().field().field_keys();
+    let source = crate::root().join("apple/swift/SelectEditorText.swift");
+    assert!(!Host::default()
+        .emit(&plan)
+        .required_sources
+        .contains(&source));
+    let bindings = field.command_drain().emit(&plan);
+    let receiver = "exact_clock_shown_install_key_receiver";
+    assert!(bindings.header.contains(receiver));
+    assert!(bindings.swift.contains(receiver));
+    assert!(bindings.required_sources.contains(&source));
+}
