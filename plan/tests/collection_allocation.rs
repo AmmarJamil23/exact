@@ -379,6 +379,27 @@ fn damaged_tail_allocates_no_full_body_copy() {
 }
 
 #[test]
+fn owned_nodes_expand_only_on_mutation() {
+    let mut builder = PlanBuilder::new(1, 1);
+    let root = builder.node(0, None, None, 0, &[], &[], None);
+    for i in 0..4096 {
+        builder.node(1, Some(root), None, i, &[], &[], None);
+    }
+    let plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    let expanded = plan.nodes.len() * size_of::<exact_plan::NodesRow>();
+    WATCH.with(|watch| watch.set((expanded, 0)));
+    let decoded = Plan::decode(&bytes).unwrap();
+    let mut copy = decoded.nodes.clone();
+    let (_, allocations) = WATCH.with(|watch| watch.replace((0, 0)));
+    assert_eq!(allocations, 0);
+    assert!(copy.iter().rev().eq(plan.nodes.iter().rev()));
+    copy.to_mut()[4096].order = 7;
+    assert_eq!(copy.get(4096).unwrap().order, 7);
+    assert_eq!(decoded.encode(), bytes);
+}
+
+#[test]
 fn repeated_bindings_keep_their_ids_without_retaining_a_row_per_id() {
     let mut builder = PlanBuilder::new(1, 1);
     let expr = builder.constant(&Value::Unit);

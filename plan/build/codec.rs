@@ -815,11 +815,17 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         if t.name == "bindings" {
             let _ = writeln!(w, "                    let mut decoded = rows::Bindings::new(if lent.is_none() {{ s.reserve(n, {row}) }} else {{ 0 }});");
         } else if lent {
-            let _ = writeln!(
-                w,
-                "                    if lent.is_none() {{ {}.to_mut().reserve_exact(s.reserve(n, {row})); }}",
-                t.name
-            );
+            // Only rows with no invalid scalar encodings can skip field decoding.
+            // References and ranges are checked by validate_rows in either storage.
+            assert!(t.fields.iter().all(|f| !matches!(
+                parse_codec(&f.codec),
+                Codec::Bool | Codec::Enum(_) | Codec::F64
+            )));
+            let _ = writeln!(w, "                    if s.skip_rows(n, {row}) {{");
+            let _ = writeln!(w, "                        let range = at..s.position();");
+            let _ = writeln!(w, "                        {} = match lent {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
+            let _ = writeln!(w, "                        continue;");
+            let _ = writeln!(w, "                    }}");
         } else {
             let _ = writeln!(
                 w,
@@ -856,11 +862,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 "                        if lent.is_none() {{ decoded.push(row); }}"
             );
         } else if lent {
-            let _ = writeln!(
-                w,
-                "                        if lent.is_none() {{ {}.to_mut().push(row); }}",
-                t.name
-            );
+            // A truncated final row reaches here only to report its first short field.
+            let _ = writeln!(w, "                        let _ = row;");
         } else {
             let _ = writeln!(w, "                        {}.push(row);", t.name);
         }
@@ -870,8 +873,6 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 w,
                 "                    if lent.is_none() {{ bindings = decoded.finish(); }}"
             );
-        }
-        if lent {
             let _ = writeln!(w, "                    if let Some(bytes) = lent {{ if !s.failed() {{ {} = Rows::lent(&bytes[at..s.position()]); }} }}", t.name);
         }
         let _ = writeln!(w, "                }}");
