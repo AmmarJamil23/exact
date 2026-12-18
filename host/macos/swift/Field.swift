@@ -158,6 +158,19 @@ extension NSTextField {
 }
 
 extension MacInsetCell {
+  func setAccessibleText(_ value: Any?, using write: (Any?) -> Void) {
+    guard isEnabled, isEditable, let text = value as? String,
+      let field = controlView as? NSTextField & MacTextDraft,
+      !sameMacFieldValue(text, field.draftText)
+    else { return }
+    // AppKit notifies the delegate only when the shared field editor owns the edit.
+    let editing = field.currentEditor() != nil
+    write(text)
+    if !editing, let host = field.host {
+      _ = field.commitDraft(to: host, id: field.nodeId)
+    }
+  }
+
   // The next edit can start in the same turn. Apply the last request as soon
   // as AppKit detaches the editor, before another field can reuse it.
   func finishAlignment() {
@@ -186,6 +199,15 @@ extension MacInsetCell {
 final class SceneTextFieldCell: NSTextFieldCell, MacInsetCell {
   var edges = NSEdgeInsets()
   var pendingAlignment: NSTextAlignment?
+
+  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+    if selector == #selector(setAccessibilityValue(_:)) { return isEnabled && isEditable }
+    return super.isAccessibilitySelectorAllowed(selector)
+  }
+
+  override func setAccessibilityValue(_ value: Any?) {
+    setAccessibleText(value, using: super.setAccessibilityValue)
+  }
 
   override func endEditing(_ textObj: NSText) {
     super.endEditing(textObj)
@@ -238,7 +260,6 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
   let nodeId: UInt32
   let selectionWatch = MacFieldSelection()
   weak var host: SessionView?
-  var isReadOnly = false
   var writingValue = false
   var leavingFocus = false
   var pendingValue: String?
@@ -323,8 +344,6 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
 }
 
 @MainActor protocol MacSingleLine: MacTextDraft where Self: NSTextField {
-  var nodeId: UInt32 { get }
-  var host: SessionView? { get }
   var leavingFocus: Bool { get set }
   var pendingValue: String? { get set }
 }
@@ -365,16 +384,14 @@ extension MacSingleLine {
   }
 
   func lineChanged() {
-    guard !writingValue else { return }
-    if isComposing { return }
+    guard !writingValue, !isComposing else { return }
     // User committed or typed live text; drop any older deferred controlled value from composition.
     pendingValue = nil
     // For change-only fields the authored value stays at the last commit.
     // Reapplying it during a style refresh must leave the draft alone.
     if !changeOnly {
-      let current = activeEditor?.string ?? stringValue
-      lastAuthoredValue = current
-      host?.deliverFieldText(nodeId: nodeId, value: current)
+      lastAuthoredValue = draftText
+      host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
     }
   }
 
@@ -819,6 +836,15 @@ private final class SceneSecureTextFieldCell: NSSecureTextFieldCell, MacInsetCel
   var edges = NSEdgeInsets()
   var pendingAlignment: NSTextAlignment?
 
+  override func isAccessibilitySelectorAllowed(_ selector: Selector) -> Bool {
+    if selector == #selector(setAccessibilityValue(_:)) { return isEnabled && isEditable }
+    return super.isAccessibilitySelectorAllowed(selector)
+  }
+
+  override func setAccessibilityValue(_ value: Any?) {
+    setAccessibleText(value, using: super.setAccessibilityValue)
+  }
+
   override func endEditing(_ textObj: NSText) {
     super.endEditing(textObj)
     finishAlignment()
@@ -909,9 +935,8 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   func controlTextDidChange(_ obj: Notification) {
     guard !writingValue else { return }
     if !changeOnly {
-      let current = currentEditor()?.string ?? stringValue
-      lastAuthoredValue = current
-      host?.deliverFieldText(nodeId: nodeId, value: current)
+      lastAuthoredValue = draftText
+      host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
     }
   }
 
@@ -945,6 +970,8 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   var selectionWatch: MacFieldSelection { get }
   var lastAuthoredValue: String { get set }
   var draftText: String { get }
+  var nodeId: UInt32 { get }
+  var host: SessionView? { get }
 }
 
 extension MacTextDraft {
