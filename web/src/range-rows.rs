@@ -570,10 +570,19 @@ fn fixed_fields(plan: &Plan, arm: ArmsId) -> bool {
     })
 }
 
-pub(super) fn fields(scope: &Scope, id: usize, level: Option<usize>, attrs: &[String]) -> String {
+pub(super) fn fields(
+    census: &mut Census,
+    scope: &Scope,
+    id: usize,
+    level: Option<usize>,
+    attrs: &[String],
+) -> String {
     let key = level.map_or_else(|| format!("'n{id}'+k"), |i| format!("'n'+s[{i}]+k"));
     let attrs = attrs.join(",");
-    if scope.fixed_fields {
+    if scope.shared_press && attrs.is_empty() {
+        let empty = census.view_functions.constant("Object.freeze({})", None);
+        format!("key:{key},attrs:{empty}")
+    } else if scope.fixed_fields {
         format!("path:k,key:$prior?.key??{key},attrs:$prior?.attrs??{{{attrs}}}")
     } else {
         format!("key:{key},attrs:{{{attrs}}}")
@@ -734,6 +743,8 @@ pub(crate) const ATTRIBUTE_KEYS: (&str, &str) = (
     "for(const [name,value]of Object.entries(row.attrs)){",
     "for(const name of Object.keys(row.attrs)){const value=row.attrs[name];",
 );
+pub(crate) const PRESS: &str =
+    "node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';";
 pub(crate) const WRITE_KEY: (&str, &str) = (
     "node.dataset.k=row.key;",
     "node.setAttribute('data-k',row.key);",
@@ -811,11 +822,10 @@ pub(crate) fn unbound_dom(plan: &Plan, mut source: String) -> Checked<String> {
     }
     // Other door templates can install input or component listeners even
     // when the row has no press action.
-    let door =
-        "if(!node._door){node._door=e=>r.contains(node)&&node._press?node._press(e):'Dropped';}";
-    if source.contains(door) {
+    let door = format!("if(!node._door){{{PRESS}}}");
+    if source.contains(&door) {
         let guarded = door.replacen("if(!node._door)", "if(row.press&&!node._door)", 1);
-        source = crate::active::events::replace_once(&source, door, &guarded)?;
+        source = crate::active::events::replace_once(&source, &door, &guarded)?;
     }
     Ok(source)
 }

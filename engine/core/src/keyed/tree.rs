@@ -258,12 +258,14 @@ pub fn place_with<V: Clone>(
     }
     let mut fresh = slots.iter();
     let mut pending = Vec::new();
+    let mut peer = None;
     for (id, _, fields, children) in rendered {
         let id = match id {
             Some(id) => id,
             None => *fresh.next().ok_or(CoreFault::InvalidPlan)?,
         };
-        publish_fields(turn, id, fields, previous, next, same, publish)?;
+        publish_from(turn, id, peer, fields, previous, next, same, publish)?;
+        peer = Some(id);
         if let Some(owned) = &mut owned {
             if owns(turn, parent, id, owned)? {
                 continue;
@@ -442,7 +444,7 @@ fn descend<V: Clone>(
     mut owned: Option<impl FnMut(&str, SlotId) -> bool>,
 ) -> Result<(), CoreFault> {
     // One recent slot per bucket for this walk only. A collision costs a miss.
-    let mut peers = [None; 16];
+    let mut peers = [None; 32];
     let mut ids = Vec::new();
     let mut replaced = siblings::Replaced::default();
     let partial = pending

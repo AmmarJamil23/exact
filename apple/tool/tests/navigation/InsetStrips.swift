@@ -640,10 +640,55 @@ extension FoldHostProbeMain {
     check(list.contentOffset.y == 73, "an append kept the old inspector clamp")
   }
 
+  static func rotatingOwner() {
+    let rect = CGRect(x: 0, y: 0, width: 844, height: 390)
+    let host = SessionView(frame: rect)
+    let window = UIWindow(frame: rect)
+    window.addSubview(host)
+    host.viewport = CGSize(width: 390, height: 844)
+    let turn = CGAffineTransform(rotationAngle: .pi / 2)
+    check(
+      rotatesViewport(from: host.viewport, to: rect.size, transform: turn),
+      "a quarter turn lost its window")
+    check(
+      !rotatesViewport(from: host.viewport, to: rect.size, transform: .identity),
+      "a plain resize became a rotation")
+    let open = CGSize(width: 951, height: 669)
+    let closed = CGSize(width: 466, height: 678)
+    check(
+      !rotatesViewport(from: open, to: closed, transform: turn)
+        && !rotatesViewport(from: closed, to: open, transform: turn.inverted()),
+      "a display change became a rotation")
+    let controller = UIViewController()
+    let page = SceneContent(frame: rect)
+    page.tag = 7
+    controller.view = page
+    let nav = UINavigationController(rootViewController: controller)
+    host.navigation[1] = nav
+    host.controllers[42] = controller
+    nav.view.frame = rect
+    host.addSubview(nav.view)
+    nav.view.layoutIfNeeded()
+    page.host = host
+    host.scheduleOwnerReport(page)
+    let prior = probe_owner_calls()
+    flushWindowOwner(host)
+    check(probe_owner_calls() == prior, "ordinary layout forced an owner report")
+    UIView.animate(withDuration: 0.3) {
+      flushWindowOwner(host)
+      check(probe_owner_calls() == prior, "nonrotating resize forced an owner report")
+      host.rotatingFrom = host.viewport
+      flushWindowOwner(host)
+      check(probe_owner_calls() == prior + 1, "rotation waited for the next turn")
+      check(
+        probe_owner().width == 844 && probe_owner().height == 390, "rotation reported an old size")
+    }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check(probe_owner_calls() == prior + 1, "rotation submitted a second owner report")
+  }
+
   static func movingScrollGroup() {
     returningList()
-    appendedRows()
-    appendedCards()
     changedLeadingInsets()
     returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -859,7 +904,108 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
+  private static func exchangedInsets(_ parent: UIView) {
+    let host = SessionView(frame: parent.bounds)
+    host.snapshot?.header.revision = 9
+    let list = MovingList(frame: parent.bounds)
+    list.alwaysBounceHorizontal = true
+    list.alwaysBounceVertical = true
+    parent.addSubview(list)
+    defer { list.removeFromSuperview() }
+    parent.layoutIfNeeded()
+    host.views[11] = list
+    host.locateScrollInset(11, under: parent)
+    let band = list.safeAreaInsets
+    check(band.right >= 84, "missing controller band during inset exchange")
+    host.terms.overlap = ExactSafeAreaInsets(
+      top: Float(band.top), right: Float(band.right), bottom: Float(band.bottom),
+      left: Float(band.left))
+    let width = list.bounds.width - band.left - band.right
+    let height = list.bounds.height - band.top - band.bottom
+    func reader() -> CGPoint {
+      let inset = list.adjustedContentInset
+      return CGPoint(x: list.contentOffset.x + inset.left, y: list.contentOffset.y + inset.top)
+    }
+    for leading: CGFloat in [0, 42, 84] {
+      let trailing = 84 - leading
+      let margin = UIEdgeInsets(top: leading, left: leading, bottom: trailing, right: trailing)
+      func place(_ paid: CGFloat?, append: CGFloat = 0) {
+        let prior = ViewportScrollInsets.Position(list)
+        if let paid {
+          host.policy = nil
+          host.used = ExactSafeAreaInsets(
+            top: Float(paid), right: Float(84 - paid), bottom: Float(84 - paid), left: Float(paid))
+        } else {
+          host.policy = .init(content: margin)
+          host.used = ExactSafeAreaInsets()
+        }
+        let extra = paid == nil ? -44 : 40 + append
+        list.contentSize = CGSize(width: width + extra, height: height + extra)
+        host.applyReportedInsets([11: prior])
+        list.layoutIfNeeded()
+      }
+      for start: CGFloat in [21, 40, 0] {
+        place(nil)
+        let inset = list.adjustedContentInset
+        list.contentOffset = CGPoint(x: start - inset.left, y: start - inset.top)
+        let expected = CGPoint(x: start, y: start)
+        for paid in [leading, nil, leading, nil] {
+          place(paid)
+          check(
+            reader() == expected,
+            "inset exchange moved \(expected) to \(reader()), leading \(leading)")
+          let changes = list.originChanges
+          host.applyReportedInsets()
+          check(changes == list.originChanges, "repeated inset exchange moved the reader")
+        }
+        if start == 21 && leading == 0 {
+          place(12)
+          check(reader() == CGPoint(x: 33, y: 33), "leading padding was lost")
+          place(nil)
+          check(reader() == expected, "returning to trailing insets moved the reader")
+        }
+        place(leading, append: 73)
+        check(reader() == expected, "inset exchange followed appended content: \(reader())")
+      }
+    }
+    // One axis loses a margin. On the other, padding replaces both
+    // a margin and ten points of controller clearance.
+    host.terms.overlap.top += 10
+    host.terms.overlap.left += 10
+    for across in [true, false] {
+      host.policy = .init(
+        mode: .never, content: UIEdgeInsets(top: 12, left: 12, bottom: 0, right: 0))
+      host.used = nil
+      host.padding = ExactSafeAreaInsets()
+      list.contentSize = CGSize(width: width + 100, height: height + 100)
+      host.applyReportedInsets()
+      let inset = list.adjustedContentInset
+      list.contentOffset = CGPoint(x: 21 - inset.left, y: 21 - inset.top)
+      let prior = ViewportScrollInsets.Position(list)
+      // UIKit moves the leading edge after the extent was sampled.
+      list.contentInset.top += 7
+      list.contentInset.left += 7
+      host.policy = nil
+      host.used = ExactSafeAreaInsets(
+        top: across ? 0 : 22, right: 0, bottom: 0, left: across ? 22 : 0)
+      if across {
+        host.padding.left = 10
+        list.contentSize.width += 22
+      } else {
+        host.padding.top = 10
+        list.contentSize.height += 22
+      }
+      host.applyReportedInsets([11: prior])
+      check(
+        reader() == CGPoint(x: 21, y: 21), "credited inset exchange moved the reader to \(reader())"
+      )
+    }
+  }
+
   static func exerciseInsetPolicies(_ parent: UIView) {
+    appendedRows()
+    appendedCards()
+    exchangedInsets(parent)
     let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
     let rows = ProbeRows()
     port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
@@ -957,5 +1103,46 @@ extension FoldHostProbeMain {
     host.policy = nil
     host.applyReportedInsets()
     check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "retained a signed margin")
+  }
+}
+
+private final class TitleLayoutBar: UINavigationBar {
+  var requests = 0
+  override func setNeedsLayout() {
+    requests += 1
+    super.setNeedsLayout()
+  }
+}
+
+extension FoldHostProbeMain {
+  static func exerciseTitleLayout() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let page = UIViewController()
+    let content = SceneContent(frame: host.bounds)
+    content.tag = 7
+    page.view = content
+    let nav = UINavigationController(navigationBarClass: TitleLayoutBar.self, toolbarClass: nil)
+    nav.viewControllers = [page]
+    let bar = nav.navigationBar as! TitleLayoutBar
+    bar.prefersLargeTitles = true
+    page.navigationItem.largeTitleDisplayMode = .always
+    host.controllers[42] = page
+    let list = ViewportScroll(frame: content.bounds)
+    list.tag = 11
+    host.views[11] = list
+    content.addSubview(list)
+    host.locateScrollInset(11, under: content)
+    page.setContentScrollView(list, for: .top)
+    bar.requests = 0
+    list.frame = CGRect(x: 0, y: 153, width: 390, height: 657)
+    check(bar.requests > 0, "contained list clipped the large title without a bar layout")
+    bar.requests = 0
+    list.frame.size.height -= 40
+    check(bar.requests == 0, "bottom clearance invalidated the large title")
+    let other = UIScrollView()
+    page.setContentScrollView(other, for: .top)
+    bar.requests = 0
+    list.frame.origin.y = 0
+    check(bar.requests == 0, "unselected list invalidated the large title")
   }
 }

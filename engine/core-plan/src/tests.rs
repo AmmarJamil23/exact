@@ -545,12 +545,8 @@ component App:
     );
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
-    let appkit = [
-        "prop.navigationHistory",
-        "handlers.event.wheel",
-        "handlers.event.historyswipe",
-    ];
-    keys.extend(appkit.map(String::from));
+    let appkit = "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
+    keys.extend(appkit.split(' ').map(String::from));
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
@@ -631,7 +627,7 @@ component App:
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
-            expected.extend(appkit.map(String::from));
+            expected.extend(appkit.split(' ').map(String::from));
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
         if !apple && host != AdmissionHost::Gtk {
@@ -1273,6 +1269,11 @@ fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
     let decoded = admitted.plan();
     assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
     assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
+    assert!(decoded.strings.is_lent());
+    assert!(decoded
+        .strings
+        .iter()
+        .all(|s| bytes.as_ptr_range().contains(&s.as_ptr())));
     assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
     assert_eq!(decoded.encode(), bytes);
     plan.each_code(&mut |range| {

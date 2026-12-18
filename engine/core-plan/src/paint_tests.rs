@@ -132,6 +132,49 @@ fn paint_rows_keep_the_last_operand_for_each_field() {
 }
 
 #[test]
+fn keyed_width_uses_the_last_binding_on_its_declaration() {
+    use exact_core::style_ir::{StylePropId, StyleValue};
+    use exact_plan::BindingKind;
+
+    for (fields, dynamic) in [
+        ("width=raw height=10", false),
+        ("width=10 height=raw", true),
+    ] {
+        let mut p = plan(&format!(
+            "component App\n  state raw = \"50%\"\n  view\n    column\n      for id in [1] key=id\n        row {fields}\n"
+        ));
+        // Give the two authored dimensions the same property after the authoring check.
+        let (id, key) = p
+            .nodes
+            .iter()
+            .enumerate()
+            .find_map(|(id, node)| {
+                let key = node.bindings.iter().find(|&key| {
+                    let b = p.binding(key);
+                    b.kind == BindingKind::Style && b.id == StyleId::Height as u16
+                })?;
+                Some((id as u32, key))
+            })
+            .unwrap();
+        let height = &mut p.bindings.to_mut()[key.0 as usize];
+        height.id = StyleId::Width as u16;
+        let written = height.written;
+        let operands = crate::baked::mount_operands(&PlanRef::new(p), DYNAMIC, true);
+        for (raw, basis_points) in [("33.33%", 3333), ("66.67%", 6667)] {
+            let value = operands
+                .as_ref()
+                .and_then(|o| o.values())
+                .and_then(|v| v.get(Some(id), StylePropId::WIDTH, written, Literal::Str(raw)));
+            assert_eq!(
+                value,
+                dynamic.then_some(StyleValue::Percent(basis_points)),
+                "{fields}"
+            );
+        }
+    }
+}
+
+#[test]
 fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
     let allocations = |n| {
         let p = plan(&format!(
@@ -213,4 +256,41 @@ fn regional_paint_rows_share_choices_across_repeated_declarations() {
             None
         );
     }
+}
+
+#[test]
+fn a_paint_choice_can_call_a_helper_in_just_its_last_arm() {
+    let choice = r#"tone == "ok" ? "-exact-secondary-label" : hue(tone)"#;
+    let alternatives = |expression: &str, fallback: &str| {
+        let p = plan(&format!(
+            r#"fn hue(tone: string) -> string = tone == "warn" ? "-exact-system-orange" : {fallback}
+fn fill(tone: string) -> string = {choice}
+
+component App:
+  state tone = "ok"
+  view:
+    view background-color=({expression})
+"#
+        ));
+        let b = p
+            .bindings
+            .iter()
+            .find(|b| {
+                b.kind == exact_plan::BindingKind::Style && b.id == StyleId::BackgroundColor as u16
+            })
+            .unwrap();
+        let mut words = Vec::new();
+        crate::closed_string_words(&p, &b, |word| words.push(word.to_owned())).then_some(words)
+    };
+    let expected = [
+        "-exact-secondary-label",
+        "-exact-system-orange",
+        "-exact-tertiary-label",
+    ];
+    let fixed = r#""-exact-tertiary-label""#;
+    assert_eq!(alternatives(choice, fixed).unwrap(), expected);
+    // The outer helper drops its parameter on both paths. Only the last
+    // arm also drops the inner helper's parameter.
+    assert_eq!(alternatives("fill(tone)", fixed).unwrap(), expected);
+    assert_eq!(alternatives(choice, "tone"), None);
 }

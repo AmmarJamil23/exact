@@ -492,6 +492,24 @@ On the Duo simulator, scroll the 658-point row to its end, fold the display, swi
 
 Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
 
+### R73. Height alone can change the inspector document
+
+Open Info at 390 by 430 and scroll the map list to 144 points. Widen to 1100 by 700, shorten to 1100 by 430, then return to 390 by 430. Repeat with the two wide sizes reversed. The 270-point column kept its width while the document changed from 517.47 to 534.80 points. Counting that difference as a row edit lost the reader. Keeping the distance through both axes restored the same sheet image at 69 and 144 points in both orders. A new scroll to 20 in the short column won on return (LLP 1263.001 D1).
+
+On a Mac without a display, sample the main thread if the probe stalls after opening Info. A place lookup waited inside text input initialization while the app worker was idle. Moving the request to an asynchronous helper still left the service call on the main thread. Using the template’s local coordinate annotations when there was no screen let six sheet runs and three column runs settle within the existing limit. These captures check the rows and their clearance. They cannot establish map tile rendering or place card behavior on a display.
+
+### R74. Tile height sets the last scroll position in Collections
+
+On a 390 by 844 phone simulator, the collapsed bar was 54 points high and the accessible list was 709 points high. The first card still stopped at y = 147⅔ instead of 144⅓. Each of the two grid rows used a 20⅓-point label for its name. Selecting `font="-exact-body"` for the name gave it the body style’s 22-point line. Leave the count in the callout style. This restores a 219-point tile and moves the card by 3⅓ points without changing either inset. On a 375 by 667 phone, the tile height changed from 210 to 211½ points and the card’s final y from 21½ to 18.
+
+Check launch, the end of the list, the return to the top and Back from a collection. At the next larger text size the tile heights are 223 and 215½ points. Compare both rows as well as the title and list. A fixed correction to the scroll offset would leave the second row in the wrong place.
+
+### R75. A safe frame can hide a clipped photo
+
+On the open 951 by 669 display, Favorites starts at x = 320 and its accessible width is 547 points. Both measurements hold even when the last visible photo stops at x = 867. Check the photo below the Add control in the remaining 84 points. Swipe to the end and check that the first card moves from x = 348 to 27 while the badge button stays at (790, 573). Open the badges and check the first earned badge too.
+
+In a contained window let the Collections route ignore the container’s left and right edges. Apply both local safe insets to the vertical list as border-box padding. This leaves UIKit room to draw the horizontal strip through the side bands (LLP 1245.000 S3). Give the separate badge overlay its own right padding and position the button inside the padded area. With the list padding alone the button follows the window edge into the side controls.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

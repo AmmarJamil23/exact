@@ -5,7 +5,7 @@
 //! hook intact while skipping empty-parent `Map` allocations, `Object.entries()` array allocations,
 //! and fresh `getAttribute` / `firstChild` / `textContent` reads, and preserving `node.dataset.k`.
 use crate::active::events;
-use crate::resource::range_rows::WRITE_KEY;
+use crate::resource::range_rows::{PRESS, WRITE_KEY};
 
 /// Wire single-pass settled cold activation (`coldPatch`), lazy `_door` allocation,
 /// dead-before-place keyed reconciliation, and in-place single-loop fresh specialization
@@ -56,6 +56,12 @@ pub(crate) fn wire_cold_patch(
     // A single label needs no live children collection. Restrict this to
     // buttons because named form controls can mask firstElementChild.
     let (children, key) = if fixed_buttons && routed_rows && !has_head {
+        // Keep a distinct callable per element without a closure environment.
+        // Controls and retirement have their own checks at this site.
+        if out.contains(PRESS) {
+            out = events::replace_once(&out, PRESS, "node._door=pressDoor.bind(node);")?;
+            out.insert_str(0, "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}");
+        }
         (
             "parent.localName==='button'&&parent.childElementCount===1?[parent.firstElementChild]:parent.children",
             WRITE_KEY.1,
@@ -212,22 +218,7 @@ mod tests {
             ),
             pad = pad,
         );
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out");
-        std::fs::write(
-            dir.path().join("app.json"),
-            r#"{"name":"Patch","app":{"id":"test.patch","name":"Patch"}}"#,
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("app.contract"), &src).unwrap();
-        let built = crate::build(&crate::Build {
-            app: dir.path().into(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::expr_tests::build(&src).unwrap();
         for step in [
             "empty=!parent.firstElementChild;",
             "for(const name in row.attrs){const value=row.attrs[name];",
