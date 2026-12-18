@@ -191,3 +191,104 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
     let pairs = exact_scene::row_pairs::collect_from_revision(&list_base, &lr2, &[1], None);
     assert_eq!(pairs, vec![Replace::new(30, 10)]);
 }
+
+#[test]
+fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
+    // Build a 160-node scene with persistent dividers interleaved across card blocks so
+    // removals form multiple disjoint runs, and verify both producer diffing and snapshot apply.
+    let build = |base_id: u32, variant: u32| {
+        let mut t = Tables { roots: vec![1], ..Tables::default() };
+        let mut kids = Vec::new();
+        for c in 0..40u32 {
+            if c > 0 && c % 10 == 0 {
+                kids.push(10 + c / 10);
+            }
+            kids.push(base_id + c * 3 + (c / 10) * 5);
+        }
+        t.items.push(make_item(1, 1, Kind::Box, 0, vec![2, 3]));
+        t.items.push(make_item(2, 1, Kind::Scroll, flag::SCROLLS, kids));
+        for c in 0..40u32 {
+            if c > 0 && c % 10 == 0 {
+                let pin = 10 + c / 10;
+                t.items.push(make_item(pin, 1, Kind::Box, 0, vec![]));
+                t.sides.paints.insert(
+                    u64::from(pin),
+                    (Paint { node: pin, ..Default::default() }, String::new()),
+                );
+            }
+            let cid = base_id + c * 3 + (c / 10) * 5;
+            let txt = cid + 1;
+            let badge = cid + 2;
+            t.items.push(make_item(cid, 1, Kind::Box, flag::PRESSABLE, vec![txt, badge]));
+            t.items.push(make_item(txt, 1, Kind::Text, 0, vec![]));
+            t.items.push(make_item(badge, 1, Kind::Text, 0, vec![]));
+            t.sides.texts.insert(
+                u64::from(txt),
+                (Text { node: txt, ..Default::default() }, format!("v{variant}-card-{c}")),
+            );
+            t.sides.texts.insert(
+                u64::from(badge),
+                (Text { node: badge, ..Default::default() }, format!("b{c}")),
+            );
+            t.sides.fonts.insert(u64::from(txt), (Font { node: txt, size: 14.0 }, String::new()));
+            t.sides
+                .paints
+                .insert(u64::from(cid), (Paint { node: cid, ..Default::default() }, String::new()));
+        }
+        t.items.push(make_item(3, 1, Kind::Text, 0, vec![]));
+        t.sides.texts.insert(3, (Text { node: 3, ..Default::default() }, "footer".into()));
+        t
+    };
+
+    let s1 = build(100, 1);
+    let s2 = build(1000, 2);
+    let mut prod = Producer::new(9, 1).unwrap();
+    let mut snap = Snapshot::default();
+
+    let r1 = prod.walk_projection(None, Cow::Borrowed(&s1)).unwrap().unwrap();
+    snap.apply(&r1).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r1.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), s1);
+
+    // 1. Topology-preserving geometry + text edit (fast path 1).
+    let mut geom = s1.clone();
+    geom.items.last_mut().unwrap().node.height = 48.0;
+    geom.sides.texts.get_mut(&3).unwrap().1 = "footer-edited".into();
+    let r2 = prod.walk_projection(Some(&s1), Cow::Borrowed(&geom)).unwrap().unwrap();
+    assert_eq!(r2.nodes.len(), 1);
+    assert_eq!(r2.nodes[0].node, 3);
+    assert!(r2.removals.is_empty());
+    snap.apply(&r2).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r2.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), geom);
+
+    // 2. Localized popover add + remove (fast path 2).
+    let mut pop = geom.clone();
+    pop.items[0].children.push(9001);
+    pop.items.push(make_item(9001, 1, Kind::Text, 0, vec![]));
+    pop.sides.texts.insert(9001, (Text { node: 9001, ..Default::default() }, "tip".into()));
+    let r3 = prod.walk_projection(Some(&geom), Cow::Borrowed(&pop)).unwrap().unwrap();
+    assert_eq!(r3.nodes.len(), 2);
+    assert!(r3.removals.is_empty());
+    snap.apply(&r3).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r3.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), pop);
+
+    let r4 = prod.walk_projection(Some(&pop), Cow::Borrowed(&geom)).unwrap().unwrap();
+    assert_eq!(r4.nodes.len(), 1);
+    assert_eq!(r4.removals.len(), 1);
+    snap.apply(&r4).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r4.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), geom);
+
+    // 3. Forward and reverse multi-run gapped switches.
+    let r5 = prod.walk_projection(Some(&geom), Cow::Borrowed(&s2)).unwrap().unwrap();
+    snap.apply(&r5).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r5.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), s2);
+
+    let r6 = prod.walk_projection(Some(&s2), Cow::Borrowed(&s1)).unwrap().unwrap();
+    snap.apply(&r6).unwrap();
+    prod.acknowledge(&Acknowledgement::new(9, r6.header.revision, 1)).unwrap();
+    assert_eq!(snap.tables(), s1);
+}
