@@ -96,30 +96,22 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       h / max(0.001, max(raw[0].1 + raw[3].1, raw[1].1 + raw[2].1)))
     let r = raw.map { ($0.0 * f, $0.1 * f) }
     let m: CGFloat = 1.0 - 0.552284749831
-    let x1 = x + w
-    let y1 = y + h
+    let (x1, y1) = (x + w, y + h)
     let p = CGMutablePath()
-    p.move(to: CGPoint(x: x + r[0].0, y: y))
-    p.addLine(to: CGPoint(x: x1 - r[1].0, y: y))
+    func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    p.move(to: pt(x + r[0].0, y))
+    p.addLine(to: pt(x1 - r[1].0, y))
     p.addCurve(
-      to: CGPoint(x: x1, y: y + r[1].1),
-      control1: CGPoint(x: x1 - r[1].0 * m, y: y),
-      control2: CGPoint(x: x1, y: y + r[1].1 * m))
-    p.addLine(to: CGPoint(x: x1, y: y1 - r[2].1))
+      to: pt(x1, y + r[1].1), control1: pt(x1 - r[1].0 * m, y), control2: pt(x1, y + r[1].1 * m))
+    p.addLine(to: pt(x1, y1 - r[2].1))
     p.addCurve(
-      to: CGPoint(x: x1 - r[2].0, y: y1),
-      control1: CGPoint(x: x1, y: y1 - r[2].1 * m),
-      control2: CGPoint(x: x1 - r[2].0 * m, y: y1))
-    p.addLine(to: CGPoint(x: x + r[3].0, y: y1))
+      to: pt(x1 - r[2].0, y1), control1: pt(x1, y1 - r[2].1 * m), control2: pt(x1 - r[2].0 * m, y1))
+    p.addLine(to: pt(x + r[3].0, y1))
     p.addCurve(
-      to: CGPoint(x: x, y: y1 - r[3].1),
-      control1: CGPoint(x: x + r[3].0 * m, y: y1),
-      control2: CGPoint(x: x, y: y1 - r[3].1 * m))
-    p.addLine(to: CGPoint(x: x, y: y + r[0].1))
+      to: pt(x, y1 - r[3].1), control1: pt(x + r[3].0 * m, y1), control2: pt(x, y1 - r[3].1 * m))
+    p.addLine(to: pt(x, y + r[0].1))
     p.addCurve(
-      to: CGPoint(x: x + r[0].0, y: y),
-      control1: CGPoint(x: x, y: y + r[0].1 * m),
-      control2: CGPoint(x: x + r[0].0 * m, y: y))
+      to: pt(x + r[0].0, y), control1: pt(x, y + r[0].1 * m), control2: pt(x + r[0].0 * m, y))
     p.closeSubpath()
     return p
   }

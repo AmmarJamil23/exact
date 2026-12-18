@@ -41,7 +41,7 @@ pub fn format_number(n: f64) -> String {
     exact_num::push_js(n, &mut s);
     s
 }
-use exact_plan::{bytes::Reader, Opcode, Operand, Plan, SlotsId, Value};
+use exact_plan::{bytes::Reader, Opcode, Operand, Plan, SlotsId, Stdlib, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionSite {
@@ -967,97 +967,45 @@ pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
     Ok((op, args))
 }
 
-fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Step>, String> {
-    let mut r = Reader::new(bytes);
-    // A literal or direct load followed by Return needs exactly two steps.
-    // Avoid growing to four and then shrinking every such mounted binding.
-    let mut steps = Vec::with_capacity(if bytes.len() <= 10 { 2 } else { 0 });
-    let mut jumps = Vec::new();
-    while !r.is_empty() {
-        push_step(&mut r, &mut steps, &mut jumps, |op, call| {
-            let (run, name) = linked_handler(op, call)?;
-            symbol(name);
-            Some(run)
-        })?;
-    }
-    finish_steps(steps, jumps, bytes.len())
-}
-
-/// Lookup for the linker and dynamic loader. Generated products only name
-/// the handlers their plan selected.
-pub fn linked_handler(
-    op: Opcode,
-    call: Option<exact_plan::Stdlib>,
-) -> Option<(Handler, &'static str)> {
-    match call {
-        Some(f) => calls::resolve_call(f),
-        None => select(op),
-    }
-}
-
-/// Lower an admitted body using just the handlers selected for its product.
-pub fn lower_selected(
+fn resolve(
     bytes: &[u8],
-    mut choose: impl FnMut(Opcode, Option<exact_plan::Stdlib>) -> Option<Handler>,
+    mut handler: impl FnMut(Opcode, Option<Stdlib>) -> Result<Handler, String>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(exact_plan::bytecode::instructions(bytes).count());
     let mut jumps = Vec::new();
     while !r.is_empty() {
-        push_step(&mut r, &mut steps, &mut jumps, &mut choose)?;
-    }
-    let mut steps = finish_steps(steps, jumps, bytes.len())?;
-    steps.shrink_to_fit();
-    Ok(steps)
-}
-
-fn push_step(
-    r: &mut Reader<'_>,
-    steps: &mut Vec<Step>,
-    jumps: &mut Vec<usize>,
-    mut choose: impl FnMut(Opcode, Option<exact_plan::Stdlib>) -> Option<Handler>,
-) -> Result<(), String> {
-    let pc = r.position();
-    let (op, args) = instruction(r).map_err(|e| format!("{e:?}"))?;
-    let (run, operand) = if op == Opcode::Call {
-        let roster =
-            exact_plan::Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?;
-        (
-            choose(op, Some(roster)).ok_or_else(|| format!("stdlib.{}", roster.name()))?,
-            roster.arity() as u64,
-        )
-    } else {
-        (
-            choose(op, None).ok_or_else(|| format!("opcode.{op:?}"))?,
-            args[0],
-        )
-    };
-    if matches!(
-        op,
-        Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
-    ) {
-        jumps.push(steps.len());
-    }
-    let operand = match op {
-        Opcode::Ne => 1,
-        Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
-            (args[0] << 40) | (args[1] << 16) | args[2]
+        let pc = r.position();
+        let (op, args) = instruction(&mut r).map_err(|e| format!("{e:?}"))?;
+        let call = if op == Opcode::Call {
+            Some(Stdlib::from_wire(args[0] as u8).ok_or("invalid roster operand")?)
+        } else {
+            None
+        };
+        let run = handler(op, call)?;
+        if matches!(
+            op,
+            Opcode::Jump | Opcode::JumpIfFalse | Opcode::JumpIfNone | Opcode::Map | Opcode::Filter
+        ) {
+            jumps.push(steps.len());
         }
-        Opcode::Send => return Err("send.operand-range".into()),
-        Opcode::Command => (args[0] << 16) | (args[1] & 0xffff),
-        _ => operand,
-    };
-    steps.push(Step { run, pc, operand });
-    Ok(())
-}
-
-fn finish_steps(mut steps: Vec<Step>, jumps: Vec<usize>, end: usize) -> Result<Vec<Step>, String> {
+        let operand = match op {
+            Opcode::Ne => 1,
+            Opcode::Send if args[0] < 1 << 24 && args[1] < 1 << 24 => {
+                (args[0] << 40) | (args[1] << 16) | args[2]
+            }
+            Opcode::Send => return Err("send.operand-range".into()),
+            Opcode::Command => (args[0] << 16) | (args[1] & 0xffff),
+            _ => call.map_or(args[0], |f| f.arity() as u64),
+        };
+        steps.push(Step { run, pc, operand });
+    }
     for index in jumps {
         let target = steps[index].operand as usize;
         if target <= steps[index].pc {
             return Err(format!("backward jump at {}", steps[index].pc));
         }
-        let next = if target == end {
+        let next = if target == bytes.len() {
             steps.len()
         } else {
             steps
@@ -1069,18 +1017,42 @@ fn finish_steps(mut steps: Vec<Step>, jumps: Vec<usize>, end: usize) -> Result<V
     Ok(steps)
 }
 
+/// Resolve with the compiler's full tables, reporting the symbol for each step.
+pub fn resolve_symbols(
+    bytes: &[u8],
+    mut symbol: impl FnMut(Opcode, Option<Stdlib>, &'static str),
+) -> Result<Vec<Step>, String> {
+    resolve(bytes, |op, call| {
+        let (run, name) = match call {
+            Some(f) => calls::resolve_call(f).ok_or_else(|| format!("stdlib.{}", f.name()))?,
+            None => select(op).ok_or_else(|| format!("opcode.{op:?}"))?,
+        };
+        symbol(op, call, name);
+        Ok(run)
+    })
+}
+
 /// Dynamic loading for the hostless plan adapter.
 pub fn lower(bytes: &[u8]) -> Result<Vec<Step>, String> {
-    let mut steps = resolve(bytes, |_| {})?;
-    steps.shrink_to_fit();
-    Ok(steps)
+    resolve_symbols(bytes, |_, _, _| {})
+}
+
+/// Lower a matched product body with only its plan's opcode and standard call handlers.
+pub fn lower_linked(
+    bytes: &[u8],
+    lookup: impl Fn(Opcode, Option<Stdlib>) -> Option<Handler>,
+) -> Result<Vec<Step>, String> {
+    resolve(bytes, |op, call| {
+        lookup(op, call)
+            .ok_or_else(|| "unlinked instruction; regenerate the evaluator links".into())
+    })
 }
 
 /// Append the selected steps to the product source without linking the resolver.
 pub fn write_linked_body(bytes: &[u8], source: &mut String) -> Result<(), String> {
     use core::fmt::Write;
     let mut names = Vec::new();
-    let steps = resolve(bytes, |name| names.push(name))?;
+    let steps = resolve_symbols(bytes, |_, _, name| names.push(name))?;
     source.push_str("&[\n");
     for (step, name) in steps.iter().zip(names) {
         writeln!(

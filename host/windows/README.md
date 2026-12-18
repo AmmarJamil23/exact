@@ -131,7 +131,7 @@ use offscreen textures and leave the desktop alone.
 ```powershell
 cargo test -p exact-windows --test quads
 cargo test -p exact-windows --features quads --test shaders
-cargo test -p exact-windows --features quads --test shaders seeded_bitmap_labels_match_hardware_readback -- --ignored --nocapture
+cargo test -p exact-windows --features quads --test shaders -- --ignored --exact seeded_labels_match_hardware_readback --nocapture
 ```
 
 Repeat the pointer and keyboard steps at each scale. Resize, minimize
@@ -211,7 +211,7 @@ or right edge. Move back inside or release the button to stop scrolling.
 Try a long paragraph of color emoji in Notes. Scroll, select across
 a wrap and type at the end. Windows still lays out the entire paragraph.
 The editor can skip [drawing offscreen runs](editor/src/tsf/line/visible.rs)
-in a paragraph taller than twice the field or a single line scrolled
+in a paragraph taller than the field or a single line scrolled
 by more than the field width. Try alternating letters and emoji in
 Note, then select back across the left edge. Marks that reach the
 field should stay visible.
@@ -219,10 +219,13 @@ field should stay visible.
 In a wrapped paragraph with color emoji, the editor can keep pixels
 above and beside an edit. Type after Hebrew and English text on the
 same line until the text wraps and the field scrolls up. The editor
-can move unchanged rows up in the bitmap. Undo the last word and
-check the top and bottom edges for missing or duplicated text. Try
-resizing and changing scale. On Windows builds without the color
-drawing API, the editor uses the full layout.
+can move unchanged rows in either direction. Delete the last word.
+Scroll up two rows and back down. Check the top and bottom edges for
+missing or duplicated text, especially the skin tones of emoji.
+Make the field tall enough for ten rows. When a deletion brings
+back a row at the top, the editor can keep the rows between that
+edge and the last word. Try resizing and changing scale. On Windows
+builds without the color drawing API, the editor uses the full layout.
 
 In Notes, repeat `👍👍🏾👍🏻❤️🎶🤝` until the text wraps. Place the caret after
 the first thumb, type Z and resize the field. Check that the other
@@ -241,6 +244,11 @@ names. Type in the middle of a name, select across a line break and
 undo. Repeat with halfwidth katakana, or with a mix of English and
 Ethiopic labels. A zero-width space can affect wrapping. Check that
 the caret stays beside the letters you enter.
+
+Try 55 copies of `불🔥떡🍡호랑이🐯콩🌱` in Notes. Press **Ctrl+End** and
+type W, then X. Check that both letters appear after the last sprout.
+From 512 UTF-16 units, the editor can shorten [font searches](editor/src/tsf/fallback.rs)
+in paragraphs with many emoji while keeping layout on the window thread.
 
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
@@ -320,6 +328,18 @@ and Delete. The first character on the previous visual line disappears.
 Try Backspace, Ctrl+Delete, Ctrl+Backspace or Enter in place of Delete.
 These keys keep their order while Windows wraps the paragraph. Tab
 finishes the edits before moving focus.
+
+In a note with several screens of emoji, press **Ctrl+End**. Type W,
+press Backspace and repeat with X. Both times the last line and caret
+should return to their original positions. The editor can restore a
+saved drawing of the paragraph when the text matches.
+
+Place the caret at the end of a long note. Make the window taller,
+type until a word wraps and press Backspace to remove what you typed.
+Shorten the window again. The caret and the last word should stay
+visible. Scroll up until the caret leaves the field, then shorten the
+window again. The top line should stay in place even if part of it
+is out of view.
 
 Moving the window keeps a scrolled note in place. Try scrolling far
 enough to hide the caret, then resize the window or change the text
@@ -599,6 +619,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 ```
 
 ## Check the editor
+
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
 
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab

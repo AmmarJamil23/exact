@@ -180,11 +180,42 @@ extension ExactMacAppDelegate {
     }
     compact()
     let list = reader()
+    if !padded {
+      let clip = list.contentView
+      let initial = clip.scrollRange.height
+      press("trade")
+      until("missing native margin") { clip.contentInsets.bottom == 84 }
+      let end = initial + 84
+      move(end - 21)
+      press("trade")
+      until("spacing did not reach the document") {
+        clip.contentInsets.bottom == 0 && abs(clip.scrollRange.height - end) < 1
+      }
+      precondition(abs(distance() - (end - 21)) < 1, "the sheet lost its reader at \(distance())")
+      press("trade")
+      until("spacing did not clear") { abs(clip.scrollRange.height - initial) < 1 }
+    }
     checkClearance(host.routeSheets.front!.contentView!, at: 69)
     resize(1024)
     until("whole list did not fit") { attached() && list.contentView.scrollRange.height == 0 }
     compact()
     until("lost position through a zero range") { abs(distance() - 69) < 1 }
+    // Resize the column without changing its width, in both directions.
+    for heights: [CGFloat] in [[700, 430], [430, 700]] {
+      move(69)
+      for h in heights {
+        resize(1024, h)
+        let expected: CGFloat = h == 430 ? 69 : 0
+        until("inspector height \(h) lost reader at \(distance())") {
+          attached() && list.bounds.width < 300
+            && (h == 430
+              ? list.contentView.scrollRange.height > 69 : list.contentView.scrollRange.height == 0)
+            && abs(distance() - expected) < 1
+        }
+      }
+      compact()
+      until("height change lost reader on return") { abs(distance() - 69) < 1 }
+    }
     // A short list can touch both edges. Only the clamped reader has
     // a position to recover as the local bottom inset changes.
     for (offset, moveToEnd) in [(CGFloat(0), false), (7, false), (7, true), (69, false)] {

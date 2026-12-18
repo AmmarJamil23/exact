@@ -2,25 +2,21 @@ use exact_core_plan::Links;
 use exact_plan::Plan;
 use std::collections::BTreeSet;
 
-#[test]
-fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
-    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/indexed.links.rs"));
-    let plan = Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/indexed.plan"))).unwrap();
+/// Every admitted wire resolves to its lowered steps, and a wire outside the plan is refused
+/// even when it lowers: an operand flip, a truncation, an extension or a changed final byte.
+fn check(links: Links, plan: &[u8]) -> usize {
+    let plan = Plan::decode(plan).unwrap();
     let mut wires = BTreeSet::new();
     plan.each_code(&mut |row| {
         if row.len > 0 {
             wires.insert(plan.code(row));
         }
     });
-    assert!(wires.len() >= 320);
-    let source = include_str!(concat!(env!("OUT_DIR"), "/indexed.links.rs"));
-    assert!(source.contains("lower_selected"));
-    assert!(!source.contains("exact_core_eval::Step"));
-    let admits = LINKS.body.admits.unwrap();
+    let admits = links.body.admits.unwrap();
     let refuse = |wire: &[u8]| {
         assert!(!admits(wire));
         assert_eq!(
-            (LINKS.body.lower)(wire).err().as_deref(),
+            (links.body.lower)(wire).err().as_deref(),
             Some("unlinked Contract body; regenerate the evaluator links")
         );
     };
@@ -28,7 +24,7 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
     let mut wide = 0;
     for wire in &wires {
         assert!(admits(wire));
-        let steps = (LINKS.body.lower)(wire).unwrap();
+        let steps = (links.body.lower)(wire).unwrap();
         let expected = exact_core_eval::lower(wire).unwrap();
         assert_eq!(steps.len(), expected.len());
         for (step, want) in steps.iter().zip(expected) {
@@ -70,6 +66,41 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
     assert!(foreign_operands >= 320);
     assert!(wide >= 8);
     refuse(&[]);
+    wires.len()
+}
+
+#[test]
+fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/indexed.links.rs"));
+    let source = include_str!(concat!(env!("OUT_DIR"), "/indexed.links.rs"));
+    assert!(source.contains("static BODIES:"));
+    assert!(!source.contains("exact_core_eval::lower"));
+    let wires = check(
+        LINKS,
+        include_bytes!(concat!(env!("OUT_DIR"), "/indexed.plan")),
+    );
+    assert!(wires >= 320);
+}
+
+#[test]
+fn indexed_release_bodies_above_the_step_cap_lower_only_admitted_wires() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/capped.links.rs"));
+    let source = include_str!(concat!(env!("OUT_DIR"), "/capped.links.rs"));
+    assert!(source.contains("exact_core::vm::bodies::contains"));
+    assert!(source.contains("exact_core_eval::lower_linked"));
+    assert!(!source.contains("exact_core_eval::lower("));
+    assert_eq!(source.matches("exact_core_eval::op::").count(), 10);
+    assert_eq!(source.matches("exact_core_eval::calls::").count(), 3);
+    assert!(source.contains("exact_core_eval::calls::to_string"));
+    assert!(source.contains("exact_core_eval::calls::floor"));
+    assert!(source.contains("exact_core_eval::calls::round"));
+    assert!(!source.contains("exact_core_eval::Step {"));
+    assert!(source.contains("opcodes: |_| true,"));
+    let wires = check(
+        LINKS,
+        include_bytes!(concat!(env!("OUT_DIR"), "/capped.plan")),
+    );
+    assert!(wires > 4_096);
 }
 
 #[test]

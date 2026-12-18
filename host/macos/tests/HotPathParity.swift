@@ -8,7 +8,8 @@ enum SceneTable: UInt32 {
   case cliprect = 3
   case paintorder = 4
   case scrollextent = 5
-  case dialog = 6
+  // A direct reference to SceneTable.dialog must fail to compile in the shared applier.
+  case sheet = 6
   case entry = 7
   case text = 8
   case textstyle = 9
@@ -270,7 +271,7 @@ final class Snapshot {
     case .cliprect: return clips[id] as? T
     case .paintorder: return paintorders[id] as? T
     case .scrollextent: return scrollExtents[id] as? T
-    case .dialog: return dialogs[id] as? T
+    case .sheet: return dialogs[id] as? T
     default: return nil
     }
   }
@@ -353,7 +354,7 @@ final class Snapshot {
         case SceneTable.cliprect.rawValue: clips.removeValue(forKey: id)
         case SceneTable.paintorder.rawValue: paintorders.removeValue(forKey: id)
         case SceneTable.scrollextent.rawValue: scrollExtents.removeValue(forKey: id)
-        case SceneTable.dialog.rawValue: dialogs.removeValue(forKey: id)
+        case SceneTable.sheet.rawValue: dialogs.removeValue(forKey: id)
         default: break
         }
       }
@@ -418,6 +419,7 @@ struct NativeGradient {
 }
 
 struct MacTransitions {
+  static func reset(_ view: NSView) {}
   init(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
   mutating func placing(_ h: SessionView, _ s: Snapshot, _ id: UInt32) {}
   func apply(_ h: SessionView, _ s: Snapshot) {}
@@ -449,7 +451,7 @@ struct MacInlineRuns {
   static let enabled = false
   var joined: String? = nil
   init() {}
-  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ f: inout MacUpdateFonts) {}
+  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ text: String, _ f: inout MacUpdateFonts) {}
 }
 
 enum MacImageResults {
@@ -563,7 +565,7 @@ func macTabRanksChanged(_ r: Revision) -> Bool { false }
 func restoreMacCovers(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ i: inout [UInt32]) {}
 func restoreMacScaleVisibility(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func refreshShownAuthority(_ s: UnsafeMutableRawPointer, _ snap: Snapshot) {}
-func syncAppDialogs(_ h: SessionView, _ s: Snapshot) {}
+func syncAppDialogs(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func collectTestIdentifiers(
   _ s: UnsafeMutableRawPointer, _ c: inout UInt64, _ sl: inout [UInt32: UInt64],
   _ ids: inout [UInt32: String]
@@ -577,6 +579,7 @@ func syncMacFocusRing(_ v: NSView, _ flags: UInt32) {}
 func applyMacTitle(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func applyMacPointerTarget(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func appDialogRowsChanged(_ r: Revision) -> Bool { !r.dialogs.isEmpty }
+func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.sheet.rawValue }
 func isExternallyHostedAppDialog(_ h: SessionView, _ id: UInt32) -> Bool { false }
 func placeNewMacNativeView(_ v: NSView, _ f: CGRect, _ id: UInt32, _ s: Snapshot) -> Bool { false }
 func applyAppBoxShadow(_ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: SessionView) {}
@@ -1092,7 +1095,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   snap.scrollExtentCallCount = 0
   try! host.apply(
     makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.dialog.rawValue, key: 102))
+      rev.removals.append(ExactSceneRemoval(table: SceneTable.sheet.rawValue, key: 102))
     })
   precondition(snap.scrollExtentCallCount >= 1, "removing Dialog must recompute")
   precondition(
