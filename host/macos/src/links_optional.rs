@@ -127,7 +127,7 @@ struct MacScrollGeometry {
   // Inherited availability is checked at dispatch. Only membership and order are cached.
   _ = host.keyListeners.update(
     whole: revision.header.whole != 0, candidates: candidates, changed: changed, removed: removed,
-    reordered: reordered, refreshAll: false, roots: Array(revision.children.prefix(Int(revision.header.roots))),
+    reordered: reordered, refreshAll: false, roots: revision.children.prefix(Int(revision.header.roots)),
     inherits: false, parent: { snapshot.parent($0) }, children: snapshot.children
   ) { id in
     guard let node = snapshot.node(id), node.flags & SceneFlag.fieldKey != 0 else { return nil }
@@ -678,7 +678,7 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
 @inline(__always) func revisitAppScrollOrder(_ host: SessionView, _ parents: inout [ObjectIdentifier: NSView]) {}
 @inline(__always) func updateAppScrollExtent(
   _ view: NSView, _ extent: @autoclosure () -> CGSize, revision: Revision? = nil,
-  paneSize: CGSize? = nil, place: () -> Void = {}
+  paneSize: CGSize? = nil, extentDirty: Bool? = nil, place: () -> Void = {}
 ) { place() }
 @inline(__always) func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?, _ axHidden: Bool) -> Bool { false }
 @inline(__always) func resetRecycledMacScroll(_ view: NSView, oldId: UInt32, newId: UInt32, host: SessionView) {}
@@ -933,7 +933,7 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
   }
   let updated = menuHost.commands.update(
     whole: whole, candidates: candidates, changed: changed, removed: removed, reordered: reordered,
-    refreshAll: refresh, roots: Array(revision.children.prefix(Int(revision.header.roots))),
+    refreshAll: refresh, roots: revision.children.prefix(Int(revision.header.roots)),
     parent: { snapshot.parent($0) }, children: snapshot.children
   ) { id in
     let menu: ExactSceneMenuCommand? = snapshot.row(id, .menucommand)
@@ -1243,7 +1243,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
   let updated = th.actions.update(
     whole: whole, candidates: candidates, changed: changed, removed: removed, reordered: reordered,
     refreshAll: routesChanged || modalChanged,
-    roots: Array(revision.children.prefix(Int(revision.header.roots))),
+    roots: revision.children.prefix(Int(revision.header.roots)),
     parent: { snapshot.parent($0) }, children: snapshot.children
   ) { id in
     guard let row = appToolbarChromeRow(snapshot, id),

@@ -1151,25 +1151,21 @@ func makeMacGlyphTextView() -> NSView { MacGlyphTextView(frame: .zero) }
 func isMacGlyphTextView(_ view: NSView) -> Bool { view is MacGlyphTextView }
 func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
   guard let glyphView = view as? MacGlyphTextView else { return false }
-  let wire = readGlyphLinesWire(snapshot, id)
-  let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-  let isInsideLink: Bool = {
-    if snapshot.role(id) == .link { return true }
-    var at = snapshot.parent(id)
+  var ink = (snapshot.row(id, .textcolour) as ExactSceneTextColour?).map { ($0.light, $0.dark) }
+  if ink == nil {
+    var at = Int64(id)
     while at >= 0 {
-      if snapshot.role(UInt32(at)) == .link { return true }
+      if snapshot.role(UInt32(at)) == .link {
+        ink = (0x0066_CCFF, 0x409C_FFFF)
+        break
+      }
       at = snapshot.parent(UInt32(at))
     }
-    return false
-  }()
-  let defaultLinkLight: UInt32 = 0x0066_CCFF
-  let defaultLinkDark: UInt32 = 0x409C_FFFF
+  }
   glyphView.axHidden = snapshot.isAccessibilityHidden(id)
   glyphView.apply(
-    wire: wire,
-    lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
-    darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
-    hasInk: ink != nil || isInsideLink, host: host)
+    wire: readGlyphLinesWire(snapshot, id),
+    lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil, host: host)
   glyphView.syncMacIdentifier(testId ?? "")
   return true
 }

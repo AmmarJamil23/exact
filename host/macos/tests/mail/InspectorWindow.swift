@@ -83,26 +83,33 @@ extension ExactMacAppDelegate {
       let clip = reader().contentView
       return clip.bounds.minY - clip.scrollRange.minY
     }
+    func changeBottom(_ owner: NSView, depth: CGFloat, initial: CGFloat) {
+      let list = reader()
+      let clip = list.contentView
+      let credit = padded ? min(depth, 20) : 0
+      owner.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: depth, right: 0)
+      owner.window!.layoutIfNeeded()
+      until("incorrect inspector clearance at \(depth)") {
+        let port = list.convert(list.bounds, to: owner)
+        return abs(port.maxY - owner.bounds.maxY) < 1 && list.safeAreaInsets.bottom == depth
+          && list.automaticallyAdjustsContentInsets == !padded
+          && clip.contentInsets.bottom == depth - credit && list.scrollerInsets.bottom == credit
+          && abs(clip.scrollRange.height - initial - depth) < 1
+      }
+    }
     func checkClearance(_ owner: NSView, at offset: CGFloat) {
       let list = reader()
       let clip = list.contentView
       let initial = clip.scrollRange.height
       move(offset)
       for depth: CGFloat in [34, 15, 0] {
-        owner.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: depth, right: 0)
-        owner.window!.layoutIfNeeded()
-        until("inspector lost automatic bottom clearance at \(depth)") {
-          let port = list.convert(list.bounds, to: owner)
-          return abs(port.maxY - owner.bounds.maxY) < 1 && list.safeAreaInsets.bottom == depth
-            && list.automaticallyAdjustsContentInsets && clip.contentInsets.bottom == depth
-            && list.scrollerInsets.bottom == 0 && abs(clip.scrollRange.height - initial - depth) < 1
-        }
+        changeBottom(owner, depth: depth, initial: initial)
         guard abs(distance() - offset) < 1 else {
           fatalError("bottom inset \(depth) moved reader from \(offset) to \(distance())")
         }
         move(clip.scrollRange.height)
         let document = list.flippedDoc.convert(list.flippedDoc.bounds, to: owner)
-        let end = owner.bounds.maxY - owner.safeAreaInsets.bottom
+        let end = owner.bounds.maxY - owner.safeAreaInsets.bottom + (padded ? min(depth, 20) : 0)
         guard abs(document.maxY - end) < 1 else {
           fatalError("document ended at \(document.maxY), expected \(end)")
         }
@@ -144,6 +151,16 @@ extension ExactMacAppDelegate {
       expand()
       let expected = min(offset, list.contentView.scrollRange.height)
       precondition(abs(distance() - expected) < 1)
+      if padded && offset == 320 {
+        let owner = panel.superview!
+        let initial = list.contentView.scrollRange.height
+        for depth: CGFloat in [34, 15, 0, 34] {
+          changeBottom(owner, depth: depth, initial: initial)
+          until("last row left the safe area at \(depth)") {
+            abs(distance() - (initial + depth)) < 1
+          }
+        }
+      }
       compact()
       precondition(reader() === list)
       until("lost inspector position at \(offset)") { abs(distance() - offset) < 1 }
