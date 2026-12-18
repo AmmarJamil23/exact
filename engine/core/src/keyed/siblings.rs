@@ -32,12 +32,40 @@ impl Subscriptions {
                 .is_some_and(|s| s.parts.iter().any(|part| !changed.is_disjoint(&part.reads)))
     }
 
-    pub fn candidate(&self, changed: &BTreeSet<usize>) -> Box<Siblings> {
-        Box::new(
-            self.siblings
-                .as_ref()
-                .map_or_else(Siblings::default, |s| s.candidate(changed)),
-        )
+    /// Stage reads and frame writes together. Even an unread local must
+    /// reach its owner so the next event sees the new value.
+    pub fn candidate<V>(
+        &self,
+        changed: &BTreeSet<usize>,
+        writes: &instances::LocalWrites<V>,
+    ) -> Box<Siblings> {
+        let Some(siblings) = &self.siblings else {
+            return Box::default();
+        };
+        let mut parts = siblings.parts.clone();
+        for part in &mut parts {
+            part.old_rows = part.rows;
+            part.reuse = !part.volatile && changed.is_disjoint(&part.reads);
+        }
+        // Root sites start with an empty context. All descendants, including
+        // slot fills, share their first /position, before any keyed payload.
+        for address in writes.keys() {
+            let owner = address
+                .strip_prefix('/')
+                .and_then(|path| path.split_once(['/', ':']))
+                .and_then(|(position, _)| position.parse::<usize>().ok());
+            let Some(part) = owner.and_then(|i| parts.get_mut(i)) else {
+                return Box::default();
+            };
+            part.reuse = false;
+        }
+        if !parts.iter().any(|p| p.reuse && p.rows != 0) {
+            return Box::default();
+        }
+        Box::new(Siblings {
+            parts,
+            ..Siblings::default()
+        })
     }
 
     /// A design change can replace bindings without a graph write.
@@ -82,22 +110,6 @@ struct Part {
 }
 
 impl Siblings {
-    /// Keep the committed reads intact until the candidate commits.
-    fn candidate(&self, changed: &BTreeSet<usize>) -> Self {
-        let mut parts = self.parts.clone();
-        for part in &mut parts {
-            part.old_rows = part.rows;
-            part.reuse = !part.volatile && changed.is_disjoint(&part.reads);
-        }
-        if !parts.iter().any(|p| p.reuse && p.rows != 0) {
-            return Self::default();
-        }
-        Self {
-            parts,
-            ..Self::default()
-        }
-    }
-
     /// A non-cell input or journal entry must be replayed on the next render.
     pub fn invalidate(&mut self) {
         self.volatile = true;
