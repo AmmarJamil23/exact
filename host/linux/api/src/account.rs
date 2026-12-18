@@ -1,7 +1,57 @@
 //! Account packages bind one application, login configuration and origin (LLP 1231.000 D24).
 use super::*;
 pub use exact_auth_oauth::AuthConfig;
+use exact_auth_oauth::{
+    AuthError, HttpsTokenTransport, LoopbackHttpTransport, TokenResponse, TokenTransport,
+};
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
+use url::Url;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Transport {
+    Loopback,
+    Https,
+}
+
+impl Transport {
+    pub fn for_issuer(issuer: &str) -> Result<Self, String> {
+        if issuer.strip_prefix("http://127.0.0.1:").is_some_and(|p| {
+            p.parse::<u16>()
+                .is_ok_and(|port| port > 0 && port.to_string() == p)
+        }) {
+            return Ok(Self::Loopback);
+        }
+        if Url::parse(issuer).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.port() != Some(0)
+                && u.origin().ascii_serialization() == issuer
+        }) {
+            return Ok(Self::Https);
+        }
+        Err(
+            "Set auth.issuer to a canonical HTTPS origin or http://127.0.0.1 with a fixed port."
+                .into(),
+        )
+    }
+}
+
+impl TokenTransport for Transport {
+    fn exchange(&self, endpoint: &Url, form: &str) -> Result<TokenResponse, AuthError> {
+        match self {
+            Self::Loopback => LoopbackHttpTransport.exchange(endpoint, form),
+            Self::Https => HttpsTokenTransport.exchange(endpoint, form),
+        }
+    }
+}
+
+pub fn profile_matches(body: &[u8], expected: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Profile {
+        subject: String,
+    }
+    !expected.is_empty()
+        && serde_json::from_slice::<Profile>(body).is_ok_and(|profile| profile.subject == expected)
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -76,14 +126,12 @@ impl Account {
             return Err("Set auth.callback to the app ID followed by :/oauth".into());
         }
         let issuer = &auth.issuer;
-        if !issuer.strip_prefix("http://127.0.0.1:").is_some_and(|p| {
-            p.parse::<u16>()
-                .is_ok_and(|port| port > 0 && port.to_string() == p)
-        }) || auth.authorization_endpoint != format!("{issuer}/oauth/authorize")
+        Transport::for_issuer(issuer)?;
+        if auth.authorization_endpoint != format!("{issuer}/oauth/authorize")
             || auth.token_endpoint != format!("{issuer}/oauth/token")
             || auth.scopes.is_empty()
         {
-            return Err("The Linux account alpha needs the loopback provider's authorization and token endpoints and scopes".into());
+            return Err("Set auth endpoints to /oauth/authorize and /oauth/token at the issuer and declare scopes.".into());
         }
         let profile = format!("{issuer}/api/me");
         let bearer = format!("Bearer {{secret:{}}}", auth.access_secret);

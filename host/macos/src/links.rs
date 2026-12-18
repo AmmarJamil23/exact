@@ -155,14 +155,14 @@ extension SessionView {
 }
 
 const DIRECT_INPUTS: &str = r#"
+@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
 func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
   var t = target
   return exact_session_press(session, &t) && exact_session_run(session)
 }
 func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
   var t = target
-  let bytes = Array(value.utf8)
-  return bytes.withUnsafeBufferPointer {
+  return Array(value.utf8).withUnsafeBufferPointer {
     exact_session_text(session, &t, $0.baseAddress, $0.count)
   } && exact_session_run(session)
 }
@@ -200,11 +200,19 @@ func publishAppDialogStack(_ session: UnsafeMutableRawPointer, _ open: [UInt32])
             ));
 }
 
-const NO_NATIVE_EVENTS: &str = r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
-"#;
-
 fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
+    let native = selected.native_hints;
+    let shown = native && selected.captured.is_some_and(|c| c.shown);
+    swift.push_str(if shown || (selected.origin && native) {
+        r#"func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool {
+  postAppNativeEventWithRequest(session, target, kind, 0, value, snapshot)
+}
+"#
+    } else {
+        r#"@inline(__always) func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+@inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
+"#
+    });
     if selected.origin {
         for name in [
             "resize",
@@ -251,30 +259,22 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
         swift.push_str(DIRECT_INPUTS);
         if selected.native_hints {
             swift.push_str(
-                r#"func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool {
-  postAppNativeEventWithRequest(session, target, kind, 0, value, snapshot)
-}
-func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
+                r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
   var t = target
-  let bytes = Array(value.utf8)
-  return bytes.withUnsafeBufferPointer {
+  return Array(value.utf8).withUnsafeBufferPointer {
     exact_origin_view_native(session, &t, kind, request, $0.baseAddress, $0.count)
   } && exact_session_run(session)
 }
 "#,
             );
         } else {
-            swift.push_str(NO_NATIVE_EVENTS);
             swift.push_str(PLAIN_ACK);
         }
         swift.push_str(
-            r#"@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
-@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
+            r#"@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
   exact_origin_view_scroll_quiet(session, node, lo, hi)
 }
-func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ maximum: Double, _ completed: Bool) -> Bool {
-  exact_session_scrolled(session, sessId, pubGen, target, offset, maximum, completed)
-}
+let postAppScrolled = exact_session_scrolled
 @inline(__always) func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}
 @inline(__always) func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }
@@ -355,70 +355,54 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         if captured.shown {
             swift.push_str(
                 r#"
-func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
+private func postShownInput(
+  _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot,
+  requireRun: Bool = false, acceptRun: Bool = false,
+  send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
+) -> Bool {
   guard let authority = snapshot.authority else { return false }
   var t = target
   var queued = false
-  let ok = exact_session_press(session, &t, authority.raw, &queued)
-  if ok && queued {
-    var ran = false
-    _ = exact_session_run_shown(session, &ran)
-  }
-  return ok
+  guard send(&t, authority.raw, &queued) else { return false }
+  guard queued else { return !requireRun }
+  var ran = false
+  let ok = exact_session_run_shown(session, &ran)
+  return acceptRun ? ok : !requireRun || (ok && (macCoreOffMain || ran))
+}
+func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
+  postShownInput(session, target, snapshot) { exact_session_press(session, &$0, $1, &$2) }
 }
 func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ value: String, _ snapshot: Snapshot) -> Bool {
-  guard let authority = snapshot.authority else { return false }
-  var t = target
-  var queued = false
-  let bytes = Array(value.utf8)
-  let ok = bytes.withUnsafeBufferPointer {
-    exact_session_text(session, &t, authority.raw, $0.baseAddress, $0.count, &queued)
+  postShownInput(session, target, snapshot, requireRun: true) { t, authority, queued in
+    Array(value.utf8).withUnsafeBufferPointer {
+      exact_session_text(session, &t, authority, $0.baseAddress, $0.count, &queued)
+    }
   }
-  if ok && queued {
-    var ran = false
-    return exact_session_run_shown(session, &ran) && (macCoreOffMain || ran)
-  }
-  return false
 }
 func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {
-  if let raw = exact_session_shown_identity(session) {
-    snapshot.authority = ShownAuthority(raw)
-  }
+  if let raw = exact_session_shown_identity(session) { snapshot.authority = ShownAuthority(raw) }
 }
 "#,
             );
             if selected.native_hints {
-                let run = if selected.archive_plan.geometry_observers && !selected.worker_engine {
-                    r#"let accepted = exact_session_run_shown(session, &ran)
-    if kind == EXACT_GEOMETRY_RESIZE || kind == EXACT_GEOMETRY_INTERSECT { return accepted }"#
+                let accept = if selected.archive_plan.geometry_observers && !selected.worker_engine
+                {
+                    ", acceptRun: kind == EXACT_GEOMETRY_RESIZE || kind == EXACT_GEOMETRY_INTERSECT"
                 } else {
-                    "_ = exact_session_run_shown(session, &ran)"
+                    ""
                 };
                 swift.push_str(&format!(
-                    r#"func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool {{
-  postAppNativeEventWithRequest(session, target, kind, 0, value, snapshot)
-}}
-func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
-  guard let authority = snapshot.authority else {{ return false }}
-  var t = target
-  var queued = false
-  let bytes = Array(value.utf8)
-  let ok = bytes.withUnsafeBufferPointer {{
-    exact_session_native(session, &t, authority.raw, kind, request, $0.baseAddress, $0.count, &queued)
+                    r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
+  postShownInput(session, target, snapshot{accept}) {{ t, authority, queued in
+    Array(value.utf8).withUnsafeBufferPointer {{
+      exact_session_native(session, &t, authority, kind, request, $0.baseAddress, $0.count, &queued)
+    }}
   }}
-  if ok && queued {{
-    var ran = false
-    {run}
-  }}
-  return ok
 }}
 "#
                 ));
-            } else {
-                swift.push_str(NO_NATIVE_EVENTS);
             }
         } else {
-            swift.push_str(NO_NATIVE_EVENTS);
             swift.push_str(
                 r#"
 @inline(__always) func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool { false }
@@ -429,52 +413,25 @@ func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target:
         }
     } else {
         swift.push_str(DIRECT_INPUTS);
-        swift.push_str(NO_NATIVE_EVENTS);
-        swift.push_str(
-            r#"@inline(__always) func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {}
-"#,
-        );
         swift.push_str(PLAIN_ACK);
     }
 
     if selected.scroll {
         swift.push_str(
-            r#"func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
-  exact_session_scroll_quiet(session, node, lo, hi)
-}
-func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ maximum: Double, _ completed: Bool) -> Bool {
-  exact_session_scrolled(session, sessId, pubGen, target, offset, maximum, completed)
-}
-func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {
-  exact_session_scroll_interactive(session, active)
-}
-"#,
-        );
-    } else {
-        swift.push_str(
-            r#"@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool { false }
-@inline(__always) func postAppScrolled(_ session: UnsafeMutableRawPointer, _ sessId: UInt64, _ pubGen: UInt32, _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ maximum: Double, _ completed: Bool) -> Bool { false }
-@inline(__always) func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}
-"#,
+            "let queryAppScrollQuiet = exact_session_scroll_quiet\n\
+             let postAppScrolled = exact_session_scrolled\n\
+             let setAppScrollInteractive = exact_session_scroll_interactive\n",
         );
     }
 
-    if selected.field && selected.native_hints && selected.captured.is_some_and(|c| c.shown) {
-        let prefix = selected.session_prefix();
+    let prefix = selected.session_prefix();
+    if shown && selected.field {
         header.push_str(&format!(
             "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
         ));
         swift.push_str(&format!(
             r#"func postAppFieldSubmit(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {{
-  guard let authority = snapshot.authority else {{ return false }}
-  var t = target
-  var queued = false
-  let ok = {prefix}submit(session, &t, authority.raw, &queued)
-  if ok && queued {{
-    var ran = false
-    _ = exact_session_run_shown(session, &ran)
-  }}
-  return ok
+  postShownInput(session, target, snapshot) {{ {prefix}submit(session, &$0, $1, &$2) }}
 }}
 "#
         ));
@@ -484,39 +441,28 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
         );
     }
 
-    if selected.router {
-        swift.push_str(
-            "func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { exact_session_back(session) && exact_session_run(session) }\n",
-        );
+    swift.push_str(if selected.router {
+        "func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { exact_session_back(session) && exact_session_run(session) }\n"
     } else {
-        swift.push_str(
-            "@inline(__always) func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }\n",
-        );
-    }
+        "@inline(__always) func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }\n"
+    });
 
-    if !selected.worker_engine
-        && selected.captured.is_some_and(|c| c.shown)
-        && selected.native_hints
-        && (selected.field || selected.hover || selected.field_keys)
-    {
-        let mut calls = Vec::new();
-        let prefix = selected.session_prefix();
-        if selected.field {
-            header.push_str(&format!("bool {prefix}install_field_policy(void *);\n"));
-            calls.push(format!("{prefix}install_field_policy(session)"));
-            if selected.archive_plan.piece == "inputs" {
-                header.push_str(&format!("bool {prefix}install_field_submit(void *);\n"));
-                calls.push(format!("{prefix}install_field_submit(session)"));
+    let mut calls = Vec::new();
+    if shown && !selected.worker_engine {
+        let submit = selected.field && selected.archive_plan.piece == "inputs";
+        for (enabled, name) in [
+            (selected.field, "field_policy"),
+            (submit, "field_submit"),
+            (selected.field_keys, "key_receiver"),
+            (selected.hover, "hover_receiver"),
+        ] {
+            if enabled {
+                header.push_str(&format!("bool {prefix}install_{name}(void *);\n"));
+                calls.push(format!("{prefix}install_{name}(session)"));
             }
         }
-        if selected.field_keys {
-            header.push_str(&format!("bool {prefix}install_key_receiver(void *);\n"));
-            calls.push(format!("{prefix}install_key_receiver(session)"));
-        }
-        if selected.hover {
-            header.push_str(&format!("bool {prefix}install_hover_receiver(void *);\n"));
-            calls.push(format!("{prefix}install_hover_receiver(session)"));
-        }
+    }
+    if !calls.is_empty() {
         swift.push_str(&format!(
             "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {} }}\n",
             calls.join(" && ")
@@ -531,38 +477,31 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
         "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1) }\n",
     );
     if selected.worker_engine && selected.worker_needs_faces() {
-        header.push_str("void *exact_worker_create_mac_fonts(const uint8_t *, size_t, uint64_t, float, float, float, void *, ExactWorkerCtxDrop, ExactWorkerStyledMeasure, void *);\n");
         swift.push_str(include_str!("../swift/WorkerFonts.swift"));
+    }
+    swift.push_str("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {\n");
+    if selected.worker_engine && selected.worker_needs_faces() {
+        header.push_str("void *exact_worker_create_mac_fonts(const uint8_t *, size_t, uint64_t, float, float, float, void *, ExactWorkerCtxDrop, ExactWorkerStyledMeasure, void *);\n");
         let custom = if selected.custom_fonts {
             "MacCustomFontRegistry().resolve"
         } else {
             "nil"
         };
-        swift.push_str(&format!(r#"func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {{
-  let seed = MacFontSeed(custom: {custom}, weights: {weights:?}, families: {families})
-  return exact_worker_create_mac_fonts(b, n, id, w, h, font, Unmanaged.passRetained(seed).toOpaque(), dropMacFontSeed, measureMacFontSeed, appLinks(openAtCreation))
-}}
-"#, weights = selected.worker_font_weights, families = selected.font_families));
-    } else if selected.worker_engine {
-        swift.push_str(r#"func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {
-  exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))
-}
-"#);
-    } else if selected.styled_measure {
-        swift.push_str(
-            r#"func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {
-  exact_session_create_styled(b, n, id, w, h, font, measureStyledTextMac, appLinks(openAtCreation))
-}
-"#,
-        );
+        swift.push_str(&format!(
+            "  let seed = MacFontSeed(custom: {custom}, weights: {:?}, families: {})\n",
+            selected.worker_font_weights, selected.font_families
+        ));
+        swift.push_str("  return exact_worker_create_mac_fonts(b, n, id, w, h, font, Unmanaged.passRetained(seed).toOpaque(), dropMacFontSeed, measureMacFontSeed, appLinks(openAtCreation))\n");
     } else {
-        swift.push_str(
-            r#"func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {
-  exact_session_create(b, n, id, w, h, font, measurePlainTextMac, appLinks(openAtCreation))
-}
-"#,
-        );
+        swift.push_str(if selected.worker_engine {
+            "  exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))\n"
+        } else if selected.styled_measure {
+            "  exact_session_create_styled(b, n, id, w, h, font, measureStyledTextMac, appLinks(openAtCreation))\n"
+        } else {
+            "  exact_session_create(b, n, id, w, h, font, measurePlainTextMac, appLinks(openAtCreation))\n"
+        });
     }
+    swift.push_str("}\n");
 }
 
 fn emit_transport_and_clock_links(
@@ -588,20 +527,11 @@ fn emit_transport_and_clock_links(
   host.transportStorage = th
 }
 func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ startURL: String) -> Bool {
-  if let th = host.transportStorage as? MacTransportHost, th.open(location: startURL) {
-    return true
-  }
-  let urlBytes = Array(startURL.utf8)
-  return urlBytes.withUnsafeBufferPointer {
-    exact_session_open(session, $0.baseAddress, $0.count)
-  }
+  if let th = host.transportStorage as? MacTransportHost, th.open(location: startURL) { return true }
+  return Array(startURL.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }
 }
-func pumpAppTransport(_ host: SessionView) {
-  (host.transportStorage as? MacTransportHost)?.pump()
-}
-func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {
-  (host.transportStorage as? MacTransportHost)?.probeMetrics()
-}
+func pumpAppTransport(_ host: SessionView) { (host.transportStorage as? MacTransportHost)?.pump() }
+func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? { (host.transportStorage as? MacTransportHost)?.probeMetrics() }
 func closeAppTransport(_ host: SessionView) {
   (host.transportStorage as? MacTransportHost)?.close()
   host.transportStorage = nil
@@ -611,33 +541,26 @@ func closeAppTransport(_ host: SessionView) {
             swift.push_str("  WorkerSessionHost.detach(from: host)\n");
         }
         swift.push_str("}\n");
-    } else if selected.worker_engine {
-        swift.push_str(
-            r#"func attachAppTransport(_ view: SessionView, _ raw: UnsafeMutableRawPointer) {
-  WorkerSessionHost.attach(to: view, session: raw)
-}
+    } else {
+        swift.push_str(if selected.worker_engine {
+            r#"func attachAppTransport(_ view: SessionView, _ raw: UnsafeMutableRawPointer) { WorkerSessionHost.attach(to: view, session: raw) }
 func closeAppTransport(_ view: SessionView) { WorkerSessionHost.detach(from: view) }
 @inline(__always) func pumpAppTransport(_ host: SessionView) {}
 @inline(__always) func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? { nil }
 func openAppSession(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ url: String) -> Bool {
   Array(url.utf8).withUnsafeBufferPointer { exact_session_open(raw, $0.baseAddress, $0.count) }
 }
-"#,
-        );
-    } else {
-        swift.push_str(
+"#
+        } else {
             r#"@inline(__always) func attachAppTransport(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
 func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ startURL: String) -> Bool {
-  let urlBytes = Array(startURL.utf8)
-  return urlBytes.withUnsafeBufferPointer {
-    exact_session_open(session, $0.baseAddress, $0.count)
-  }
+  Array(startURL.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }
 }
 @inline(__always) func pumpAppTransport(_ host: SessionView) {}
 @inline(__always) func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? { nil }
 @inline(__always) func closeAppTransport(_ host: SessionView) {}
-"#,
-        );
+"#
+        });
     }
 
     // Live clock & deadline wake (`P9`: no-ops when the plan declares no timers/debounces).
@@ -648,48 +571,39 @@ func openAppSession(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ s
   _ = exact_session_live_clock(session, macHostNowMs)
   host.wakeStorage = MacWakeHost(framePaced: {frame_paced})
 }}
-func rearmAppClock(_ host: SessionView) {{
-  (host.wakeStorage as? MacWakeHost)?.rearm(host)
-}}
+func rearmAppClock(_ host: SessionView) {{ (host.wakeStorage as? MacWakeHost)?.rearm(host) }}
 func cancelAppClock(_ host: SessionView) {{
   (host.wakeStorage as? MacWakeHost)?.cancel()
   host.wakeStorage = nil
 }}
 "#
         ));
-        if selected.captured.is_some_and(|c| c.clock) {
-            swift.push_str(&format!(r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {{
+        swift.push_str(if selected.captured.is_some_and(|c| c.clock) {
+            r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
   exact_session_deadline(session, now, at, leeway, token)
-}}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {{
-  guard let token else {{ return false }}
+}
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
+  guard let token else { return false }
   var ran = false
   _ = exact_session_wake(session, token, now, &ran)
   return ran
-}}
-func releaseAppDeadlineArm(_ token: OpaquePointer) {{
-  exact_armed_deadline_release(token)
-}}
-func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {{
-  guard let lhs, let rhs else {{ return lhs == nil && rhs == nil }}
+}
+func releaseAppDeadlineArm(_ token: OpaquePointer) { exact_armed_deadline_release(token) }
+func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
+  guard let lhs, let rhs else { return lhs == nil && rhs == nil }
   return exact_armed_deadline_same(lhs, rhs)
-}}
+}
 "#
-            ));
         } else {
-            swift.push_str(&format!(
-                r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {{
+            r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
   token.pointee = nil
   return exact_session_deadline(session, now, at, leeway)
-}}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {{
-  exact_session_wake(session, now)
-}}
-@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {{}}
-@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {{ true }}
+}
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool { exact_session_wake(session, now) }
+@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
+@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
 "#
-            ));
-        }
+        });
     } else {
         swift.push_str(
             r#"@inline(__always) func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
@@ -723,83 +637,55 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
     }
 
-    if selected.scroll && !selected.transform && !selected.pinned_headers {
-        swift.push_str(include_str!("../swift/DocumentMotion.swift"));
-    } else {
-        swift.push_str(
+    swift.push_str(
+        if selected.scroll && !selected.transform && !selected.pinned_headers {
+            include_str!("../swift/DocumentMotion.swift")
+        } else {
             r#"extension PixelGrid {
-  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
-    snapRect(frame, origin: origin)
-  }
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect { snapRect(frame, origin: origin) }
 }
 struct MacDocumentMotion {
   @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode, _ grid: PixelGrid) {}
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>) {}
 }
-"#,
-        );
-    }
-
-    if selected.native_hints {
-        swift.push_str(
-            "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n",
-        );
+"#
+        },
+    );
+    swift.push_str(if selected.native_hints {
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n"
     } else {
-        swift.push_str(
-            "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n",
-        );
-    }
-
-    if selected.visual_effects {
-        swift.push_str(
-            "func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> ExactSceneEffect? { snapshot.row(id, .effect) }\n",
-        );
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n"
+    });
+    swift.push_str(if selected.visual_effects {
+        "func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> ExactSceneEffect? { snapshot.row(id, .effect) }\n"
     } else {
-        swift.push_str(
-            "struct StubEffect { let opacity: Float = 1; let interactive: UInt32 = 1 }\n@inline(__always) func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> StubEffect? { nil }\n",
-        );
-    }
+        "struct StubEffect { let opacity: Float = 1; let interactive: UInt32 = 1 }\n@inline(__always) func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> StubEffect? { nil }\n"
+    });
     swift.push_str(
         r#"struct MacTextStyleExtra {
-  let clamp: UInt32
-  let overflow: UInt32
-  let decoration: UInt32
-  let numeric: UInt32
+  let clamp, overflow, decoration, numeric: UInt32
   let spacing: Float
   let lineHeightSet: UInt32
   let lineHeight: Float
-  let slant: UInt32
-  let whitespace: UInt32
-  let family: UInt32
+  let slant, whitespace, family: UInt32
 }
 "#,
     );
-    if selected.typography {
-        swift.push_str(
-            r#"func snapshotTextStyleExtra(_ row: ExactSceneTextStyle) -> MacTextStyleExtra {
+    swift.push_str(if selected.typography {
+        r#"func snapshotTextStyleExtra(_ row: ExactSceneTextStyle) -> MacTextStyleExtra {
   MacTextStyleExtra(
     clamp: row.clamp, overflow: row.overflow, decoration: row.decoration, numeric: row.numeric,
     spacing: row.spacing, lineHeightSet: row.line_height_set, lineHeight: row.line_height,
     slant: row.slant, whitespace: row.whitespace, family: row.family)
 }
 func macTextDecoration(_ raw: UInt32) -> [NSAttributedString.Key: Any] { textDecoration(raw) }
-func macWhitespaceIsPre(_ raw: UInt32) -> Bool {
-  raw == SceneKernelWhiteSpace.prewrap.rawValue || raw == SceneKernelWhiteSpace.pre.rawValue
-}
-func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool {
-  raw == SceneKernelWhiteSpace.preline.rawValue
-}
-func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool {
-  raw == SceneKernelWhiteSpace.nowrap.rawValue
-}
-func macWhitespaceWraps(_ raw: UInt32) -> Bool {
-  !macWhitespaceIsNowrap(raw) && raw != SceneKernelWhiteSpace.pre.rawValue
-}
-"#,
-        );
+func macWhitespaceIsPre(_ raw: UInt32) -> Bool { raw == SceneKernelWhiteSpace.prewrap.rawValue || raw == SceneKernelWhiteSpace.pre.rawValue }
+func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool { raw == SceneKernelWhiteSpace.preline.rawValue }
+func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool { raw == SceneKernelWhiteSpace.nowrap.rawValue }
+func macWhitespaceWraps(_ raw: UInt32) -> Bool { !macWhitespaceIsNowrap(raw) && raw != SceneKernelWhiteSpace.pre.rawValue }
+"#
     } else {
-        swift.push_str(
-            r#"@inline(__always) func snapshotTextStyleExtra(_ row: ExactSceneTextStyle) -> MacTextStyleExtra {
+        r#"@inline(__always) func snapshotTextStyleExtra(_ row: ExactSceneTextStyle) -> MacTextStyleExtra {
   MacTextStyleExtra(
     clamp: 0, overflow: 0, decoration: 0, numeric: 0,
     spacing: 0, lineHeightSet: 0, lineHeight: 0, slant: 0, whitespace: 0, family: 0)
@@ -809,9 +695,8 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
 @inline(__always) func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool { false }
 @inline(__always) func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool { false }
 @inline(__always) func macWhitespaceWraps(_ raw: UInt32) -> Bool { true }
-"#,
-        );
-    }
+"#
+    });
     swift.push_str(
         "func snapshotDocumentTitle(_ host: SessionView, _ snapshot: Snapshot) -> String {\n",
     );
@@ -832,14 +717,13 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
 "#,
         );
     }
-    if selected.scene_admission {
-        swift.push_str("  return stringBytes { exact_snapshot_title(snapshot.raw, $0) }\n}\n");
+    swift.push_str(if selected.scene_admission {
+        "  return stringBytes { exact_snapshot_title(snapshot.raw, $0) }\n}\n"
     } else {
-        swift.push_str("  return \"\"\n}\n");
-    }
-    if selected.test_identifiers {
-        swift.push_str(
-            r#"func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {
+        "  return \"\"\n}\n"
+    });
+    swift.push_str(if selected.test_identifiers {
+        r#"func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {
   class Box {
     var slots: [UInt32: UInt32]
     var map: [UInt32: String]
@@ -859,14 +743,28 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
   slots = box.slots
   out = box.map
 }
-func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
-  if let cursor { exact_identifier_cursor_free(cursor) }
-}
-"#,
-        );
+func freeTestIdentifierCursor(_ cursor: OpaquePointer?) { if let cursor { exact_identifier_cursor_free(cursor) } }
+"#
+    } else {
+        "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n"
+    });
+    if selected.scroll && selected.scroll_positions {
+        swift.push_str(include_str!(
+            "../../../apple/swift/ScrollPositionAxes.swift"
+        ));
+        swift.push_str(include_str!("../swift/MacDeferredWrites.swift"));
+        swift.push_str(include_str!("../swift/ScrollPositions.swift"));
     } else {
         swift.push_str(
-            "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n",
+            r#"struct MacDeferredWrites {
+  @inline(__always) func remove(_ view: NSView) {}
+  @inline(__always) func resume(_ view: NSView) {}
+}
+struct ScrollPositionWrites {
+  @inline(__always) init(_ revision: Revision, _ snapshot: Snapshot) {}
+  @inline(__always) func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {}
+}
+"#,
         );
     }
     if selected.snap && selected.scroll {
@@ -883,39 +781,29 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
 }
 
 fn emit_dialog_and_origin_links(selected: &SelectedPlan, swift: &mut String) {
-    if selected.origin {
-        swift.push_str(
-            r#"@MainActor func startAppOriginSession(_ host: SessionView) {
+    swift.push_str(if selected.origin {
+        r#"@MainActor func startAppOriginSession(_ host: SessionView) {
   let startup = MacOriginStartup()
   host.originStartupStorage = startup
   startup.begin(in: host)
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str("@inline(__always) func startAppOriginSession(_ host: SessionView) {}\n");
-    }
+        "@inline(__always) func startAppOriginSession(_ host: SessionView) {}\n"
+    });
 }
 
 fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str(
         r#"struct MacFieldHints {
   let placeholder: String
-  let coloured: UInt32
-  let light: UInt32
-  let dark: UInt32
-  let secure: UInt32
-  let multiple: UInt32
-  let correctionOff: UInt32
-  let spellingOff: UInt32
-  let substitutionsOff: UInt32
+  let coloured, light, dark, secure, multiple, correctionOff, spellingOff, substitutionsOff: UInt32
   var contentSizing: UInt32 = 0
 }
 "#,
     );
-    if selected.field && selected.native_hints {
-        swift.push_str(
-            r#"func macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets {
+    swift.push_str(if selected.field && selected.native_hints {
+        r#"func macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets {
   guard let row: ExactSceneFieldInsets = snapshot.row(id, .fieldinsets) else { return NSEdgeInsets() }
   return NSEdgeInsets(top: CGFloat(row.top), left: CGFloat(row.left), bottom: CGFloat(row.bottom), right: CGFloat(row.right))
 }
@@ -929,13 +817,10 @@ func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
     secure: row.secure, multiple: row.multiple, correctionOff: row.correction_off, spellingOff: row.spelling_off,
     substitutionsOff: row.substitutions_off, contentSizing: row.content_sizing)
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(
-            "@inline(__always) func macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets { NSEdgeInsets() }\n@inline(__always) func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? { nil }\n",
-        );
-    }
+        "@inline(__always) func macFieldInsets(_ snapshot: Snapshot, _ id: UInt32) -> NSEdgeInsets { NSEdgeInsets() }\n@inline(__always) func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? { nil }\n"
+    });
 
     if selected.field {
         swift.push_str(

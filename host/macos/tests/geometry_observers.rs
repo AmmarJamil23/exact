@@ -71,11 +71,18 @@ fn appkit_samples_only_live_mounts_and_owning_clips() {
     config.worker_engine = false;
     let selected = exact_macos::build::select_for_plan(&plan, &config, true);
     let (_, links) = emit_links(&selected);
-    let start = links.find("func postAppNativeEvent(").unwrap();
-    let bridge = links[start..]
-        .split_inclusive("\n}")
-        .take(2)
-        .collect::<String>();
+    let bridge = [
+        "private func postShownInput(",
+        "func postAppNativeEvent(",
+        "func postAppNativeEventWithRequest(",
+    ]
+    .into_iter()
+    .map(|name| {
+        let start = links.find(name).unwrap();
+        links[start..].split_inclusive("\n}").next().unwrap()
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(

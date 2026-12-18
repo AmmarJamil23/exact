@@ -1034,7 +1034,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let (button, button_box) = match name {
             Some("Control") => {
                 let button = sites::button(p, &n);
-                sites::timed_progress(p, &n, &mut |key, count| a.count(key, count, true));
                 if !button
                     && sites::progress(p, &n).is_none()
                     && sites::form_control(p, &n).is_none()

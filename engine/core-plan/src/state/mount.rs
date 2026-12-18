@@ -155,6 +155,11 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
         let (routes, initial) = launch(p, location)?;
+        #[cfg(not(exact_core_product))]
+        let initial = admitted
+            .reload_router
+            .as_deref()
+            .map_or(initial, |r| routes.value(r));
         // The launch router is installed by the check every later router passes.
         if !link.admits(p, &routes, &initial) {
             return Err("the route link refuses the launch router".into());
@@ -238,13 +243,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 links.data.and_then(|d| d.host_facts),
             )?)
         },
-        live_times: used.contains_key("prop.datetime").then(|| {
-            let mut lt = crate::live_time::LiveTimes::default();
-            if let Some(ref facts) = host_facts {
-                lt.context = crate::live_time::TimeContext::from_host_facts(facts);
-            }
-            Box::new(lt)
-        }),
+        live_times: links
+            .selected_columns::<SELECT>()
+            .filter(|_| used.contains_key("prop.datetime") || used.contains_key("prop.start"))
+            .map(|columns| {
+                Box::new(crate::live_time::LiveTimes::new(
+                    columns,
+                    host_facts.as_ref(),
+                ))
+            }),
         kept_seed: if DATA {
             kept_seed
                 .filter(|k| !k.entries.is_empty())

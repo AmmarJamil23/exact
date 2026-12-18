@@ -558,10 +558,8 @@ pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::Control as u8
         && literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "button")
 }
-/// Whether a `Control` with `type="progress"` has a statically fixed progress kind:
-/// `Progress` when neither `value` nor `start` is bound, `ProgressBar` when one is bound
-/// without `Opcode::None` (so it cannot toggle between determinate and indeterminate at
-/// runtime).
+/// The initial progress kind. A timed bar becomes indeterminate when
+/// its endpoints no longer define a valid interval.
 pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8
         || !literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "progress")
@@ -584,28 +582,6 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
     } else {
         LayoutKind::Progress
     })
-}
-
-/// A `progress` written with `start` or `end` is timed: the reference's clock shows the
-/// live fraction of the interval while both instants make one, and clears both otherwise.
-/// The core keeps no such clock, so each is refused by name.
-pub(super) fn timed_progress(
-    p: &Plan,
-    n: &exact_plan::NodesRow,
-    missing: &mut impl FnMut(String, usize),
-) {
-    if n.node_type != NodeType::Control as u8
-        || !literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "progress")
-    {
-        return;
-    }
-    for b in n.bindings.iter().map(|id| p.binding(id)) {
-        for (prop, key) in [(PropId::Start, "start"), (PropId::End, "end")] {
-            if b.kind == BindingKind::Prop && b.id == prop as u16 {
-                missing(format!("value.prop.{key}"), 1);
-            }
-        }
-    }
 }
 
 fn may_emit_none(mut code: &[u8]) -> bool {

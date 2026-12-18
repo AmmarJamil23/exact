@@ -97,7 +97,7 @@ class SessionViewBase: NSView {
     scheduledDelay = delay
     scheduleToken &+= 1
     let token = scheduleToken
-    let fire: @MainActor () -> Void = { [weak host] in
+    let fire: @MainActor @Sendable () -> Void = { [weak host] in
       guard let host, self.scheduledDelay != nil, self.scheduleToken == token else { return }
       self.drain(host)
     }

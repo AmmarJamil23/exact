@@ -951,6 +951,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         input::observations::project(&self.plan, site.declaration, core, row, node, sides);
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,

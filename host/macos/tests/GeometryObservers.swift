@@ -1,5 +1,6 @@
 let EXACT_GEOMETRY_RESIZE: UInt32 = 40
 let EXACT_GEOMETRY_INTERSECT: UInt32 = 41
+let macCoreOffMain = false
 
 struct ExactSceneTarget {
   let revision: UInt64
@@ -31,7 +32,7 @@ struct Revision {
 }
 
 final class Snapshot {
-  struct Authority { let raw = 1 }
+  struct Authority { let raw = OpaquePointer(bitPattern: 1)! }
   let authority: Authority? = Authority()
   var header = Header()
   var site = ExactSceneSite()
@@ -72,7 +73,7 @@ final class Snapshot {
 @MainActor func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.worker }
 
 func exact_session_native(
-  _ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget, _ authority: Int,
+  _ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget, _ authority: OpaquePointer,
   _ kind: UInt32, _ request: UInt64, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
   _ queued: inout Bool
 ) -> Bool {

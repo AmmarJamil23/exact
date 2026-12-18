@@ -163,6 +163,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .or_else(|| self.mounted.node(target))
     }
 
+    /// Measurement candidates installed by the last committed presentation turn.
+    pub fn text_reservation(&self, id: SlotId) -> Option<&str> {
+        self.state.as_ref()?.live_times.as_ref()?.reservation(id)
+    }
+
     /// Armed timers and their next firing timestamp in milliseconds.
     pub fn armed_timers(&self) -> Vec<(usize, f64)> {
         let Some(state) = self.state.as_ref() else {

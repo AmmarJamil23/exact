@@ -4,7 +4,7 @@
 //! measured height first: a row's height can follow either. After a change of body
 //! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
-use crate::lists::index::Window;
+use crate::lists::{index::Window, scroll_offset};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
@@ -32,9 +32,8 @@ pub struct WindowFeedback {
 }
 
 fn physical_max(index: &SizeIndex, port: &exact_core::layout_seam::ScrollPort) -> f64 {
-    (index.total_height() + f64::from(port.padding[0]) + f64::from(port.padding[2])
-        - f64::from(port.height))
-    .max(0.0)
+    let [top, _, bottom, _] = port.padding.map(f64::from);
+    (index.total_height() + top + bottom - f64::from(port.height)).max(0.0)
 }
 
 fn row_width(port: &exact_core::layout_seam::ScrollPort) -> f64 {
@@ -464,27 +463,36 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .compare_unchanged = true;
     }
 
+    pub fn unmeasured_window_offset(&self, id: SlotId) -> Option<f64> {
+        self.window_preparation(id).map(|(offset, _)| offset)
+    }
+
     /// A host with asynchronous viewport feedback needs a complete first
     /// band before publication. Never simulate a scroll or a reach handler.
-    pub fn unmeasured_window_offset(&self, id: SlotId) -> Option<f64> {
+    /// Return the first offset and the authored top, if it owns this preparation.
+    pub fn window_preparation(&self, id: SlotId) -> Option<(f64, Option<f64>)> {
         let list = self.list(id)?;
         let port = self.core.scroll_port(id)?;
         let index = list.index.borrow();
+        let height = f64::from(port.height);
         if list.len() == 0
             || port.width <= 0.
-            || port.height <= 0.
-            || (list.port
-                == Some((
-                    f64::from(port.height),
-                    row_width(&port),
-                    self.core.body_font(),
-                ))
+            || height <= 0.
+            || (list.port == Some((height, row_width(&port), self.core.body_font()))
                 && index.leading() == f64::from(port.padding[0])
                 && index.trailing() == f64::from(port.padding[2]))
         {
             return None;
         }
-        Some((list.offset + index.leading()).max(0.))
+        if cfg!(exact_host_appkit) && list.port.is_none() && !list.placement.revealed {
+            let row = self.reader().get(id)?;
+            if let Some(top) = scroll_offset(&row.properties, exact_schema::PropId::ScrollTop) {
+                let top = f64::from(top);
+                let offset = top.clamp(0., physical_max(&index, &port));
+                return Some((offset, Some(top)));
+            }
+        }
+        Some(((list.offset + index.leading()).max(0.), None))
     }
 
     /// The event names the authored key, never an index identity or an overscan row.
@@ -516,12 +524,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     pub fn window_position(&self, id: SlotId) -> Option<(f64, f64)> {
         let l = self.list(id)?;
-        let port = self.core.scroll_port(id)?;
         let index = l.index.borrow();
-        Some((
-            (l.offset + index.leading()).max(0.0),
-            physical_max(&index, &port),
-        ))
+        let offset = (l.offset + index.leading()).max(0.0);
+        Some((offset, physical_max(&index, &self.core.scroll_port(id)?)))
     }
 
     /// A native inset can move the clip past the last full window of rows.
@@ -534,9 +539,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     pub fn observed_window_position(&self, id: SlotId) -> Option<(f64, f64)> {
         let l = self.list(id)?;
-        let port = self.core.scroll_port(id)?;
-        let index = l.index.borrow();
-        Some((l.observed_offset, physical_max(&index, &port)))
+        let maximum = physical_max(&l.index.borrow(), &self.core.scroll_port(id)?);
+        Some((l.observed_offset, maximum))
     }
 
     /// Whether a mounted row of the window was rendered again since its height was last
