@@ -124,7 +124,7 @@ pub(super) fn write_check_code(
         r#"
                     _ => 0 };
                     if v as usize >= len { return Err(CodeError::BadIndex { pc, table, index: v }); }
-                    if op.requires_pages() && (!PAGES || self.pagination(ResourcesId(v)).is_none()) {
+                    if op.requires_pages() && (!PAGES || self.pagination_index(ResourcesId(v)).is_none()) {
                         return Err(CodeError::BadIndex { pc, table: "resource_pages", index: v });
                     }
                 }

@@ -306,7 +306,6 @@ impl<'a> Builder<'a> {
         if deferred && !required && cached.is_none() {
             return Ok(None);
         }
-        let wraps = cached.map(|p| p.wraps.clone()).unwrap_or_default();
         let (layout, height, effects) = if let Some(p) = cached {
             (p.layout.clone(), p.height, p.effects.clone())
         } else {
@@ -344,7 +343,7 @@ impl<'a> Builder<'a> {
             }
         };
         Ok(Some(Paragraph {
-            wraps,
+            wraps: cached.map(|p| p.wraps.clone()).unwrap_or_default(),
             number,
             start,
             next,
@@ -366,6 +365,12 @@ impl<'a> Builder<'a> {
             };
             row.y = rows[0].y - row.height;
             rows.push_front(row);
+        }
+        if rows[0].y > 0. {
+            let shift = rows[0].y;
+            for p in rows {
+                p.y -= shift;
+            }
         }
         Ok(())
     }
@@ -606,20 +611,22 @@ impl Layout {
             _ => (pitch, pitch),
         };
         builder.prepend(rows, above)?;
-        if rows[0].y > 0. {
-            let shift = rows[0].y;
-            for p in rows.iter_mut() {
-                p.y -= shift;
-            }
-        }
+        let at_start = rows[0].number == 0 && rows[0].y == 0.;
+        let shown = self.visible.bottom.saturating_sub(self.bounds.top) as f32;
         while let Some(p) = rows.back() {
             let bottom = p.y + p.height;
-            if p.number + 1 == self.line_count || bottom >= height + below {
+            let remaining = self.line_count - p.number - 1;
+            if remaining == 0 || bottom >= height + below {
                 break;
             }
-            let required = bottom < height || builder.needs_margin(false);
-            let Some(mut next) = builder.paragraph(p.number + 1, required)? else {
-                break;
+            // A page can hide the bottom of the field. Keep measuring
+            // if reaching the document end could pull earlier rows
+            // back into view. Each remaining paragraph fills at least one row.
+            let backfill = !at_start && bottom + pitch * (remaining as f32) < height;
+            let hidden = self.visible != RECT::default() && bottom >= shown;
+            let need = (bottom < height && !hidden) || backfill || builder.needs_margin(false);
+            let Some(mut next) = builder.paragraph(p.number + 1, need)? else {
+                return Ok(());
             };
             next.y = bottom;
             rows.push_back(next);
@@ -631,10 +638,6 @@ impl Layout {
                 p.y += gap;
             }
             builder.prepend(rows, above)?;
-            let shift = rows[0].y.max(0.);
-            for p in rows {
-                p.y -= shift;
-            }
         }
         Ok(())
     }

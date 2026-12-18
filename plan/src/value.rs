@@ -635,7 +635,7 @@ fn shallow_eq(a: &Value, b: &Value) -> bool {
 impl Plan {
     /// Only persisted root values need a preference store.
     pub fn root_settings_required(&self) -> bool {
-        self.slots.iter().any(|s| s.persist && s.owner.is_none())
+        self.slots.rows().any(|s| s.persist && s.owner.is_none())
     }
 
     /// Find a record field's position by name within a record type.

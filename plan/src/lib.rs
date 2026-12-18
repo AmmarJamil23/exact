@@ -431,7 +431,7 @@ impl CodeError {
 impl Plan {
     /// The declared list maximum, when the type has one.
     pub fn list_maximum(&self, ty: TypesId) -> Option<core::num::NonZeroU32> {
-        core::num::NonZeroU32::new(self.list_maxima.get(ty.0 as usize)?.maximum)
+        core::num::NonZeroU32::new(self.list_maxima.row(ty.0 as usize)?.maximum)
     }
 
     /// The declared maximum exceeded by a list with this length.
@@ -442,27 +442,6 @@ impl Plan {
     ) -> Option<core::num::NonZeroU32> {
         self.list_maximum(ty)
             .filter(|maximum| length > maximum.get() as usize)
-    }
-
-    fn validate_list_maxima(&self) -> Result<(), PlanError> {
-        let rows = &self.list_maxima;
-        let bad = |row, field| PlanError::BadReference {
-            table: "list_maxima",
-            row,
-            field,
-        };
-        if rows.is_empty() {
-            return Ok(());
-        }
-        if rows.len() != self.types.len() || rows.iter().all(|row| row.maximum == 0) {
-            return Err(bad(0, "count"));
-        }
-        for (i, (ty, maximum)) in self.types.iter().zip(rows).enumerate() {
-            if maximum.maximum != 0 && (ty.kind != TypeKind::List || ty.elem.is_none()) {
-                return Err(bad(i as u32, "maximum"));
-            }
-        }
-        Ok(())
     }
 
     /// The rules the row codecs cannot express: region topology and timer
@@ -477,10 +456,14 @@ impl Plan {
 
     /// The continuation and identity of a paginated resource (LLP 1262).
     pub fn pagination(&self, resource: ResourcesId) -> Option<&ResourcePagesRow> {
+        let i = self.pagination_index(resource)?;
+        Some(&self.resource_pages[i])
+    }
+
+    pub(crate) fn pagination_index(&self, resource: ResourcesId) -> Option<usize> {
         self.resource_pages
-            .binary_search_by_key(&resource.0, |row| row.resource.0)
+            .binary_search_row_by_key(&resource.0, |row| row.resource.0)
             .ok()
-            .map(|i| &self.resource_pages[i])
     }
 
     fn validate_resource_pages_in(
@@ -488,13 +471,16 @@ impl Plan {
         code: &mut code_pool::CodeReader<'_>,
     ) -> Result<(), PlanError> {
         let mut previous = None;
-        for (i, row) in self.resource_pages.iter().enumerate() {
+        for (i, row) in self.resource_pages.rows().enumerate() {
             let bad = |field| PlanError::BadReference {
                 table: "resource_pages",
                 row: i as u32,
                 field,
             };
-            let resource = self.resource(row.resource);
+            let resource = self
+                .resources
+                .row(row.resource.0 as usize)
+                .expect("validated resource");
             if previous.is_some_and(|id| id >= row.resource.0)
                 || host_owned_source(self.str(resource.source))
                 || !resource.each.is_empty()
@@ -508,7 +494,7 @@ impl Plan {
             }
             previous = Some(row.resource.0);
             if !matches!(
-                self.type_(row.cursor_ty).kind,
+                self.types.at(row.cursor_ty.0 as usize).kind,
                 TypeKind::String | TypeKind::Number | TypeKind::Bool | TypeKind::Record
             ) {
                 return Err(bad("cursor_ty"));
@@ -535,20 +521,21 @@ impl Plan {
     ) -> Result<(), PlanError> {
         self.validate_unsettled_in(code)?;
         self.validate_list_maxima()?;
-        for (i, request) in self.route_inspectors.iter().enumerate() {
+        let mut prev_route = None;
+        for (i, request) in self.route_inspectors.rows().enumerate() {
             let slot = request.route.0;
-            if !self
+            let valid = self
                 .routes
-                .get(slot as usize)
-                .is_some_and(|r| r.parent.is_some() && r.presentation == RoutePresentation::Sheet)
-                || (i > 0 && self.route_inspectors[i - 1].route.0 >= slot)
-            {
+                .row(slot as usize)
+                .is_some_and(|r| r.parent.is_some() && r.presentation == RoutePresentation::Sheet);
+            if !valid || prev_route.is_some_and(|prev| prev >= slot) {
                 return Err(PlanError::BadReference {
                     table: "route_inspectors",
                     row: i as u32,
                     field: "route",
                 });
             }
+            prev_route = Some(slot);
         }
         let activity = !self.activity_slots.is_empty();
         if self.snapshot_entry.is_empty() {
@@ -569,7 +556,7 @@ impl Plan {
                 .filter(|(_, n)| n.parent == Some(NodesId(0)) && n.arm.is_none())
                 .map(|(i, _)| i as u32)
                 .collect();
-            for (i, slot) in self.activity_slots.iter().enumerate() {
+            for (i, slot) in self.activity_slots.rows().enumerate() {
                 if self.str(slot.name) != ACTIVITY_PLACEMENTS[i]
                     || roots.get(i) != Some(&slot.root.0)
                 {
@@ -577,10 +564,10 @@ impl Plan {
                 }
             }
             if roots.len() != ACTIVITY_PLACEMENTS.len()
-                || !self.slots.iter().any(|s| {
+                || !self.slots.rows().any(|s| {
                     self.str(s.name) == "snapshot_state"
                         && s.owner.is_none()
-                        && self.type_(s.ty).kind == TypeKind::Record
+                        && self.types.at(s.ty.0 as usize).kind == TypeKind::Record
                 })
             {
                 return Err(PlanError::WrongEntry);
@@ -588,7 +575,7 @@ impl Plan {
         }
         // @ref LLP 1038 D2 — declaration order and the one root router slot.
         let mut notfound = false;
-        for (i, route) in self.routes.iter().enumerate() {
+        for (i, route) in self.routes.rows().enumerate() {
             let bad = |field| PlanError::BadReference {
                 table: "routes",
                 row: i as u32,
@@ -618,7 +605,10 @@ impl Plan {
         }
         if let Some(id) = self.router {
             let slot = self.slot(id);
-            if self.type_(slot.ty).kind != TypeKind::Record || slot.owner.is_some() || slot.late {
+            if self.types.at(slot.ty.0 as usize).kind != TypeKind::Record
+                || slot.owner.is_some()
+                || slot.late
+            {
                 return Err(PlanError::BadReference {
                     table: "header",
                     row: 0,
@@ -629,7 +619,7 @@ impl Plan {
         // A late slot is a root slot: an owned one is its instance's. A
         // persisted one is an authored root slot of a small setting (LLP
         // 1116 D5).
-        for (i, slot) in self.slots.iter().enumerate() {
+        for (i, slot) in self.slots.rows().enumerate() {
             let here = Some(SlotsId(i as u32));
             if slot.late && (slot.owner.is_some() || self.locale == here) {
                 return Err(PlanError::BadReference {
@@ -654,11 +644,14 @@ impl Plan {
         }
         // @ref LLP 1048.003 D6 — a placeholder row is another row of the
         // same type with no placeholder of its own.
-        for (i, resource) in self.resources.iter().enumerate() {
+        for (i, resource) in self.resources.rows().enumerate() {
             let Some(p) = resource.placeholder else {
                 continue;
             };
-            let row = &self.resources[p.0 as usize];
+            let row = self
+                .resources
+                .row(p.0 as usize)
+                .expect("validated resource");
             if p.0 as usize == i || row.ty != resource.ty || row.placeholder.is_some() {
                 return Err(PlanError::BadReference {
                     table: "resources",
@@ -668,7 +661,7 @@ impl Plan {
             }
         }
         // @ref LLP 1038 D5 — compiled data and its argument list form one cache entry.
-        for (i, resource) in self.resources.iter().enumerate() {
+        for (i, resource) in self.resources.rows().enumerate() {
             // @ref LLP 1027.005 D6 — the identity is the remaining prefix.
             if u32::from(resource.context) > resource.args.len {
                 return Err(PlanError::BadReference {
@@ -691,7 +684,7 @@ impl Plan {
             }
             // @ref LLP 1017.000 P4c — over a list: its list and key, a list
             // type, and nothing compiled, placed or kept for it.
-            let list = self.types.get(resource.ty.0 as usize);
+            let list = self.types.row(resource.ty.0 as usize);
             if resource.each.len != 0
                 && (resource.each.len != 2
                     || !list.is_some_and(|t| t.kind == TypeKind::List && t.elem.is_some())
@@ -706,7 +699,7 @@ impl Plan {
                 });
             }
         }
-        for (i, surface) in self.surfaces.iter().enumerate() {
+        for (i, surface) in self.surfaces.rows().enumerate() {
             let expected = if surface.args.len != 0
                 && self
                     .str(self.surface_arg(surface.args.iter().next().unwrap()).name)
@@ -742,7 +735,7 @@ impl Plan {
                 }
             }
         }
-        for (i, r) in self.regions.iter().enumerate() {
+        for (i, r) in self.regions.rows().enumerate() {
             let want = match r.kind {
                 RegionKind::When | RegionKind::Match => 2,
                 RegionKind::Each => 1,
@@ -789,7 +782,7 @@ impl Plan {
         for i in 0..self.mutations.len() {
             self.validate_mutation_slot(MutationsId(i as u32))?;
         }
-        for (i, face) in self.faces.iter().enumerate() {
+        for (i, face) in self.faces.rows().enumerate() {
             if !is_portable_asset_path(self.str(face.source)) {
                 return Err(PlanError::FaceSource { face: i as u32 });
             }
@@ -805,7 +798,7 @@ impl Plan {
                 return Err(PlanError::FaceStretch { face: i as u32 });
             }
         }
-        for (i, family) in self.families.iter().enumerate() {
+        for (i, family) in self.families.rows().enumerate() {
             // A family's faces are few: a scan, not a hash table's code.
             let mut coordinates = Vec::new();
             for face_id in family.faces.iter() {
@@ -831,7 +824,7 @@ impl Plan {
         if self.stacks.len() > u16::MAX as usize + 1 {
             return Err(PlanError::TooManyStacks(self.stacks.len()));
         }
-        for (i, stack) in self.stacks.iter().enumerate() {
+        for (i, stack) in self.stacks.rows().enumerate() {
             if !(1..=64).contains(&stack.members.len) {
                 return Err(PlanError::StackMembers {
                     stack: i as u32,
@@ -839,7 +832,7 @@ impl Plan {
                 });
             }
         }
-        for (i, member) in self.stack_members.iter().enumerate() {
+        for (i, member) in self.stack_members.rows().enumerate() {
             let valid = match member.kind {
                 StackMemberKind::Family => member.family.is_some(),
                 _ => member.family.is_none(),
@@ -860,29 +853,25 @@ impl Plan {
         ];
         if self.stacks.len() < builtins.len()
             || builtins.iter().enumerate().any(|(i, kind)| {
-                let stack = &self.stacks[i];
-                let member = &self.stack_members[stack.members.start as usize];
+                let stack = self.stack(StacksId(i as u32));
+                let member = self.stack_member(StackMembersId(stack.members.start));
                 member.kind != *kind || member.family.is_some()
             })
         {
             return Err(PlanError::GenericStacks);
         }
-        // @ref LLP 1121 D8 — looks by node, then state, one a state a node
-        // (hosts binary-search by node).
-        if let Some(i) = self
-            .looks
-            .windows(2)
-            .position(|pair| (pair[0].node.0, pair[0].state) >= (pair[1].node.0, pair[1].state))
-        {
-            return Err(PlanError::BadReference {
-                table: "looks",
-                row: i as u32 + 1,
-                field: "node",
-            });
+        let mut prev_look = None;
+        for (i, l) in self.looks.rows().enumerate() {
+            if prev_look.is_some_and(|p| p >= (l.node.0, l.state)) {
+                return Err(PlanError::BadReference {
+                    table: "looks",
+                    row: i as u32,
+                    field: "node",
+                });
+            }
+            prev_look = Some((l.node.0, l.state));
         }
-        // A look is `:hover` (1) or `:focus-visible` (2): `:active` (0) lowers
-        // to the press paint (LLP 1121 D8).
-        if let Some(i) = self.looks.iter().position(|l| !(1..=2).contains(&l.state)) {
+        if let Some(i) = self.looks.rows().position(|l| !(1..=2).contains(&l.state)) {
             return Err(PlanError::BadReference {
                 table: "looks",
                 row: i as u32,
@@ -902,7 +891,7 @@ impl Plan {
         let sites = self.nodes.iter().map(|n| ("nodes", n.parent, n.arm));
         let sites = sites.zip(0..).chain(
             self.regions
-                .iter()
+                .rows()
                 .map(|r| ("regions", r.parent, r.arm))
                 .zip(0..),
         );
@@ -924,7 +913,10 @@ impl Plan {
                     let node = self.node(NodesId(site as u32));
                     (node.parent, node.arm)
                 }
-                Some(r) => (self.regions[r].parent, self.regions[r].arm),
+                Some(r) => {
+                    let r = self.regions.at(r);
+                    (r.parent, r.arm)
+                }
             };
             match (parent, arm) {
                 (Some(node), _) => Some(node.0 as usize),
@@ -974,11 +966,11 @@ impl Plan {
     pub fn persistable(&self, ty: TypesId) -> bool {
         let scalar = |t: TypesId| {
             matches!(
-                self.type_(t).kind,
+                self.types.at(t.0 as usize).kind,
                 TypeKind::Number | TypeKind::String | TypeKind::Bool
             )
         };
-        let t = self.type_(ty);
+        let t = self.types.at(ty.0 as usize);
         scalar(ty)
             || (matches!(t.kind, TypeKind::Option | TypeKind::List) && t.elem.is_some_and(scalar))
     }
@@ -999,7 +991,7 @@ impl Plan {
                 slot: row.slot.0,
             });
         }
-        let slot_ty = self.type_(slot.ty);
+        let slot_ty = self.types.at(slot.ty.0 as usize);
         if slot_ty.kind != TypeKind::Option || slot_ty.elem != Some(row.ty) {
             return Err(PlanError::MutationSlotType {
                 mutation: mutation.0,
@@ -1281,10 +1273,10 @@ impl Plan {
     /// Each used extension's interface identity, including event-only packages.
     pub fn package_extensions(&self) -> BTreeMap<&str, &str> {
         self.modules
-            .iter()
+            .rows()
             .map(|m| (m.extension, m.package))
-            .chain(self.views.iter().map(|v| (v.extension, v.package)))
-            .chain(self.module_events.iter().map(|e| (e.extension, e.package)))
+            .chain(self.views.rows().map(|v| (v.extension, v.package)))
+            .chain(self.module_events.rows().map(|e| (e.extension, e.package)))
             .map(|(extension, package)| (self.str(extension), self.str(package)))
             .collect()
     }
@@ -1351,8 +1343,8 @@ impl Plan {
     }
 
     /// The package view row of `tag`, if a package serves it.
-    pub fn view_named(&self, tag: &str) -> Option<&ViewsRow> {
-        self.views.iter().find(|v| self.str(v.tag) == tag)
+    pub fn view_named(&self, tag: &str) -> Option<ViewsRow> {
+        self.views.rows().find(|v| self.str(v.tag) == tag)
     }
 
     /// Apply the values of a structurally equivalent design without renumbering
@@ -1387,10 +1379,10 @@ impl Plan {
             }
             assigned.insert(source, *id);
         };
-        for (row, new) in live.theme.iter_mut().zip(&next.theme) {
+        for (row, new) in live.theme.iter_mut().zip(next.theme.rows()) {
             replace(&mut row.value, new.value);
         }
-        for (row, new) in live.theme_slices.iter_mut().zip(&next.theme_slices) {
+        for (row, new) in live.theme_slices.iter_mut().zip(next.theme_slices.rows()) {
             replace(&mut row.value, new.value);
         }
         Some(Cow::Owned(live))
@@ -1424,25 +1416,27 @@ impl Plan {
     /// The declared row of source `name`, when the runner answers it with
     /// one HTTP request (LLP 1162.001).
     pub fn fetch_named(&self, name: &str) -> Option<&FetchesRow> {
+        (!self.fetches.is_empty()).then_some(())?;
         self.fetches
             .iter()
-            .find(|f| self.str(self.sources[f.source.0 as usize].name) == name)
+            .find(|f| self.str(self.sources.row(f.source.0 as usize).expect("source").name) == name)
     }
 
     /// A declared source's parts in `range`, each as `(name, value)`.
     pub fn fetch_parts(&self, range: FetchPartsRange) -> impl Iterator<Item = (&str, &str)> {
-        let start = range.start as usize;
-        self.fetch_parts[start..start + range.len as usize]
-            .iter()
-            .map(|p| (self.str(p.name), self.str(p.value)))
+        range.iter().map(|id| {
+            let p = self.fetch_part(id);
+            (self.str(p.name), self.str(p.value))
+        })
     }
 
     /// The native module row of source `name`, when a module answers it
     /// rather than the app's data (LLP 1133.002 D13).
     pub fn module_named(&self, name: &str) -> Option<&ModulesRow> {
+        (!self.modules.is_empty()).then_some(())?;
         self.modules
             .iter()
-            .find(|m| self.str(self.sources[m.source.0 as usize].name) == name)
+            .find(|m| self.str(self.sources.row(m.source.0 as usize).expect("source").name) == name)
     }
 
     /// Whether `platform`'s module handles `word`, as the plan says it: true
@@ -1454,7 +1448,7 @@ impl Plan {
         }
         let bit = Self::hatch_platform_bit(platform);
         self.hatches
-            .iter()
+            .rows()
             .any(|row| self.str(row.word) == word && row.platforms & bit != 0)
     }
 
@@ -1473,7 +1467,7 @@ impl Plan {
     /// The synthesized `@route_hold` root bool slot, if any route guard is resource-backed
     /// (`LLP 1212.001` D2).
     pub fn route_hold_slot(&self) -> Option<SlotsId> {
-        self.route_guards.iter().find_map(|g| g.hold_slot)
+        self.route_guards.rows().find_map(|g| g.hold_slot)
     }
 
     /// Statically enumerated parameter values for a `render=build pages=...` route (`LLP 1235` D2).

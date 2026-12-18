@@ -253,11 +253,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Committed tail cells for a paginated resource in the development snapshot.
     pub fn resource_tail(&self, name: &str) -> Option<[Value; exact_core_data::PAGE_CELLS]> {
         let state = self.state.as_ref()?;
-        let row = self
-            .plan
-            .resource_pages
-            .iter()
-            .find(|row| self.plan.str(self.plan.resource(row.resource).name) == name)?;
+        let row = self.plan.resource_pages.iter().find(|row| {
+            self.plan
+                .str(self.plan.resources.at(row.resource.0 as usize).name)
+                == name
+        })?;
         let start = state.data.as_ref()?.cell(
             row.resource.0 as usize,
             exact_core_eval::ResourcePart::HasMore,
@@ -288,7 +288,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         use exact_core_eval::ResourcePart::{Current, Failed, Pending};
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        self.plan.resources.get(i)?;
+        self.plan.resources.row(i)?;
         let flag = |part| state.resource_flag(i, part);
         let failure = match self.failed_resource(i) {
             Some((FailureTarget::Head(_), message)) => Some(message.to_owned()),
@@ -429,7 +429,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let row = p.node(id);
                 if row.node_type == crate::vocab::NodeType::Canvas as u8 {
                     if let Some(sid) = row.surface {
-                        let surface = p.surface(sid);
+                        let surface = p.surfaces.at(sid.0 as usize);
                         let name = p.str(surface.name);
                         if drawers.contains(name) {
                             let mut names = Vec::with_capacity(surface.args.len as usize);
@@ -834,7 +834,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .filter(|s| !s.is_empty() && digits(s) == s.len())
             {
                 if let Ok(slot_idx) = s.parse::<u32>() {
-                    if let Some(sl) = self.plan.component_slots.get(slot_idx as usize) {
+                    if let Some(sl) = self.plan.component_slots.row(slot_idx as usize) {
                         while let Some(top) = chain.pop() {
                             let u = self.plan.component_use(exact_plan::ComponentUsesId(top));
                             if u.def == sl.def {
@@ -1099,7 +1099,7 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
         if self.depth == 64 {
             return Err(Trap::CallDepth { pc });
         }
-        let Some(row) = self.plan.derives.get(index as usize) else {
+        let Some(row) = self.plan.derives.row(index as usize) else {
             return Err(Trap::Malformed { pc });
         };
         let Some(next) = self.remaining.checked_sub(1) else {

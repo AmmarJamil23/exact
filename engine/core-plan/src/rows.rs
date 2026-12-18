@@ -126,17 +126,17 @@ pub(crate) struct Sources<'a>(BTreeMap<&'a str, &'static str>);
 impl<'a> Sources<'a> {
     pub(crate) fn new(p: &'a Plan) -> Self {
         let mut kinds = BTreeMap::new();
-        for f in &p.fetches {
-            kinds.insert(p.str(p.sources[f.source.0 as usize].name), "fetches");
+        for f in p.fetches.rows() {
+            kinds.insert(p.str(p.sources.at(f.source.0 as usize).name), "fetches");
         }
-        for m in &p.modules {
+        for m in p.modules.rows() {
             // App providers use the ordinary request/reply carrier. Their
             // package row still excludes them from the JavaScript directory.
             if !m.live && p.str(m.package).starts_with("local/") {
                 continue;
             }
             let kind = if m.live { "modules.live" } else { "modules" };
-            kinds.insert(p.str(p.sources[m.source.0 as usize].name), kind);
+            kinds.insert(p.str(p.sources.at(m.source.0 as usize).name), kind);
         }
         Self(kinds)
     }

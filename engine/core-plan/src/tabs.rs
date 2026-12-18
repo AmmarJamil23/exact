@@ -165,7 +165,7 @@ pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
             let code = p.code_at(b.expr);
             crate::direct(&code, Opcode::Str).or_else(|| {
                 let id = crate::direct(&code, Opcode::LoadDerive)?;
-                let derive = p.derives.get(id as usize)?;
+                let derive = p.derives.row(id as usize)?;
                 crate::direct(&p.code_at(derive.body), Opcode::Str)
             })
         });
@@ -209,7 +209,7 @@ pub(crate) fn unwrapped_panels(p: &Plan) -> usize {
             .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::Virtualized as u16)
             .any(|b| crate::literal_value(p, &b) != Some(Value::Bool(false)));
         let nodes = p.nodes.iter().filter(|c| c.parent == at).count();
-        let mut regions = p.regions.iter().filter(|r| r.parent == at);
+        let mut regions = p.regions.rows().filter(|r| r.parent == at);
         let arm = match (nodes, regions.next(), regions.next()) {
             (0, None, _) => true,
             (0, Some(r), None) => {

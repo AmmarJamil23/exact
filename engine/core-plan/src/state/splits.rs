@@ -505,7 +505,7 @@ fn route_uses_fit_content_detent(plan: &Plan, route_one_based: u32) -> bool {
     let Some(idx) = route_one_based.checked_sub(1) else {
         return false;
     };
-    let Some(route) = plan.routes.get(idx as usize) else {
+    let Some(route) = plan.routes.row(idx as usize) else {
         return false;
     };
     plan.str(route.detents)

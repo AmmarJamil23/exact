@@ -506,7 +506,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .filter_map(|&i| {
                 exact_core_data::host_facts::reads_window(
                     &self.plan,
-                    &self.plan.resources[i],
+                    &self.plan.resources.at(i),
                     Some((current, page)),
                 )
                 .then_some((i, Demand::Refresh))

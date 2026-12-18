@@ -119,7 +119,7 @@ pub fn page_projection(p: &Plan, body: &[u8]) -> Option<PageProjection> {
         (ins.op == op).then_some(ins)
     };
     let resource = ResourcesId(take(Opcode::LoadResource)?.args[0] as u32);
-    p.pagination(resource)?;
+    p.pagination_index(resource)?;
     let end = take(Opcode::Map)?.args[0] as usize;
     if take(Opcode::LoadLocal)?.args[0] != 0 {
         return None;

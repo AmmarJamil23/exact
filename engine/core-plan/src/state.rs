@@ -289,7 +289,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         region.map_or(&[], |r| self.instances(r, id).fields(id))
     }
     pub fn slot(&self, id: SlotsId) -> Option<&Value> {
-        if self.plan.slots.get(id.0 as usize)?.owner.is_some() {
+        if self.plan.slots.row(id.0 as usize)?.owner.is_some() {
             return None;
         }
         let state = self.state.as_ref()?;
@@ -1230,7 +1230,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if !DATA
             || self.state.data.is_none()
             || !self.allowed.is_some_and(|(plan, writes)| {
-                let slot = plan.mutations[index].slot;
+                let slot = plan.mutations.at(index).slot;
                 writes.iter().any(|id| plan.write(id).slot == slot)
             })
         {

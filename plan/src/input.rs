@@ -68,7 +68,7 @@ impl PlanInput {
         Ok(Self(PlanRef::new(plan), Some(TABLES)))
     }
 
-    /// Validate a permanent mapping, borrowing node rows, strings, bytecode and data.
+    /// Validate a permanent mapping, borrowing fixed-width tables, strings, bytecode and data.
     pub fn decode_mapped<const TABLES: u128>(bytes: &'static [u8]) -> Result<Self, PlanError> {
         let plan = Plan::decode_admitted_mapped::<TABLES>(bytes)?;
         Ok(Self(PlanRef::new(plan), Some(TABLES)))

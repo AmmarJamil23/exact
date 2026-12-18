@@ -23,7 +23,7 @@ impl Baked {
         }
         self.decoded.get_or_init(|| {
             let plan = state.plan.as_ref().expect("mounted plan");
-            Value::from_bytes(plan.bytes(plan.resources[index].initial))
+            Value::from_bytes(plan.bytes(plan.resources.at(index).initial))
                 .expect("validated at mount")
         })
     }
@@ -482,8 +482,8 @@ impl<const SELECT: u32> Session<true, SELECT> {
     pub fn work_source(&self, target: crate::WorkTarget) -> (&str, Option<usize>) {
         use crate::WorkTarget;
         let (source, resource) = match target {
-            WorkTarget::Resource(index) => (self.plan.resources[index].source, Some(index)),
-            WorkTarget::Member { family, .. } => (self.plan.resources[family].source, None),
+            WorkTarget::Resource(index) => (self.plan.resources.at(index).source, Some(index)),
+            WorkTarget::Member { family, .. } => (self.plan.resources.at(family).source, None),
             WorkTarget::Mutation { source, .. } => (source, None),
         };
         (self.plan.str(source), resource)
@@ -631,7 +631,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
         let Some(crate::WorkTarget::Resource(index)) = self.work_target(cap) else {
             return Err(ActionError::MissingRouter);
         };
-        let row = &self.plan.resources[index];
+        let row = self.plan.resources.at(index);
         if !matches!(self.work_state(cap), TicketState::Live)
             || !self
                 .plan
@@ -713,7 +713,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             return None;
         }
         let state = self.state.as_ref()?;
-        self.plan.resources.get(index)?;
+        self.plan.resources.row(index)?;
         if let Some(value) = state.data.as_ref()?.aggregate(index, None) {
             return Some(value);
         }
@@ -731,7 +731,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         for (i, args) in data.take_baked() {
             adopt(
-                self.plan.str(self.plan.resources[i].source),
+                self.plan.str(self.plan.resources.at(i).source),
                 args,
                 state.resource_cell(i),
             );
@@ -896,7 +896,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// standing commit changed state since a stalled queue head refused.
     pub fn queue_stall_basis(&self) -> Vec<Value> {
         let mut basis = Vec::new();
-        for (i, slot) in self.plan.slots.iter().enumerate() {
+        for (i, slot) in self.plan.slots.rows().enumerate() {
             if slot.owner.is_none() {
                 if let Some(v) = self.slot(SlotsId(i as u32)) {
                     basis.push(v.clone());

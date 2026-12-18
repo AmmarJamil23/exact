@@ -124,10 +124,10 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     // A region, component or outlet can insert children without a direct node edge.
     for parent in p
         .regions
-        .iter()
+        .rows()
         .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
+        .chain(p.component_uses.rows().filter_map(|u| u.parent))
+        .chain(p.component_slots.rows().filter_map(|s| s.parent))
     {
         if let Some((_, safe)) = panels.get_mut(&parent) {
             *safe = false;
@@ -248,9 +248,9 @@ pub fn selectable_group(p: &Plan, id: exact_plan::NodesId, b: &BindingsRow) -> b
     node.node_type == NodeType::View as u8
         && passive(p, &node)
         && (p.nodes.iter().any(|n| n.parent == Some(id))
-            || p.regions.iter().any(|r| r.parent == Some(id))
-            || p.component_uses.iter().any(|r| r.parent == Some(id))
-            || p.component_slots.iter().any(|r| r.parent == Some(id)))
+            || p.regions.rows().any(|r| r.parent == Some(id))
+            || p.component_uses.rows().any(|r| r.parent == Some(id))
+            || p.component_slots.rows().any(|r| r.parent == Some(id)))
 }
 
 /// Explicit exclusions and inner groups stop traversal. A selectable
@@ -804,8 +804,8 @@ fn viewport_roots(p: &Plan, boxes: &[BoxSummary]) -> Vec<bool> {
             .then_some(parent)
     });
     for parent in unproved
-        .chain(p.regions.iter().filter_map(|r| r.parent))
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
+        .chain(p.regions.rows().filter_map(|r| r.parent))
+        .chain(p.component_uses.rows().filter_map(|u| u.parent))
     {
         let mut at = Some(parent);
         while let Some(id) = at {
@@ -864,7 +864,7 @@ pub(super) fn positioned_gaps<const SELECT: u32>(
         let window_children = SELECT & links.property_mask & crate::LISTS != 0
             && crate::lists::enabled(p, declaration)
             && p.regions
-                .iter()
+                .rows()
                 .all(|region| region.parent == Some(declaration));
         // A region inside the window cannot create a sibling of its ancestors.
         if p.regions.is_empty() || window_children {

@@ -137,7 +137,7 @@ pub fn resolve(plan: &Plan, declarations: &[Declaration<'_>]) -> Result<Vec<Site
         }
         sites.push(Site { node, binding });
     }
-    for fetch in plan.fetches.iter() {
+    for fetch in plan.fetches.rows() {
         if plan.fetch_parts(fetch.headers).any(|(_, v)| v == MIME)
             && !screens.contains(&fetch.source)
         {
@@ -170,13 +170,13 @@ fn screen_source(
     name: &str,
     url: &str,
 ) -> Result<SourcesId, &'static str> {
-    if plan.str(plan.resource(resource).source) != name {
+    if plan.str(plan.resources.at(resource.0 as usize).source) != name {
         return Err("region resource uses a different source");
     }
     let fetch = one(plan
         .fetches
         .iter()
-        .filter(|f| plan.str(plan.source(f.source).name) == name))
+        .filter(|f| plan.str(plan.sources.at(f.source.0 as usize).name) == name))
     .ok_or("expected a single declared screen fetch")?;
     let accept = one(plan.fetch_parts(fetch.headers));
     if plan.str(fetch.method) != "GET"
@@ -224,8 +224,10 @@ fn check_key(
     if direct(&plan.code_at(row.subject), Opcode::LoadResource) != Some(rows.0) {
         return Err(invalid);
     }
-    let ty = &plan.types[plan.resource(rows).ty.0 as usize];
-    let elem = &plan.types[ty.elem.ok_or(invalid)?.0 as usize];
+    let ty = plan
+        .types
+        .at(plan.resources.at(rows.0 as usize).ty.0 as usize);
+    let elem = plan.types.at(ty.elem.ok_or(invalid)?.0 as usize);
     let (i, field) = one(elem
         .fields
         .iter()
@@ -236,7 +238,7 @@ fn check_key(
     let [lo, hi] = u16::try_from(i).map_err(|_| invalid)?.to_le_bytes();
     if ty.kind != TypeKind::List
         || elem.kind != TypeKind::Record
-        || plan.types[field.ty.0 as usize].kind != TypeKind::String
+        || plan.types.at(field.ty.0 as usize).kind != TypeKind::String
         || plan.code_at(row.key)
             != [
                 Opcode::LoadItem as u8,

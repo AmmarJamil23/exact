@@ -1542,6 +1542,23 @@ in code, so both paints must reuse its layout. Compare the caret,
 selection bounds, visible ranges and pixels with a fresh layout at
 96, 120, 144 and 192 DPI.
 
+[Keep the field fixed](../host/windows/form/tests/desktop/device.rs)
+and shrink the page until only the first row shows. For ordinary
+paint, a long paragraph below the page can wait if the document
+starts at the top of the field or the remaining hard lines must
+fill the field. Otherwise measure it. A short last paragraph can
+bring earlier rows back into view. Keep the full field height for
+navigation and the wrap width for layout.
+
+Repeat the fence edit and one-pixel reveal with the page clip at
+all four scales. Compare the visible text rectangles as well as the
+pixels. Start a scrolled field on its second paragraph. Give its
+last paragraph enough width to fit on one line. With room for two
+rows, defer the last paragraph until Down needs it. With room for
+another half row, measure it before paint and show the bottom half
+of the preceding row. Match a full layout for both caret positions
+and the selection after Down.
+
 At a hard break, Right from the measured row enters the next paragraph
 at its first visual position. Down from column zero does the same. Left
 enters the last visual position of the previous paragraph. Apply the

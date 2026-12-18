@@ -61,7 +61,7 @@ fn view_fields(plan: &Plan, row: &ResourcesRow) -> u8 {
 }
 
 pub fn geometry_view(plan: &Plan) -> bool {
-    plan.resources.iter().any(|row| view_fields(plan, row) != 0)
+    plan.resources.rows().any(|r| view_fields(plan, &r) != 0)
 }
 
 fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
@@ -80,13 +80,13 @@ fn wants_vertical_bar(plan: &Plan, row: &ResourcesRow) -> bool {
 
 pub fn geometry_vertical_bar(plan: &Plan) -> bool {
     plan.resources
-        .iter()
-        .any(|row| wants_vertical_bar(plan, row))
+        .rows()
+        .any(|row| wants_vertical_bar(plan, &row))
 }
 
 /// A keyboard read can be the only reason to sample a mounted controller.
 pub fn geometry_keyboard(plan: &Plan) -> bool {
-    plan.resources.iter().any(|row| {
+    plan.resources.rows().any(|row| {
         plan.str(row.source) == "exactGeometry"
             && plan.type_(row.ty).fields.iter().any(|id| {
                 let f = plan.field(id);
@@ -325,22 +325,22 @@ impl Samples {
         let mut views = Vec::new();
         let mut safe = false;
         let mut chain = false;
-        for (index, row) in plan.resources.iter().enumerate() {
+        for (index, row) in plan.resources.rows().enumerate() {
             if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
-                let wants_edge = wants_vertical_bar(plan, row);
+                let wants_edge = wants_vertical_bar(plan, &row);
                 chain |= plan.str(row.source) == "exactNativeChain" || wants_edge;
                 safe |= plan
                     .type_(row.ty)
                     .fields
                     .iter()
                     .any(|i| plan.str(plan.field(i).name) == "observations");
-                let answer = project(plan, row, Some(&Reading::default()))
+                let answer = project(plan, &row, Some(&Reading::default()))
                     .ok_or("invalid geometry shape")?;
-                let fields = view_fields(plan, row);
+                let fields = view_fields(plan, &row);
                 let request = if fields == 0 {
                     None
                 } else {
-                    let name = exact_core_data::host_facts::literal_target(plan, row)
+                    let name = exact_core_data::host_facts::literal_target(plan, &row)
                         .ok_or("missing geometry target")?;
                     let id = *requests.entry(name).or_insert_with(|| {
                         views.push(ViewRequest {
@@ -402,7 +402,7 @@ fn targets<'a>(
     let mut missing = 0;
     for (&index, entry) in &samples.entries {
         let name =
-            exact_core_data::host_facts::literal_target(plan, &plan.resources[index]).unwrap();
+            exact_core_data::host_facts::literal_target(plan, &plan.resources.at(index)).unwrap();
         ids.entry(name).or_insert_with(|| {
             let slot = entry.target.filter(|id| {
                 reader
@@ -686,8 +686,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let generation = reader.epoch().max(samples.generation + 1);
             let mut updates = BTreeMap::new();
             for (&index, entry) in &samples.entries {
-                let row = &self.plan.resources[index];
-                let name = exact_core_data::host_facts::literal_target(&self.plan, row).unwrap();
+                let row = self.plan.resources.at(index);
+                let name = exact_core_data::host_facts::literal_target(&self.plan, &row).unwrap();
                 let target = ids[name];
                 let mut reading = if self.plan.str(row.source) == "exactNativeChain" {
                     Reading {
@@ -738,7 +738,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 reading.adjusted = adjustment.map(|(_, edges)| edges);
                 reading.generation = entry.reading.generation;
                 let project = |reading: &Reading| {
-                    (samples.project)(&self.plan, row, Some(reading)).expect("admitted geometry")
+                    (samples.project)(&self.plan, &row, Some(reading)).expect("admitted geometry")
                 };
                 if entry.target == target
                     && (reading == entry.reading || project(&reading) == entry.answer)

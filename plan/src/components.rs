@@ -13,9 +13,9 @@ impl Plan {
     /// slot fill (`LLP 1243.002` D1).
     pub fn is_component_region(&self, region: RegionsId) -> bool {
         self.component_defs
-            .iter()
+            .rows()
             .any(|d| self.arm(d.arm).region == region)
-            || self.component_use_frames.iter().any(|uf| {
+            || self.component_use_frames.rows().any(|uf| {
                 uf.slot_arm
                     .is_some_and(|arm| self.arm(arm).region == region)
             })
@@ -24,8 +24,8 @@ impl Plan {
     /// Mark every synthetic region once for a pass over a validated plan.
     pub fn component_regions(&self) -> Vec<bool> {
         let mut regions = vec![false; self.regions.len()];
-        let bodies = self.component_defs.iter().map(|d| d.arm);
-        let fills = self.component_use_frames.iter().filter_map(|f| f.slot_arm);
+        let bodies = self.component_defs.rows().map(|d| d.arm);
+        let fills = self.component_use_frames.rows().filter_map(|f| f.slot_arm);
         for arm in bodies.chain(fills) {
             regions[self.arm(arm).region.0 as usize] = true;
         }
@@ -35,7 +35,7 @@ impl Plan {
     /// Identify definition arms separately from other arms in a carrier region.
     pub fn component_bodies(&self) -> Vec<bool> {
         let mut bodies = vec![false; self.arms.len()];
-        for def in &self.component_defs {
+        for def in self.component_defs.rows() {
             bodies[def.arm.0 as usize] = true;
         }
         bodies
@@ -48,11 +48,11 @@ impl Plan {
         let mut by_arm = Vec::new();
         if !self.component_defs.is_empty() {
             let mut first = vec![None; self.component_defs.len()];
-            for caller in self.component_uses.iter().rev() {
+            for caller in self.component_uses.rows().rev() {
                 first[caller.def.0 as usize] = Some(caller);
             }
             by_arm.resize(self.arms.len(), None);
-            for (def, caller) in self.component_defs.iter().zip(first).rev() {
+            for (def, caller) in self.component_defs.rows().zip(first).rev() {
                 by_arm[def.arm.0 as usize] = caller;
             }
         }
@@ -62,20 +62,20 @@ impl Plan {
     /// Resolve a single declaration without allocating a batch index.
     pub fn layout_parent(&self, node: &NodesRow) -> Option<NodesId> {
         self.declaration_parent(node, |id| {
-            let def = self.component_defs.iter().position(|d| d.arm == id)?;
-            self.component_uses.iter().find(|u| u.def.0 as usize == def)
+            let def = self.component_defs.rows().position(|d| d.arm == id)?;
+            self.component_uses.rows().find(|u| u.def.0 as usize == def)
         })
     }
 
-    fn declaration_parent<'p>(
-        &'p self,
+    fn declaration_parent(
+        &self,
         node: &NodesRow,
-        caller: impl Fn(ArmsId) -> Option<&'p ComponentUsesRow>,
+        caller: impl Fn(ArmsId) -> Option<ComponentUsesRow>,
     ) -> Option<NodesId> {
         let (mut parent, mut arm) = (node.parent, node.arm);
         while parent.is_none() {
             let id = arm?;
-            let region = self.region(self.arm(id).region);
+            let region = self.regions.at(self.arm(id).region.0 as usize);
             // Validation requires both body and fill carriers to be roots.
             // Only a body can continue into a caller.
             (parent, arm) = if region.parent.is_none() && region.arm.is_none() {
@@ -90,7 +90,7 @@ impl Plan {
 
     /// If `action` is an action-prop placeholder of a framed component def, return `(def, index)`.
     pub fn component_action_prop(&self, action: ActionsId) -> Option<(ComponentDefsId, u32)> {
-        self.component_def_frames.iter().find_map(|df| {
+        self.component_def_frames.rows().find_map(|df| {
             let k = action.0.checked_sub(df.action_props.start)?;
             (k < df.action_props.len).then_some((df.def, k))
         })
@@ -101,7 +101,7 @@ impl Plan {
     pub fn takes_mouse_record(&self) -> bool {
         let mut pending: Vec<_> = self
             .handlers
-            .iter()
+            .rows()
             .filter(|h| h.event == super::EventKind::Press)
             .map(|h| (h.action, h.args.len))
             .collect();
@@ -112,15 +112,15 @@ impl Plan {
             }
             seen.insert(action.0, bound);
             if let Some((def, slot)) = self.component_action_prop(action) {
-                for frame in self.component_use_frames.iter() {
-                    if self.component_use(frame.use_id).def == def {
+                for frame in self.component_use_frames.rows() {
+                    if self.component_uses.at(frame.use_id.0 as usize).def == def {
                         if let Some(id) = frame.action_args.iter().nth(slot as usize) {
                             let arg = self.component_use_action(id);
                             pending.push((arg.target, bound.saturating_add(arg.curried.len)));
                         }
                     }
                 }
-            } else if self.action(action).params.len > bound {
+            } else if self.actions.at(action.0 as usize).params.len > bound {
                 return true;
             }
         }
@@ -128,20 +128,20 @@ impl Plan {
     }
 
     /// Look up the [`ComponentDefFramesRow`] for `def`, if `def` is framed.
-    pub fn def_frame(&self, def: ComponentDefsId) -> Option<&ComponentDefFramesRow> {
-        self.component_def_frames.iter().find(|df| df.def == def)
+    pub fn def_frame(&self, def: ComponentDefsId) -> Option<ComponentDefFramesRow> {
+        self.component_def_frames.rows().find(|df| df.def == def)
     }
 
     /// Look up the [`ComponentUseFramesRow`] for `use_id`, if any.
-    pub fn use_frame(&self, use_id: ComponentUsesId) -> Option<&ComponentUseFramesRow> {
+    pub fn use_frame(&self, use_id: ComponentUsesId) -> Option<ComponentUseFramesRow> {
         self.component_use_frames
-            .iter()
+            .rows()
             .find(|uf| uf.use_id == use_id)
     }
 
     /// If `derive` is a value-prop placeholder of a compiled component def, return `(def, index)`.
     pub fn component_prop(&self, derive: u32) -> Option<(ComponentDefsId, u32)> {
-        self.component_defs.iter().enumerate().find_map(|(i, d)| {
+        self.component_defs.rows().enumerate().find_map(|(i, d)| {
             let k = derive.checked_sub(d.props.start)?;
             (k < d.props.len).then_some((ComponentDefsId(i as u32), k))
         })
@@ -153,7 +153,7 @@ impl Plan {
             row: row as u32,
             field,
         };
-        for (i, d) in self.component_defs.iter().enumerate() {
+        for (i, d) in self.component_defs.rows().enumerate() {
             if d.props
                 .iter()
                 .any(|p| !self.derive(p).unsettled || self.derive(p).owner != Some(d.arm))
@@ -164,8 +164,8 @@ impl Plan {
         // Determine whether this plan uses Slice-B framed component tables (which allow
         // nested DAG `component_uses` up to depth 16 and `component_slots`).
         let framed = self.uses_frames_format();
-        for (i, d) in self.component_defs.iter().enumerate() {
-            let region = self.region(self.arm(d.arm).region);
+        for (i, d) in self.component_defs.rows().enumerate() {
+            let region = self.regions.at(self.arm(d.arm).region.0 as usize);
             if region.parent.is_some() || region.arm.is_some() {
                 return Err(bad("component_defs", i, "arm"));
             }
@@ -174,14 +174,14 @@ impl Plan {
         // and slot_arm region -> owning `component_uses` row so `component_slots`
         // inside a nested use's `slot_arm` walk back up to the enclosing `def`.
         let mut carrier_to_def = BTreeMap::new();
-        for (i, d) in self.component_defs.iter().enumerate() {
+        for (i, d) in self.component_defs.rows().enumerate() {
             carrier_to_def.insert(self.arm(d.arm).region, ComponentDefsId(i as u32));
         }
         let mut slot_region_to_use = BTreeMap::new();
-        for (i, uf) in self.component_use_frames.iter().enumerate() {
+        for (i, uf) in self.component_use_frames.rows().enumerate() {
             if let Some(arm) = uf.slot_arm {
                 let region_id = self.arm(arm).region;
-                let region = self.region(region_id);
+                let region = self.regions.at(region_id.0 as usize);
                 if region.parent.is_some() || region.arm.is_some() {
                     return Err(bad("component_use_frames", i, "slot_arm"));
                 }
@@ -189,7 +189,7 @@ impl Plan {
             }
         }
         let mut def_edges: Vec<Vec<usize>> = vec![Vec::new(); self.component_defs.len()];
-        for (i, u) in self.component_uses.iter().enumerate() {
+        for (i, u) in self.component_uses.rows().enumerate() {
             if u.args.len != self.component_def(u.def).props.len {
                 return Err(bad("component_uses", i, "args"));
             }
@@ -217,11 +217,12 @@ impl Plan {
                         if !visited_slot_regions.insert(region) {
                             return Err(bad("component_uses", i, "arm"));
                         }
-                        let parent_u = self.component_use(owner_use);
+                        let parent_u = self.component_uses.at(owner_use.0 as usize);
                         (node, arm) = (parent_u.parent, parent_u.arm);
                         continue;
                     }
-                    (node, arm) = (self.region(region).parent, self.region(region).arm);
+                    let r = self.regions.at(region.0 as usize);
+                    (node, arm) = (r.parent, r.arm);
                 } else {
                     break;
                 }
@@ -283,7 +284,7 @@ impl Plan {
                     }
                 }
             }
-            for (i, df) in self.component_def_frames.iter().enumerate() {
+            for (i, df) in self.component_def_frames.rows().enumerate() {
                 let def_arm = self.component_def(df.def).arm;
                 if df.slots.iter().any(|s| self.slot(s).owner != Some(def_arm)) {
                     return Err(bad("component_def_frames", i, "slots"));
@@ -291,16 +292,16 @@ impl Plan {
             }
             // As in def_frame, the first frame determines the arity.
             let mut arity = vec![0; self.component_defs.len()];
-            for frame in self.component_def_frames.iter().rev() {
+            for frame in self.component_def_frames.rows().rev() {
                 arity[frame.def.0 as usize] = frame.action_props.len;
             }
-            for (i, uf) in self.component_use_frames.iter().enumerate() {
-                let u = self.component_use(uf.use_id);
+            for (i, uf) in self.component_use_frames.rows().enumerate() {
+                let u = self.component_uses.at(uf.use_id.0 as usize);
                 if uf.action_args.len != arity[u.def.0 as usize] {
                     return Err(bad("component_use_frames", i, "action_args"));
                 }
             }
-            for (i, sl) in self.component_slots.iter().enumerate() {
+            for (i, sl) in self.component_slots.rows().enumerate() {
                 let def_arm = self.component_def(sl.def).arm;
                 let def_region = self.arm(def_arm).region;
                 let (mut node, mut arm) = (sl.parent, sl.arm);
@@ -324,11 +325,12 @@ impl Plan {
                             if !visited_slot_regions.insert(region) {
                                 return Err(bad("component_slots", i, "def"));
                             }
-                            let parent_u = self.component_use(owner_use);
+                            let parent_u = self.component_uses.at(owner_use.0 as usize);
                             (node, arm) = (parent_u.parent, parent_u.arm);
                             continue;
                         }
-                        (node, arm) = (self.region(region).parent, self.region(region).arm);
+                        let r = self.regions.at(region.0 as usize);
+                        (node, arm) = (r.parent, r.arm);
                     } else {
                         break;
                     }

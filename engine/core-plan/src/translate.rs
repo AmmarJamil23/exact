@@ -45,11 +45,9 @@ pub(super) fn first_word(rule: Lower, word: &str) -> bool {
         Lower::Property(Field::Role) => {
             word.trim().is_empty()
                 || word.split_ascii_whitespace().any(|token| {
-                    token.eq_ignore_ascii_case("img")
-                        || token.eq_ignore_ascii_case("image")
-                        || catalog::ROLES
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case(token))
+                    catalog::ROLES
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case(token))
                 })
         }
         Lower::Property(Field::String(StringProperty::NavigationBar)) if cfg!(exact_native) => {
@@ -347,10 +345,11 @@ pub(super) fn with_support(
     if crate::visibility::selected(&report.used) {
         return Err("Use CoreEngine for hidden text because it requires scene projection".into());
     }
+    let plan_ref = crate::PlanRef::new(p.clone());
     if links
         .styles
-        .and_then(|s| (s.paint?.prepare)(p, s.parse, s.metric, links.style_column))
-        .is_some()
+        .and_then(|s| (s.paint?.prepare)(&plan_ref, s.parse, s.metric, links.style_column))
+        .is_some_and(|rows| rows.has_any_row())
     {
         return Err("host style rows require a Contract session; use boot".into());
     }

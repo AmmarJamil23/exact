@@ -42,7 +42,7 @@ pub use wheel::wheel_consumption;
 
 pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
-    plan.handlers.iter().any(|h| {
+    plan.handlers.rows().any(|h| {
         !matches!(h.event, Key | Keycapture)
             && action_command(plan, h.action, |name| name == "stopPropagation")
     })
@@ -55,7 +55,7 @@ pub fn bubbling_keys(
     plan: &exact_plan::Plan,
 ) -> alloc::collections::BTreeSet<exact_plan::ActionsId> {
     plan.handlers
-        .iter()
+        .rows()
         .filter(|h| h.event == exact_plan::EventKind::Key)
         .filter(|h| {
             let params = plan.action(h.action).params;
@@ -75,14 +75,14 @@ pub fn native_action_entries(
 ) -> impl Iterator<Item = exact_plan::ActionsId> + '_ {
     let mut seen = alloc::collections::BTreeSet::new();
     plan.handlers
-        .iter()
+        .rows()
         .map(|h| h.action)
-        .chain(plan.component_use_actions.iter().map(|a| a.target))
-        .chain(plan.module_events.iter().map(|e| e.action))
+        .chain(plan.component_use_actions.rows().map(|a| a.target))
+        .chain(plan.module_events.rows().map(|e| e.action))
         .chain(plan.timers.iter().map(|t| t.action))
-        .chain(plan.tools.iter().map(|t| t.action))
-        .chain(plan.sequences.iter().filter_map(|s| s.ended))
-        .chain(plan.mutations.iter().filter_map(|m| m.then))
+        .chain(plan.tools.rows().map(|t| t.action))
+        .chain(plan.sequences.rows().filter_map(|s| s.ended))
+        .chain(plan.mutations.rows().filter_map(|m| m.then))
         .filter(move |action| seen.insert(*action))
 }
 
@@ -98,11 +98,11 @@ pub fn clipboard_module(plan: &exact_plan::Plan, row: &exact_plan::ModulesRow) -
     {
         return false;
     }
-    let source = &plan.sources[row.source.0 as usize];
+    let source = plan.sources.at(row.source.0 as usize);
     if source.params.len != 1 || plan.type_(source.ty).kind != TypeKind::Unit {
         return false;
     }
-    let param = plan.type_(plan.source_params[source.params.start as usize].ty);
+    let param = plan.type_(plan.source_params.at(source.params.start as usize).ty);
     if param.kind != TypeKind::Record || param.fields.len != 1 {
         return false;
     }
@@ -296,12 +296,12 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
         });
         reads_producer
     };
-    for (i, row) in p.derives.iter().enumerate() {
+    for (i, row) in p.derives.rows().enumerate() {
         dependencies(i, row.body);
     }
     let mut dependent_joins = Vec::new();
     if DATA {
-        for (i, row) in p.resources.iter().enumerate() {
+        for (i, row) in p.resources.rows().enumerate() {
             for id in row.gate.iter().chain(row.args.iter()) {
                 dependencies(n + i, p.arg(id).expr);
             }
@@ -331,7 +331,7 @@ pub fn deferred_evaluation_order(
     deferred: impl Fn(usize) -> bool,
 ) -> Result<Vec<usize>, &'static str> {
     let (order, _) = settlement_order::<true, { crate::PAGINATED }>(plan, false, |i| {
-        plan.resources[i].each.is_empty()
+        plan.resources.at(i).each.is_empty()
             && plan.pagination(exact_plan::ResourcesId(i as u32)).is_none()
             && deferred(i)
     })?;
@@ -480,7 +480,7 @@ mod domain {
     }
 
     pub(super) fn alternative_body(p: &Plan, id: u32) -> Option<exact_plan::Code> {
-        let row = p.derives.get(id as usize)?;
+        let row = p.derives.row(id as usize)?;
         // The evaluator substitutes the caller's argument for a component prop.
         if row.unsettled && p.component_prop(id).is_some() {
             return None;
@@ -658,7 +658,7 @@ mod domain {
             || row.late
             || p.locale == Some(slot)
             || p.format == Some(slot)
-            || p.mutations.iter().any(|m| m.slot == slot)
+            || p.mutations.rows().any(|m| m.slot == slot)
     }
 
     #[inline]
@@ -841,7 +841,7 @@ mod scalar {
         match op {
             Op::LoadSlot => super::guard_slot::<COMPONENTS>(p, arm, SlotsId(id)),
             Op::LoadDerive => {
-                let row = p.derives.get(id as usize)?;
+                let row = p.derives.row(id as usize)?;
                 if row.unsettled {
                     // Inlining can leave a Boolean argument in the caller's row.
                     // Check visibility at every read, even for a body already checked.
@@ -893,7 +893,7 @@ mod scalar {
                     expr: super::domain::alternative_body(plan, id)?,
                     ..*b
                 };
-                let owner = plan.derives[id as usize].owner;
+                let owner = plan.derives.at(id as usize).owner;
                 let row = plan.type_(ty);
                 if result::<COMPONENTS>(plan, owner, &inner, Some(ty), seen, depth + 1)? != row.kind
                 {
@@ -1172,7 +1172,7 @@ pub(crate) fn offset_values(
     use Opcode::{Jump, JumpIfFalse, LoadDerive, LoadSlot, Number, Str};
     let (expr, ty) = match crate::direct(&p.code_at(b.expr), LoadDerive) {
         Some(id) => {
-            let Some(row) = p.derives.get(id as usize) else {
+            let Some(row) = p.derives.row(id as usize) else {
                 return false;
             };
             if row.unsettled || row.owner.is_some() {
@@ -1236,7 +1236,7 @@ pub(crate) fn string_choice<'a>(
     let (expr, ty) = match crate::direct(&p.code_at(b.expr), Opcode::LoadDerive) {
         // A component argument can replace the body of an at-read derive.
         Some(id) => {
-            let row = p.derives.get(id as usize).filter(|row| !row.unsettled)?;
+            let row = p.derives.row(id as usize).filter(|row| !row.unsettled)?;
             (row.body, Some(row.ty))
         }
         None => (b.expr, None),
@@ -1256,7 +1256,7 @@ pub(crate) fn string_choice<'a>(
         }
         _ => return None,
     };
-    let slot = p.slots.get(*slot as usize)?;
+    let slot = p.slots.row(*slot as usize)?;
     // Settled derives run before late initialization and outside component instances.
     if ty.is_some() && (slot.late || slot.owner.is_some()) {
         return None;

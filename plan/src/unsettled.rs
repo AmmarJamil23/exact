@@ -3,8 +3,8 @@ use crate::{DerivesRow, Opcode, Operand, Plan, PlanError};
 impl Plan {
     /// The body and owner behind an at-read derive load; settled loads stay values.
     /// Static readers use this accessor before interpreting a load as an opaque value.
-    pub fn unsettled_body(&self, index: u32) -> Option<&DerivesRow> {
-        self.derives.get(index as usize).filter(|row| row.unsettled)
+    pub fn unsettled_body(&self, index: u32) -> Option<DerivesRow> {
+        self.derives.row(index as usize).filter(|row| row.unsettled)
     }
 
     /// Follow a body consisting of one at-read load. Shape readers receive
@@ -41,7 +41,7 @@ impl Plan {
         (slice, owner)
     }
 
-    fn executable_alias(&self, code: &[u8]) -> Option<&DerivesRow> {
+    fn executable_alias(&self, code: &[u8]) -> Option<DerivesRow> {
         let [op, a, b, c, d, ret] = code else {
             return None;
         };
@@ -97,7 +97,7 @@ impl Plan {
     ) -> Option<u32> {
         let mut cut = 0;
         while reader != owner {
-            reader = self.region(self.arm(reader?).region).arm;
+            reader = self.regions.at(self.arm(reader?).region.0 as usize).arm;
             cut += 1;
         }
         Some(cut)
@@ -107,7 +107,7 @@ impl Plan {
         &self,
         code: &mut crate::code_pool::CodeReader<'_>,
     ) -> Result<(), PlanError> {
-        for (i, row) in self.derives.iter().enumerate() {
+        for (i, row) in self.derives.rows().enumerate() {
             if !row.unsettled {
                 if row.owner.is_some() {
                     return Err(PlanError::BadReference {

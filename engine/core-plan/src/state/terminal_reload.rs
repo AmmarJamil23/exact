@@ -47,7 +47,7 @@ pub(super) struct CarrySeed<'a> {
 /// Whether root slot `id` is ordinary user-authored state eligible for reload carry.
 /// Excludes router, locale, format, late child slots, and mutation-backing slots (M1).
 pub fn is_carryable_root_slot(plan: &Plan, id: SlotsId) -> bool {
-    let Some(row) = plan.slots.get(id.0 as usize) else {
+    let Some(row) = plan.slots.row(id.0 as usize) else {
         return false;
     };
     if row.owner.is_some() || row.late {
@@ -56,7 +56,7 @@ pub fn is_carryable_root_slot(plan: &Plan, id: SlotsId) -> bool {
     if Some(id) == plan.router || Some(id) == plan.locale || Some(id) == plan.format {
         return false;
     }
-    !plan.mutations.iter().any(|m| m.slot == id)
+    !plan.mutations.rows().any(|m| m.slot == id)
 }
 
 /// Structural + field-name compatibility check between `old_ty` in `old_plan` and `new_ty`
@@ -81,8 +81,8 @@ fn types_compatible_inner(
         return false;
     }
     let (Some(o), Some(n)) = (
-        old_plan.types.get(old_ty.0 as usize),
-        new_plan.types.get(new_ty.0 as usize),
+        old_plan.types.row(old_ty.0 as usize),
+        new_plan.types.row(new_ty.0 as usize),
     ) else {
         return false;
     };
@@ -188,7 +188,7 @@ pub(super) fn match_carried_resource<'a>(
     res_idx: usize,
     args: &[Value],
 ) -> Option<&'a Value> {
-    let row = new_plan.resources.get(res_idx)?;
+    let row = new_plan.resources.row(res_idx)?;
     let source = new_plan.str(row.source);
     let (_, _, old_ty, val) = carry.settled_resources.iter().find(|(s, old_args, _, _)| {
         s == source
@@ -235,7 +235,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut settled_resources = Vec::new();
         if let Some(state) = self.state.as_ref() {
             open_modals = state.open_modals.clone();
-            for (i, row) in self.plan.slots.iter().enumerate() {
+            for (i, row) in self.plan.slots.rows().enumerate() {
                 let id = SlotsId(i as u32);
                 if !is_carryable_root_slot(&self.plan, id) {
                     continue;
@@ -258,7 +258,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         let flag =
                             |part| state.graph.slots[book.cell(i, part)].value == Value::Bool(true);
                         if !flag(ResourcePart::Pending) && !flag(ResourcePart::Failed) {
-                            let ty = self.plan.resources[i].ty;
+                            let ty = self.plan.resources.at(i).ty;
                             let value = state.resource_cell(i).clone();
                             settled_resources.push((settled.source, settled.args, ty, value));
                         }
