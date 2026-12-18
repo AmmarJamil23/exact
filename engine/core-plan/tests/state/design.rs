@@ -1,5 +1,5 @@
 use super::{compile, ActionsId};
-use exact_core::layout_seam::Constraints;
+use exact_core::{layout_seam::Constraints, SlotId};
 use exact_core_plan::{Declaration, Links, PlanRef, Session, StyleColumn, StyleUnit};
 use exact_plan::builder::PlanBuilder;
 
@@ -38,7 +38,11 @@ fn a_trailing_region_preserves_the_direct_line_height_diagnostic() {
 fn first_row_height(session: &Session) -> f32 {
     let root = session.reader().node_at(0).unwrap().id;
     let row = session.reader().child_order(root).get(0).unwrap();
-    let style = session.core().computed_style(row).unwrap();
+    line_height(session, row)
+}
+
+fn line_height(session: &Session, id: SlotId) -> f32 {
+    let style = session.core().computed_style(id).unwrap();
     let font = style.text.size(style.font_size);
     style.text.start.line_height(font).unwrap()
 }
@@ -137,11 +141,7 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
     let mut session = exact_core_link::boot(&design("1.5"), 7, bounds, StyleColumn::Web).unwrap();
     let root = session.reader().node_at(0).unwrap().id;
     let node = session.target("choice").unwrap();
-    let height = |session: &Session| {
-        let style = session.core().computed_style(node).unwrap();
-        let font = style.text.size(style.font_size);
-        style.text.start.line_height(font).unwrap()
-    };
+    let height = |session: &Session| line_height(session, node);
     let toggle = |session: &mut Session| session.action(ActionsId(0), &[]).unwrap();
     assert_eq!(height(&session), 30.);
     session
@@ -194,13 +194,7 @@ fn design_edits_resolve_each_handler_free_rows_own_line_height() {
     assert!(slots
         .iter()
         .all(|&id| session.core().declaration(id).is_some()));
-    let heights = |session: &Session| {
-        slots.map(|id| {
-            let style = session.core().computed_style(id).unwrap();
-            let font = style.text.size(style.font_size);
-            style.text.start.line_height(font).unwrap()
-        })
-    };
+    let heights = |session: &Session| slots.map(|id| line_height(session, id));
     assert_eq!(heights(&session), [30., 20.]);
     session
         .replace_design_plan(
