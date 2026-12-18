@@ -31,7 +31,7 @@ pub use list::{PLACEMENT_PIXEL, PLACES};
 mod mount;
 mod root_font;
 mod selection;
-pub use selection::{direct, needs_session};
+pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
@@ -726,8 +726,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             snapshot.context = caller_context;
             let mut combined = Vec::with_capacity(ua.curried.len as usize + args.len());
             for arg_id in ua.curried.iter() {
-                let code = self.plan.code(self.plan.arg(arg_id).expr);
-                let steps = exact_core_eval::lower(code).map_err(|_| {
+                let expr = self.plan.arg(arg_id).expr;
+                let steps = state.bodies.resolve(&self.plan, expr).map_err(|_| {
                     ActionError::Event(EventError::Argument(Trap::Malformed { pc: 0 }))
                 })?;
                 let val = eval(state.run, &steps, &self.plan, &mut snapshot)
