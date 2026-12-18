@@ -195,7 +195,7 @@ pub(crate) mod geometry;
 mod guards;
 #[cfg(not(exact_core_no_std))]
 pub mod hooks;
-pub use guards::TabGuardVerdict;
+pub use guards::{RouteOps, TabGuardVerdict};
 pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
@@ -879,7 +879,6 @@ impl MountedRegion {
         sites: Option<&core::cell::RefCell<list::forest::Sites<'_>>>,
         publish: &crate::Repeated<'_>,
     ) -> Result<(RegionChange, usize), rows::Failure> {
-        use exact_core_regions::template::Sole;
         let sites = if const { SELECT & crate::WINDOWS != 0 } {
             sites
         } else {
@@ -889,7 +888,7 @@ impl MountedRegion {
             let mut sites = sites
                 .filter(|_| self.rows.is_none())
                 .map(|sites| sites.borrow_mut());
-            let mut hook = sites.as_deref_mut().map(|sites| sites as &mut dyn Sole);
+            let mut hook = list::forest::sole::<SELECT>(sites.as_deref_mut());
             self.whole::<DATA, SELECT>(plan, program, theme, image, writes, &mut hook)?
         };
         turn.table_work().count(|count| {
