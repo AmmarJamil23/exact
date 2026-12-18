@@ -49,10 +49,5 @@ fn main() -> Result<(), String> {
     let capture = capture_from_frames("standalone", &[frame], table)?;
     let report = bake_captured("standalone", &capture, target, &backend)?;
     verify_bundle_with_captured("standalone", &report.bundle, &capture, target, None)?;
-    std::fs::write(out, &report.bundle).map_err(|e| e.to_string())?;
-    println!(
-        "ship: verified {} bytes of Metal shaders",
-        report.bundle.len()
-    );
-    Ok(())
+    std::fs::write(out, &report.bundle).map_err(|e| e.to_string())
 }

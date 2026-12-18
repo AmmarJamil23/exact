@@ -22,13 +22,14 @@ import { ownManifest, seedLock } from './new.mjs';
 import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
 /** A delivery may compile data from dist even when the web page writes elsewhere. */
-function collectTree(root, mode, dir = root, out = new Map()) {
+function collectTree(root, mode, output, dir = root, out = new Map()) {
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   for (const entry of entries) {
     const full = join(dir, entry.name);
     const rel = relative(root, full).split(sep).join('/');
+    if (rel === output) continue;
     const reserved = rel.toLowerCase();
     if ((reserved === 'engine' || reserved === 'target') &&
         (rel === reserved || lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === lstatSync(full).ino)) continue;
@@ -36,7 +37,7 @@ function collectTree(root, mode, dir = root, out = new Map()) {
       if (mode !== 'existing' && (rel === '.git' || rel === 'node_modules')) continue;
       if (mode === 'preview' && /^(web\/)?dist(-kept)?$/.test(rel)) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
-      collectTree(root, mode, full, out);
+      collectTree(root, mode, output, full, out);
       if (mode === 'existing') out.set(rel, 'directory');
     } else if (mode === 'existing') {
       out.set(rel, entry.isSymbolicLink() ? 'link' : 'file');
@@ -80,7 +81,10 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   const dstDir = resolve(snapshotDir);
   mkdirSync(dstDir, { recursive: true });
 
-  const files = collectTree(srcDir, delivery ? 'delivery' : 'preview');
+  const target = join(srcDir, 'target');
+  const output = existsSync(target) ? relative(realpathSync(srcDir), realpathSync(target)).split(sep).join('/') : null;
+  if (output === '') throw new Error('target points at game source; use a separate Cargo output directory');
+  const files = collectTree(srcDir, delivery ? 'delivery' : 'preview', output);
   const engineRoot = realpathSync(game.engine);
 
   if (!game.own) {

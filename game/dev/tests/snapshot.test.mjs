@@ -190,6 +190,22 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(take({ ...game, dir: out }, makeTemp('exact-copy-'))).toBe(checked);
   });
 
+  test('two deliveries stay out of a redirected Cargo output inside the game', () => {
+    const dir = makeTemp('exact-redirect-');
+    const cache = join(dir, '.build');
+    mkdirSync(cache);
+    symlinkSync('.build', join(dir, 'target'), 'dir');
+    writeFileSync(join(dir, 'level'), 'play');
+    const out = join(dir, 'target/mac/source');
+    const take = () => captureSnapshot({ dir, own: true, engine: ENGINE }, out, { delivery: true });
+    const first = take();
+    writeFileSync(join(cache, 'compiled'), 'unused');
+    expect(take().digest).toBe(first.digest);
+    expect(existsSync(join(out, '.build'))).toBe(false);
+    expect(readFileSync(join(out, 'level'), 'utf8')).toBe('play');
+    expect(readFileSync(join(cache, 'compiled'), 'utf8')).toBe('unused');
+  });
+
   test('a delivery does not recurse into its own Cargo output under another spelling', () => {
     const dir = makeTemp('exact-target-');
     const game = { dir, own: true, engine: ENGINE };
