@@ -253,7 +253,14 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
     var applied: [UInt32: Contribution] = [:]
     var beforeWindowChange: [UInt32: Position] = [:]
-    var inspectorReader: (id: UInt32, visit: UInt64, y: CGFloat, limit: CGFloat)?
+    struct InspectorReader {
+      let id: UInt32
+      let visit: UInt64
+      let y: CGFloat
+      var expected: CGFloat
+      let followsEnd: Bool
+    }
+    var inspectorReader: InspectorReader?
     var floatingSearch: [UInt32: SearchListOrigin] = [:]
     // A nil route names scrolls directly in the window's viewport.
     var routes: [UInt32: UInt32?] = [:]
@@ -337,18 +344,23 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       if let port = scroll as? ViewportScroll, port.insetOwner !== self { port.insetOwner = self }
       scrollInsets.locate(id, route: route)
     }
-    // UIKit can clamp an inspector while setting its frame even when the
-    // document extent did not change. Keep any earlier pre-growth sample.
-    func recordInspectorFrame(
+    // Setting the frame can shift a list as it leaves a bar or clamp an
+    // inspector with unchanged rows. Keep any sample from before growth.
+    func recordScrollFrame(
       _ id: UInt32, _ scroll: UIScrollView,
       _ positions: inout [UInt32: ViewportScrollInsets.Position]
     ) {
-      #if NAV_CHROME
-        guard let route = scrollInsets.routes[id] ?? nil, entryByNode[route]?.column == 3,
-          chrome(route)?.scroll == id, positions[id] == nil
-        else { return }
-        positions[id] = .init(scroll)
-      #endif
+      guard positions[id] == nil else { return }
+      if (scrollInsets.applied[id]?.content ?? .zero) == .zero {
+        #if NAV_CHROME
+          guard let route = scrollInsets.routes[id] ?? nil, entryByNode[route]?.column == 3,
+            chrome(route)?.scroll == id
+          else { return }
+        #else
+          return
+        #endif
+      }
+      positions[id] = .init(scroll)
     }
     #if NAV_CHROME
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
@@ -395,10 +407,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // UIKit may already have changed the adjusted inset. A reader at
         // the previous end can now look like an interior reader.
         let distance = prior.offset.y + prior.leading.y
-        let atPreviousEnd = !resized && held.map { abs(distance - $0.limit) < 0.5 } == true
-        let saved =
-          held?.id == id && held?.visit == entry.visit && (prior.atBottom || atPreviousEnd)
-          ? held : nil
+        let saved: ViewportScrollInsets.InspectorReader? = held.flatMap { reader in
+          guard reader.id == id, reader.visit == entry.visit else { return nil }
+          let atExpected = !resized && abs(distance - reader.expected) < 0.5
+          let clamped = prior.atBottom && distance <= reader.expected + 0.5
+          return clamped || atExpected ? reader : nil
+        }
         if !reflow {
           let growth = padding.top - old.top + padding.bottom - old.bottom
           guard scroll.contentSize.height == prior.size.height + growth else { return nil }
@@ -414,18 +428,20 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           if y > limit + 0.5,
             saved != nil || scroll.contentOffset.y >= end - 0.5
           {
-            scrollInsets.inspectorReader = (id, entry.visit, y, limit)
+            scrollInsets.inspectorReader = .init(
+              id: id, visit: entry.visit, y: y, expected: limit,
+              followsEnd: limit > 0.5 || (saved?.followsEnd ?? prior.bottom))
           }
         } else if entry.modal_group == 0 {
           return nil
         }
-        // A list already pinned to the bottom follows clearance on its own.
-        // A list that fit touched both edges and needs the saved reader.
-        guard let held = saved, resized || !prior.bottom else { return nil }
+        // A list that fit touched both edges. Regaining travel does not
+        // turn its interior reader into an attachment to the last row.
+        guard let held = saved, resized || !prior.bottom || !held.followsEnd else { return nil }
         var target = prior
         target.top = false
         target.offset.y = held.y - prior.leading.y
-        target.bottom = !resized
+        target.bottom = !resized && held.followsEnd
         return target
       }
     #else
@@ -527,10 +543,14 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
             returning = target
           }
           defer {
-            if scrollInsets.inspectorReader?.id == id, attached || positions[id] != nil {
+            if let reader = scrollInsets.inspectorReader, reader.id == id,
+              attached || positions[id] != nil
+            {
               let inset = scroll.adjustedContentInset
-              scrollInsets.inspectorReader?.limit =
-                max(0, scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height)
+              let limit = max(
+                0, scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height)
+              scrollInsets.inspectorReader?.expected =
+                reader.followsEnd ? limit : min(limit, reader.y)
             }
           }
         #endif

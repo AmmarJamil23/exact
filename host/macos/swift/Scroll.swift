@@ -377,20 +377,14 @@ final class SceneScrollView: NSScrollView {
   func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
     let range = contentView.scrollRange
     let origin = contentView.scrollPosition
-    let maxX = range.width
-    let maxY = range.height
     let vertical = abs(dy) >= abs(dx)
-    if vertical {
-      guard maxY > 0.5 else { return false }
-      if dy > 0 && origin.y <= 0.5 { return false }
-      if dy < 0 && origin.y >= maxY - 0.5 { return false }
-      return true
-    } else {
-      guard maxX > 0.5 else { return false }
-      if dx > 0 && origin.x <= 0.5 { return false }
-      if dx < 0 && origin.x >= maxX - 0.5 { return false }
-      return true
-    }
+    let delta = vertical ? dy : dx
+    let position = vertical ? origin.y : origin.x
+    let limit = vertical ? range.height : range.width
+    guard limit > 0.5 else { return false }
+    if delta > 0 && position <= 0.5 { return false }
+    if delta < 0 && position >= limit - 0.5 { return false }
+    return true
   }
 
   private func wheelParent(dx: CGFloat, dy: CGFloat) -> SceneScrollView? {
@@ -697,6 +691,8 @@ final class SceneScrollView: NSScrollView {
     let y =
       (replacingPolicy && top == 0) || (listAnchor != nil && saved.visibleTop <= previous.top)
       ? range.minY + saved.offsetY : saved.origin.y + top
+    // Resolve a clamped inspector before scrolling past its saved row.
+    let reader = saved.bottom && !keepListY ? inspectorReader.recover(self) : nil
     let point = CGPoint(
       x: resolve(
         saved.origin.x
@@ -705,7 +701,9 @@ final class SceneScrollView: NSScrollView {
             : left),
         saved.left, saved.right, range.minX, range.maxX),
       y: keepListY
-        ? contentView.bounds.minY : resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
+        ? contentView.bounds.minY
+        : reader.map { range.minY + $0 }
+          ?? resolve(y, saved.top, saved.bottom, range.minY, range.maxY))
     if point != contentView.bounds.origin {
       contentView.scroll(to: point)
       reflectScrolledClipView(contentView)

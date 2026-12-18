@@ -81,7 +81,10 @@ fn request(target: Target, kind: NativeEvent, request: u64) -> Event {
         target: Target::new(revision, node, generation),
         kind,
         request,
-        value: "/".into(),
+        value: match kind {
+            NativeEvent::Activate => "1,2,0".into(),
+            _ => "/".into(),
+        },
     }
 }
 #[test]
