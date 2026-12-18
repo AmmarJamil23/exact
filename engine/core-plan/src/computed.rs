@@ -202,6 +202,9 @@ impl StyleUnit {
             match d {
                 Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
                 Declaration::Clear => {}
+                // An open binding checks the selected value at publication. Closed
+                // regional choices, unlike direct ones, have no diagnostic slot.
+                Declaration::Invalid(_) if !closed || p.regions.is_empty() => {}
                 _ => return None,
             }
             if closed {

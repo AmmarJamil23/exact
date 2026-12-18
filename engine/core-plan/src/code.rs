@@ -699,12 +699,17 @@ mod domain {
         {
             return None;
         }
-        let initial = Scan::default().literal(p.code(p.slot(slot).init)).ok()?;
-        add(match initial {
-            crate::code::Value::Number(n) => Value::Number(n),
-            crate::code::Value::Str(s) => Value::str(p.str(s)),
+        // A live height can still read its initializer and other literal writes after
+        // restoration or a computed write makes the set of choices incomplete.
+        let height = b.kind == exact_plan::BindingKind::Style
+            && b.id == crate::vocab::StyleId::LineHeight as u16;
+        let mut closed = !(height && host_supplied(p, slot));
+        match Scan::default().literal(p.code(row.init)) {
+            Ok(super::Value::Number(n)) => add(Value::Number(n))?,
+            Ok(super::Value::Str(s)) => add(Value::str(p.str(s)))?,
+            _ if height => closed = false,
             _ => return None,
-        })?;
+        }
         'writers: for action in p
             .actions
             .iter()
@@ -729,19 +734,23 @@ mod domain {
                         }
                         continue 'writers;
                     }
-                    return None;
+                    if !height {
+                        return None;
+                    }
+                    closed = false;
+                    continue 'writers;
                 }
                 if op == Opcode::StoreSlot && args[0] == u64::from(slot.0) {
-                    add(last.take()?)?;
+                    match last.take() {
+                        Some(value) => add(value)?,
+                        None if height => closed = false,
+                        None => return None,
+                    }
                 }
                 last = literal(p, op, args[0]);
             }
         }
-        // Keep the declarations a restored height can still read, without closing its domain.
-        let restored = b.kind == exact_plan::BindingKind::Style
-            && b.id == crate::vocab::StyleId::LineHeight as u16
-            && host_supplied(p, slot);
-        (!restored).then_some(())
+        closed.then_some(())
     }
 
     /// Select the conditional store proof only where a display slot needs it.

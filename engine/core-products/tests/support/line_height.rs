@@ -1006,3 +1006,25 @@ fn direct_helper_height_needs_no_mount_table() {
     let links = columns!("direct-helper-leading", base, &["direct"], &[base]);
     assert_eq!(links.selection() & MOUNTED_STYLE, 0);
 }
+
+#[test]
+fn an_open_writer_does_not_hide_a_later_line_height_calculation() {
+    columns!(
+        "mixed-first-leading",
+        _base,
+        &["direct", "mounted"],
+        &[38., 53.]
+    );
+    columns!(
+        "mixed-first-leading",
+        _base,
+        &["direct", "mounted"],
+        &[25.5, 53.],
+        true
+    );
+}
+
+#[test]
+fn an_invalid_direct_choice_only_clears_the_selected_height() {
+    columns!("invalid-choice-leading", _base, &["direct"], &[20., 24.]);
+}

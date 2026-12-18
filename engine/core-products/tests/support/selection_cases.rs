@@ -224,15 +224,51 @@ component App:
   state height = "calc(2rem + 4px)" persist
   action change:
     height = "calc(3rem + 2px)"
+  action vary:
+    height = height == "20px" ? "30px" : "20px"
   view:
     column font-size=20:
       button "Go" testId="go" press=change
+      button "Vary" press=vary
       text "A" testId="direct" line-height=height
       if true:
         text "B" testId="mounted" line-height=height
 "#,
         " persist",
         "",
+    ),
+    (
+        "mixed-first-leading",
+        r#"component App:
+  state height = "calc(2rem + 4px)" persist
+  action vary:
+    height = height == "20px" ? "30px" : "20px"
+  action change:
+    height = "calc(3rem + 2px)"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      button "Vary" press=vary
+      text "A" testId="direct" line-height=height
+      if true:
+        text "B" testId="mounted" line-height=height
+"#,
+        " persist",
+        "",
+    ),
+    (
+        "invalid-choice-leading",
+        r#"component App:
+  state height = "20px"
+  action change:
+    height = "1.5"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Choice" testId="direct" line-height=height
+"#,
+        r#"height = "1.5""#,
+        r#"height = "24px""#,
     ),
     (
         "open-helper-leading",
