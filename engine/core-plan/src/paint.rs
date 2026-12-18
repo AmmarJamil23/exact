@@ -4,6 +4,7 @@
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::{Declaration, StyleLink};
+use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::cell::{Cell, OnceCell, RefCell};
 use core::convert::identity;
@@ -172,6 +173,8 @@ pub struct PaintInputs<'a> {
     pub rotation: Option<Rotation>,
     /// An authored none cancels playback without discarding the latest pose.
     pub skip_transition: [bool; 2],
+    #[cfg(not(exact_core_no_std))]
+    pub transition: Option<&'a crate::presentation::CssList>,
     /// The duration a mount's layout choice selects, in seconds.
     pub layout_duration: Option<f32>,
     /// Position of the authored pivot relative to the centre of the mounted box.
@@ -184,10 +187,8 @@ pub struct PaintInputs<'a> {
     pub press_opacity_to: Option<f32>,
     pub press_scale: Option<f32>,
     pub press_background_color: Option<[u32; 2]>,
-    pub enter_anims: &'a [AnimEntry],
-    pub owned_enter_anims: Option<AnimList>,
-    pub exit_anims: &'a [AnimEntry],
-    pub owned_exit_anims: Option<AnimList>,
+    /// Enter and exit tracks borrow a compiled list or own a dynamic result.
+    pub animations: [Cow<'a, [AnimEntry]>; 2],
     pub scroll_edge_effect: u16,
     pub scroll_edge_hidden: u8,
 }
@@ -481,6 +482,8 @@ enum Op {
     Palette(Palette),
     Anims(AnimList),
     ClearAnims(bool),
+    #[cfg(not(exact_core_no_std))]
+    Transition(crate::presentation::CssList),
     Empty,
 }
 #[derive(Clone, Copy)]
@@ -495,23 +498,17 @@ enum Source {
     Fixed(u32),
     Choice(u16, u32),
     Dynamic(u16),
-    Translate(u16, TranslateKind),
+    Translate(u16, PaintField),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TranslateKind {
-    Px,
-    Pct,
-    Z,
-}
-
-fn translate_kind(ordinal: u16) -> Option<TranslateKind> {
-    match field(crate::vocab::StyleId::from_bit(u32::from(ordinal))?.name()) {
-        Some(PaintField::Translate) => Some(TranslateKind::Px),
-        Some(PaintField::TranslatePercent) => Some(TranslateKind::Pct),
-        Some(PaintField::TranslateZ) => Some(TranslateKind::Z),
-        _ => None,
-    }
+fn translate_kind(ordinal: u16) -> Option<PaintField> {
+    let id = crate::vocab::StyleId::from_bit(u32::from(ordinal))?;
+    field(id.name()).filter(|f| {
+        matches!(
+            f,
+            PaintField::Translate | PaintField::TranslatePercent | PaintField::TranslateZ
+        )
+    })
 }
 
 impl Op {
@@ -569,6 +566,8 @@ impl Op {
             Declaration::Palette(p) => Some(Self::Palette(p)),
             Declaration::Gradient(g) => Some(Self::Gradient(g)),
             Declaration::Shadows(s) => Some(Self::Shadows(s)),
+            #[cfg(not(exact_core_no_std))]
+            Declaration::Transition(list) => Some(Self::Transition(list)),
             Declaration::KeyframeAnims(a) => Some(Self::Anims(a)),
             Declaration::EmptyAnim(is_exit) => Some(Self::ClearAnims(is_exit)),
             Declaration::EmptyShadow | Declaration::Clear => Some(Self::Empty),
@@ -747,15 +746,18 @@ impl PaintRows {
         plan: &Plan,
         binding: &BindingsRow,
         ordinal: u16,
-        kind: TranslateKind,
+        kind: PaintField,
         value: &Value,
         turn: &mut Turn<'_>,
         site: SlotId,
         journal: Option<(&mut Vec<String>, u32)>,
     ) -> Result<(), CoreFault> {
-        let clear = |turn: &mut Turn<'_>| match kind {
-            TranslateKind::Z => turn.clear_style_choice(site, ordinal),
-            _ => turn.clear_style_choice_pair(site, ordinal),
+        let clear = |turn: &mut Turn<'_>| {
+            if kind == PaintField::TranslateZ {
+                turn.clear_style_choice(site, ordinal)
+            } else {
+                turn.clear_style_choice_pair(site, ordinal)
+            }
         };
         if matches!(value, Value::Option(None)) {
             return clear(turn);
@@ -768,15 +770,15 @@ impl PaintRows {
                 return clear(turn);
             }
             if let Some((px, pct, z)) = crate::computed::parse_translate_parts_open(text) {
-                return match kind {
-                    TranslateKind::Px => {
-                        turn.set_style_choice_pair(site, ordinal, px.map(f32::to_bits))
-                    }
-                    TranslateKind::Pct => {
-                        turn.set_style_choice_pair(site, ordinal, pct.map(f32::to_bits))
-                    }
-                    TranslateKind::Z => turn.set_style_choice(site, ordinal, z.to_bits()),
+                if kind == PaintField::TranslateZ {
+                    return turn.set_style_choice(site, ordinal, z.to_bits());
+                }
+                let pair = if kind == PaintField::Translate {
+                    px
+                } else {
+                    pct
                 };
+                return turn.set_style_choice_pair(site, ordinal, pair.map(f32::to_bits));
             }
         }
         if !self.dynamic {
@@ -784,20 +786,19 @@ impl PaintRows {
         }
         let Some(decl) = (self.parse)(plan, binding, value) else {
             value.as_str().ok_or(CoreFault::InvalidPlan)?;
-            if let (TranslateKind::Px, Some((journal, view))) = (kind, journal) {
+            if let (PaintField::Translate, Some((journal, view))) = (kind, journal) {
                 journal.push(format!("view {view}: invalid translate value; unset"));
             }
             return clear(turn);
         };
         match decl {
             Declaration::Clear => clear(turn),
-            Declaration::Paint(op) => match (kind, op.field, op.value) {
-                (TranslateKind::Px, PaintField::Translate, PaintValue::Pair(p))
-                | (TranslateKind::Pct, PaintField::TranslatePercent, PaintValue::Pair(p)) => {
-                    turn.set_style_choice_pair(site, ordinal, p)
+            Declaration::Paint(op) if op.field == kind => match op.value {
+                PaintValue::Pair(pair) if kind != PaintField::TranslateZ => {
+                    turn.set_style_choice_pair(site, ordinal, pair)
                 }
-                (TranslateKind::Z, PaintField::TranslateZ, PaintValue::Points(b)) => {
-                    turn.set_style_choice(site, ordinal, b)
+                PaintValue::Points(z) if kind == PaintField::TranslateZ => {
+                    turn.set_style_choice(site, ordinal, z)
                 }
                 _ => Err(CoreFault::InvalidPlan),
             },
@@ -927,7 +928,7 @@ fn read<'a, const BOUND: bool>(
                 };
                 op
             }
-            Source::Translate(o, TranslateKind::Z) if BOUND => {
+            Source::Translate(o, PaintField::TranslateZ) if BOUND => {
                 if let Some(bits) = props.style_choice(o) {
                     out.translate_z = Some(f32::from_bits(bits));
                 }
@@ -935,7 +936,7 @@ fn read<'a, const BOUND: bool>(
             }
             Source::Translate(o, kind) if BOUND => {
                 if let Some(v) = props.style_choice_pair(o).map(|p| p.map(f32::from_bits)) {
-                    if kind == TranslateKind::Px {
+                    if kind == PaintField::Translate {
                         out.translate = Some(v);
                     } else {
                         out.translate_percent = Some(v);
@@ -950,9 +951,10 @@ fn read<'a, const BOUND: bool>(
             Op::Palette(p) => out.symbol_palette = Some(p.clone()),
             Op::Gradient(g) => out.gradient = g.clone(),
             Op::Shadows(s) => (s.read)(s, &mut out),
-            Op::Anims(a) => (a.read)(a, &mut out),
-            Op::ClearAnims(true) => (out.exit_anims, out.owned_exit_anims) = (&[], None),
-            Op::ClearAnims(false) => (out.enter_anims, out.owned_enter_anims) = (&[], None),
+            #[cfg(not(exact_core_no_std))]
+            Op::Transition(list) => out.transition = Some(list),
+            Op::Anims(a) => out.animations[usize::from(a.is_exit())] = Cow::Borrowed(a.entries()),
+            Op::ClearAnims(exit) => out.animations[usize::from(*exit)] = Cow::Borrowed(&[]),
             Op::Empty => {}
         }
     }
@@ -1179,6 +1181,11 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     {
         let key = (b.id, b.written, b.expr.offset, b.expr.len);
         let source = if let Some(v) = crate::literal_value(p, &b) {
+            // A fixed list supersedes earlier choices in the declaration's policy.
+            if b.id == crate::vocab::StyleId::Transition as u16 {
+                winners.retain(|(id, _)| *id != b.id);
+                continue;
+            }
             cache
                 .fixed
                 .entry(key)

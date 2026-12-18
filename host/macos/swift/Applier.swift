@@ -336,7 +336,7 @@ extension SessionView {
         }
         guard let before else { continue }
         if before.generation != row.generation { transitions.placing(self, snapshot, row.node) }
-        if !newScale && sameChildren && before.y != row.y {
+        if !newScale && sameChildren && (before.x != row.x || before.y != row.y) {
           motion.collect(self, snapshot, before, row, grid)
         }
         let changed = before.flags ^ row.flags
