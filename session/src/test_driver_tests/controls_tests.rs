@@ -31,6 +31,7 @@ component App:
   state city = "sf"
   state level = 2
   state cleared = false
+  state opens = 0
   resource calc = doubleVal(level) as shape Calc else empty(doubled=0, label="empty")
 
   action setCity(v: string):
@@ -41,7 +42,9 @@ component App:
     showModal("confirm")
   action doClear:
     cleared = true
+    close("confirm")
   action openDetail:
+    opens = opens + 1
     nav = push(nav, "detail")
 
   view:
@@ -89,11 +92,16 @@ component App:
   type "level" "7"
   expect text "calc-out" == "x2=14"
   tap "open-action-modal"
+  tap "go-detail" expect refusal
+  expect state opens == 0
+  tap "cancel-clear"
   tap "open-cmd-modal"
   tap "confirm-clear"
   expect text "cleared-out" == "cleared"
   tap "go-detail"
   expect text "detail-out" == "Detail sheet"
+  tap "go-detail" expect refusal
+  expect state opens == 1
 "#,
     )
     .unwrap();
@@ -478,6 +486,113 @@ fn authored_paste_requires_an_editable_field_and_replays_the_insert() {
             assert!(matches!(call(client, Op::Reopen(after))?, Answer::Url(_)));
             let node = find(client, "title")?.unwrap();
             assert_eq!(read_text(client, node, "title")?, "ab");
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn seeded_enter_submits_the_edited_value_and_replays_the_handler() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  state query = ""
+  state sent = ""
+  action edit(value: string):
+    query = value
+  action send:
+    sent = sent + query + "!"
+    query = ""
+  view:
+    main:
+      input value=query input=edit submit=send aria-label="Search" testId="search"
+      button "Send" press=send testId="button"
+      input aria-label="Other" testId="other"
+      input keydown=edit submit=send aria-label="Custom" testId="custom"
+      input disabled=true submit=send aria-label="Disabled" testId="disabled"
+      column inert=true:
+        input submit=send aria-label="Inert" testId="inert"
+      column display="none":
+        input submit=send aria-label="Hidden" testId="hidden"
+"#,
+    )
+    .unwrap();
+    let mode = CompileMode::Authored;
+    let cases = parse(
+        &dir.0,
+        r#"test "send":
+  type "search" "Tea"
+  type "search" key "Enter"
+  expect state sent == "Tea!"
+  expect state query == ""
+test "unavailable":
+  type "button" key "Enter"
+  type "other" key "Enter"
+  type "custom" key "Enter"
+  type "disabled" key "Enter"
+  type "inert" key "Enter"
+  type "hidden" key "Enter"
+  type "missing" key "Enter"
+  type "search" key "Escape"
+  type "search" key "Enter" down
+  type "search" key "Enter" up
+  type "search" key "Enter" for 10
+"#,
+        mode,
+    )
+    .unwrap();
+    use exact_engine_api::Engine;
+    let mut live = CompileMode::Development.engine(&dir.0).unwrap();
+    live.open("/").unwrap();
+    let Answered::Node(Some(node)) = live
+        .sync(Question::Find {
+            test_id: "search".into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing search field")
+    };
+    assert_eq!(live.post(Event::Enter { node }), Verdict::Queued);
+    assert_eq!(live.run(), Verdict::AppRefused);
+
+    run(
+        &dir.0,
+        crate::built_carrier(),
+        &cases[0],
+        mode,
+        |client, result| {
+            assert!(
+                result.failures.is_empty() && result.assertions.is_empty(),
+                "{result:?}"
+            );
+            let Answer::Record(turns) = call(client, Op::Record(Range::Last))? else {
+                panic!("missing submit turn")
+            };
+            assert_eq!(turns[0].input.to_string(), "enter search");
+            assert!(matches!(
+                &turns[0].handler,
+                crate::api::Handler::Action { name, .. } if name == "send"
+            ));
+            let after = client.checkpoint();
+            for step in &cases[1].steps {
+                assert!(run_step(client, step).is_err(), "{step:?}");
+            }
+            let check_sent = || {
+                let answer = call(client, Op::TestValue("sent".into())).unwrap();
+                assert!(matches!(
+                    answer,
+                    Answer::TestValue(Ok(crate::api::TestValue::Text(s))) if s == "Tea!"
+                ));
+            };
+            check_sent();
+            assert!(matches!(
+                call(client, Op::Reopen(after.clone()))?,
+                Answer::Url(_)
+            ));
+            assert_eq!(client.checkpoint(), after);
+            check_sent();
             Ok(())
         },
     )

@@ -37,7 +37,14 @@ struct Revision {
   var present = true
   var hidden = false
   var scroll = true
+  var worker = true
   var refusals = 0
+  var afterDeferral: (() -> Void)?
+  var extra: [ExactSceneSite] = []
+  var failing: UInt32?
+  var attempts: [UInt32] = []
+  var error = ""
+  var reported: [String] = []
   var events: [String] = []
   func node(_ id: UInt32) -> ExactSceneTarget? {
     if id == 2 && !present { return nil }
@@ -45,17 +52,29 @@ struct Revision {
   }
   func parent(_ id: UInt32) -> Int { id == 2 && scroll ? 1 : -1 }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
-    id == 2 && present && table == .site ? site as? T : nil
+    guard present && table == .site else { return nil }
+    return (id == 2 ? site : extra.first { $0.node == id }) as? T
   }
   func hiddenByAuthor(_ id: UInt32) -> Bool { hidden }
 }
+
+@MainActor func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.worker }
 
 @MainActor func postAppNativeEvent(
   _ session: Int, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot
 ) -> Bool {
   precondition(target.generation == snapshot.mount && target.revision == snapshot.header.revision)
+  snapshot.attempts.append(target.node)
+  if target.node == snapshot.failing {
+    snapshot.error = "CommitRefused"
+    return false
+  }
   if snapshot.refusals > 0 {
     snapshot.refusals -= 1
+    if let action = snapshot.afterDeferral {
+      snapshot.afterDeferral = nil
+      DispatchQueue.main.async { action() }
+    }
     return false
   }
   snapshot.events.append(kind == EXACT_GEOMETRY_RESIZE ? "size" : value)
@@ -79,14 +98,23 @@ final class SessionView: SessionViewBase {
   let document = Flipped(frame: CGRect(x: 0, y: 0, width: 100, height: 800))
   var samples = 0
   var takes = 0
-  func take() { takes += 1 }
+  func sessionError() -> String {
+    defer { scene.error = "" }
+    return scene.error
+  }
+  func presentRefusal(_ message: String) { scene.reported.append(message) }
+  func take() {
+    takes += 1
+    if !scene.error.isEmpty { presentRefusal(sessionError()) }
+  }
   func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
     samples += 1
     return (scene.scroll ? document : self, CGRect(x: 0, y: markerY, width: 80, height: 40), .zero)
   }
   func apply(_ publishSite: Bool = false, accepted: Bool = true) {
     scene.header.revision += 1
-    let change = Revision(header: scene.header, sites: publishSite ? [scene.site] : [])
+    let change = Revision(
+      header: scene.header, sites: publishSite ? [scene.site] + scene.extra : [])
     observers.applied(self, change, accepted)
   }
   func move(_ offset: CGFloat) {
@@ -201,7 +229,68 @@ final class SessionView: SessionViewBase {
   host.expect(["0,0.0"])
   precondition(host.scene.header.revision == 1)
 }
+@MainActor func exerciseRefusal() {
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 100, height: 150))
+  let scene = host.scene
+  scene.scroll = false
+  scene.site.resize = 0
+  scene.worker = false
+  scene.failing = 2
+  scene.extra = (3...7).map { ExactSceneSite(node: $0, resize: 0) }
+  host.apply(true)
+  host.expect(Array(repeating: "1,1.0", count: 5))
+  precondition(scene.reported == ["CommitRefused"] && scene.attempts == Array(2...7))
+  host.apply()
+  host.expect([])
+  precondition(scene.attempts.count == 6)
+  precondition(host.takes == 2)
+  scene.failing = nil
+  host.setFrameSize(CGSize(width: 100, height: 70))
+  host.expect(Array(repeating: "0,0.0", count: 6))
+  scene.worker = true
+  scene.failing = 2
+  host.setFrameSize(CGSize(width: 100, height: 150))
+  host.expect(Array(repeating: "1,1.0", count: 5))
+  precondition(scene.reported == ["CommitRefused", "CommitRefused"])
+  // A deferred crossing can disappear before the worker accepts another reading.
+  scene.failing = nil
+  scene.refusals = 1
+  scene.afterDeferral = { host.setFrameSize(CGSize(width: 100, height: 150)) }
+  let attempts = scene.attempts.count
+  host.setFrameSize(CGSize(width: 100, height: 70))
+  host.expect([])
+  precondition(scene.attempts.count == attempts + 1)
+}
+
+@MainActor func exerciseBackpressure() {
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 100, height: 150))
+  let scene = host.scene
+  scene.scroll = false
+  scene.site.resize = 0
+  host.apply(true)
+  host.expect(["1,1.0"])
+  // A press fails between two refusals of the same crossing.
+  scene.refusals = 2
+  scene.afterDeferral = { scene.error = "worker input QueueFull" }
+  let before = scene.attempts.count
+  host.setFrameSize(CGSize(width: 100, height: 70))
+  host.expect(["0,0.0"])
+  precondition(scene.attempts.dropFirst(before).elementsEqual([2, 2, 2]))
+  precondition(scene.reported == ["worker input QueueFull"])
+  host.apply()
+  host.expect([])
+  precondition(scene.attempts.count == before + 3)
+  scene.error = "Earlier failure"
+  scene.failing = 2
+  host.setFrameSize(CGSize(width: 100, height: 150))
+  host.expect([])
+  precondition(scene.reported == ["worker input QueueFull", "Earlier failure", "CommitRefused"])
+  precondition(scene.attempts.count == before + 4)
+}
+
 MainActor.assumeIsolated {
+  exerciseBackpressure()
+  exerciseRefusal()
   exerciseViewport()
   exercise()
 }

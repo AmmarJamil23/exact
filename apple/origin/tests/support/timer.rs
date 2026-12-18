@@ -120,12 +120,14 @@ fn geometry_origin_delivers_both_native_readings_only_to_the_displayed_mount() {
     let app = timed_view(
         r#"  state measured = 0
   state fraction = 0
+  action refuse(e: IntersectionObserverEntry):
+    write broken = notes.add(Note(updatedAt=sampled / 0))
   action measure(w: number, h: number):
     measured = measured + w
   action see(e: IntersectionObserverEntry):
     fraction = fraction + e.intersectionRatio
 "#,
-        "      view testId=\"marker\" width=80 height=20 resize=measure intersect=see\n",
+        "      view testId=\"bad\" width=80 height=20 intersect=refuse\n      view testId=\"marker\" width=80 height=20 resize=measure intersect=see\n",
     );
     let (raw, _directory) = mounted(&app);
     host_clock!(now, 50_000., 50_000.);
@@ -141,6 +143,23 @@ fn geometry_origin_delivers_both_native_readings_only_to_the_displayed_mount() {
             raw,
             &Acknowledgement::new(h.session, h.revision, h.generation)
         ));
+        let bad = target(raw, &frame, "bad");
+        let value = b"1,1";
+        assert!(exact_origin_view_native(
+            raw,
+            &bad,
+            NativeEvent::Intersect as u32,
+            0,
+            value.as_ptr(),
+            value.len()
+        ));
+        assert!(!exact_origin_view_run(raw));
+        let mut len = 0;
+        let message = exact_origin_view_error(raw, &mut len);
+        let error = std::str::from_utf8(std::slice::from_raw_parts(message, len)).unwrap();
+        assert!(error.contains("Refused"), "{error}");
+        exact_origin_view_error(raw, &mut len);
+        assert_eq!(len, 0);
         for (kind, value) in [(NativeEvent::Resize, ""), (NativeEvent::Intersect, "1,0.5")] {
             for t in [
                 Target {

@@ -1,24 +1,9 @@
 //! Plan predicates for AppKit products, independent of host and archive configuration.
-use exact_plan::{Opcode, Plan};
+pub use exact_core_plan::native_tables::{
+    node_has, plan_uses_menu_placement, plan_uses_window_links,
+};
+use exact_plan::Plan;
 use exact_schema::{NodeType, PropId};
-
-// An empty set requests the full range for computed weights. For literals
-// include body and heading defaults, and bound the amount of work at launch.
-pub fn worker_font_weights(plan: &Plan) -> Vec<u32> {
-    let mut weights = std::collections::BTreeSet::from([400, 700]);
-    for b in plan.bindings.iter().filter(|b| {
-        b.kind == exact_plan::BindingKind::Style && b.id == exact_schema::StyleId::FontWeight as u16
-    }) {
-        let Some(choices) = exact_core_plan::literal_numbers(plan, &b) else {
-            return Vec::new();
-        };
-        weights.extend(choices.into_iter().map(|n| (n as u32).clamp(100, 900)));
-        if weights.len() > 9 {
-            return Vec::new();
-        }
-    }
-    weights.into_iter().collect()
-}
 
 pub fn plan_uses_form_controls(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| {
@@ -35,7 +20,7 @@ pub fn plan_uses_form_controls(plan: &Plan) -> bool {
 // A custom face excludes only its own family, so custom radios can coexist with plain tabs.
 pub fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -> bool {
     use exact_plan::BindingKind;
-    if !plan_uses_prop(plan, state) {
+    if !super::native_property(plan, &[state]) {
         return false;
     }
     let mut has_group = false;
@@ -61,85 +46,6 @@ pub fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -
         }
     }
     has_group
-}
-
-// Only internal links send Navigate to Core. A computed href or target can
-// start opening windows after launch, so only rule out known literals here.
-pub fn plan_uses_window_links(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| {
-        let mut internal = false;
-        let mut target = None;
-        let mut settings = false;
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
-            if binding.kind != exact_plan::BindingKind::Prop {
-                continue;
-            }
-            if binding.id == PropId::Href as u16 {
-                internal = super::literal_string(plan, binding.expr)
-                    .is_none_or(|url| url.starts_with('/') && !url.starts_with("//"));
-            } else if binding.id == PropId::Target as u16 {
-                target = Some(
-                    super::literal_string(plan, binding.expr).is_none_or(|value| {
-                        value.eq_ignore_ascii_case("_blank")
-                            || value.starts_with("_exact_")
-                            || exact_core_plan::native_tables::appkit_window_name(value)
-                    }),
-                );
-            } else if binding.id == PropId::AccessibilityKeyShortcuts as u16 {
-                settings = super::literal_string(plan, binding.expr)
-                    .is_none_or(exact_core_plan::native_tables::appkit_settings_shortcut);
-            }
-        }
-        internal && target.unwrap_or(settings)
-    })
-}
-
-pub fn plan_uses_menu_placement(plan: &Plan, token: &str) -> bool {
-    plan.bindings.iter().any(|binding| {
-        if binding.kind != exact_plan::BindingKind::Prop
-            || binding.id != PropId::MenuPlacement as u16
-        {
-            return false;
-        }
-        let Some(value) = super::literal_string(plan, binding.expr) else {
-            return true;
-        };
-        // A custom title can itself contain a placement token.
-        let (before, after) = match value.split_once("menu(") {
-            Some((head, title)) => (head, title.split_once(')').map_or("", |(_, tail)| tail)),
-            None => (value, ""),
-        };
-        before
-            .split_whitespace()
-            .chain(after.split_whitespace())
-            .any(|id| id == token)
-    })
-}
-
-pub fn uses_shared_editor(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
-            && !node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                if b.kind != exact_plan::BindingKind::Prop {
-                    return false;
-                }
-                match PropId::from_wire(b.id) {
-                    Some(PropId::SemanticTag) => {
-                        super::literal_string(plan, b.expr) == Some("textarea")
-                    }
-                    Some(PropId::Type) => super::literal_string(plan, b.expr) == Some("password"),
-                    Some(PropId::Multiple) => true,
-                    _ => false,
-                }
-            })
-    })
-}
-
-pub fn plan_uses_prop(plan: &Plan, prop: PropId) -> bool {
-    plan.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Prop && b.id == prop as u16)
 }
 
 // An action prop can forward a press through several component uses.
@@ -171,22 +77,6 @@ pub fn takes_mouse_record(plan: &Plan) -> bool {
         }
     }
     false
-}
-
-pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
-    plan.nodes.iter().any(|n| {
-        n.node_type == kind as u8
-            && n.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == exact_plan::BindingKind::Prop
-                    && PropId::from_wire(b.id) == Some(prop)
-                    && (prop != PropId::Markup
-                        || super::literal_string(plan, b.expr) != Some("none"))
-                    && (prop != PropId::Multiple
-                        || plan.read_code(plan.code(b.expr)).0
-                            != [Opcode::Bool as u8, 0, Opcode::Return as u8])
-            })
-    })
 }
 
 pub fn motion(plan: &Plan) -> (bool, bool, bool) {

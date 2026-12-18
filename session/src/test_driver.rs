@@ -1,5 +1,5 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Op};
+use crate::api::{Answer, Op, Range, Recorded};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
+pub use crate::startup::SuitePlan;
 pub use crate::test_faults::{Failure, Hit};
 
 mod unarranged;
@@ -85,15 +86,70 @@ pub(crate) fn standalone(root: &str, engine: &exact_core_engine::CoreEngine) -> 
     ))
 }
 
-/// Start an isolated replay with the development records selected by its compile mode.
+/// An app and the build shared by its isolated sessions.
+#[derive(Clone, Copy)]
+pub struct TestApp<'a> {
+    pub path: &'a Path,
+    pub carrying: &'a Carrying,
+    pub suite: Option<&'a SuitePlan<'a>>,
+}
+
+impl<'a> TestApp<'a> {
+    pub fn new(path: &'a Path, carrying: &'a Carrying) -> Self {
+        Self {
+            path,
+            carrying,
+            suite: None,
+        }
+    }
+
+    pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
+        let options = (Hosts::default(), self.suite, None, None, mode);
+        crate::start_chosen(
+            dir,
+            self.path,
+            options,
+            self.carrying.clone(),
+            crate::app_calls,
+        )
+    }
+
+    pub fn run<T>(
+        self,
+        test: &TestDecl,
+        mode: CompileMode,
+        read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
+    ) -> Result<(T, Vec<String>), String> {
+        if let Some(reason) = host_requirement(test) {
+            return Err(reason);
+        }
+        run_case(
+            self.path,
+            self.carrying.clone(),
+            test,
+            mode,
+            self.suite,
+            read,
+        )
+    }
+
+    /// Keep the input record across reloads, including replies served by fixtures.
+    pub fn authored(self, test: &TestDecl) -> Result<(TestResult, Vec<String>), String> {
+        self.run(test, CompileMode::Authored, |client, mut result| {
+            result.turns.extend(recorded(client)?);
+            result.checkpoint = Some(client.checkpoint());
+            Ok(result)
+        })
+    }
+}
+
 pub fn start_replay(
     dir: &Path,
     app: &Path,
     carrying: Carrying,
     mode: CompileMode,
 ) -> Result<Started, String> {
-    let options = (Hosts::default(), None, None, None, mode);
-    crate::start_chosen(dir, app, options, carrying, crate::app_calls)
+    TestApp::new(app, &carrying).start_replay(dir, mode)
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
@@ -117,12 +173,18 @@ pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl
     Ok(tests)
 }
 
+type Request = (String, String, Vec<u8>);
+
 #[derive(Debug, Default)]
 pub struct TestResult {
     pub assertions: Vec<String>,
     pub failures: Vec<String>,
     pub hits: Vec<Hit>,
     pub carrier_asks: usize,
+    /// Preserve exact request bytes for replay, including non-UTF-8 bodies.
+    pub request_mismatches: Vec<(u32, Vec<Request>)>,
+    pub turns: Vec<Recorded>,
+    pub checkpoint: Option<String>,
 }
 
 /// A hostless replay cannot substitute a press for a hit test or a transfer.
@@ -138,6 +200,7 @@ pub fn host_requirement(test: &TestDecl) -> Option<String> {
                 TapForm::Drop { .. } => "a drop",
                 _ => continue,
             },
+            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
             Step::Drag { .. } => "a drag",
             _ => continue,
         };
@@ -156,10 +219,7 @@ pub fn run<T>(
     mode: CompileMode,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
-    if let Some(reason) = host_requirement(test) {
-        return Err(reason);
-    }
-    run_case(app, carrying, test, mode, None, read)
+    TestApp::new(app, &carrying).run(test, mode, read)
 }
 
 // One store per authored test. A fresh engine reads it before dependent initializers run.
@@ -264,6 +324,13 @@ pub(super) fn reloads(test: &TestDecl) -> bool {
     test.steps.iter().any(|s| matches!(s, Step::Reload { .. }))
 }
 
+fn recorded(client: &Client) -> Result<Vec<Recorded>, String> {
+    match call(client, Op::Record(Range::Since(None)))? {
+        Answer::Record(record) => Ok(record),
+        _ => Err("the session did not return the test record".into()),
+    }
+}
+
 pub(crate) fn run_case<T>(
     app: &Path,
     carrying: Carrying,
@@ -317,13 +384,13 @@ pub(crate) fn run_case<T>(
     };
     let mut client = launch(initial)?;
     let faults = &case.faults;
-    let mut assertions = Vec::new();
+    let mut result = TestResult::default();
     let restart = || launch(&[]);
-    let steps = run_lines(&mut client, lines, faults, app, &mut assertions, restart);
+    let steps = run_lines(&mut client, lines, faults, app, &mut result, restart);
     let Some(handle) = handle else {
         return Err(steps.expect_err("only a failed reload leaves no live session"));
     };
-    let result = read(&mut client, report(faults, assertions, steps.err()));
+    let result = read(&mut client, report(faults, result, steps.err()));
     let closed = close(handle);
     let value = result?;
     closed?;
@@ -383,23 +450,23 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn report(faults: &Faults, assertions: Vec<String>, refused: Option<String>) -> TestResult {
+fn report(faults: &Faults, result: TestResult, refused: Option<String>) -> TestResult {
     let mut table = faults.lock();
     let mut failures = table.unmet();
     failures.append(&mut table.errors);
     failures.extend(refused);
     TestResult {
-        assertions,
         failures,
         hits: std::mem::take(&mut table.hits),
         carrier_asks: table.carrier_asks,
+        ..result
     }
 }
 fn take_work_requests(
     client: &mut Client,
     faults: &Faults,
     observed_hits: &mut usize,
-) -> Result<Vec<(String, String, Vec<u8>)>, String> {
+) -> Result<Vec<Request>, String> {
     let Answer::Work(work) = call(client, Op::TakeWork)? else {
         return Err("the session did not return its released work".into());
     };
@@ -418,7 +485,7 @@ fn take_work_requests(
     Ok(issued)
 }
 
-fn format_requests(issued: &[(String, String, Vec<u8>)]) -> String {
+fn format_requests(issued: &[Request]) -> String {
     if issued.is_empty() {
         return "no HTTP requests".into();
     }
@@ -433,14 +500,24 @@ fn format_requests(issued: &[(String, String, Vec<u8>)]) -> String {
         .join(", ")
 }
 
+pub fn checks_requests(steps: &[Step]) -> bool {
+    steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. }
+        )
+    })
+}
+
 fn run_lines(
     client: &mut Client,
     (launch, steps): (&[Step], &[Step]),
     faults: &Faults,
     app: &Path,
-    assertions: &mut Vec<String>,
+    result: &mut TestResult,
     mut restart: impl FnMut() -> Result<Client, String>,
 ) -> Result<(), String> {
+    let assertions = &mut result.assertions;
     let mut location = "/";
     let mut viewport = None;
     for step in launch {
@@ -467,12 +544,7 @@ fn run_lines(
         open(client, location)
     };
     open_at_size(client, viewport)?;
-    let has_request_assertions = steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. }
-        )
-    });
+    let has_request_assertions = checks_requests(steps);
     let mut observed_hits = 0;
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     let mut watch = unarranged::Unarranged::default();
@@ -487,6 +559,7 @@ fn run_lines(
                 if faults.lock().watch_failures {
                     watch.observe(client, faults)?;
                 }
+                result.turns.extend(recorded(client)?);
                 *client = restart()?;
                 observed_hits = faults.lock().hits.len();
                 watch.reload(observed_hits);
@@ -684,6 +757,7 @@ fn run_lines(
                         "expected no HTTP requests, released {}",
                         format_requests(&issued)
                     ));
+                    result.request_mismatches.push((step.span().line, issued));
                 }
             }
             Step::ExpectRequest {
@@ -706,6 +780,7 @@ fn run_lines(
                         "expected {wanted}, released {}{body_hint}",
                         format_requests(&issued)
                     ));
+                    result.request_mismatches.push((step.span().line, issued));
                 }
             }
             _ => {
@@ -713,6 +788,7 @@ fn run_lines(
                     Step::Tap { target, .. }
                     | Step::TapRefusal { target, .. }
                     | Step::Clipboard { target, .. }
+                    | Step::Key { target, .. }
                     | Step::Type { target, .. }
                     | Step::TypeRefusal { target, .. } => Some(target.as_str()),
                     _ => None,
@@ -801,6 +877,11 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
     }
 }
 
+/// Only a complete Enter can stand for a field submission without a keyboard host.
+fn is_enter(step: &Step) -> bool {
+    matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
+}
+
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
     let field = |target: &str| {
@@ -842,6 +923,9 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         } if edit == "paste" => Event::Paste {
             node: field(target)?,
             text: text.clone(),
+        },
+        Step::Key { target, .. } if is_enter(step) => Event::Enter {
+            node: field(target)?,
         },
         Step::Type {
             target,
@@ -890,6 +974,11 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
     let answer = call(client, Op::Input(event))?;
+    if let (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) = (step, &answer) {
+        return Err(format!(
+            "Enter was refused for {target:?}. Use a visible, enabled input with a submit handler and no keydown handler."
+        ));
+    }
     let expected_refusal = match step {
         Step::TapRefusal { .. } => Some("Tap"),
         Step::TypeRefusal { .. } => Some("Type"),

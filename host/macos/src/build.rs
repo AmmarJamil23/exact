@@ -38,6 +38,7 @@ use std::{
 pub const HOST_SOURCES: &[&str] = &[
     "App.swift",
     "Snapshot.swift",
+    "../../../apple/scene/SceneReads.swift",
     "SessionView.swift",
     "Applier.swift",
     "Text.swift",
@@ -109,64 +110,6 @@ fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
         return Err("choose a build directory with a UTF-8 path".into());
     }
     Ok(path)
-}
-
-fn write_host_bridge(
-    work: &Path,
-    selected: &SelectedPlan,
-    (links_h, links_swift): (String, String),
-) -> Result<(), String> {
-    let write = |name: &str, contents: &str| {
-        fs::write(work.join(name), contents).map_err(|e| format!("write {name}: {e}"))
-    };
-    let ws = root();
-    let copy = |dir: &str, name: &str| {
-        fs::copy(ws.join(dir).join(name), work.join(name)).map_err(|e| format!("copy {name}: {e}"))
-    };
-    let (scene_h, scene_swift) = scene_headers(
-        selected.scene_admission,
-        selected.archive_plan.catalogue.starts_with("rust-vectors"),
-        selected.native_hints,
-        selected.typography || selected.archive_plan.images,
-        selected.archive_plan.images,
-        selected.archive_plan.tier2,
-    );
-    write("Scene.h", scene_h)?;
-    write("Scene.swift", scene_swift)?;
-    write("Links.h", &links_h)?;
-    write("Links.swift", &links_swift)?;
-    if selected.tier2 {
-        write("ExglWire.swift", exact_scene::EXGL_SWIFT)?;
-    }
-    if selected.box_shadow && selected.native_hints {
-        write("ShadowWire.swift", exact_scene::SHADOW_SWIFT)?;
-    }
-    if selected.worlds {
-        copy("apple/world/include", "exact_world.h")?;
-        if selected.archive_plan.development {
-            copy("apple/world/include", "exact_world_snapshot.h")?;
-        }
-    }
-    if selected.transport {
-        copy("apple/transport", "Carrier.h")?;
-    }
-    let mut bridge = String::from("#pragma once\n");
-    for (name, enabled) in [
-        (
-            "EXACT_GEOMETRY_OBSERVERS",
-            selected.archive_plan.geometry_observers,
-        ),
-        ("NATIVE_HINTS", selected.native_hints),
-        ("SCENE_ADMISSION", selected.scene_admission),
-        ("IMAGES", selected.archive_plan.images),
-        ("VECTORS", selected.vectors),
-    ] {
-        if enabled {
-            bridge.push_str(&format!("#define {name} 1\n"));
-        }
-    }
-    bridge.push_str("#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n");
-    write("Bridge.h", &bridge)
 }
 
 fn compile_clock(
@@ -312,11 +255,72 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     sources
 }
 
+// Product and cached development hosts must agree on the selected scene and bridge.
+fn write_host_headers(
+    work: &Path,
+    selected: &SelectedPlan,
+    (header, swift): (String, String),
+    template: bool,
+) -> Result<(), String> {
+    let plan = &selected.archive_plan;
+    let (c, swift_scene) = scene_headers(
+        selected.scene_admission,
+        plan.catalogue.starts_with("rust-vectors"),
+        selected.native_hints,
+        selected.typography || selected.archive_plan.images,
+        plan.images,
+        plan.tier2,
+    );
+    let write =
+        |file: &str, text: &str| fs::write(work.join(file), text).map_err(|e| e.to_string());
+    write("Scene.h", c)?;
+    write("Scene.swift", swift_scene)?;
+    if selected.tier2 {
+        write("ExglWire.swift", exact_scene::EXGL_SWIFT)?;
+    }
+    if selected.box_shadow && selected.native_hints {
+        write("ShadowWire.swift", exact_scene::SHADOW_SWIFT)?;
+    }
+    let copy = |dir: &str, file: &str| {
+        fs::copy(root().join(dir).join(file), work.join(file))
+            .map_err(|e| format!("copy {file}: {e}"))
+    };
+    if selected.worlds {
+        copy("apple/world/include", "exact_world.h")?;
+        if plan.development {
+            copy("apple/world/include", "exact_world_snapshot.h")?;
+        }
+    }
+    if selected.transport {
+        copy("apple/transport", "Carrier.h")?;
+    }
+    write("Links.h", &header)?;
+    write("Links.swift", &swift)?;
+    let mut bridge = String::from(if template { "#pragma once\n" } else { "" });
+    for (enabled, name) in [
+        (plan.geometry_observers, "EXACT_GEOMETRY_OBSERVERS"),
+        (selected.native_hints, "NATIVE_HINTS"),
+        (selected.scene_admission, "SCENE_ADMISSION"),
+        (plan.images, "IMAGES"),
+        (selected.vectors, "VECTORS"),
+    ] {
+        if enabled {
+            bridge.push_str(&format!("#define {name} 1\n"));
+        }
+    }
+    bridge.push_str("#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n");
+    write("Bridge.h", &bridge)
+}
+
+fn development_flags() -> Vec<String> {
+    strings(&["-Onone", "-D", "DEVELOPMENT"])
+}
+
 fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
     let mut flags = if release {
         strings(&["-Osize", "-g", "-emit-object"])
     } else {
-        strings(&["-Onone", "-D", "DEVELOPMENT"])
+        development_flags()
     };
     flags.push("-whole-module-optimization".into());
     // Swift keys the job on the precompiled header path. Give it a stable
@@ -696,7 +700,8 @@ fn build_compiled(
         };
     }
 
-    // 2. Add the application-specific links to the selected host bridge.
+    // 2. Write matching Scene.h / Scene.swift, Links.h / Links.swift, and Bridge.h.
+    let ws = root();
     let (mut links_h, mut links_swift) =
         crate::links::emit_with_updates(&selected, delivery_json.is_some(), ibc.is_some());
     links_h.push_str(&delivery_header);
@@ -712,7 +717,7 @@ fn build_compiled(
         links_swift.push_str("\n// Origin link registry\n");
         links_swift.push_str(&rs.replace("import AppKit\n", ""));
     }
-    write_host_bridge(&work_dir, &selected, (links_h, links_swift))?;
+    write_host_headers(&work_dir, &selected, (links_h, links_swift), false)?;
 
     // 3. Compile Clock.c and link the Swift AppKit presenter against the single Rust archive.
     let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, reuse_host)?;
@@ -750,7 +755,7 @@ fn build_compiled(
             reuse_host.then_some(&mut clipboard_links),
         )
         .map_err(|e| format!("compile macOS clipboard adapter: {e:?}"))?;
-        swift_sources.push(root().join("apple/clipboard/ClipboardCommands.swift"));
+        swift_sources.push(ws.join("apple/clipboard/ClipboardCommands.swift"));
     }
     let ctx = local::Build {
         out: &work_dir,
@@ -1257,7 +1262,8 @@ pub fn build_dev_generation_observing(
         if let Some(reason) = mismatch.as_deref() {
             report["reason"] = reason.into();
             let dynamic_selected = select::dynamic_dev_selection(&config.minimum_os);
-            write_host_bridge(&work_dir, &dynamic_selected, emit_links(&dynamic_selected))?;
+            let links = emit_links(&dynamic_selected);
+            write_host_headers(&work_dir, &dynamic_selected, links, true)?;
             let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, false)?;
             let stage = package::private_stage(&templates, ".stage-dev-")?;
             let staged = stage.path().join(".dynamic-template");
@@ -1267,13 +1273,8 @@ pub fn build_dev_generation_observing(
             let stage_exec = stage_macos.join("ExactDevHost");
             let mut args = swift_driver(&swift_triple, &sdk);
             args.extend(swift_imports(&work_dir));
-            args.extend(strings(&[
-                "-Onone",
-                "-D",
-                "DEVELOPMENT",
-                "-D",
-                "CAPTURED_SHOWN",
-            ]));
+            args.extend(development_flags());
+            args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
             args.extend(frameworks(&dynamic_selected));
             args.extend(
                 host_sources(&dynamic_selected, &work_dir, false)

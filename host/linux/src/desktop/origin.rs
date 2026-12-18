@@ -20,9 +20,22 @@ use std::time::{Duration, Instant};
 pub(super) mod links;
 pub(super) mod startup;
 
+impl Options {
+    pub(super) fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
+        Self {
+            dev,
+            collection: Some(opening::Collection::Device),
+            drain_on_close: true,
+            #[cfg(feature = "commands")]
+            commands: _commands.then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|bytes| decode(bytes, provider))?;
@@ -573,6 +586,16 @@ impl Display {
             }
             #[cfg(feature = "commands")]
             Action::Link(t, request) => return self.follow(engine, t, request),
+            #[cfg(feature = "commands")]
+            Action::Hover(t, entered)
+                if self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .is_some_and(|m| m.has_hover && !m.pointer_ignored) =>
+            {
+                return self.field(engine, t, FieldAction::Hover(entered));
+            }
             Action::Press(t) => {
                 #[cfg(feature = "commands")]
                 if let Some(meta) = self

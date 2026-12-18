@@ -12,10 +12,13 @@ fn geometry_retries_the_second_listener_after_publication_between_posts() {
     count = count + 1
   action see(e: IntersectionObserverEntry):
     seen = seen + e.intersectionRatio
+  action press:
+    count = count + 1
   view:
     column:
       view resize=measure width=80 height=20
       view intersect=see width=80 height=20
+      button "Press" press=press
       text `${count}:${seen}`
 "#,
     )
@@ -69,7 +72,43 @@ fn geometry_retries_the_second_listener_after_publication_between_posts() {
         assert!(revision_texts(&second).contains(&"1:0".into()));
         assert!(!cached, "an unread revision invalidates the second reading");
         barrier();
-        assert!(post(second.header.revision, NativeEvent::Intersect, "1,1"));
+        // Hold the wake after resize. The acknowledgement and identical
+        // viewport updates fill the queue without changing the new mount.
+        let hold = wake.count.lock().unwrap();
+        let viewport = Viewport {
+            width: 410.,
+            height: 700.,
+            font: 16.,
+        };
+        let session = &mut *raw.cast::<WorkerSession>();
+        session.worker.as_ref().unwrap().resize(viewport).unwrap();
+        let resized = session.take_waiting_ms(5000).expect("resize");
+        assert!(exact_worker_acknowledge(raw, &receipt(&resized)));
+        let worker = (*raw.cast::<WorkerSession>()).worker.as_ref().unwrap();
+        for _ in 2..WORKER_QUEUE_CAPACITY {
+            worker.resize(viewport).unwrap();
+        }
+        let crossing = || post(resized.header.revision, NativeEvent::Intersect, "1,1");
+        let node = first
+            .nodes
+            .iter()
+            .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
+            .unwrap();
+        let target = Target::new(resized.header.revision, node.node, node.generation);
+        let shown = (*raw.cast::<WorkerSession>()).shown().unwrap();
+        let deferred = !crossing();
+        let mut queued = false;
+        let pressed = exact_worker_press(raw, &target, &shown, &mut queued);
+        let retry_blocked = !crossing();
+        let prior = take_worker_error(raw);
+        let still_blocked = !crossing();
+        let current = take_worker_error(raw);
+        drop(hold);
+        assert!(deferred && !pressed && !queued && retry_blocked && still_blocked);
+        assert_eq!(prior, "worker input QueueFull");
+        assert!(current.is_empty(), "{current}");
+        barrier();
+        assert!(crossing());
         let third = wait_revision(raw, &wake);
         assert!(revision_texts(&third).contains(&"1:1".into()));
         barrier();

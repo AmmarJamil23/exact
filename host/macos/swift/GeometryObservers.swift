@@ -109,14 +109,31 @@ class SessionViewBase: NSView {
     let targets = reindex ? order : roots.sorted().flatMap { byRoot[$0] ?? [] }
     dirty.removeAll(keepingCapacity: true)
     if reindex { byRoot.removeAll(keepingCapacity: true) }
-    // A pass posts at most four readings so a large mount cannot fill the input queue. A reading
-    // is kept only once posted; the pass stops at the first refusal and retries in 16 ms.
-    var posted = 0
+    // Bound each pass, including callbacks that ran and refused their commit. Only worker
+    // backpressure leaves a reading pending. Report a terminal error before the next callback.
+    var finished = 0
     var deferred = false
-    func post(_ target: ExactSceneTarget, _ kind: UInt32, _ value: String) -> Bool {
-      deferred = deferred || posted == 4 || !postAppNativeEvent(handle, target, kind, value, scene)
-      if !deferred { posted += 1 }
-      return !deferred
+    func deliver(_ target: ExactSceneTarget, _ kind: UInt32, _ value: String) -> Bool {
+      guard finished < 4 else {
+        deferred = true
+        return false
+      }
+      // Worker admission writes errors synchronously. Drain earlier input once
+      // before this batch so only a failure of the current post can stop its retry.
+      if finished == 0 && geometryCanDefer(scene) {
+        let pending = host.sessionError()
+        if !pending.isEmpty { host.presentRefusal(pending) }
+      }
+      if !postAppNativeEvent(handle, target, kind, value, scene) {
+        let error = host.sessionError()
+        if error.isEmpty && geometryCanDefer(scene) {
+          deferred = true
+          return false
+        }
+        host.presentRefusal(error.isEmpty ? "Geometry input requires a displayed target" : error)
+      }
+      finished += 1
+      return true
     }
     for id in targets where !deferred {
       guard var reading = readings[id], let node = scene.node(id),
@@ -126,7 +143,7 @@ class SessionViewBase: NSView {
       let target = ExactSceneTarget(revision: revision, node: id, generation: node.generation)
       if reindex && site.resize != 0 {
         let size = CGSize(width: Double(site.content_width), height: Double(site.content_height))
-        if size != reading.size, post(target, EXACT_GEOMETRY_RESIZE, "") {
+        if size != reading.size, deliver(target, EXACT_GEOMETRY_RESIZE, "") {
           reading.size = size
           readings[id] = reading
         }
@@ -135,7 +152,7 @@ class SessionViewBase: NSView {
         let (root, inside, ratio) = intersection(host, scene, id, site)
         if reindex { byRoot[rootKey(root?.node), default: []].append(id) }
         if reading.root != root || reading.inside != inside,
-          post(target, EXACT_GEOMETRY_INTERSECT, "\(inside ? 1 : 0),\(ratio)")
+          deliver(target, EXACT_GEOMETRY_INTERSECT, "\(inside ? 1 : 0),\(ratio)")
         {
           reading.root = root
           reading.inside = inside
@@ -149,7 +166,7 @@ class SessionViewBase: NSView {
       dirty.formUnion(roots)
       schedule(host, after: 0.016)
     }
-    if posted > 0 { host.take() }
+    if finished > 0 { host.take() }
   }
 
   private func intersection(

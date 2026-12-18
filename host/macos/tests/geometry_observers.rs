@@ -27,7 +27,7 @@ fn seeded_geometry_links_follow_handlers_only() {
         ))
         .unwrap();
         admit_plan(&plan, app.path(), false).unwrap();
-        let (selected, args) = preview_recipe_args(&plan, &config, true).unwrap();
+        let (mut selected, args) = preview_recipe_args(&plan, &config, true).unwrap();
         assert_eq!(
             args.iter().any(|a| a.contains("exact_geometry_observers")),
             observed
@@ -35,6 +35,18 @@ fn seeded_geometry_links_follow_handlers_only() {
         let (_, links) = emit_links(&selected);
         assert_eq!(links.contains("final class MacGeometryObservers"), observed);
         assert_eq!(links.contains("let geometryObservers ="), observed);
+        assert_eq!(links.contains("func geometryCanDefer("), observed);
+        if observed {
+            selected.worker_engine = true;
+            let (_, worker) = emit_links(&selected);
+            assert!(worker.contains(
+                "geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }"
+            ));
+            selected.worker_engine = false;
+            selected.origin = true;
+            let (_, origin) = emit_links(&selected);
+            assert!(origin.contains("geometryCanDefer(_ scene: Snapshot) -> Bool { false }"));
+        }
         assert_eq!(
             links.contains("typealias SessionViewBase = NSView"),
             !observed

@@ -61,7 +61,7 @@ pub(crate) mod wall;
 mod windows;
 mod worker;
 pub use entry::LaunchUrl;
-use entry::{new_window, package};
+use entry::{new_window, package_for};
 #[cfg(feature = "commands")]
 mod workspace;
 #[cfg(feature = "world-trial")]
@@ -120,6 +120,8 @@ type Shape = (i32, i32, u16, u32);
 
 #[derive(Default)]
 struct GroundData {
+    #[cfg(feature = "origin")]
+    opening: std::cell::OnceCell<opening::Opening>,
     shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
@@ -314,19 +316,11 @@ impl WindowState {
     }
 
     fn present(&mut self, frame: Frame) -> Result<(), String> {
-        let ground = self.ground.imp();
-        #[cfg(feature = "account")]
-        {
-            if frame.screen.expired() {
-                return Ok(());
-            }
-            if matches!(frame.screen, account::Screen::Waiting) {
-                ground.aim.take();
-                ground.pending.take();
-                self.return_to = None;
-                gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
-            }
+        #[cfg(feature = "origin")]
+        if !self.mount_collection(&frame) {
+            return Ok(());
         }
+        let ground = self.ground.imp();
         self.receipt.set(frame.receipt);
         let title = frame.title.as_deref().unwrap_or(&self.name);
         if self.window.title().as_deref() != Some(title) {
@@ -651,7 +645,10 @@ impl WindowState {
         }
         self.ground.set_size_request(extent.0, extent.1);
         ground.drawn.set(false);
-        ground.pending.replace(Some(frame.receipt.id));
+        let receipt = Some(frame.receipt.id);
+        #[cfg(feature = "origin")]
+        let receipt = receipt.filter(|_| ground.can_present());
+        ground.pending.set(receipt);
         self.ground.queue_draw();
         if frame.activation {
             native::draw_input(self.window.upcast_ref());
@@ -687,6 +684,8 @@ fn wall_at(
 }
 
 #[cfg(feature = "origin")]
+mod opening;
+#[cfg(feature = "origin")]
 mod origin;
 
 #[cfg(feature = "origin")]
@@ -695,7 +694,7 @@ pub use origin::run_product as run_origin;
 #[cfg(feature = "sends")]
 pub fn run_sends() -> Result<(), String> {
     let provider = api::Provider::Sends;
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(api::decode_for::<false>)?;
@@ -746,7 +745,7 @@ pub fn run_timed_queries() -> Result<(), String> {
 
 #[cfg(feature = "queries")]
 fn queries(provider: api::Provider) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let file = std::env::current_exe()
@@ -774,7 +773,7 @@ pub fn run_providers(
     factories: &[views::Bindings],
 ) -> Result<(), String> {
     let provider = api::Provider::Providers;
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
@@ -847,7 +846,7 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
     provider: api::Provider,
     open: impl FnOnce(&api::App) -> Result<H, String> + Send + 'static,
 ) -> Result<(), String> {
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<MOTION>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.open::<MOTION>(provider, dev, &entry)?;
@@ -923,8 +922,8 @@ struct Options {
     editors: Option<editor::Inbox>,
     #[cfg(feature = "commands")]
     member: Option<windows::Member>,
-    #[cfg(feature = "account")]
-    account_window: Option<Rc<glib::WeakRef<Window>>>,
+    #[cfg(feature = "origin")]
+    collection: Option<opening::Collection>,
     dev: bool,
     gesture: Option<Gesture>,
     reorder: bool,
@@ -940,17 +939,6 @@ struct Options {
 }
 
 impl Options {
-    #[cfg(feature = "origin")]
-    fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
-        Self {
-            dev,
-            drain_on_close: true,
-            #[cfg(feature = "commands")]
-            commands: _commands.then(|| commands::Policy::read(_plan)),
-            ..Default::default()
-        }
-    }
-
     fn motion<const MOTION: bool>(&mut self, plan: &exact_plan::Plan) {
         if MOTION {
             self.gesture = Some(gesture::attach);
@@ -1025,8 +1013,8 @@ async fn session(
             editors: presentations,
         #[cfg(feature = "commands")]
         member,
-        #[cfg(feature = "account")]
-        account_window,
+        #[cfg(feature = "origin")]
+        collection,
         dev,
         gesture,
         reorder,
@@ -1057,10 +1045,6 @@ async fn session(
     };
     #[cfg(not(feature = "commands"))]
     let window = new_window(&name);
-    #[cfg(feature = "account")]
-    if let Some(target) = account_window {
-        target.set(Some(&window));
-    }
     #[cfg(feature = "reader-trial")]
     reader::traversal(&window);
     let ground: Ground = glib::Object::new();
@@ -1081,6 +1065,8 @@ async fn session(
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
+    #[cfg(feature = "origin")]
+    ground.imp().start_collection(collection, &window, &root);
     let card = Rc::new(native::DialogSlot::new(&root));
     #[cfg(feature = "showcase")]
     if let Some(signal) = sample_failure {
@@ -1301,6 +1287,11 @@ async fn session(
         };
         let clock = ground.imp();
         if clock.drawn.replace(false) {
+            #[cfg(feature = "origin")]
+            if !clock.can_present() {
+                clock.pending.take();
+                return;
+            }
             // Scroll only once GTK has allocated the target in this revision.
             for (widget, focus) in clock.aim.take() {
                 scroll::reveal(&widget, focus);
@@ -1347,7 +1338,8 @@ async fn session(
             closing,
         )) = event
         {
-            if !prompt.retry(&window, closing).await {
+            let choice = prompt.retry(&window, closing);
+            if !state.ground.imp().retry_opening(choice).await {
                 dismissed = Some(prompt.message);
                 break Ok(());
             }
@@ -1402,6 +1394,8 @@ async fn session(
         task.abort();
     }
     state.receipt.set(Receipt::default());
+    #[cfg(feature = "origin")]
+    state.ground.imp().stop_opening();
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);
