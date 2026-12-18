@@ -2,6 +2,8 @@ use super::*;
 use exact_plan::{Code, Opcode, Stdlib, Value};
 use std::{collections::BTreeSet, path::Path};
 
+#[path = "admission_tests.rs"]
+mod admission_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -707,13 +709,13 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 4 * n;
+        let within_admission = |scan: &code::Scan| scan.instructions <= 2 + 2 * n;
         assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 4 * n);
+        assert_eq!(scan.instructions, 2 + 2 * n);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
             !within_admission(&scan),
-            "a second census of every body exceeds I+B"
+            "a second census of every body exceeds distinct code + B"
         );
         let mut scan = code::Scan::default();
         translate::with_support(
@@ -724,7 +726,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             DYNAMIC,
         )
         .unwrap();
-        assert_eq!(scan.instructions, 6 * n);
+        assert_eq!(scan.instructions, 2 + 4 * n);
     }
 }
 
