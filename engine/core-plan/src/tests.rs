@@ -591,6 +591,8 @@ component App:
     );
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
+    let appkit = "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
+    keys.extend(appkit.split(' ').map(String::from));
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
@@ -677,6 +679,7 @@ component App:
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
+            expected.extend(appkit.split(' ').map(String::from));
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
         if !apple && host != AdmissionHost::Gtk {

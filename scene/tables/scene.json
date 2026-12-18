@@ -1678,6 +1678,12 @@
         [
           "presented_stack",
           "u32"
+        ],
+        [
+          "back_withheld",
+          "u32",
+          [0, 1],
+          "The navigation root withholds the Mac Back command."
         ]
       ],
       "key": [
@@ -3803,6 +3809,26 @@
           ]
         ],
         [
+          "wheel",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "history",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "history_visit",
+          "u64"
+        ],
+        [
           "text",
           "str"
         ]
@@ -5378,8 +5404,8 @@
       "strikethroughStyle"
     ]
   },
-  "native_version": 237,
-  "admission_version": 238,
+  "native_version": 241,
+  "admission_version": 242,
   "field_traits": {
     "content": [
       [
@@ -5846,6 +5872,14 @@
     [
       "range-replacement",
       42
+    ],
+    [
+      "wheel",
+      43
+    ],
+    [
+      "history-swipe",
+      44
     ]
   ],
   "native_field_events": [],
@@ -6019,8 +6053,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 239,
-  "admission_vector_version": 240,
+  "native_vector_version": 243,
+  "admission_vector_version": 244,
   "vector_kinds": [
     {
       "name": "Svg",

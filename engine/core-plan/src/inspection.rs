@@ -1359,6 +1359,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 || native_tables::uikit_scene(host, links.style_column))
                 && key == "command.stopPropagation"
                 && code::non_key_stop(p))
+            || (host == AdmissionHost::AppKit
+                && key == "command.preventDefault"
+                && code::conditional_wheel_veto(p))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
         {
             a.missing.insert(key.clone(), n);

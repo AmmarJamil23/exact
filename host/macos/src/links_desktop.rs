@@ -3,6 +3,7 @@
 //! `HostCommand`s and text selection (`LLP 1258.001` D1-D3, `LLP 1258.003` D2, `P9`).
 
 use crate::build::SelectedPlan;
+use crate::links::swift_link;
 
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
@@ -53,11 +54,7 @@ struct MacDocumentSelection {
 }
 
 pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
-    swift.push_str(if selected.native_chain {
-        include_str!("../swift/SheetChain.swift")
-    } else {
-        include_str!("../swift/PlainSheet.swift")
-    });
+    swift_link!(swift, selected.native_chain, "SheetChain" else "PlainSheet");
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     if selected.route_inspectors && selected.captured.is_some() {
@@ -84,20 +81,12 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     if selected.route_inspectors && !selected.scroll {
         swift.push_str("@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n");
     }
-    swift.push_str(if selected.route_inspectors {
-        include_str!("../swift/Inspector.swift")
-    } else {
-        include_str!("../swift/NoInspector.swift")
-    });
+    swift_link!(swift, selected.route_inspectors, "Inspector" else "NoInspector");
 }
 
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     if selected.scroll {
-        swift.push_str(if selected.route_inspectors {
-            include_str!("../swift/InspectorReader.swift")
-        } else {
-            include_str!("../swift/NoInspectorReader.swift")
-        });
+        swift_link!(swift, selected.route_inspectors, "InspectorReader" else "NoInspectorReader");
     }
     let prefix = selected.session_prefix();
     if selected.archive_plan.wakelock {
@@ -123,11 +112,7 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_box_shadow_links(selected, swift);
     if selected.inline_paragraphs || selected.origin {
         swift.push_str(include_str!("../swift/InlineRuns.swift"));
-        swift.push_str(if selected.archive_plan.mac_markdown {
-            include_str!("../swift/MarkdownRuns.swift")
-        } else {
-            "@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n"
-        });
+        swift_link!(swift, selected.archive_plan.mac_markdown, "MarkdownRuns", "@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n");
     } else {
         swift.push_str(r#"
 struct MacInlineRuns: Hashable {
@@ -139,9 +124,10 @@ struct MacInlineRuns: Hashable {
 }
 "#);
     }
-    swift.push_str(if selected.text_selection && selected.native_hints {
-        include_str!("../swift/SelectableParagraph.swift")
-    } else {
+    swift_link!(
+        swift,
+        selected.text_selection && selected.native_hints,
+        "SelectableParagraph",
         r#"
 @MainActor enum MacParagraph {
   @inline(__always) static func display(_ reader:NSTextView, _ text:NSAttributedString) {}
@@ -149,7 +135,7 @@ struct MacInlineRuns: Hashable {
   @inline(__always) static func configure(_ host: SessionView, _ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool) {}
 }
 "#
-    });
+    );
     swift.push_str(if selected.gradient && selected.native_hints {
         include_str!("../../../apple/gradient/NativeGradient.swift")
     } else {
@@ -188,9 +174,10 @@ struct MacFades {
 "#,
         );
     }
-    swift.push_str(if selected.transform {
-        include_str!("../swift/Transform.swift")
-    } else {
+    swift_link!(
+        swift,
+        selected.transform,
+        "Transform",
         r#"
 @MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
@@ -200,31 +187,27 @@ struct MacFades {
   return true
 }
 "#
-    });
-    if selected.layout_transitions && selected.worker_engine {
+    );
+    swift.push_str(if selected.layout_transitions && selected.worker_engine {
         header.push_str("bool exact_worker_frame_resized(void *);\n");
-        swift.push_str(
-            r#"
+        r#"
 @MainActor struct MacLayoutViewport {
   static let enabled = true
   func changed(_ host: SessionView) -> Bool {
     host.placementScale != host.textScale || (host.session.map(exact_worker_frame_resized) ?? false)
   }
 }
-"#,
-        );
+"#
     } else if selected.layout_transitions {
-        swift.push_str(include_str!("../swift/LayoutViewport.swift"));
+        include_str!("../swift/LayoutViewport.swift")
     } else {
-        swift.push_str(
-            r#"
+        r#"
 struct MacLayoutViewport {
   static let enabled = false
   @inline(__always) func changed(_ host: SessionView) -> Bool { false }
 }
-"#,
-        );
-    }
+"#
+    });
     if selected.transitions {
         swift.push_str(include_str!(
             "../../../apple/transform/TransitionTiming.swift"
@@ -377,25 +360,18 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     if !exact_session_take_surface_message(s, &tPtr, &tLen, &mPtr, &mLen) { break }
     let target = tPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: tLen), as: UTF8.self) } ?? "world"
     let msg = mPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: mLen), as: UTF8.self) } ?? ""
-    for v in host.views.values {
-      if let wv = v as? MacWorldView, wv.surfaceName == target {
-        wv.sendCommand(msg)
-      }
+    for case let wv as MacWorldView in host.views.values where wv.surfaceName == target {
+      wv.sendCommand(msg)
     }
   }
 }
 @MainActor func closeMacWorldViews(_ host: SessionView) {
-  for v in host.views.values {
-    (v as? MacWorldView)?.closeHandle()
-  }
+  for case let wv as MacWorldView in host.views.values { wv.closeHandle() }
 }
 @MainActor func forwardMacWorldKey(_ host: SessionView, event: NSEvent, down: Bool) -> Bool {
-  for v in host.views.values {
-    if let wv = v as? MacWorldView, !wv.isHiddenOrHasHiddenAncestor, wv.sendKeyEvent(event, down: down) {
-      return true
-    }
+  host.views.values.contains {
+    ($0 as? MacWorldView).map { !$0.isHiddenOrHasHiddenAncestor && $0.sendKeyEvent(event, down: down) } == true
   }
-  return false
 }
 @MainActor func macWorldsMounted(_ host: SessionView) -> Bool {
   host.views.values.contains { $0 is MacWorldView }
@@ -444,13 +420,36 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @inline(__always) func closeMacWorldViews(_ host: SessionView) {}
 @inline(__always) func forwardMacWorldKey(_ host: SessionView, event: NSEvent, down: Bool) -> Bool { false }
 @inline(__always) func macWorldsMounted(_ host: SessionView) -> Bool { false }
-@inline(__always) func macWorldsPendingSnapshot(_ host: SessionView) -> Bool { false }
-@inline(__always) func prepareMacWorldSnapshot(_ view: NSView) -> Bool { false }
-@inline(__always) func cleanupMacWorldSnapshot(_ view: NSView) {}
-@inline(__always) func macWorldSnapshotSupported() -> Bool { false }
 "#,
         );
     }
+    swift.push_str(if selected.worlds && selected.archive_plan.development {
+        r#"@MainActor func enableMacWorldSnapshot(_ handle: OpaquePointer, offscreenProbe: Bool) {
+  exact_world_enable_snapshot(handle, offscreenProbe)
+}
+@MainActor func readMacWorldSnapshot(_ handle: OpaquePointer, _ outW: UnsafeMutablePointer<UInt32>, _ outH: UnsafeMutablePointer<UInt32>, _ outGen: UnsafeMutablePointer<UInt64>, _ buf: UnsafeMutablePointer<UInt8>?, _ cap: Int) -> Int {
+  exact_world_take_snapshot(handle, outW, outH, outGen, buf, cap)
+}
+@MainActor func macWorldsPendingSnapshot(_ host: SessionView) -> Bool {
+  host.views.values.contains {
+    ($0 as? MacWorldView).map { !$0.isHiddenOrHasHiddenAncestor && $0.snapshotGeneration() == 0 } == true
+  }
+}
+@MainActor func prepareMacWorldSnapshot(_ view: NSView) -> Bool {
+  (view as? MacWorldView)?.installSnapshotStillLayer() ?? false
+}
+@MainActor func cleanupMacWorldSnapshot(_ view: NSView) {
+  (view as? MacWorldView)?.removeSnapshotStillLayer()
+}
+@inline(__always) func macWorldSnapshotSupported() -> Bool { true }
+"#
+    } else {
+        r#"@inline(__always) func macWorldsPendingSnapshot(_ host: SessionView) -> Bool { false }
+@inline(__always) func prepareMacWorldSnapshot(_ view: NSView) -> Bool { false }
+@inline(__always) func cleanupMacWorldSnapshot(_ view: NSView) {}
+@inline(__always) func macWorldSnapshotSupported() -> Bool { false }
+"#
+    });
 }
 
 fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
@@ -737,20 +736,14 @@ func requestAppContextMenu(_ host: SessionView, _ id: UInt32, _ point: NSPoint) 
       items.append((title: "-", nodeId: 0, enabled: false, destructive: false, checked: false))
       continue
     }
-    let isMenuAction =
-      part?.part == 4
-      || role == .menuitem
-      || role == .menuitemcheckbox
-      || role == .menuitemradio
-    guard isMenuAction else { continue }
+    guard part?.part == 4 || role == .menuitem || role == .menuitemcheckbox || role == .menuitemradio else { continue }
     let label = snapshot.name(sub).isEmpty ? snapshot.text(sub) : snapshot.name(sub)
-    let destructive = (part?.style ?? 0) == 2
-    let enabled = (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub)
     let authored: ExactSceneAuthored? = snapshot.row(sub, .authored)
-    let checked = ((authored?.state ?? 0) & macChoiceMask) != 0
     items.append((
-      title: label.isEmpty ? "Action" : label, nodeId: sub, enabled: enabled,
-      destructive: destructive, checked: checked))
+      title: label.isEmpty ? "Action" : label, nodeId: sub,
+      enabled: (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub),
+      destructive: (part?.style ?? 0) == 2,
+      checked: ((authored?.state ?? 0) & macChoiceMask) != 0))
   }
   return items
 }
@@ -920,8 +913,7 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
     guard let ctx else { return }
     Unmanaged<MacWindowWakeBox>.fromOpaque(ctx).release()
   }
-  let bytes = macWindowOpensAtCreation ? Array(url.utf8) : []
-  return bytes.withUnsafeBufferPointer { buf in
+  return (macWindowOpensAtCreation ? Array(url.utf8) : []).withUnsafeBufferPointer { buf in
     exact_session_create_styled_in_app(
       app, id, primary, rooted, w, h, font, measureStyledTextMac, appLinks(macWindowOpensAtCreation),
       buf.baseAddress, buf.count, wakeBox, wakeFn, wakeDrop)
@@ -959,11 +951,9 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
         planData: app.planData, url: url, title: host.window?.title ?? "Exact",
         size: host.frame.width > 100 ? host.frame.size : NSSize(width: 680, height: 500),
         targetId: target?.isEmpty == true ? nil : target, reuse: flag, epoch: epoch)
-    } else if kind == 2 {
-      if !host.isPrimaryWindow {
-        if flag { host.window?.close() } else { host.window?.performClose(nil) }
-        return
-      }
+    } else if kind == 2, !host.isPrimaryWindow {
+      if flag { host.window?.close() } else { host.window?.performClose(nil) }
+      return
     }
   }
 }
@@ -1246,9 +1236,10 @@ extension ExactWindow {
         );
     }
 
-    swift.push_str(if selected.pointer {
-        include_str!("../swift/Pointer.swift")
-    } else {
+    swift_link!(
+        swift,
+        selected.pointer,
+        "Pointer",
         r#"struct MacPointerTarget {
   var hits: Bool { false }
   var listens: Bool { false }
@@ -1264,7 +1255,7 @@ struct MacPointerInput {
 @inline(__always) func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @inline(__always) func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {}
 "#
-    });
+    );
     swift.push_str("extension ExactWindow {\n  override func sendEvent(_ event: NSEvent) {\n");
     if selected.opening_keys || selected.editor_keys || selected.pointer || selected.shortcuts {
         swift.push_str("    if let host = sessionView, let session = host.session {\n");
@@ -1364,30 +1355,29 @@ struct MacPointerInput {
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");
         }
-        let shortcut = if selected.ordered_keys {
-            r#"  if update.kind == 9 {
+        swift.push_str("@MainActor func applyWorkerHostCommand(_ host: SessionView, _ update: AppWindowUpdates.Update, _ reveal: inout MacReveal) {\n");
+        if selected.ordered_keys {
+            swift.push_str(
+                r#"  if update.kind == 9 {
     host.shortcutInput.finish(host, update.request)
     return
   }
-"#
-        } else {
-            ""
-        };
-        let menu = if selected.context_menus && selected.dialogs {
-            r#"  if update.kind == 4 {
+"#,
+            );
+        }
+        if selected.context_menus && selected.dialogs {
+            swift.push_str(
+                r#"  if update.kind == 4 {
     (host.menuHostStorage as? MacMenuHost)?.resolveMenu(update.request)
     return
   }
-"#
-        } else {
-            ""
-        };
-        let apply = if selected.host_commands {
-            "host.applyMacHostCommand(update.kind, update.arg, &reveal)"
-        } else {
-            ""
-        };
-        swift.push_str(&format!("@MainActor func applyWorkerHostCommand(_ host: SessionView, _ update: AppWindowUpdates.Update, _ reveal: inout MacReveal) {{\n{shortcut}{menu}  {apply}\n}}\n"));
+"#,
+            );
+        }
+        if selected.host_commands {
+            swift.push_str("  host.applyMacHostCommand(update.kind, update.arg, &reveal)\n");
+        }
+        swift.push_str("}\n");
     } else {
         swift.push_str("struct AppWindowUpdates { @inline(__always) func drain(_ host: SessionView, _ session: UnsafeMutableRawPointer) -> Bool { true } }\n");
     }
@@ -1400,22 +1390,19 @@ struct MacPointerInput {
                  uint32_t {prefix}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
             ));
         }
-        swift.push_str(&format!(
-            r#"func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+        for (name, parameter, call) in [
+            ("drain", "", "take_host_commands(session, buf)"),
+            (
+                "acknowledge",
+                ", _ ack: inout ExactSceneAcknowledgement",
+                "acknowledge_host_commands(session, &ack, buf)",
+            ),
+        ] {
+            swift.push_str(&format!(
+                r#"func {name}AppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer{parameter}) {{
   var cmds: [(UInt32, UInt32)] = []
   _ = withUnsafeMutablePointer(to: &cmds) {{ buf in
-    {prefix}take_host_commands(session, buf) {{ ctx, kind, arg in
-      ctx!.assumingMemoryBound(to: [(UInt32, UInt32)].self).pointee.append((kind, arg))
-    }}
-  }}
-  if !cmds.isEmpty {{
-    host.applyMacHostCommands(cmds)
-  }}
-}}
-func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {{
-  var cmds: [(UInt32, UInt32)] = []
-  _ = withUnsafeMutablePointer(to: &cmds) {{ buf in
-    {prefix}acknowledge_host_commands(session, &ack, buf) {{ ctx, kind, arg in
+    {prefix}{call} {{ ctx, kind, arg in
       ctx!.assumingMemoryBound(to: [(UInt32, UInt32)].self).pointee.append((kind, arg))
     }}
   }}
@@ -1424,19 +1411,17 @@ func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRaw
   }}
 }}
 "#
-        ));
-    } else if selected.worker_engine && selected.host_commands {
-        swift.push_str(
-            r#"@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
-@MainActor func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {
+            ));
+        }
+    } else {
+        swift.push_str("@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n");
+        swift.push_str(if selected.worker_engine && selected.host_commands {
+            r#"@MainActor func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {
   _ = host.windowUpdates.drain(host, session, &ack)
 }
-"#,
-        );
-    } else {
-        swift.push_str(
-            "@inline(__always) func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}\n\
-             @inline(__always) func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {}\n",
-        );
+"#
+        } else {
+            "@inline(__always) func acknowledgeAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) {}\n"
+        });
     }
 }

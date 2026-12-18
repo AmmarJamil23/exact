@@ -5,7 +5,7 @@ use exact_apple_session::{
     PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Mailbox, Notification, Worker};
+use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -15,6 +15,7 @@ use std::slice;
 use std::sync::{Arc, Condvar, Mutex};
 
 const WORKER_QUEUE_CAPACITY: usize = 64;
+type PendingShown = Arc<Mutex<BTreeMap<Sequence, ShownIdentity>>>;
 
 /// `Send + 'static` capability token crossing between the worker thread and main transport host.
 #[derive(Clone, Debug)]
@@ -32,7 +33,6 @@ use commands::HostWake;
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
-    pending_shown: VecDeque<(ShownIdentity, u64)>,
     #[cfg(exact_wakelock)]
     wakelock: Option<exact_apple_session::WakeRecord>,
     #[cfg(any(test, feature = "worker-haptics"))]
@@ -151,6 +151,7 @@ struct WorkerCore {
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
+    pending_shown: PendingShown,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     #[cfg(all(exact_host_appkit, exact_native))]
     requests: mac::WindowRequests,
@@ -316,8 +317,7 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some((identity, _sequence)) =
-                    self.meta.0.lock().unwrap().pending_shown.pop_front()
+                let Some((_sequence, identity)) = self.pending_shown.lock().unwrap().pop_first()
                 else {
                     return Verdict::WrongSession;
                 };
@@ -561,6 +561,7 @@ pub struct WorkerSession {
     fixtures_rx: Arc<Mutex<Option<Vec<u8>>>>,
     clock: Arc<Mutex<SharedClock>>,
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
+    pending_shown: PendingShown,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
     output: String,
     error: String,
@@ -653,6 +654,7 @@ impl WorkerSession {
                     fixtures_rx: fixtures_construct,
                     clock: clock_core,
                     pending_signals: signals_construct,
+                    pending_shown: shown_construct,
                     pending_kept_seed: kept_construct,
                     #[cfg(all(exact_host_appkit, exact_native))]
                     requests: mac::WindowRequests::default(),
@@ -1232,17 +1234,19 @@ impl WorkerSession {
             generation: target.generation,
             input: Box::new(input),
         };
-        // Keep each shown identity and its edit sequence paired with the queued input.
-        let mut meta = self.meta.0.lock().unwrap();
+        // Hold the lock through admission so the worker cannot consume a shown
+        // input before its identity is installed at the returned sequence.
+        let mut identities = self.pending_shown.lock().unwrap();
         match worker.post_pointer_coalesced(event) {
-            Ok((sequence, replaced)) => {
-                if replaced {
-                    meta.pending_shown.pop_back();
-                }
-                meta.pending_shown.push_back((identity, sequence));
+            Ok((sequence, _)) => {
+                identities.insert(sequence, identity);
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
-                    meta.appkit
+                    self.meta
+                        .0
+                        .lock()
+                        .unwrap()
+                        .appkit
                         .edits
                         .insert(target.node, (target.generation, sequence));
                 }

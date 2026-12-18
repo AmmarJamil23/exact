@@ -106,11 +106,12 @@ pub(crate) fn screen(host: crate::AdmissionHost, key: &str, mask: u32) -> Option
     (mask & bit != 0).then_some(Column(prop as u16, K::Str))
 }
 
-/// A screen request carries its validated word.
+/// Host-specific columns have a storage kind even when another host refuses the key.
 pub(crate) fn held_kind(prop: u16) -> Option<K> {
     carried(prop).or_else(|| {
         ((WAKE_ROWS && prop == crate::vocab::PropId::Wakelock as u16)
-            || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16))
+            || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16)
+            || prop == crate::vocab::PropId::NavigationHistory as u16)
             .then_some(K::Str)
     })
 }
@@ -126,6 +127,10 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let apple = uikit || host == crate::AdmissionHost::AppKit;
     match key {
+        "prop.navigationHistory" if host == crate::AdmissionHost::AppKit => Some(Column(
+            crate::vocab::PropId::NavigationHistory as u16,
+            K::Str,
+        )),
         "style.transition" if !apple => Some(Metadata),
         "style.field_sizing" if !apple => None,
         "handlers.event.toggle" | "command.showPopover" | "command.hidePopover"

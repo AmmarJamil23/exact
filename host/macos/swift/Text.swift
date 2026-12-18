@@ -680,7 +680,10 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
     return NSAttributedString(string: label.text, attributes: attrs)
   }
 
+  var wheelNode: UInt32?
+
   override func hitTest(_ point: NSPoint) -> NSView? {
+    if wheelNode != nil, NSApp?.currentEvent?.type == .scrollWheel { return super.hitTest(point) }
     guard MacParagraph.reader(self)?.isSelectable == true else { return nil }
     let hit = super.hitTest(point)
     return hit === self ? nil : hit

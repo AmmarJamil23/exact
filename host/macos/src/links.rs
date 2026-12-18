@@ -6,6 +6,21 @@ mod updates;
 use crate::build::SelectedPlan;
 use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};
 
+macro_rules! swift_link {
+    ($out:expr, $enabled:expr, $name:literal else $stub:literal) => {{
+        let fallback = include_str!(concat!("../swift/", $stub, ".swift"));
+        swift_link!($out, $enabled, $name, fallback)
+    }};
+    ($out:expr, $enabled:expr, $name:literal, $stub:expr) => {
+        $out.push_str(if $enabled {
+            include_str!(concat!("../swift/", $name, ".swift"))
+        } else {
+            $stub
+        })
+    };
+}
+pub(crate) use swift_link;
+
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
     emit_with_updates(selected, false, selected.archive_plan.ibex_carrier)
@@ -129,9 +144,7 @@ func workerTextFrame(
         swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
     crate::links_desktop::emit_selection(selected, &mut swift);
-    if selected.growing_textarea {
-        swift.push_str(include_str!("../swift/GrowingEditor.swift"));
-    }
+    swift_link!(swift, selected.growing_textarea, "GrowingEditor", "");
     emit_field_and_tier2_links(selected, &mut swift);
     emit_media_and_vector_links(selected, &mut header, &mut swift);
     crate::reader::emit(selected, &mut header, &mut swift);
@@ -155,6 +168,9 @@ func workerTextFrame(
         );
     }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
+    if selected.pointer {
+        crate::links_optional::emit_wheel_links(selected, &mut swift);
+    }
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)
 }
@@ -222,7 +238,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
         swift.push_str(DIRECT_INPUTS);
     }
     if selected.origin {
-        for name in [
+        let mut aliases = vec![
             "resize",
             "run",
             "take",
@@ -233,14 +249,10 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
             "scrolled",
             "press",
             "text",
-        ] {
-            swift.push_str(&format!(
-                "let exact_session_{name} = exact_origin_view_{name}\n"
-            ));
-        }
+        ];
         if selected.test_identifiers {
             header.push_str("ExactIdentifierCursor *exact_origin_view_identifiers(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n");
-            swift.push_str("let exact_session_identifiers = exact_origin_view_identifiers\n");
+            aliases.push("identifiers");
         }
         if selected.clock {
             header.push_str(
@@ -248,11 +260,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                  bool exact_origin_view_deadline(void *, double, double *, double *);\n\
                  bool exact_origin_view_wake(void *, double);\n",
             );
-            for name in ["live_clock", "deadline", "wake"] {
-                swift.push_str(&format!(
-                    "let exact_session_{name} = exact_origin_view_{name}\n"
-                ));
-            }
+            aliases.extend(["live_clock", "deadline", "wake"]);
         }
         if selected.native_hints {
             header.push_str(
@@ -260,9 +268,7 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
                  bool exact_origin_view_native_decision(void *, ExactSceneNativeDecision *);\n",
             );
             emit_dialog_ack(header, swift, "exact_origin_view_");
-            swift.push_str(
-                "let exact_session_native_decision = exact_origin_view_native_decision\n",
-            );
+            aliases.push("native_decision");
             swift.push_str(
                 r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
   var t = target
@@ -274,6 +280,11 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
             );
         } else {
             swift.push_str(PLAIN_ACK);
+        }
+        for name in aliases {
+            swift.push_str(&format!(
+                "let exact_session_{name} = exact_origin_view_{name}\n"
+            ));
         }
         swift.push_str(
             r#"@inline(__always) func queryAppScrollQuiet(_ session: UnsafeMutableRawPointer, _ node: UInt32, _ lo: UnsafeMutablePointer<Double>, _ hi: UnsafeMutablePointer<Double>) -> Bool {
@@ -300,27 +311,26 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
     };
     if let Some(captured) = selected.captured {
         let prefix = captured.prefix();
-        let commands = selected.dialog_commands && selected.archive_plan.piece == "inputs";
-        let create_suffix = if commands { "_dialogs" } else { "" };
+        let dialogs = selected.dialog_commands && selected.archive_plan.piece == "inputs";
+        let create_suffix = if dialogs { "_dialogs" } else { "" };
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
+            let mut alias = |name: &str| {
+                swift.push_str(&format!("let exact_session_{name} = exact_worker_{name}\n"));
+            };
             if selected.route_sheets {
                 header.push_str("int32_t exact_worker_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);\n");
-                swift.push_str("let exact_session_update_owner = exact_worker_update_owner\n");
+                alias("update_owner");
             }
             if selected.viewport {
                 header.push_str("int32_t exact_worker_resize_with_insets(void *, float, float, float, ExactSafeAreaInsets);\n");
                 header.push_str("bool exact_worker_viewport_cover(void *);\n");
-                swift.push_str(
-                    "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
-                );
-                swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
+                alias("resize_with_insets");
+                alias("viewport_cover");
             }
             if selected.navigation_scroll {
                 header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                swift.push_str(
-                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                );
+                alias("navigation_clearance");
             }
         } else {
             header.push_str(&format!(
@@ -331,11 +341,8 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
             ));
         }
         if selected.worker_engine && selected.dialogs {
-            header.push_str(
-                "int32_t exact_worker_set_presented_dialogs(void *, const uint32_t *, size_t);\n",
-            );
-            swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
-        } else if commands {
+            crate::links_optional::emit_worker_dialogs(header, swift);
+        } else if dialogs {
             emit_dialog_ack(header, swift, prefix);
         } else {
             swift.push_str(PLAIN_ACK);
@@ -569,39 +576,36 @@ func cancelAppClock(_ host: SessionView) {{
 }}
 "#
         ));
-        if selected.captured.is_some_and(|c| c.clock) {
-            swift.push_str(&format!(r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {{
+        swift.push_str(if selected.captured.is_some_and(|c| c.clock) {
+            r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
   exact_session_deadline(session, now, at, leeway, token)
-}}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {{
-  guard let token else {{ return false }}
+}
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
+  guard let token else { return false }
   var ran = false
   _ = exact_session_wake(session, token, now, &ran)
   return ran
-}}
-func releaseAppDeadlineArm(_ token: OpaquePointer) {{
+}
+func releaseAppDeadlineArm(_ token: OpaquePointer) {
   exact_armed_deadline_release(token)
-}}
-func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {{
-  guard let lhs, let rhs else {{ return lhs == nil && rhs == nil }}
+}
+func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
+  guard let lhs, let rhs else { return lhs == nil && rhs == nil }
   return exact_armed_deadline_same(lhs, rhs)
-}}
+}
 "#
-            ));
         } else {
-            swift.push_str(&format!(
-                r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {{
+            r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
   token.pointee = nil
   return exact_session_deadline(session, now, at, leeway)
-}}
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {{
+}
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
   exact_session_wake(session, now)
-}}
-@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {{}}
-@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {{ true }}
+}
+@inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
+@inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
 "#
-            ));
-        }
+        });
     } else {
         swift.push_str(
             r#"@inline(__always) func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
@@ -652,9 +656,11 @@ struct MacDocumentMotion {
     });
 
     swift.push_str(if selected.native_hints {
-        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n"
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n\
+         @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { e.back_withheld != 0 }\n"
     } else {
-        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n"
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n\
+         @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }\n"
     });
 
     swift.push_str(if selected.visual_effects {
@@ -910,8 +916,7 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) { 
     field.textColor = ink.map { packedNSColor(dark ? $0.dark : $0.light) } ?? .labelColor
     let hints = snapshotFieldHints(snapshot, id)
     if let hints {
-      let phColor: NSColor? =
-        hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
+      let phColor = hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
       field.applyPlaceholder(hints.placeholder, colour: phColor, dark: dark)
     } else {
       field.applyPlaceholder("", colour: nil)

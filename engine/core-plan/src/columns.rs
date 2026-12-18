@@ -43,7 +43,7 @@ pub const COLUMNS: ColumnLink = ColumnLink {
         line: unset_line,
         ..link(exact_num::push_js)
     },
-    kind: if support::WAKE_ROWS || support::ORIENTATION_ROWS {
+    kind: if support::WAKE_ROWS || support::ORIENTATION_ROWS || cfg!(exact_host_appkit) {
         support::held_kind
     } else {
         support::carried

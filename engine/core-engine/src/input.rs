@@ -40,7 +40,10 @@ const MASKED: &str = "•••";
 
 /// Bound the key before decoding it, even in a session without a key receiver.
 #[cfg(exact_native)]
-fn check_key_bytes(kind: exact_scene::NativeEvent, len: usize) -> Result<(), &'static str> {
+pub(super) fn check_key_bytes(
+    kind: exact_scene::NativeEvent,
+    len: usize,
+) -> Result<(), &'static str> {
     if kind == exact_scene::NativeEvent::Key && len > MAX_NATIVE_KEY_BYTES {
         return Err("key input exceeds 256 UTF-8 bytes; send one keyboard record");
     }
@@ -71,29 +74,28 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    #[cfg(exact_native)]
+    pub(super) fn native_receiver_installed(&self, kind: exact_scene::NativeEvent) -> bool {
+        use exact_scene::NativeEvent;
+        match kind {
+            NativeEvent::Key => self.view.key_receiver_installed,
+            NativeEvent::HoverEnter | NativeEvent::HoverLeave => self.view.sites.hover,
+            _ => true,
+        }
+    }
+
     pub(super) fn refused_at_posting(&self, event: &Event) -> Option<Verdict> {
         match event {
             Event::Field { .. } => Some(Verdict::AppRefused),
             Event::Shown { input, .. } => self.refused_at_posting(input),
             #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::Key,
-                value,
-                ..
-            } => {
-                if value.len() > MAX_NATIVE_KEY_BYTES {
-                    Some(Verdict::AppRefused)
-                } else if !self.view.key_receiver_installed {
-                    Some(Verdict::WrongSession)
-                } else {
-                    None
-                }
+            Event::Native { kind, value, .. } if check_key_bytes(*kind, value.len()).is_err() => {
+                Some(Verdict::AppRefused)
             }
             #[cfg(exact_native)]
-            Event::Native {
-                kind: exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave,
-                ..
-            } if !self.view.sites.hover => Some(Verdict::WrongSession),
+            Event::Native { kind, .. } if !self.native_receiver_installed(*kind) => {
+                Some(Verdict::WrongSession)
+            }
             #[cfg(exact_native)]
             Event::Native {
                 kind: exact_scene::NativeEvent::ReorderDrop,
@@ -548,6 +550,10 @@ where
                 self.deliver_action(id, kind, payload, writes)
             }
             Event::Back if self.plan.router.is_none() => Verdict::Accepted,
+            #[cfg(all(exact_native, exact_host_appkit))]
+            Event::Back if self.view.sites.history_policy && self.back_withheld() => {
+                Verdict::Dropped
+            }
             #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
             Event::Back if back_guard::enabled(self.view.sites.back_guards, &self.plan) => {
                 self.dispatch_back_guard(writes)
@@ -596,6 +602,12 @@ where
         writes: &mut Vec<Write>,
     ) -> Verdict {
         use exact_scene::NativeEvent;
+        if !self.native_receiver_installed(kind) {
+            return Verdict::AppRefused;
+        }
+        let Some(event) = crate::submit::native_handler(kind) else {
+            return self.dispatch_native_size(target, request, value);
+        };
         let session = self.session.as_ref().expect("mounted target");
         match kind {
             NativeEvent::Navigate => {
@@ -638,12 +650,6 @@ where
                 if request != 0 {
                     return Verdict::AppRefused;
                 }
-                let event = match kind {
-                    NativeEvent::LocalEnter => EventKind::Dragenter,
-                    NativeEvent::LocalOver => EventKind::Dragover,
-                    NativeEvent::LocalLeave => EventKind::Dragleave,
-                    _ => EventKind::Drop,
-                };
                 let delivery = |event| {
                     let id = if event == EventKind::Dragleave {
                         session.shown_target(&self.view.numbers, target.node, target.generation)?
@@ -673,14 +679,10 @@ where
                 if request != 0 || !value.is_empty() {
                     return Verdict::AppRefused;
                 }
-                let (slot, event) = match kind {
-                    NativeEvent::DragStart => {
-                        (self.live_native_slot(target, true), EventKind::Dragstart)
-                    }
-                    _ => (
-                        session.shown_target(&self.view.numbers, target.node, target.generation),
-                        EventKind::Dragend,
-                    ),
+                let slot = if kind == NativeEvent::DragStart {
+                    self.live_native_slot(target, true)
+                } else {
+                    session.shown_target(&self.view.numbers, target.node, target.generation)
                 };
                 let Some(id) = slot.filter(|&id| session.handler(id, event).is_some()) else {
                     return Verdict::Dropped;
@@ -691,10 +693,10 @@ where
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, EventKind::Contextmenu).is_none() {
+                if session.handler(id, event).is_none() {
                     return Verdict::Accepted;
                 }
-                self.deliver_action(id, EventKind::Contextmenu, None, writes)
+                self.deliver_action(id, event, None, writes)
             }
             NativeEvent::Load
             | NativeEvent::ImageError
@@ -702,13 +704,6 @@ where
             | NativeEvent::Submit => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
-                };
-                let event_kind = match kind {
-                    NativeEvent::Load => EventKind::Load,
-                    NativeEvent::ImageError => EventKind::Error,
-                    NativeEvent::Message => EventKind::Message,
-                    NativeEvent::Submit => EventKind::Submit,
-                    _ => unreachable!(),
                 };
                 // Field Return goes through submit_field. A native view
                 // supplies its own Submit. Only images can signal an image error.
@@ -724,15 +719,15 @@ where
                 {
                     return Verdict::Dropped;
                 }
-                if session.handler(id, event_kind).is_none() {
+                if session.handler(id, event).is_none() {
                     return Verdict::Accepted;
                 }
-                let payload = match event_kind {
+                let payload = match event {
                     EventKind::Message => Some(Value::str(value)),
                     EventKind::Error => Some(Value::str("error")),
                     _ => None,
                 };
-                self.deliver_action(id, event_kind, payload, writes)
+                self.deliver_action(id, event, payload, writes)
             }
             #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
             NativeEvent::SelectionChange | NativeEvent::RangeReplacement => {
@@ -744,20 +739,17 @@ where
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
                 };
-                let event_kind = if kind == NativeEvent::ControlInput {
-                    EventKind::Input
-                } else {
-                    EventKind::Change
-                };
-                if session.handler(id, event_kind).is_none() {
+                if session.handler(id, event).is_none() {
                     return Verdict::Accepted;
                 }
                 let Some((payload, input_record)) = self.control_value(id, value) else {
                     return Verdict::CommitRefused;
                 };
-                self.deliver_control_event(id, event_kind, payload, input_record, writes)
+                self.deliver_control_event(id, event, payload, input_record, writes)
             }
-            NativeEvent::SwipeRight
+            NativeEvent::Wheel
+            | NativeEvent::HistorySwipe
+            | NativeEvent::SwipeRight
             | NativeEvent::SwipeLeft
             | NativeEvent::PointerDown
             | NativeEvent::PointerMove
@@ -771,6 +763,10 @@ where
             | NativeEvent::Pan
             | NativeEvent::PanCancel
             | NativeEvent::PanRelease => {
+                #[cfg(exact_host_appkit)]
+                if kind == NativeEvent::HistorySwipe {
+                    return self.history_swipe(target, request, value, writes);
+                }
                 let Some((event_kind, args)) =
                     gesture_commit::parse_core_gesture_commit(kind, value)
                 else {
@@ -788,9 +784,6 @@ where
                 self.deliver_action_args(id, event_kind, &args, writes)
             }
             NativeEvent::Key => {
-                if !self.view.key_receiver_installed {
-                    return Verdict::AppRefused;
-                }
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;
                 };
@@ -810,12 +803,12 @@ where
                 }
                 let Some(id) = self
                     .live_native_slot(target, true)
-                    .filter(|&id| session.handler(id, EventKind::Hover).is_some())
+                    .filter(|&id| session.handler(id, event).is_some())
                 else {
                     return Verdict::Dropped;
                 };
                 let entered = kind == NativeEvent::HoverEnter;
-                self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
+                self.deliver_action(id, event, Some(Value::Bool(entered)), writes)
             }
             NativeEvent::ReorderDrop => self.dispatch_native_reorder_drop(target, value, writes),
             #[allow(unreachable_patterns)]
@@ -1368,6 +1361,9 @@ where
         Verdict::Accepted
     }
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+pub(crate) mod wheel;
 
 #[path = "input_scroll.rs"]
 pub(crate) mod input_scroll;

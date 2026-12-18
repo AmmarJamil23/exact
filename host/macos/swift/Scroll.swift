@@ -430,7 +430,7 @@ final class SceneScrollView: NSScrollView {
     }
   }
 
-  private func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
+  func canConsumeWheel(dx: CGFloat, dy: CGFloat) -> Bool {
     let range = contentView.scrollRange
     let origin = contentView.scrollPosition
     let vertical = abs(dy) >= abs(dx)
