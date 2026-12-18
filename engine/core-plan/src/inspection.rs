@@ -40,6 +40,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let mut a = Admission::default();
+    if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
+        a.count_str("layout.text-root", 1, false);
+    }
     let sources = DATA.then(|| Sources::new(p));
     let viewport = links.data.and_then(|data| data.viewport);
     let terminal_surface = links.data.and_then(|data| data.terminal_surface);
@@ -387,8 +390,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(r, 1);
         }
     }
-    // Only the kind and ordinal select a lowering. Values and ownership
-    // still need checking at each use, including implied declarations.
     let rule_key = |kind: BindingKind, id: u16| (u128::from(kind as u8) << 16) | u128::from(id);
     let mut rules = exact_core::vm::KeyTable::<(String, Option<Lower>, usize, [u16; 4])>::new();
     #[derive(Default, PartialEq)]
@@ -465,9 +466,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut native_required = native_tables::handlers(p);
     for (index, b) in p.bindings.iter().enumerate() {
         let id = exact_plan::BindingsId(index as u32);
+        let switch_size = SELECT & LISTS != 0 && implicit_control_size(&b);
         if b.kind == BindingKind::Style && !b.written {
             site(AdmissionSite::Binding(id), "style-binding.implied");
-            implied_count += 1;
+            implied_count += usize::from(!switch_size);
         }
         let s = slot(id);
         if s < next {
@@ -503,8 +505,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         {
             native_required |= native_tables::binding(&b);
         }
-        let (rule_idx, _) = rules.get_or_insert_with(rule_key(b.kind, b.id), || {
-            let key = binding_name(&b);
+        // Grouped switches share the button size ordinal. Count their rule
+        // only as implied metadata, separate from any button on the same page.
+        let key = rule_key(b.kind, b.id) | (u128::from(switch_size) << 24);
+        let (rule_idx, _) = rules.get_or_insert_with(key, || {
+            let key = if switch_size {
+                "style-binding.implied".into()
+            } else {
+                binding_name(&b)
+            };
             let rule =
                 lookup(&key).or_else(|| columns::column(&b, links.selected_columns::<SELECT>()));
             (key, rule, 0, [0u16; 4])
@@ -1145,8 +1154,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
             };
-            #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            if is_style(StyleId::ControlSize) && uikit && !sites::button_sizing(p, &n, &b) {
+            if (SELECT & LISTS != 0 || sites::BUTTON_METRICS)
+                && is_style(StyleId::ControlSize)
+                && rule.is_some()
+                && !sites::control_sizing::<SELECT>(p, &n, &b)
+            {
                 mark(location, "value.style.control_size", true);
             }
             if is_style(StyleId::ClipRule) && !sites::literal_clip_rule(p, &n, &b) {
@@ -1348,9 +1360,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         p.regions
             .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
-        cfg!(not(any(target_os = "ios", exact_no_scene_colours)))
-            && links.style_column != Some(StyleColumn::Ios)
-            && links.property_mask & LITERAL_COLOURS == 0,
+        supports_colour_roles(links.style_column) && links.property_mask & LITERAL_COLOURS == 0,
         |key| a.count_str(key, 1, true),
     );
     for (key, &n) in &a.used {

@@ -63,6 +63,7 @@ fn main() {
             "../core-link/tests/fixtures/line-clamp.contract",
         ),
         ("colour", "../core-link/tests/fixtures/colour.contract"),
+        ("live-font", "fixtures/live-font.contract"),
         ("list", "fixtures/list-product.contract"),
         (
             "display-fill",
@@ -77,10 +78,12 @@ fn main() {
         println!("cargo:rerun-if-changed={source}");
         let plan = contract::compile(&fs::read_to_string(source).unwrap())
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        let links = if name == "line-clamp" {
-            exact_core_link::emit_uikit(&plan, false, false, true, false)
-        } else {
-            exact_core_link::emit(&plan)
+        let links = match name {
+            "line-clamp" => exact_core_link::emit_uikit(&plan, false, false, true, false),
+            "live-font" => {
+                exact_core_link::emit_uikit_development(&plan, false, false, true, false)
+            }
+            _ => exact_core_link::emit(&plan),
         }
         .unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();

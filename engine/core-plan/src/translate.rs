@@ -407,7 +407,7 @@ pub(super) fn scene<const SELECT: u32>(
         }
         for binding_id in n.bindings.iter() {
             let b = p.binding(binding_id);
-            if defer_properties {
+            if defer_properties || SELECT & crate::LISTS != 0 && crate::implicit_control_size(&b) {
                 continue;
             }
             let key = binding_name(&b);

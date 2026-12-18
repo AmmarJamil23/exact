@@ -175,10 +175,12 @@ impl StyleSite {
                         (StylePropId::FONT_SIZE, _) if let Some(font) = v.named_font() => {
                             named = Some(font)
                         }
-                        (_, StyleValue::Math(id)) if prop.font_math() => {
+                        _ if prop.font_math()
+                            && let Some(input) = v.math_input() =>
+                        {
                             use crate::layout_seam::insets::{FONT_ROOT, FONT_VIEWPORT};
                             let font = environment
-                                .and_then(|e| e.font(id, body.points(), parent_font))
+                                .and_then(|e| e.font(input, body.points(), parent_font))
                                 .ok_or(MalformedStyle)?;
                             if prop == StylePropId::LINE_HEIGHT {
                                 style.apply(

@@ -447,6 +447,67 @@ fn only_a_product_with_a_switch_reaches_scene_switch() {
 }
 
 #[test]
+fn grouped_switch_leaves_button_metrics_to_authored_buttons() {
+    use super::super::button_metrics;
+    let source = r#"component App:
+  view:
+    column:
+      list listStyle="inset-grouped":
+        section:
+          row:
+            text "Planned"
+            input type="checkbox" switch checked=true disabled=true aria-label="Planned"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let admission = exact_core_link::admit_ios(&plan, false).unwrap();
+    assert!(!admission.used.contains_key("style.control_size"));
+    exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+    exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap();
+    assert!(!button_metrics::sized(&plan));
+    assert!(!exact_core_link::plan_uses_material(&plan));
+
+    let mixed = contract::compile(&format!(
+        "{source}      button \"Save\" -exact-control-size=\"small\"\n"
+    ))
+    .unwrap();
+    exact_core_link::emit_uikit(&mixed, false, false, true, false).unwrap();
+    let admission = exact_core_link::admit_ios(&mixed, false).unwrap();
+    assert_eq!(admission.used["style.control_size"], 1);
+    assert!(button_metrics::sized(&mixed));
+    assert!(exact_core_link::plan_uses_material(&mixed));
+    assert_eq!(
+        button_metrics::content(&mixed)
+            .unwrap()
+            .titles
+            .into_keys()
+            .collect::<Vec<_>>(),
+        [(1, 1)]
+    );
+
+    let size = plan
+        .bindings
+        .iter()
+        .position(|b| exact_core_plan::implicit_control_size(&b))
+        .unwrap();
+    let code = plan.code(plan.bindings.get(size).unwrap().expr);
+    let id = exact_core_plan::direct(code, exact_plan::Opcode::Str).unwrap() as usize;
+    let row = exact_schema::metrics::named(plan.strings.get(id).unwrap()).unwrap();
+    assert_eq!(row.ios, exact_schema::MetricValue::Text("unset"));
+    assert_eq!(row.web, row.ios);
+    assert_eq!(row.macos, exact_schema::MetricValue::Text("mini"));
+
+    let mut authored = plan.clone();
+    authored.bindings.to_mut()[size].written = true;
+    let mut wrong_word = plan;
+    wrong_word.strings.set(id, "small");
+    for invalid in [authored, wrong_word] {
+        assert!(exact_core_link::admit_ios(&invalid, false)
+            .unwrap_err()
+            .contains("value.style.control_size"));
+    }
+}
+
+#[test]
 fn a_switch_without_handlers_posts_through_the_shown_native_entry() {
     use super::super::captured_inputs::CapturedInputs;
     let plan = contract::compile(

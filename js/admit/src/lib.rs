@@ -138,13 +138,26 @@ fn inspect(
         bridged_e14: Vec::new(),
         guarded_probes: Vec::new(),
     };
-    let tokens = match tokenize(src) {
+    let mut tokens = match tokenize(src) {
         Ok(t) => t,
         Err(err) => {
             report.findings.push(err);
             return report;
         }
     };
+
+    if src.len() == bundle.src.len() && src.contains(':') {
+        let annotations = &locals().annotations;
+        if !annotations.is_empty() {
+            let mut end = 0;
+            tokens.retain(|tok| {
+                if let Some(&next) = annotations.get(&tok.start) {
+                    end = end.max(next);
+                }
+                tok.start >= end
+            });
+        }
+    }
 
     let mut brace_is_fn: Vec<bool> = Vec::new();
     let mut brace_is_async: Vec<bool> = Vec::new();
@@ -1011,13 +1024,43 @@ fn record_ungranted(
     }
 }
 
-/// The app's grant record is metadata. Keep its local value available to app
-/// code while removing it from the named source exports.
+const STATELESS_TIMER_ERROR: &str = "The `timers` grant is unavailable in stateless app calls. \
+    Remove `timers` and replace `setTimeout` with `after(ms, action)` in a Contract task.";
+
+/// Check grants for a stateless app entry. Keep the grant record available
+/// to app code while removing it from the named source exports.
 pub fn entry_source(
     path: &std::path::Path,
     text: &str,
     mut grants: GrantedCapabilities,
 ) -> Result<(String, GrantedCapabilities), &'static str> {
+    if grants.timers {
+        return Err(STATELESS_TIMER_ERROR);
+    }
+    let export = grant_export(path, text, &mut grants).map_err(|e| e.message)?;
+    let mut source = text.to_owned();
+    if let Some(start) = export {
+        source.replace_range(start..start + "export".len(), "      ");
+    }
+    Ok((source, grants))
+}
+
+#[derive(Debug)]
+pub struct GrantError {
+    pub range: Range<usize>,
+    pub message: &'static str,
+}
+
+/// Check the same declaration without rewriting the entry or invoking the TypeScript tools.
+pub fn check_app_grants(text: &str) -> Result<(), GrantError> {
+    grant_export("app.ts".as_ref(), text, &mut GrantedCapabilities::default()).map(|_| ())
+}
+
+fn grant_export(
+    path: &std::path::Path,
+    text: &str,
+    grants: &mut GrantedCapabilities,
+) -> Result<Option<usize>, GrantError> {
     use oxc_allocator::Allocator;
     use oxc_ast::ast::{Declaration, Expression, Statement};
     use oxc_parser::Parser;
@@ -1040,6 +1083,10 @@ pub fn entry_source(
         {
             continue;
         }
+        let error = |message| GrantError {
+            range: export.span.start as usize..export.span.end as usize,
+            message,
+        };
         let literal = match var.declarations.as_slice() {
             [d] if var.kind.is_const() => match &d.init {
                 Some(Expression::StringLiteral(s)) => s.value.as_str(),
@@ -1052,19 +1099,21 @@ pub fn entry_source(
             },
             _ => None,
         }
-        .ok_or("declare grants as a standalone export const grants = '…'")?;
+        .ok_or_else(|| error("declare grants as a standalone export const grants = '…'"))?;
         for line in literal.lines().map(str::trim) {
             match line {
                 "clock" => grants.clock = true,
-                "timers" => grants.timers = true,
+                "timers" => return Err(error(STATELESS_TIMER_ERROR)),
                 "crypto.random" => grants.crypto_random = true,
+                _ if line.split_whitespace().next() == Some("sqlite.open") => {
+                    return Err(error(
+                        "Named TypeScript sources receive only their Contract arguments and have no SQLite provider. Remove `sqlite.open` from `grants`.",
+                    ));
+                }
                 _ => {}
             }
         }
-        let start = export.span.start as usize;
-        let mut source = text.to_owned();
-        source.replace_range(start..start + "export".len(), "      ");
-        return Ok((source, grants));
+        return Ok(Some(export.span.start as usize));
     }
-    Ok((text.to_owned(), grants))
+    Ok(None)
 }

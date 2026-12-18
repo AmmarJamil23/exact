@@ -274,20 +274,19 @@ pub(crate) fn depends_on_area(value: LengthValue, calc: &CalcTable) -> bool {
     value.is_stretch() || value.reads_basis(calc)
 }
 
-// CSS Grid 2 §11.5 excludes a synthesized horizontal baseline if
-// the height of the border box depends on the track it would grow.
+// CSS Grid 2 §11.5 excludes a synthesized baseline if
+// the border box depends on the track it would grow.
 pub(crate) fn cyclic_baseline(
     style: &BoxStyle,
+    axis: usize,
     lines: Baselines,
     last: bool,
     calc: &CalcTable,
 ) -> bool {
-    let vertical = style.writing.mode.is_vertical();
-    let height = usize::from(!vertical);
-    (vertical || lines.for_alignment(last).is_none())
+    (axis == 0 || lines.for_alignment(last).is_none())
         && [style.size, style.min_size, style.max_size]
             .iter()
-            .any(|size| depends_on_area(size[height], calc))
+            .any(|size| depends_on_area(size[axis], calc))
 }
 
 pub(crate) fn item_alignment(
@@ -696,7 +695,18 @@ impl ItemGeometry {
         Ok((size.map(|s| s.min(max).max(min)), limits))
     }
 
-    /// Baseline from the item's logical start and whether the
+    fn baseline_preference(&self, axis: usize) -> Option<bool> {
+        if self.margin[axis].contains(&None) {
+            return None;
+        }
+        match self.align[axis] {
+            AlignSelf::Baseline => Some(false),
+            AlignSelf::LastBaseline => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Baseline from the item's edge at grid start and whether the
     /// sharing group is keyed by the last spanned track (CSS Align 3 §9).
     pub fn baseline(
         &self,
@@ -705,34 +715,8 @@ impl ItemGeometry {
         size: LayoutUnit,
         lines: Baselines,
     ) -> Option<(LayoutUnit, bool)> {
-        let last = match self.align[axis] {
-            AlignSelf::Baseline => false,
-            AlignSelf::LastBaseline => true,
-            _ => return None,
-        };
-        if self.margin[axis].contains(&None) {
-            return None;
-        }
-        let child = self.space.writing;
-        let physical = axis ^ usize::from(parent.mode.is_vertical());
-        let (offset, reversed) = if physical == 1 {
-            (
-                lines.horizontal(parent.mode, child.mode, size, last),
-                parent.reversed_physical_axes()[1],
-            )
-        } else if child.mode.is_vertical() {
-            let line = lines.for_alignment(last);
-            (
-                line.unwrap_or(size),
-                parent.reversed_physical_axes()[0] != child.reversed_physical_axes()[0],
-            )
-        } else {
-            return None;
-        };
-        Some((
-            if reversed { size - offset } else { offset },
-            last ^ reversed,
-        ))
+        let last = self.baseline_preference(axis)?;
+        Some(lines.in_axis(parent, axis, self.space.writing.mode, size, last))
     }
 
     pub fn offset(&self, axis: usize, child_size: LayoutUnit) -> i64 {
@@ -778,7 +762,6 @@ pub(super) fn ratio_column_inline(
 /// still needs the containing inline size for padding on either writing axis.
 pub(super) fn inline_content(space: &ConstraintSpace, epoch: Epoch) -> IntrinsicInput {
     IntrinsicInput {
-        percent_basis: [space.padding_basis(), space.percent_basis[1]],
         definite_block: space.fixed[1].map(|v| v.0),
         ignore_preferred_inline_size: true,
         ignore_inline_bounds: true,
@@ -875,15 +858,32 @@ impl GridFrame {
         index: usize,
     ) -> Result<ItemGeometry, UnitDiagnostic> {
         let mut geometry = self.item_geometry(ctx, item, None)?;
-        if let Some(ColumnInput::RowFit { row, inline }) = self.next_column(index).map(|c| c.input)
-        {
+        let input = self.next_column(index).map(|c| c.input);
+        if !geometry.space.orthogonal_flow || geometry.baseline_preference(1).is_some() {
+            return Ok(geometry);
+        }
+        let style = ctx.tree.style(item.node);
+        let calc = ctx.tree.calc_table();
+        if let Some(ColumnInput::RowFit { row, inline }) = input {
             if row == geometry.size[1] {
-                geometry.keep_review_fit(
-                    ctx.tree.style(item.node),
-                    inline,
-                    ctx.tree.calc_table(),
-                )?;
+                geometry.keep_review_fit(style, inline, calc)?;
             }
+        } else if geometry.baseline_preference(0).is_some()
+            && orthogonal_stretch(style, geometry.align[1], geometry.margin[1])
+            && orthogonal_fit_reads_edges(style, calc)
+            && self.axes[1]
+                .as_ref()
+                .unwrap()
+                .fixed_maximum(&self.range(item, 1))
+                == Some(geometry.size[1])
+        {
+            // Fixed columns skip contribution measurement. A baseline item
+            // still fits the row with cyclic edges before the column is known.
+            let fit = self.item_geometry(ctx, item, Some(0))?.space;
+            geometry.space.percent_basis[1] = None;
+            geometry.space.available[0] = fit.available[0];
+            geometry.space.fixed[0] = fit.fixed[0];
+            geometry.space.stretch_fit[0] = fit.stretch_fit[0];
         }
         Ok(geometry)
     }

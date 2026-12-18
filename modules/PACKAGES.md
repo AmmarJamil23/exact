@@ -36,7 +36,7 @@ refuses a call on those targets with `contract-module-target-unsupported`.
 | [`@exact/notifications`](#exactnotifications) | Local reminders | `scheduleLocal` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
-| [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | Sign-ins fail at runtime |
+| [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | Sign-in requires the provider's browser SDK |
 | [`@exact/webview`](#exactwebview) | Web view storage partitions | Refused |
 
 Contract imports a package's operations and result shapes. It cannot
@@ -253,8 +253,20 @@ Records audio from the microphone and takes photos with the camera.
 | `stopAudioRecording` | none | `RecordingOutput` | `media.microphone` |
 | `takePhoto` | none | `string` | `media.camera` |
 
-`RecordingOutput` is `{ durationMs: number, fragmentedMp4: bool }`. On
-the web, `takePhoto` returns a `blob:` URL for the photo. For the
+`RecordingOutput` is `{ durationMs: number, fragmentedMp4: bool, path: string? }`.
+On the web, match `result.path` and pass the string in `some(path)` to a
+`local/` provider. Each finished clip has its own `app:/tmp/` file.
+Cancelling before the microphone opens yields no file.
+
+Declare `requires fs.read` in the provider's `module.contract` and add
+`"fs.read app:/tmp"` to the app's `grants`. In `implementation({storage})`,
+`await storage.fs.readFile(path)` returns a fresh `ArrayBuffer` on each
+attempt. To discard the clip, declare `requires fs.write`, grant
+`"fs.write app:/tmp"` and call `await storage.fs.rm(path)`. The session
+drops any remaining clips when it ends. A path cannot reopen a clip after
+a reload.
+
+On the web, `takePhoto` returns a `blob:` URL for the photo. For the
 microphone, add `NSMicrophoneUsageDescription` under `apple.permissions`
 and `android.permission.RECORD_AUDIO` under `permissions`. For the camera,
 add `NSCameraUsageDescription` and `android.permission.CAMERA`. Not on
@@ -325,12 +337,17 @@ identity token for the app's server.
 userId: string }`, where `provider` is `"apple"` or `"google"`. Pass a new
 nonce of 16 to 256 bytes to each sign-in. The Apple operations need
 `apple.clientId` under `config["@exact/sign-in"]`, and the Google operation
-needs `google.serverClientId`. Android refuses `signInWithApple` and
-`getAppleCredentialState` with `contract-module-target-unsupported`. On the
-web, `signInWithApple` and `signInWithGoogle` pass `exact check` but fail
-at runtime with `ClientIdGrantDenied`, because the web provider does not
-receive these settings; `getAppleCredentialState` returns `"not-found"`.
-Not on Linux.
+needs `google.serverClientId` in the same object.
+
+On the web, load Sign in with Apple JS (`AppleID.auth`) or Google Identity
+Services (`google.accounts.id`) before calling the corresponding operation.
+The page includes the client ID for each provider the app uses. A sign-in
+call fails with `Unavailable` if its SDK is missing.
+`getAppleCredentialState` reports `"authorized"` for a user who signed in
+with Apple in this session and `"not-found"` for an unknown user.
+
+Android refuses `signInWithApple` and `getAppleCredentialState` with
+`contract-module-target-unsupported`. Not on Linux.
 
 ### `@exact/webview`
 

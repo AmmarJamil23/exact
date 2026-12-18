@@ -18,6 +18,10 @@ use exact_core_plan::{
 mod development;
 mod fonts;
 mod grid;
+mod layout;
+pub(crate) use exact_core_plan::literal_value;
+use layout::driver;
+pub use layout::layout_link;
 mod native;
 use exact_core_plan::AdmissionHost;
 pub use native::{
@@ -366,59 +370,6 @@ pub fn boot_at_with_facts(
     admitted.boot_with_facts(inputs, space, location, now, host_facts)
 }
 
-/// The layout driver a plan's product links, as the path the generated links name.
-/// Each solver is linked where a display form names it: a literal's keyword, or a
-/// closed alternative of a computed binding. An open domain names them all.
-pub fn layout_link(p: &Plan) -> &'static str {
-    let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
-    let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    driver(p, flex, grid, buttons, false)
-}
-
-/// Of the flex solver's drivers the plan takes one whose frames lay a column out again from
-/// the layout it kept only where a container of it may be a column.
-fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool, tier2: bool) -> &'static str {
-    if !exact_core_plan::needs_layout(p) {
-        return "None";
-    }
-    if flex && !exact_core_plan::flex_columns(p) {
-        return match (tier2, grid, buttons) {
-            (false, true, true) => {
-                "Some(exact_core_layout::driver_grid_rows_buttons_without_inline)"
-            }
-            (false, true, false) => "Some(exact_core_layout::driver_grid_rows_without_inline)",
-            (false, false, true) => "Some(exact_core_layout::driver_rows_buttons_without_inline)",
-            (false, false, false) => "Some(exact_core_layout::driver_rows_without_inline)",
-            (true, true, true) => "Some(exact_core_layout::driver_grid_rows_buttons_tier2)",
-            (true, true, false) => "Some(exact_core_layout::driver_grid_rows_tier2)",
-            (true, false, true) => "Some(exact_core_layout::driver_rows_buttons_tier2)",
-            (true, false, false) => "Some(exact_core_layout::driver_rows_tier2)",
-        };
-    }
-    match (tier2, grid, flex, buttons) {
-        (false, true, true, true) => "Some(exact_core_layout::driver_all_without_inline)",
-        (false, true, true, false) => "Some(exact_core_layout::driver_grid_flex_without_inline)",
-        (false, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_without_inline)",
-        (false, true, false, false) => "Some(exact_core_layout::driver_grid_without_inline)",
-        (false, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_without_inline)",
-        (false, false, true, false) => "Some(exact_core_layout::driver_flex_without_inline)",
-        (false, false, false, true) => {
-            "Some(exact_core_layout::driver_block_buttons_without_inline)"
-        }
-        (false, false, false, false) => "Some(exact_core_layout::driver_block_without_inline)",
-        (true, true, true, true) => "Some(exact_core_layout::driver_all_tier2)",
-        (true, true, true, false) => "Some(exact_core_layout::driver_grid_flex_tier2)",
-        (true, true, false, true) => "Some(exact_core_layout::driver_grid_buttons_tier2)",
-        (true, true, false, false) => "Some(exact_core_layout::driver_grid_tier2)",
-        (true, false, true, true) => "Some(exact_core_layout::driver_flex_buttons_tier2)",
-        (true, false, true, false) => "Some(exact_core_layout::driver_flex_tier2)",
-        (true, false, false, true) => "Some(exact_core_layout::driver_block_buttons_tier2)",
-        (true, false, false, false) => "Some(exact_core_layout::driver_block_tier2)",
-    }
-}
-
-pub(crate) use exact_core_plan::literal_value;
-
 // The Android build uses the general emitters. Its compiled configuration
 // selects the canvas tables. An explicit terminal or Apple target takes precedence.
 fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
@@ -530,13 +481,13 @@ fn emit_for_with_sites(
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }
-    let clipboard_writer = matches!(
+    let native_host = matches!(
         host,
         AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    ) && exact_core_plan::clipboard_writer_required(p);
+    );
+    let clipboard_writer = native_host && exact_core_plan::clipboard_writer_required(p);
     base_links = base_links.with_clipboard_writer(clipboard_writer);
-    let wakelock = matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas)
-        && exact_core_plan::wakelock_required(p);
+    let wakelock = native_host && exact_core_plan::wakelock_required(p);
     base_links = base_links.with_wakelock(wakelock);
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
@@ -545,15 +496,16 @@ fn emit_for_with_sites(
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    let layout = if terminal_surface {
-        "Some(exact_core_layout::driver_terminal)"
+    let (layout, layout_mask) = if terminal_surface {
+        ("Some(exact_core_layout::driver_terminal)", 0)
     } else {
         driver(p, flex, grid, buttons, tier2)
     };
-    let routes = if p.router.is_some() {
-        "Some(exact_core_plan::ROUTES)"
-    } else {
-        "None"
+    let uses_data = exact_core_plan::uses_data(p, &admission.used);
+    let routes = match (p.router.is_some(), uses_data) {
+        (false, _) => "None",
+        (true, true) => "Some(exact_core_plan::ROUTES)",
+        (true, false) => "Some(exact_core_plan::RouteLinks::selected::<false>())",
     };
     let run = if session {
         "Some(exact_core_eval::run)"
@@ -660,7 +612,6 @@ fn emit_for_with_sites(
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
     }
-    let uses_data = exact_core_plan::uses_data(p, &admission.used);
     let mut data = "None".to_owned();
     if uses_data {
         let local = p
@@ -768,7 +719,7 @@ fn emit_for_with_sites(
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = choices & DISPLAY_CHOICES;
+    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES);
     if clipboard_writer {
         property_mask |= exact_core_plan::CLIPBOARD_WRITER;
     }
@@ -887,7 +838,7 @@ fn style_entries(
     let mut insets = false;
     let mut font_math = false;
     let mut box_math = false;
-    let mut math_ids: Vec<(u32, Option<style::math::Combine>)> = Vec::new();
+    let mut math_sources = Vec::new();
     let mut math_roots: Vec<u16> = Vec::new();
     let mut math_ops: Vec<exact_core_layout::math::MathOp> = Vec::new();
     let mut metrics = BTreeSet::new();
@@ -946,32 +897,21 @@ fn style_entries(
                 Some(Declaration::Set(StyleValue::Rem(_)))
             );
         }
-        let mut link_math = |orig_id, combine: Option<style::math::Combine>, insets: &mut bool| {
+        let mut link_math = |source: style::math::Source, insets: &mut bool| {
             if style_operand(id).is_some_and(|prop| prop.font_math()) {
                 font_math = true;
                 *insets = true;
             } else {
                 box_math = true;
             }
-            let local_id =
-                if let Some(pos) = math_ids.iter().position(|&id| id == (orig_id, combine)) {
-                    (pos + 1) as u32
-                } else {
-                    let dim = style::math::dimension(orig_id)?;
-                    let start = math_ops.len();
-                    let root = style::math::lower_dimension(&dim, &mut math_ops)?;
-                    if style::math::reads_env(&math_ops[start..]) {
-                        *insets = true;
-                    }
-                    let root = match combine {
-                        Some(op) => op.apply(&mut math_ops, root)?,
-                        None => root,
-                    };
-                    math_ids.push((orig_id, combine));
-                    math_roots.push(root);
-                    math_ids.len() as u32
-                };
-            Some(local_id)
+            if let Some(pos) = math_sources.iter().position(|s| *s == source) {
+                return Some((pos + 1) as u32);
+            }
+            let start = math_ops.len();
+            math_roots.push(source.lower(&mut math_ops)?);
+            *insets |= style::math::reads_env(&math_ops[start..]);
+            math_sources.push(source);
+            Some(math_sources.len() as u32)
         };
         let mut render_decl = |d: Declaration| -> Option<String> {
             body |= matches!(d, Declaration::Set(StyleValue::Rem(_)));
@@ -994,7 +934,7 @@ fn style_entries(
                     format!("Set(Inset(exact_core::style_ir::{v:?}))")
                 }
                 Declaration::Set(StyleValue::Math(orig_id)) => {
-                    let local_id = link_math(orig_id, None, &mut insets)?;
+                    let local_id = link_math(style::math::Source::Dimension(orig_id, None), &mut insets)?;
                     format!("Set(Math({local_id}))")
                 }
                 Declaration::Set(v) => format!("Set({v:?})"),
@@ -1116,7 +1056,10 @@ fn style_entries(
             };
             Some(expr)
         };
-        if exact_core_plan::unread_style(id) || exact_core_plan::visibility::declaration(&b) {
+        if exact_core_plan::unread_style(id)
+            || exact_core_plan::implicit_control_size(&b)
+            || exact_core_plan::visibility::declaration(&b)
+        {
             continue;
         }
         styled = true;
@@ -1248,9 +1191,7 @@ fn style_entries(
                     for term in style::open_lengths(p, &b, parse_fn)? {
                         let (prefix, suffix, subtract) = (term.prefix, term.suffix, term.subtract);
                         table_choices.insert(binding);
-                        let root =
-                            u16::try_from(link_math(term.id, Some(term.combine), &mut insets)?)
-                                .ok()?;
+                        let root = u16::try_from(link_math(term.source, &mut insets)?).ok()?;
                         open_values.insert(format!(
                             "if b.id == {} && b.written == {} {{ if let Some(px) = exact_core_plan::math_px(v, {prefix:?}, {suffix:?}, {subtract}) {{ return Some(Set(MathPx({root}, px))); }} }}",
                             b.id, b.written
@@ -1483,7 +1424,7 @@ fn style_entries(
     };
     let font_math = selected(
         font_math,
-        "Some(|id, vp, body, parent| MATH_TABLE.font(id, vp, body, parent))",
+        "Some(|id, px, vp, body, parent| MATH_TABLE.font(id, px, vp, body, parent))",
     );
     let insets = selected(insets, "Some(exact_core::layout_seam::enable_insets)");
     let typography = typography_fn.map_or_else(|| "None".into(), |f| format!("Some({f})"));

@@ -508,3 +508,93 @@ fn eager_percentage_height_reads_only_the_enclosing_item() {
     let gaps = admit(&wire).unwrap().missing;
     assert_eq!(gaps.get("list.row-percentage-height"), Some(&1), "{gaps:?}");
 }
+
+#[test]
+fn eager_flex_width_requires_room_for_every_item() {
+    let source = r#"component App:
+  state wide = true
+  view:
+    row width=120:
+      list listStyle="none" flex=1 min-width=0 height=40:
+        view height=80
+      view width=80
+"#;
+    let reject = |s: &str| {
+        let gaps = admit(&compile(s)).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{s}: {gaps:?}");
+    };
+    for s in [source.to_owned(), source.replace(" min-width=0", "")] {
+        assert!(admit(&compile(&s)).unwrap().missing.is_empty(), "{s}");
+    }
+    for row in [
+        "width=0",
+        "width=80",
+        "width=(wide ? 120 : 0)",
+        "width=120 max-width=80",
+        "width=120 padding-left=40",
+        "width=120 gap=40",
+        "width=120 border-left-style=\"solid\" border-left-width=40",
+    ] {
+        reject(&source.replace("width=120", row));
+    }
+    for list in [
+        "flex=0",
+        "flex=1 width=0",
+        "flex=1 max-width=0",
+        "flex=1 margin-right=40",
+        "flex=1 position=\"absolute\"",
+        "flex-grow=(wide ? 1 : 0) flex-basis=0",
+    ] {
+        reject(&source.replace("flex=1", list));
+    }
+    for sibling in [
+        "view",
+        "view width=(wide ? 80 : 120)",
+        "view width=80 min-width=120",
+        "view flex=1",
+        "view flex=1 min-width=0 flex-basis=120",
+        "if wide:\n        view width=120",
+        "for i in range(2) key=i:\n        view width=60",
+    ] {
+        reject(&source.replace("view width=80", sibling));
+    }
+    let pair = source.replace("view width=80", "view flex=1 min-width=0");
+    reject(&pair.replace("width=120", "width=0.015625"));
+    reject(&pair.replace("row width=120", "row"));
+    reject(
+        r#"component App:
+  view:
+    view width=0:
+      row:
+        list listStyle="none" flex=1 min-width=0 height=40:
+          view height=80
+"#,
+    );
+}
+
+#[test]
+fn eager_flex_width_excludes_component_siblings_and_themed_sizes() {
+    let source = r#"component App:
+  view:
+    row width="120px":
+      list listStyle="none" flex=1 min-width=0 height=40:
+        view height=80
+"#;
+    let plan = compile(source);
+    assert!(admit(&plan).unwrap().missing.is_empty());
+    let mut themed = exact_plan::builder::PlanBuilder::from_plan(plan);
+    themed.theme_token("120px", "", "0px", 1, &[]);
+    let calls = compile(&format!(
+        r#"{source}      Extra(n=1)
+      Extra(n=2)
+component Extra(n: number):
+  view:
+    text `item ${{n}}`
+"#
+    ));
+    assert_eq!(calls.component_uses.len(), 2);
+    for p in [calls, themed.finish().unwrap()] {
+        let gaps = admit(&p).unwrap().missing;
+        assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{gaps:?}");
+    }
+}

@@ -802,11 +802,7 @@ fn classify_plan(
             None,
         );
     }
-    if plan
-        .bindings
-        .iter()
-        .any(|b| b.kind == BindingKind::Style && b.id == exact_schema::StyleId::ControlSize as u16)
-    {
+    if exact_core_plan::needs_button_metrics(plan) {
         push(reasons, "button_metrics_required", "A literal -exact-control-size needs a per-app archive with the button metrics for this plan.", Some("app.contract"), None);
     }
     if exact_core_link::plan_uses_material(plan)
