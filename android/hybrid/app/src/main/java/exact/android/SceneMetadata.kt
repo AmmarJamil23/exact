@@ -43,7 +43,7 @@ data class SceneEntry(
 )
 
 internal fun accessibilityClassNameOf(node: SceneNode): String = when (node.role) {
-    ROLE_BUTTON, ROLE_LINK, ROLE_MENUITEM -> "android.widget.Button"
+    ROLE_BUTTON, ROLE_MENUITEM -> "android.widget.Button"
     ROLE_TEXTBOX, ROLE_SEARCHBOX -> "android.widget.EditText"
     ROLE_CHECKBOX, ROLE_MENUITEM_CHECKBOX -> "android.widget.CheckBox"
     ROLE_SWITCH -> "android.widget.Switch"
@@ -54,7 +54,7 @@ internal fun accessibilityClassNameOf(node: SceneNode): String = when (node.role
     ROLE_TAB -> "android.widget.TabWidget"
     ROLE_LIST, ROLE_LISTBOX, ROLE_MENU -> "android.widget.ListView"
     ROLE_IMAGE -> "android.widget.ImageView"
-    ROLE_HEADING, ROLE_TEXT -> "android.widget.TextView"
+    ROLE_HEADING, ROLE_LINK, ROLE_TEXT -> "android.widget.TextView"
     else -> when {
         node.isEditable -> "android.widget.EditText"
         node.isPressable -> "android.widget.Button"
@@ -79,6 +79,7 @@ internal fun isCheckableAccessibilityRole(role: Int): Boolean = when (role) {
 
 internal fun applyAccessibilityNodeRoleAndRange(info: AccessibilityNodeInfo, node: SceneNode) {
     info.className = accessibilityClassNameOf(node)
+    if (node.role == ROLE_LINK) info.extras.putString("AccessibilityNodeInfo.roleDescription", "link")
     info.isHeading = node.role == ROLE_HEADING
     info.isSelected = node.isAxSelected || node.isAxPressed
     val checkable = isCheckableAccessibilityRole(node.role) || node.isAxChecked

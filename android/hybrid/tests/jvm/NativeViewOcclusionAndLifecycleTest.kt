@@ -1,7 +1,9 @@
 package exact.android
 
+import android.content.Context
 import android.view.Choreographer
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
@@ -56,6 +58,7 @@ internal object NativeViewOcclusionAndLifecycleTest {
         testBackdropPlanSinglePassAncestorGroupOpacity()
         testBackdropPlanAncestorGeometryMasks()
         testTargetLevelDisabledSemanticsParity()
+        testVirtualLinkRoleAndActivation()
         testNestedTinyScaleContainerHitTest()
         testZeroWidthAndClippedSplitColumnAccessibilityHitTest()
         testDeferredSyncReplayOnFlushAndDiscard()
@@ -507,6 +510,49 @@ internal object NativeViewOcclusionAndLifecycleTest {
         requireTrue(!p5.layers[0].fullCoverage && p5.layers[0].relMatrix != null) {
             "rotated ancestor emits relMatrix for exact oriented backdrop draw"
         }
+    }
+
+    private fun testVirtualLinkRoleAndActivation() {
+        val view = ExactCanvasView(Context()).apply { setSizeForTest(200, 200) }
+        val scene = SceneState().apply { roots = intArrayOf(1) }
+        addNode(scene, 1, children = intArrayOf(2))
+        val target = addNode(scene, 2, parentId = 1, kind = KIND_PRESSABLE).apply {
+            generation = 7
+            label = "Open details"
+        }
+        val presses = mutableListOf<Triple<Long, Int, Int>>()
+        val ax = CanvasAccessibility(
+            view, scene, GestureController(),
+            onPress = { rev, id, gen -> presses.add(Triple(rev, id, gen)) },
+            onScrollAction = { _, _ -> },
+        )
+        fun verify(role: Int, flags: Int, clickable: Boolean, pointerNone: Boolean = false) {
+            target.role = role
+            target.flags = flags
+            target.textFlags = if (pointerNone) 32 else 0
+            scene.revision++
+            val info = checkNotNull(ax.createAccessibilityNodeInfo(target.id))
+            val isLink = role == ROLE_LINK
+            val description = info.extras.getString("AccessibilityNodeInfo.roleDescription")
+            requireEquals(if (isLink) "android.widget.TextView" else "android.widget.Button", info.className, "class")
+            requireEquals(if (isLink) "link" else null, description, "role description")
+            requireEquals("Open details", info.contentDescription, "label")
+            requireEquals((flags and FLAG_DISABLED) == 0, info.isEnabled, "enabled")
+            requireEquals(clickable, info.isClickable, "clickable")
+            requireEquals(clickable, info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }, "click action")
+            presses.clear()
+            requireEquals(clickable, ax.performAction(target.id, AccessibilityNodeInfo.ACTION_CLICK, null), "activation")
+            val expected = if (clickable) listOf(Triple(scene.revision, 2, 7)) else emptyList()
+            requireEquals(expected, presses, "owner presses")
+        }
+
+        verify(ROLE_LINK, FLAG_PRESSABLE, true)
+        verify(ROLE_LINK, FLAG_PRESSABLE or FLAG_DISABLED, false)
+        verify(ROLE_LINK, FLAG_PRESSABLE, false, pointerNone = true)
+        verify(ROLE_LINK, 0, false)
+        verify(ROLE_BUTTON, FLAG_PRESSABLE, true)
+        verify(ROLE_MENUITEM, FLAG_PRESSABLE, true)
+        verify(ROLE_NONE, FLAG_PRESSABLE, true)
     }
 
     private fun testTargetLevelDisabledSemanticsParity() {
