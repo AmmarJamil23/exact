@@ -1037,12 +1037,10 @@ compile_host() {
         fi
     fi
     # The default activity base is a compile-time Kotlin type alias.
-    rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class"
+    rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \
+        "$stage/classes/exact/android/LinkRoleStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
-    if [ "$has_link_role" = 0 ]; then
-        rm -f "$stage/classes/exact/android/LinkRoleStubKt.class"
-    fi
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi
