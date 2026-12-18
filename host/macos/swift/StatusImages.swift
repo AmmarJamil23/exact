@@ -39,10 +39,7 @@ func macStatusImage(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> 
 private func statusVector(_ view: NSView) -> NSImage? {
   let size = view.bounds.size
   guard size.width > 0, size.height > 0, let layer = view.layer,
-    let context = CGContext(
-      data: nil, width: 36, height: 36, bitsPerComponent: 8,
-      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    let context = macBitmapContext(36, 36)
   else { return nil }
   view.layoutSubtreeIfNeeded()
   let scale = 36 / max(size.width, size.height)

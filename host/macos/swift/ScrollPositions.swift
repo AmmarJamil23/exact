@@ -1,5 +1,7 @@
 extension ScrollPositionWrites {
-  @MainActor func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {
+  @MainActor func apply(
+    _ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>, inertChanged: Bool = false
+  ) {
     guard let snapshot = host.snapshot else { return }
     for row in writes {
       guard let scroll = host.views[row.node] as? SceneScrollView,
@@ -20,7 +22,9 @@ extension ScrollPositionWrites {
     guard let pending = host.deferredWrites.views, pending.count > 0 else { return }
     let entriesChanged = revision.header.tables & (1 << SceneTable.entry.rawValue) != 0
     for case let scroll as SceneScrollView in pending.keyEnumerator().allObjects
-    where entriesChanged || revision.header.whole != 0 || touched.contains(scroll.nodeId) {
+    where entriesChanged || revision.header.whole != 0 || inertChanged
+      || touched.contains(scroll.nodeId)
+    {
       host.deferredWrites.resume(scroll)
     }
   }

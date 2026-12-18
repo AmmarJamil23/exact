@@ -474,7 +474,7 @@ final class MacRowImages {}
 class MacChoiceBox: SceneBoxView {}
 final class AppSceneControl: SceneControlView {}
 
-final class SceneTextView: SceneIdentifiedView {
+final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   struct Label { var runs = MacInlineRuns() }
   var label: Label?
   var axHidden = false
@@ -598,7 +598,7 @@ func applyAppBoxShadow(_ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: Sess
 func syncEntryVisibility(in s: Snapshot) {}
 func syncAppMenuCommands(
   _ h: SessionView, _ s: Snapshot, _ r: Revision, whole: Bool, changed: Set<UInt32>,
-  removed: [UInt32], reordered: Bool
+  removed: [UInt32], reordered: Bool, inertChanged: Bool = false
 ) {}
 func syncAppToolbarChrome(
   _ h: SessionView, _ s: Snapshot, _ r: Revision, whole: Bool, changed: Set<UInt32>,
@@ -620,7 +620,9 @@ struct MacDeferredWrites {
 }
 struct ScrollPositionWrites {
   init(_ revision: Revision, _ snapshot: Snapshot) {}
-  func apply(_ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>) {}
+  func apply(
+    _ host: SessionView, _ revision: Revision, _ touched: Set<UInt32>, inertChanged: Bool = false
+  ) {}
 }
 func drainMacWorldCommands(_ h: SessionView) {}
 func snapshotDocumentTitle(_ h: SessionView, _ s: Snapshot) -> String { "" }
