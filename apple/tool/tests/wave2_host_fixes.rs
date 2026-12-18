@@ -1227,7 +1227,7 @@ fn detail_search_keeps_a_push_visible_across_result_replacement() {
     let start = navigation.find("  func barsMoving()").unwrap();
     let end = start + navigation[start..].find("\n  }").unwrap() + 4;
     let text = format!(
-        "{}\nextension SessionView {{\n{}\n}}\n",
+        "{}\nextension SessionView {{\n{}\n}}\n@inline(__always) private func isRefreshControlHook<T: UIView>(_: T, _: UIView) -> Bool {{ false }}\n",
         fs::read_to_string(&source).unwrap(),
         &navigation[start..end]
     );

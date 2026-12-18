@@ -998,7 +998,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     let wrap = UIView(frame: CGRect(origin: .zero, size: view.frame.size))
     wrap.backgroundColor = .clear
     view.removeFromSuperview()
-    view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    if !syncNativeAccessoryMaskHook(session, view, true) {
+      view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
     view.frame = CGRect(origin: .zero, size: view.frame.size)
     wrap.addSubview(view)
     #if APPEARANCE
@@ -1018,7 +1020,11 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       tabController?.bottomAccessory = nil
     }
     if let view = accessoryView {
-      view.autoresizingMask = []
+      if let session = sessionView {
+        if !syncNativeAccessoryMaskHook(session, view, false) { view.autoresizingMask = [] }
+      } else {
+        view.autoresizingMask = []
+      }
       view.removeFromSuperview()
     }
     #if APPEARANCE
@@ -1089,3 +1095,7 @@ extension SessionView {
     TabBarHost.detach(from: self)
   }
 }
+
+@inline(__always) private func syncNativeAccessoryMaskHook<T: UIView>(
+  _: T, _: UIView, _: Bool
+) -> Bool { false }
