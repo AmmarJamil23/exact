@@ -3,7 +3,11 @@ use super::{macos_target_triple, prebuilt, select, MacosAppConfig, PresentedApp}
 use serde_json::{json, Value};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 use sha2::Digest;
-use std::{fs, path::Path, time::SystemTime};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 pub(super) fn requirements(
     app: &PresentedApp,
@@ -91,18 +95,16 @@ pub(super) fn seal(dir: &Path, executable: &Path, manifest: &Value) -> Result<()
 }
 
 pub(super) fn record(
-    cache: &Path,
+    stage: &Path,
     mut report: Value,
     action: &str,
     plan: &str,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     report["action"] = json!(action);
     report["plan"] = json!(plan);
-    let file = tempfile::NamedTempFile::new_in(cache).map_err(|e| e.to_string())?;
-    fs::write(file.path(), report.to_string()).map_err(|e| e.to_string())?;
-    file.persist(cache.join("host-decision.json"))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let path = stage.join("host-decision.json");
+    fs::write(&path, report.to_string()).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 // Local freshness only. The device, inode and change time also catch replacements
@@ -167,7 +169,7 @@ pub(super) fn snapshot(
     inputs: &str,
     started: SystemTime,
 ) -> Option<(String, Value)> {
-    use std::{env, path::PathBuf};
+    use std::env;
     let root = super::root();
     let archive = work
         .join("rust-core-dynamic")

@@ -103,15 +103,14 @@ fn install(from: &Path, to: &Path, existed: bool) -> std::io::Result<()> {
     }
 }
 
-/// All artifacts are siblings. On an error, reverse each completed rename
+/// Each pair names a staged artifact and its destination directory. On an error, reverse each completed rename
 /// while the previous generation is still available in the staging directory.
 pub(super) fn publish(
     stage: tempfile::TempDir,
-    dest: &Path,
-    artifacts: &[&Path],
+    artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
     let mut paths: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for from in artifacts {
+    for &(from, dest) in artifacts {
         if from.parent() != Some(stage.path()) {
             return Err("release artifact is outside its staging directory".into());
         }

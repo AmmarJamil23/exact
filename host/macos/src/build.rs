@@ -392,7 +392,7 @@ pub fn build_artifacts(
         crate::reader::documents(&compiled.plan, &app_dir, compiled.origin_envelope.is_some())
             .map_err(BuildError::Admission)?;
     build_compiled(
-        &app_dir, config, options, compiled, release, None, documents,
+        &app_dir, config, options, compiled, release, None, documents, None,
     )
     .map_err(BuildError::Tool)
 }
@@ -411,6 +411,7 @@ fn build_compiled(
     release: &ReleaseOptions<'_>,
     generation: Option<u64>,
     documents: Vec<(usize, String)>,
+    decision: Option<(&Path, serde_json::Value)>,
 ) -> Result<(MacosProduct, Option<MacosPackage>), String> {
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
     let plan_digest = sha256_hex(origin_envelope.as_deref().unwrap_or(&plan_bytes));
@@ -980,17 +981,23 @@ fn build_compiled(
             )
         })
         .transpose()?;
-    let mut artifacts = vec![product.bundle.as_path()];
+    let dest = out_dir.as_path();
+    let mut artifacts = vec![(product.bundle.as_path(), dest)];
     if let Some(zip) = &product.dsym_archive {
-        artifacts.push(zip);
+        artifacts.push((zip, dest));
     }
     if let Some(pkg) = &image {
-        artifacts.push(&pkg.dmg);
+        artifacts.push((&pkg.dmg, dest));
     }
     if release.export_host_pack {
-        artifacts.push(&pack_dir);
+        artifacts.push((&pack_dir, dest));
     }
-    publish::publish(stage, &out_dir, &artifacts)?;
+    let record;
+    if let Some((cache, report)) = decision {
+        record = compatibility::record(stage_root, report, "dedicated", &product.plan_digest)?;
+        artifacts.push((&record, cache));
+    }
+    publish::publish(stage, &artifacts)?;
     product.bundle = out_dir.join(format!("{exec_name}.app"));
     product.executable = product.bundle.join("Contents/MacOS").join(exec_name);
     product.dsym_archive = product
@@ -1117,8 +1124,8 @@ pub fn build_dev_generation_observing(
             &ReleaseOptions::default(),
             generation,
             documents,
+            Some((cache_dir, report)),
         )?;
-        compatibility::record(cache_dir, report, "dedicated", &product.plan_digest)?;
         return Ok(product);
     }
 
@@ -1292,7 +1299,7 @@ pub fn build_dev_generation_observing(
             run_swift(&args, &work_dir).map_err(|e| format!("compile macOS dev host: {e:?}"))?;
 
             compatibility::seal(&staged, &stage_exec, &manifest)?;
-            publish::publish(stage, &templates, &[&staged])?;
+            publish::publish(stage, &[(&staged, &templates)])?;
         }
         if let Some((key, _)) = snapshot(&host_key) {
             let _ = fs::write(current.join(".validated"), key);
@@ -1305,18 +1312,23 @@ pub fn build_dev_generation_observing(
         Some(result) if mismatch.is_none() => result?,
         _ => prepare()?,
     };
-    drop(lock);
-    publish::publish(stage, cache_dir, &[&candidate_bundle])?;
-
-    let host_exec = target_bundle.join("Contents/MacOS/ExactDevHost");
-    let executable_bytes = fs::metadata(&host_exec).map_err(|e| e.to_string())?.len();
-    let bundle_bytes = directory_bytes(&target_bundle).map_err(|e| e.to_string())?;
+    let executable = "Contents/MacOS/ExactDevHost";
+    let executable_bytes = fs::metadata(candidate_bundle.join(executable))
+        .map_err(|e| e.to_string())?
+        .len();
+    let bundle_bytes = directory_bytes(&candidate_bundle).map_err(|e| e.to_string())?;
     let action = if mismatch.is_none() {
         "reused"
     } else {
         "rebuilt"
     };
-    compatibility::record(cache_dir, report, action, &plan_digest)?;
+    let record = compatibility::record(stage.path(), report, action, &plan_digest)?;
+    publish::publish(
+        stage,
+        &[(&candidate_bundle, cache_dir), (&record, cache_dir)],
+    )?;
+    drop(lock);
+    let host_exec = target_bundle.join(executable);
     Ok(MacosProduct {
         bundle: target_bundle,
         executable: host_exec,
