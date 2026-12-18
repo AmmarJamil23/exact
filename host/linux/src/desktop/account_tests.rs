@@ -1,28 +1,8 @@
 //! Queued input belongs to the visit and account that displayed its controls.
 use super::*;
 use exact_secrets::OAuthMemoryStore;
-use futures_channel::mpsc::UnboundedReceiver;
+use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
-
-type Pages = UnboundedReceiver<Result<Frame, String>>;
-
-fn page(frames: &mut Pages) -> Frame {
-    glib::MainContext::new().block_on(async {
-        let limit = glib::timeout_future(Duration::from_secs(8));
-        match select(frames.next(), limit).await {
-            Either::Left((Some(frame), _)) => frame.unwrap(),
-            _ => panic!("account worker did not present a frame"),
-        }
-    })
-}
-
-fn target(frame: &Frame, name: &str) -> Option<Target> {
-    frame
-        .controls
-        .iter()
-        .find(|c| c.name == name)
-        .map(|c| c.target)
-}
 
 fn signed_in(
     source: &str,
@@ -36,11 +16,12 @@ fn signed_in(
     let (frames, mut pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
+        scale: 1,
         drain_on_close: true,
         system: Default::default(),
         entry: Default::default(),
         #[cfg(feature = "commands")]
-        commands: false,
+        commands: true,
         #[cfg(feature = "commands")]
         port: None,
         frames,
@@ -106,6 +87,37 @@ fn signed_in(
 }
 
 #[test]
+fn seeded_submit_only_writes_the_current_account_field() {
+    let source = fixture::NOTES.replace("input=typeDraft", "input=typeDraft submit=add");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let send = |a| input.send(a).unwrap();
+        send(Action::Editor(field, 1, true));
+        send(Action::Edit(field, 1, "Birch".into()));
+        send(Action::Submit(
+            Target {
+                visit: retired,
+                ..field
+            },
+            1,
+        ));
+        send(Action::Editor(field, 1, false));
+        send(Action::Editor(field, 2, true));
+        send(Action::Submit(field, 1));
+        send(Action::Size(520, 460));
+        let draft = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Submit(field, 2));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Birch").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        assert!(target(&saved, "Profile north").is_some());
+    });
+}
+
+#[test]
 fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
     signed_in(
         fixture::NOTES,
@@ -139,16 +151,6 @@ fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
             assert!(target(&locked, "Profile north").is_none());
         },
     );
-}
-
-fn wait_for(input: &Sender<Action>, pages: &mut Pages, ready: fn(&Frame) -> bool) -> Frame {
-    loop {
-        let frame = page(pages);
-        if ready(&frame) {
-            return frame;
-        }
-        input.send(Action::Presented(frame.receipt.id)).unwrap();
-    }
 }
 
 fn note_ids(frame: &Frame) -> Vec<&str> {
@@ -256,5 +258,236 @@ fn seeded_repeated_dialog_back_cannot_leave_the_editor() {
         assert!(shown.dialog.is_none());
         assert_eq!(shown.back, editor.back);
         assert!(target(&shown, "Title").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_commands_expire_with_the_account() {
+    let source = fixture::NOTES.replace(
+        "press=add",
+        r#"press=add -exact-menu="file" aria-keyshortcuts="Meta+S""#,
+    );
+    signed_in(&source, |input, pages, list, retired, store| {
+        let send = |a| input.send(a).unwrap();
+        let field = target(&list, "New note").unwrap();
+        let save = target(&list, "Add note").unwrap();
+        let old = Target {
+            visit: retired,
+            ..save
+        };
+        let key = commands::Chord::authored("Control+S").unwrap();
+        assert!(list.commands.owns(save, Some(&key)));
+        send(Action::Edit(field, 1, "Elm".into()));
+        send(Action::Command(old, Some(key.clone())));
+        send(Action::Command(old, None));
+        send(Action::Size(520, 440));
+        let draft = wait_for(input, pages, |f| f.size == (520, 440));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Edit(field, 2, "Pine".into()));
+        send(Action::Command(save, None));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Pine").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(!blank.commands.owns(save, None));
+        assert!(saved.screen.expired());
+        send(Action::Command(save, Some(key)));
+        send(Action::Command(save, None));
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Pine").is_none());
+    });
+}
+
+/// A stale frame, an altered option and a retired account must each fail independently.
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_choices_and_pickers_stay_with_the_account() {
+    let source = fixture::NOTES
+        .replace(
+            "  action add:",
+            r#"  action remember(v: string):
+    write notes.add(Note(title=v, updatedAt=(wall.epochAtZero + performanceNow())))
+  action add:"#,
+        )
+        .replace(
+            r#"button "Add note" press=add"#,
+            r#"select value=draft change=remember aria-label="Species":
+            option "Tree" value="Ash"
+            option "Tree" value="Elm"
+          input type="date" value="2028-02-01" min="2028-02-01" change=remember aria-label="Due"
+          button "Add note" press=add"#,
+        );
+    signed_in(&source, |input, pages, list, retired, store| {
+        let send = |action| input.send(action).unwrap();
+        let select = list.controls.iter().find(|c| c.choices.is_some()).unwrap();
+        let t = select.target;
+        let frame = list.receipt.id;
+        let choice = &select.choices.as_ref().unwrap().options[1];
+        let choose = |target, id, option| send(Action::Choose(target, id, Box::new(option)));
+        let mut forged = choice.clone();
+        forged.value = "Ash".into();
+        choose(t, frame, forged);
+        choose(t, frame - 1, choice.clone());
+        choose(
+            Target {
+                visit: retired,
+                ..t
+            },
+            frame,
+            choice.clone(),
+        );
+        send(Action::Size(535, 470));
+        let fresh = wait_for(input, pages, |f| f.size == (535, 470));
+        assert!(note_ids(&fresh).is_empty());
+        send(Action::Presented(fresh.receipt.id));
+        choose(t, fresh.receipt.id, choice.clone());
+        let saved = wait_for(input, pages, |f| target(f, "Elm").is_some());
+        assert_eq!(note_ids(&saved).len(), 1);
+        let day = saved.controls.iter().find(|c| c.picker.is_some()).unwrap();
+        let picker = day.picker.as_ref().unwrap();
+        let pick = |target, value: &str| send(Action::Pick(target, picker.clone(), value.into()));
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(saved.screen.expired());
+        assert!(matches!(blank.screen, Screen::Waiting));
+        pick(day.target, "2028-02-29");
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(note_ids(&locked).is_empty());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_preview_and_retire_with_the_account() {
+    let source = fixture::NOTES.replace(
+        "  action add:",
+        r#"  state selected: Picked[] = []
+  action preview(files: Picked[]):
+    selected = files
+  action remember(files: Picked[]):
+    write notes.add(Note(title=selected.slice(0, 2).map(f => f.name).join("+"), updatedAt=1))
+  action add:"#,
+    ).replace(
+        r#"button "Add note" press=add"#,
+        r#"input type="file" multiple accept="image/*" input=preview change=remember aria-label="Choose"
+          for item in selected key=item.path:
+            image item.path width=48 height=48
+          button "Add note" press=add"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/apple-images/assets/sample.png");
+        let picker = list.controls.iter().find(|c| c.name == "Choose").unwrap();
+        let select = |pages: &mut Pages| {
+            forms::files::tests::pick(input, picker, vec![file.clone(), file.clone()], Some(pages))
+        };
+        assert_eq!(select(&mut *pages).unwrap(), "2 files selected");
+        let saved = wait_for(input, pages, |f| {
+            target(f, "sample.png+sample.png").is_some()
+                && f.controls
+                    .iter()
+                    .filter(|c| c.photo.as_ref().is_some_and(raster::Photo::ready))
+                    .count()
+                    == 2
+        });
+        store.backend().set_locked(true);
+        input.send(Action::Wake).unwrap();
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(saved.screen.expired());
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(locked.controls.iter().all(|c| c.photo.is_none()));
+        input.send(Action::Presented(locked.receipt.id)).unwrap();
+        assert_eq!(select(pages).unwrap_err(), "retired");
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_dialogs_back_reaches_the_account_guard_and_retires_on_lock() {
+    let source = fixture::NOTES
+        .replace(
+            "  action home:",
+            r#"  state blocked = false
+  action veto:
+    blocked = true
+    preventDefault()
+  action ask:
+    showModal("confirm")
+  action home:"#,
+        )
+        .replace(
+            "          if !pending(saved):",
+            r#"          button "Ask" press=ask
+          dialog id="confirm" width=340 height=240 aria-label="Confirm" cancel=veto:
+            if blocked:
+              text "Changes pending"
+            button "Commit" press=save commandfor="confirm" command="close"
+          if !pending(saved):"#,
+        );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Press(target(&editor, "Ask").unwrap()));
+        let first = wait_for(input, pages, |f| f.dialog.is_some());
+        send(Action::Presented(first.receipt.id));
+        send(Action::Back(first.back.unwrap()));
+        let guard = wait_for(input, pages, |f| target(f, "Changes pending").is_some());
+        let old = target(&guard, "Commit").unwrap();
+        assert_eq!(guard.back, first.back);
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        assert!(matches!(page(pages).screen, Screen::Waiting));
+        let locked = page(pages);
+        assert!(guard.screen.expired());
+        assert!(locked.dialog.is_none());
+        send(Action::Presented(locked.receipt.id));
+        send(Action::Press(old));
+        send(Action::Back(first.back.unwrap()));
+        send(Action::Size(510, 460));
+        let next = wait_for(input, pages, |f| f.size == (510, 460));
+        assert!(target(&next, "Sign in").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_links_retire_pending_browser_approval_on_lock() {
+    use origin::tests::{approval, click};
+    let source = fixture::NOTES.replace(
+        "          if !pending(saved):",
+        r#"          link href="https://example.com/help" aria-label="Help":
+            text "Help"
+          if !pending(saved):"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        let grant = approval(input, &editor);
+        let (queued, mut reply) = click(&editor, "Help");
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        assert!(matches!(page(pages).screen, Screen::Waiting));
+        let locked = page(pages);
+        assert!(editor.screen.expired());
+        grant.submit(|_| panic!("Retired account opened a browser"));
+        send(Action::Presented(locked.receipt.id));
+        send(queued);
+        send(Action::Size(510, 460));
+        let next = wait_for(input, pages, |f| f.size == (510, 460));
+        assert!(target(&next, "Sign in").is_some());
+        assert!(reply.try_recv().is_err());
     });
 }

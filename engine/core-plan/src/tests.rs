@@ -2,6 +2,8 @@ use super::*;
 use exact_plan::{Code, Opcode, Stdlib, Value};
 use std::{collections::BTreeSet, path::Path};
 
+#[path = "admission_tests.rs"]
+mod admission_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -40,7 +42,10 @@ pub(crate) const DYNAMIC: Links = Links {
         | TIMERS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
-    body: exact_core_eval::lower,
+    body: Bodies {
+        admits: None,
+        lower: exact_core_eval::lower,
+    },
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
@@ -63,6 +68,7 @@ pub(crate) const DYNAMIC: Links = Links {
             },
         ),
         parse: dynamic_style::parse,
+        line_height: Some(LineHeights::with_theme(dynamic_style::parse)),
         bind: Some(bind_painted_style),
     }),
     routes: Some(ROUTES),
@@ -242,12 +248,15 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     // by the links' names, and translation refuses the body.
     let claimed = Links {
         opcodes: |name| name == "CurrentResource" || exact_core_eval::supports(name),
-        body: |bytes| {
-            if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
-                Err("translation lacks opcode.CurrentResource".into())
-            } else {
-                exact_core_eval::lower(bytes)
-            }
+        body: Bodies {
+            admits: None,
+            lower: |bytes| {
+                if bytes.first() == Some(&(Opcode::CurrentResource as u8)) {
+                    Err("translation lacks opcode.CurrentResource".into())
+                } else {
+                    exact_core_eval::lower(bytes)
+                }
+            },
         },
         ..DYNAMIC
     };
@@ -707,13 +716,13 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             "{} probes for {n} bindings",
             probes.get()
         );
-        let within_admission = |scan: &code::Scan| scan.instructions <= 4 * n;
+        let within_admission = |scan: &code::Scan| scan.instructions <= 2 + 2 * n;
         assert!(within_admission(&scan));
-        assert_eq!(scan.instructions, 4 * n);
+        assert_eq!(scan.instructions, 2 + 2 * n);
         p.each_code(&mut |c| scan.walk(p.code(c), |_| {}));
         assert!(
             !within_admission(&scan),
-            "a second census of every body exceeds I+B"
+            "a second census of every body exceeds distinct code + B"
         );
         let mut scan = code::Scan::default();
         translate::with_support(
@@ -724,7 +733,7 @@ fn census_and_lowering_counts_charge_each_reference_to_a_shared_body() {
             DYNAMIC,
         )
         .unwrap();
-        assert_eq!(scan.instructions, 6 * n);
+        assert_eq!(scan.instructions, 2 + 4 * n);
     }
 }
 
@@ -1090,92 +1099,6 @@ fn spellcheck_selects_the_native_field_reader() {
     assert_eq!(readers(r#"spellcheck="true""#), field);
 }
 
-#[test]
-fn only_uikit_dialog_sheets_admit_closed_heights_and_grabbers() {
-    let compile = |node: &str, attrs: &str| {
-        contract::compile(&format!(
-            "component App\n  view\n    column\n      {node} {attrs}\n        text \"Contents\"\n"
-        ))
-        .unwrap()
-    };
-    let inspect = |plan: &Plan, host| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
-    let dialog = r#"dialog id="sheet""#;
-    let uikit = AdmissionHost::UIKit;
-    let mask = |attrs| native_tables::selection_for_native(&compile(dialog, attrs), false);
-    let reader = mask(r#"closedby="none""#);
-    assert_ne!(mask(""), reader);
-    assert_eq!(mask(r#"navigationGrabber="visible""#), reader);
-    assert_eq!(mask(r#"navigationDetent="large""#), reader);
-    for heights in [
-        "",
-        "medium large",
-        "  medium   large  ",
-        "fit-content",
-        "fit-content large",
-        "20% medium 100%",
-        "128.5 300 large",
-    ] {
-        let plan = compile(
-            dialog,
-            &format!(r#"navigationDetent="{heights}" navigationGrabber="auto""#),
-        );
-        let gaps = inspect(&plan, uikit);
-        assert!(gaps.is_empty(), "{heights}: {gaps:?}");
-    }
-    let attrs = r#"navigationDetent="medium large" navigationGrabber="hidden""#;
-    for (node, host) in [
-        ("column", uikit),
-        (r#"column navigationKey="route""#, uikit),
-        (dialog, AdmissionHost::AppKit),
-        (dialog, AdmissionHost::AndroidCanvas),
-    ] {
-        let gaps = inspect(&compile(node, attrs), host);
-        for key in ["prop.navigationDetent", "prop.navigationGrabber"] {
-            assert_eq!(gaps.get(key), Some(&1), "{node}: {gaps:?}");
-        }
-    }
-    let mut branch = contract::compile(
-        r#"component App
-  state compact = false
-  action toggle
-    compact = !compact
-  view
-    column
-      button "Toggle" press=toggle
-      dialog id="sheet" navigationDetent=(compact ? "240" : "medium large")
-        text "Contents"
-"#,
-    )
-    .unwrap();
-    let index = branch.strings.iter().position(|s| s == "240").unwrap();
-    branch.strings.set(index, "-1");
-    assert_eq!(
-        inspect(&branch, uikit).get("value.prop.navigationDetent"),
-        Some(&1)
-    );
-    // Seed malformed plan literals after lowering, which also checks authored literals.
-    let plan = compile(dialog, attrs);
-    let reject = |word: &str, bad: &str, key: &str| {
-        let mut seeded = plan.clone();
-        let index = plan.strings.iter().position(|s| s == word).unwrap();
-        seeded.strings.set(index, bad);
-        let gaps = inspect(&seeded, uikit);
-        assert_eq!(gaps.get(key), Some(&1), "{bad}: {gaps:?}");
-    };
-    for bad in [
-        "medium, large",
-        "300px",
-        "300pt",
-        "large medium",
-        "0%",
-        "101%",
-        "fit-content medium",
-    ] {
-        reject("medium large", bad, "value.prop.navigationDetent");
-    }
-    reject("hidden", "shown", "value.prop.navigationGrabber");
-}
-
 /// LLP 1172.008.001, Delivery 1: `wakelock` is admitted only where a consumer of the wake
 /// result is linked and the target delivers it.
 #[test]
@@ -1264,6 +1187,11 @@ fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
     let decoded = admitted.plan();
     assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
     assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
+    assert!(decoded.strings.is_lent());
+    assert!(decoded
+        .strings
+        .iter()
+        .all(|s| bytes.as_ptr_range().contains(&s.as_ptr())));
     assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
     assert_eq!(decoded.encode(), bytes);
     plan.each_code(&mut |range| {
@@ -1426,4 +1354,65 @@ fn component_frame_arity_uses_the_first_definition_frame() {
             ..
         })
     ));
+}
+
+#[test]
+fn regional_paint_keeps_key_ranges_and_exact_spellings() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, RegionKind};
+    use vocab::StyleId;
+    let mut b = PlanBuilder::new(1, 1);
+    let flag = b.primitive(exact_plan::TypeKind::Bool);
+    let yes = b.constant(&Value::Bool(true));
+    let slot = b.slot("enabled", flag, yes);
+    let unit = b.constant(&Value::Unit);
+    b.region(RegionKind::When, None, None, 0, yes, unit, 2);
+    b.theme_entry("ink", "", "#001122");
+    b.theme_entry("accent", "", "#334455");
+    let field = StyleId::BackgroundColor as u16;
+    for (i, pair) in [["ink", "#001122"], ["accent", "é"], ["", "ink"]]
+        .iter()
+        .enumerate()
+    {
+        let mut asm = Asm::new();
+        let no = asm.label();
+        let end = asm.label();
+        asm.load_slot(slot)
+            .jump_if_false(no)
+            .str(b.str(pair[0]))
+            .jump(end)
+            .place(no)
+            .str(b.str(pair[1]))
+            .place(end);
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: field,
+            expr: b.code(asm),
+            written: true,
+        };
+        b.node(0, None, None, i as u32 + 1, &[binding], &[], None);
+    }
+    let p = b.finish().unwrap();
+    let rows = (paint::BOUND.prepare)(
+        &p,
+        |_, _, v| {
+            let color = match v.as_str()? {
+                "ink" => 1,
+                "accent" | "é" => 2,
+                _ => 3,
+            };
+            Some(Declaration::Paint(paint::PaintOp::background([color; 2])))
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let find = |node, s: &str| rows.choice_index(&p, node, field, &Value::str(s));
+    assert_eq!(find(0, "#001122"), Some(0));
+    assert_eq!(find(0, "ink"), Some(1));
+    assert_eq!(find(1, "#334455"), Some(0));
+    assert_eq!(find(1, "é"), Some(0));
+    assert_eq!(find(1, "ink"), None);
+    assert_eq!(find(2, ""), Some(0));
+    assert_eq!(find(2, "#001122"), Some(1));
+    assert_eq!(find(3, "ink"), None);
 }

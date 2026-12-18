@@ -1115,16 +1115,19 @@ fn list_reveal_wire_keeps_the_row_and_distinguishes_alignment_from_signed_offset
     }
 }
 
-/// LLP 1172.008.001 D2: the host reads the committed wake result after each take, and a
-/// session without an engine leaves the record it was given.
+/// LLP 1172.008.001 D2. Only hosts with a wake consumer admit the property.
 #[test]
 fn the_wake_record_follows_the_committed_result() {
     let plan = contract::compile(
         "component App\n  state on = false\n  action toggle\n    on = !on\n  view\n    button press=toggle wakelock=(on ? \"screen\" : \"none\")\n      text \"Play\"\n",
     )
     .unwrap();
-    let mut s =
-        Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured)).unwrap();
+    let boot = Session::boot::<true>(&plan.encode(), 3, 390., 700., 17., Box::new(Measured));
+    if cfg!(exact_host_appkit) {
+        assert!(matches!(boot, Err(message) if message.contains("prop.wakelock")));
+        return;
+    }
+    let mut s = boot.unwrap();
     let read = |session: &Session| {
         let mut record = WakeRecord::default();
         assert!(unsafe { exact_session_wakelock(session, &mut record) });
@@ -1147,13 +1150,17 @@ fn the_wake_record_follows_the_committed_result() {
         assert_eq!((record.held, record.revision), (held, revision));
         assert_eq!(record.incarnation, 1);
     }
+}
+
+#[test]
+fn a_missing_session_leaves_the_wake_record_untouched() {
     let mut kept = WakeRecord {
         incarnation: 7,
         revision: 7,
         held: true,
     };
     assert!(!unsafe { exact_session_wakelock(ptr::null(), &mut kept) });
-    assert_eq!(kept.revision, 7);
+    assert_eq!((kept.incarnation, kept.revision, kept.held), (7, 7, true));
 }
 
 #[cfg(feature = "ibex-carrier")]

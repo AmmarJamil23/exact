@@ -33,6 +33,23 @@ mod scroll;
 #[path = "desktop/transfers.rs"]
 mod transfers;
 
+#[cfg(all(
+    feature = "desktop",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+#[test]
+fn seeded_desktop_packs_relative_relocations() {
+    let output = std::process::Command::new("readelf")
+        .args(["-dW", env!("CARGO_BIN_EXE_exact-linux-desktop")])
+        .output()
+        .expect("read the desktop executable with binutils");
+    assert!(output.status.success());
+    let tags = String::from_utf8(output.stdout).unwrap();
+    assert!(tags.contains("(RELR)"), "missing packed relocations");
+}
+
 #[test]
 fn seeded_script_packages_verify_the_export_on_every_load() {
     use exact_linux_api::{script, Payload};

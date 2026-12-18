@@ -128,9 +128,7 @@ extension SessionView {
           guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw) else {
             throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
           }
-          #if CANVAS_FIELD_EVENTS
-            snapshot.publishNativeInputs(session)
-          #endif
+          publishShownInputs(snapshot, session)
         } else {
           try apply(revision)
         }
@@ -217,11 +215,15 @@ extension SessionView {
       }
       self.layoutIfNeeded()
       self.notifyLateScrollFrame()
-      #if NAVIGATION
-        if self.barsMoving() { return }
-      #endif
       #if ALERTS
         if self.dialogues.moving { return }
+      #endif
+      #if NAVIGATION
+        let takePushLayout = self.isPushing(self.pendingPushOwner)
+        if !takePushLayout && self.barsMoving() { return }
+        self.pendingPushOwner = nil
+      #else
+        let takePushLayout = false
       #endif
       CFRunLoopObserverInvalidate(observer)
       let h = snapshot.header
@@ -283,11 +285,14 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
+      // Apply the destination's measured layout before Core Animation commits the frame.
+      let tookPushLayout = takePushLayout && accepted
+      if tookPushLayout { self.take() }
       DispatchQueue.main.async { [weak self] in
         #if CANVAS && IMAGES
           if accepted { self?.flushCanvasImageSizes() }
         #endif
-        self?.take()
+        if !tookPushLayout { self?.take() }
         if let self {
           resumeImageLoadHost(self)
           reconcileRefreshHost(self, 0)
@@ -415,10 +420,7 @@ extension SessionView {
       let ready = self.acknowledgement == nil
       // A recorded input turn requests a take even when it only changed focus.
       var publish = true
-      #if CANVAS_FIELD_EVENTS
-        let accepted =
-          shown ? exact_canvas_run_native(session, &publish) : exact_session_run(session)
-      #elseif CAPTURED_SHOWN
+      #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         let accepted =
           shown ? exact_session_run_shown(session, &publish) : exact_session_run(session)
       #else

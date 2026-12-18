@@ -223,9 +223,12 @@ fn can_prelaunch(provider: api::Provider) -> bool {
         || matches!(base, World(_) | Regions | Script | Queries | TimedQueries)
 }
 
-fn needs_verification(provider: api::Provider) -> bool {
+fn needs_verification(provider: api::Provider, extended_origin: bool) -> bool {
     use api::Provider::*;
-    can_prelaunch(provider) || matches!(provider.base(), Account | Providers | Documents)
+    can_prelaunch(provider)
+        || matches!(provider.base(), Account | Providers | Documents)
+        || provider == OriginCommands
+        || (provider == Origin && extended_origin)
 }
 
 fn stamp(
@@ -302,14 +305,16 @@ fn stamp(
         Ok(dir)
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
-    if signed || needs_verification(provider) {
+    let extended_origin = provider == api::Provider::Origin
+        && (plan.router.is_some() || api::origin::field_actions(plan));
+    if signed || needs_verification(provider, extended_origin) {
         let result = Command::new(dir.path().join("app"))
             .arg("--verify")
             .output()
             .map_err(|e| e.to_string())?;
         if !result.status.success() {
             return Err(format!(
-                "presenter verification failed. {}",
+                "presenter verification failed. Check that the Linux presenter matches the CLI. {}",
                 String::from_utf8_lossy(&result.stderr).trim()
             ));
         }
@@ -338,7 +343,7 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
         ]);
     }
     let world = app.world;
-    if app.provider(plan) == api::Provider::Account {
+    if app.provider(plan).base() == api::Provider::Account {
         packages.extend(["libsecret-1-0", "desktop-file-utils", "libglib2.0-bin"]);
     }
     if let Some((_, page)) = api::live::drawing(app) {
@@ -593,7 +598,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     if let Some(identity) = installed {
         result["host"]["delivery"] = json!(identity);
     }
-    let notice = if provider == api::Provider::Account {
+    let notice = if provider.base() == api::Provider::Account {
         let requires = "Install the matching Debian package and select its handler for browser sign-in. Development and portable builds keep separate accounts.";
         let callback = &api::account::get(&app)?.auth.callback_uri;
         result["account"] = json!({"callback": callback, "requires": requires});

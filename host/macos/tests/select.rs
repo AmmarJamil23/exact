@@ -132,7 +132,22 @@ fn only_an_inspector_plan_links_the_native_split() {
     let config = MacosAppConfig::defaults_for("Window");
     let source = include_str!("mail/inspector.contract");
     let plain = source.replace(" navigationInspector=true", "");
-    for (source, inspector) in [(source, true), (plain.as_str(), false)] {
+    let static_panel = source
+        .lines()
+        .map(|line| {
+            if line.trim_start().starts_with("list ") {
+                "            column:".to_owned()
+            } else {
+                line.replace(r#" navigationScroll="info-list""#, "")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (source, inspector, scroll) in [
+        (source, true, true),
+        (plain.as_str(), false, true),
+        (static_panel.as_str(), true, false),
+    ] {
         let plan = contract::compile(source).unwrap();
         let mut selected = select_for_plan(&plan, &config, false);
         for worker in [false, true] {
@@ -140,6 +155,12 @@ fn only_an_inspector_plan_links_the_native_split() {
             let (_, links) = emit_links(&selected);
             assert!(links.contains("final class MacRouteSheet"));
             assert_eq!(links.contains("NSSplitViewController"), inspector);
+            assert_eq!(selected.scroll, scroll);
+            assert_eq!(links.contains("func saveMacInspectorReader("), inspector);
+            assert_eq!(
+                links.contains("scroll.inspectorReader.beforeResize("),
+                inspector && scroll
+            );
             assert_eq!(
                 links.contains("exact_worker_attach_inspector"),
                 inspector && worker
@@ -448,17 +469,28 @@ fn selectable_paragraph_only_links_the_native_reader_when_needed() {
 }
 
 #[test]
-fn mac_inline_runs_link_only_for_text_containers() {
+fn mac_inline_runs_link_for_text_containers_and_markdown_readers() {
     let config = MacosAppConfig::defaults_for("Inline");
     for (view, expected) in [
         ("column:\n      text \"A\"\n      text \"B\"", false),
         ("text:\n      text \"A\"\n      text \"B\"", true),
+        (r#"text "**Updated**" markup="markdown""#, true),
+        (r#"text "Today" markup="none""#, false),
     ] {
         let plan = contract::compile(&format!("component App:\n  view:\n    {view}\n")).unwrap();
         for release in [false, true] {
             let features = select_for_plan(&plan, &config, release);
             assert_eq!(features.inline_paragraphs, expected);
+            let reader = view.contains("markdown");
+            assert_eq!(features.archive_plan.mac_markdown, reader);
+            if reader {
+                assert!(features.native_hints && features.font_families && !features.no_std);
+            }
             let (_, links) = emit_links(&features);
+            assert_eq!(
+                links.contains(include_str!("../swift/MarkdownRuns.swift")),
+                reader
+            );
             assert_eq!(
                 links.contains(include_str!("../swift/InlineRuns.swift")),
                 expected
@@ -524,19 +556,33 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
       path d=pathData stroke-width=w stroke-opacity=op stroke="currentColor" fill="none"
       circle cx=12 cy=12 r=rad fill=(hot ? "#ff0000" : "#0000ff")
 "##;
-    let bound_plan = contract::compile(bound_src).unwrap();
-    admit_plan(&bound_plan, dir.path(), false).unwrap();
+    let owned = contract::compile(bound_src).unwrap();
+    let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
+        owned.encode().leak(),
+    )
+    .unwrap();
+    let bound_plan = mapped.plan();
+    assert_eq!(
+        exact_vector::bake_uikit(bound_plan).unwrap(),
+        exact_vector::bake_uikit(&owned).unwrap()
+    );
+    admit_plan(bound_plan, dir.path(), false).unwrap();
     for release in [false, true] {
         let (selected, args) =
-            exact_macos::build::preview_recipe_args(&bound_plan, &cfg, release).unwrap();
+            exact_macos::build::preview_recipe_args(bound_plan, &cfg, release).unwrap();
         assert!(selected.vectors);
         assert!(selected.archive_plan.bound_path);
         assert!(
             args.iter().any(|a| a.contains("exact_bound_path")),
             "bound vector path must enable --cfg exact_bound_path: {args:?}"
         );
-        exact_core_link::emit_appkit(
-            &bound_plan,
+        let emit = if release {
+            exact_core_link::emit_appkit
+        } else {
+            exact_core_link::emit_appkit_development
+        };
+        emit(
+            bound_plan,
             selected.archive_plan.images,
             selected.archive_plan.tier2,
             selected.native_hints,
@@ -549,9 +595,8 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
         assert!(links.contains("val.stroke_opacity"));
         assert!(links.contains("val.radius"));
     }
-    assert!(exact_vector::bake_uikit(&bound_plan).is_ok());
     // W1 seed: Android paint-only catalogue still refuses bound shapes.
-    assert!(exact_vector::bake(&bound_plan).is_err());
+    assert!(exact_vector::bake(bound_plan).is_err());
 
     // 2. Static `<svg>` keeps `bound_path == false` (zero parser cost when unused, P9).
     let static_plan = contract::compile(
@@ -607,4 +652,49 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     assert!(!sel_hello.vectors && !sel_hello.archive_plan.bound_path);
     let (_, links_hello) = emit_links(&sel_hello);
     assert!(!links_hello.contains("SceneTable.vectorpaint"));
+}
+
+#[test]
+fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
+    let app = tempfile::tempdir().unwrap();
+    let config = MacosAppConfig::defaults_for("Sheets");
+    let plan = contract::compile(include_str!("mail/fullscreen.contract")).unwrap();
+    let check = |plan: &exact_plan::Plan, expected: bool| {
+        let report = exact_core_link::dynamic_images(exact_core_plan::StyleColumn::Web)
+            .admit_appkit(plan)
+            .unwrap();
+        assert_eq!(report.missing.is_empty(), expected, "{:?}", report.missing);
+        let result = admit_plan(plan, app.path(), false);
+        assert_eq!(result.is_ok(), expected, "{result:?}");
+        for release in [false, true] {
+            let selected = select_for_plan(plan, &config, release);
+            assert!(selected.dialogs && selected.native_hints);
+            let emit = if release {
+                exact_core_link::emit_appkit
+            } else {
+                exact_core_link::emit_appkit_development
+            };
+            let result = emit(
+                plan,
+                selected.archive_plan.images,
+                selected.archive_plan.tier2,
+                selected.native_hints,
+                selected.scene_admission,
+            );
+            assert_eq!(result.is_ok(), expected, "{:?}", result.err());
+        }
+    };
+    check(&plan, true);
+    for (valid, invalid) in [("75% large", "101%"), ("visible", "shown")] {
+        let mut bad = plan.clone();
+        let index = bad.strings.iter().position(|s| s == valid).unwrap();
+        bad.strings.set(index, invalid);
+        check(&bad, false);
+    }
+    let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let selected = select_for_plan(&hello, &config, true);
+    assert!(!selected.dialogs);
+    let (_, swift) = emit_links(&selected);
+    assert!(!swift.contains("dialogAttributes("));
+    assert!(!swift.contains("MacSheetHeight"));
 }
