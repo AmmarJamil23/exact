@@ -111,13 +111,9 @@ fn select_collection(
     qualify: bool,
 ) -> Result<((Plan, SourceMap), Origin)> {
     let app = source.parent().unwrap_or(Path::new("."));
-    let (manifest, kept) = (
-        contract::Manifest::read(app),
-        contract::kept_secret_names(app),
-    );
     let account = super::account_origin::select_in(
-        manifest,
-        &kept,
+        contract::Manifest::read(app),
+        &contract::kept_secret_names(app),
         &compiled.plan,
         app.join("app.ibc").is_file(),
     )
@@ -128,7 +124,7 @@ fn select_collection(
     if qualify || origin.account.is_some() {
         Ok((plan, origin))
     } else {
-        Err(origin.window_refusal(source))
+        Err(origin.account_required(source))
     }
 }
 
@@ -191,12 +187,13 @@ impl Origin {
         Err(refusal(source, range, message))
     }
 
-    pub(super) fn window_refusal(self, source: &Path) -> Failure {
-        refusal(
-            source,
-            self.range,
-            "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.".into(),
-        )
+    pub(super) fn account_required(self, source: &Path) -> Failure {
+        let repair = "Keep the same id, fields and order. Add `partition account keep-sealed` after `order`. \
+            Declare an `exactAccount()` resource in the root component and configure `oauth2-pkce` in the `auth` block of `app.json`.";
+        let message = format!("iOS requires an account partition for origin collections. {repair}");
+        Failure::Findings(vec![
+            diagnostic(source, self.range, message).expected(repair)
+        ])
     }
 }
 
@@ -214,21 +211,23 @@ pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
     })
 }
 
-fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {
+fn diagnostic(source: &Path, range: Option<Range>, message: String) -> Diagnostic {
     let message = if range.is_some() {
         message
     } else {
         format!("{}: {message}", source.display())
     };
-    let diagnostic = Diagnostic::new(crate::failure::CHECK_FAILED, message)
-        .lost("No Apple app was built.")
-        .fix(Fix::command(
-            "Use an Apple toolchain that carries this collection on the selected product",
-            Applicability::None,
-            std::env::args(),
-        ));
-    Failure::Findings(vec![match range {
-        Some(range) => diagnostic.range(range),
-        None => diagnostic,
-    }])
+    let mut diagnostic =
+        Diagnostic::new(crate::failure::CHECK_FAILED, message).lost("No Apple app was built.");
+    diagnostic.range = range;
+    diagnostic
+}
+
+fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {
+    let fix = Fix::command(
+        "Use an Apple toolchain that carries this collection on the selected product",
+        Applicability::None,
+        std::env::args(),
+    );
+    Failure::Findings(vec![diagnostic(source, range, message).fix(fix)])
 }

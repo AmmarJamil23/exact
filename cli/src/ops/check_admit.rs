@@ -138,6 +138,20 @@ pub(super) fn push_admission_missing(
             Some(ids) => mapped_ranges(ctx, &sources, ids),
             None => ranges_for_key(ctx, &sources, key),
         };
+        let plural = if count == 1 { "" } else { "s" };
+        if ctx.host == "ios" && key == "handlers.event.paste" {
+            let repair = r#"Use `input` or `change` to read the updated field value, including pasted text. For attachments from Files, use a separate image picker (`input type="file" accept="image/*" change=picked`)."#;
+            let message = format!(
+                "iOS does not support `paste=` handlers ({count} occurrence{plural}). {repair}"
+            );
+            findings.push(host_finding(
+                message,
+                Some(key.clone()),
+                Some(repair.into()),
+                ranges,
+            ));
+            continue;
+        }
         let hint = if key == "regions.container"
             && !ranges.is_empty()
             && !admission_sites.contains_key(key)
@@ -147,7 +161,6 @@ pub(super) fn push_admission_missing(
             guidance_for(key).or_else(|| binding_repair(key).map(String::from))
         };
         let host = ctx.host;
-        let plural = if count == 1 { "" } else { "s" };
         let mut msg = format!("{host} host does not admit `{key}` ({count} occurrence{plural})");
         if let Some(h) = &hint {
             msg.push_str("; fix: ");
