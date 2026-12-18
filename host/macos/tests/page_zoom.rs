@@ -57,6 +57,9 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         .0;
     let applier = include_str!("../swift/Applier.swift");
     let grid = &applier[..applier.find("// Changes to a caption").unwrap()];
+    let (document_grid, _) = include_str!("../swift/DocumentMotion.swift")
+        .split_once("@MainActor struct MacDocumentMotion")
+        .unwrap();
     let surfaces = applier
         .lines()
         .find(|line| line.contains("let hasSurfaces ="))
@@ -81,7 +84,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         include_str!("../swift/WindowCommands.swift"),
         include_str!("../swift/WindowInsets.swift"),
         include_str!("PageZoom.swift"),
-        grid, "extension SessionView {", placement, attach,
+        grid, document_grid, "extension SessionView {", placement, attach,
         "extension SessionView { func appliedFrame(_ id: UInt32, _ snapshot: Snapshot) -> CGRect {",
         "let grid = PixelGrid(scale: textScale)", surfaces, cached, snapping,
         "_ = targetParent", "return snapped", "}", "}",

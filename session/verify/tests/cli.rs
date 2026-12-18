@@ -358,6 +358,57 @@ fn url_context_mismatch(claim: &Value) -> Result<(), String> {
 }
 
 #[test]
+fn verify_checks_the_post_body_even_after_a_fixture_answers() {
+    let app = Copy::of("tests/apps/unnamed", "answered-post");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"type Note = { title: string }
+source save(title: string) -> Note:
+  url "https://notes.example/notes"
+  method "POST"
+  body json
+
+component App:
+  mutation saved as shape Note
+  action submit:
+    send saved = save("Draft")
+  view:
+    main:
+      button "Save" press=submit testId="save"
+      if failed(saved):
+        text "Save failed" testId="failure"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"answer fetch "https://notes.example/notes" method POST with 200 {"title":"Saved"}
+test "request body"
+  before data
+  tap "save"
+  expect request POST "https://notes.example/notes" {"title":"Draft"}
+test "response body"
+  before data
+  tap "save"
+  expect request POST "https://notes.example/notes" {"title":"Saved"}
+"#,
+    )
+    .unwrap();
+
+    let receipt = run(&app.0, &["verify"]);
+    let cases = &receipt["result"]["properties"];
+    assert_eq!(cases[0]["verdict"], "held", "{cases}");
+    assert_eq!(cases[1]["verdict"], "false", "{cases}");
+    assert_eq!(receipt["exit_code"], 1);
+    assert_eq!(receipt["findings"][0]["id"], "verify.false");
+    let inputs = serde_json::json!(["open /", "press save", "deliver 1 response 200"]);
+    assert_eq!(cases[0]["evidence"]["walk"]["fixed"], inputs);
+    assert_eq!(cases[1]["counterexample"]["inputs"], inputs);
+    let detail = cases[1]["detail"].as_str().unwrap();
+    assert!(detail.contains(r#"released POST https://notes.example/notes {"title":"Draft"}"#));
+}
+
+#[test]
 fn request_failures_are_delivered_and_the_declared_failed_state_is_shown() {
     let bad = Copy::of("tests/apps/request-hidden", "request-hidden");
     let good = Copy::of("tests/apps/request-shown", "request-shown");

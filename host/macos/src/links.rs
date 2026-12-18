@@ -695,10 +695,6 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosHasScrollIndicators", selected.scroll_indicators),
         ("macosHasSnap", selected.snap),
         ("macosHasScroll", selected.scroll),
-        (
-            "macosCanShiftDocument",
-            selected.scroll && !selected.transform && !selected.pinned_headers,
-        ),
         ("macosHasTestIdentifiers", selected.test_identifiers),
         ("macosHasRouter", selected.router),
         ("macosHasDialogs", selected.dialogs),
@@ -710,6 +706,23 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosUsesOrigin", selected.origin),
     ] {
         swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
+    }
+
+    if selected.scroll && !selected.transform && !selected.pinned_headers {
+        swift.push_str(include_str!("../swift/DocumentMotion.swift"));
+    } else {
+        swift.push_str(
+            r#"extension PixelGrid {
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
+    snapRect(frame, origin: origin)
+  }
+}
+struct MacDocumentMotion {
+  @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>, _ sharedGrid: PixelGrid?) {}
+}
+"#,
+        );
     }
 
     swift.push_str(if selected.native_hints {

@@ -226,6 +226,8 @@ collection notes: Note key id origin:
 component Notebook:
   state draft = ""
   state log = ""
+  action visit(tag: string, e: FocusEvent):
+    log = log + tag + e.target
   action enter:
     log = log + "F"
   action typeDraft(v: string):
@@ -237,9 +239,9 @@ component Notebook:
   action save:
     write saved = notes.add(Note(title=draft))
   view:
-    column:
+    column focusin=visit("+") focusout=visit("-"):
       if !pending(notes):
-        input value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
+        input id="t" value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
         text `Events: ${log}`
       list virtualized=true height=240 estimated-item-height=48:
         for n in notes:
@@ -268,7 +270,7 @@ component Notebook:
             send(Action::Editor(t, 2, false));
             send(Action::Size(520, 470));
             let log = wait_for(input, pages, |f| f.size == (520, 470));
-            assert!(target(&log, "Events: FCAshBFB").is_some());
+            assert!(target(&log, "Events: F+tCAshB-tF+tB-t").is_some());
             send(Action::Presented(log.receipt.id));
             send(Action::Editor(t, 3, true));
             send(Action::Edit(t, 5, "Oak".into()));

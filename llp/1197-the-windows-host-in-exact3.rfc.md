@@ -2709,8 +2709,9 @@ dismissal against the picker window itself.
   - With more than 256 steps left at a line start, give ICU a block
     of complete lines in the requested direction. Look at most 4,096
     Unicode scalars ahead or behind. Stop before a line containing kana
-    so its dictionary sees just that line. Use the ordinary line walk
-    when no complete line fits. Never retain a block after the request.
+    until Windows confirms neutral rules. With a Japanese dictionary,
+    keep giving it one line at a time. Use the ordinary line walk when
+    no complete line fits. Never retain a block after the request.
     [Word break rules WB3 through WB3b](https://www.unicode.org/reports/tr29/#Word_Boundary_Rules)
     separate the lines. Count LF or CRLF as one step. Stop on both
     sides, including before indentation and between empty lines.
@@ -2738,6 +2739,28 @@ dismissal against the picker window itself.
     If [ResolvedLanguage](https://learn.microsoft.com/en-us/uwp/api/windows.data.text.wordssegmenter.resolvedlanguage)
     reports `und`, keep those stops without copying the line into WinRT.
     Language-neutral rules supply no Japanese dictionary joins.
+  - Resolve the language once when opening the segmenter. After `und`,
+    release it and remember the neutral result for this request.
+    From the next line start ICU can group complete lines with kana
+    even with 256 or fewer steps left. Scan at most one scalar per
+    remaining step, up to 4,096 scalars. A failed lookup leaves the
+    language unknown. Retry on the next kana line.
+  - [Check the scan](../host/windows/editor/tests/words.rs) with neutral
+    and unresolved rules in both directions. Compare grouped word
+    moves with individual steps through four copies of the Japanese
+    note, including expanded selections and counts beyond either end.
+    On Windows 11 x64, compare four pairs of optimized builds on fresh
+    stores. Reverse the order in the middle two pairs. Take the median
+    of nine requests after one warmup, then the median across pairs.
+    Check the final offset and count each time. Exclude paint.
+  - To exercise neutral rules on a machine with a Japanese dictionary,
+    request `und` in both test builds. For 720 steps on the note,
+    the median fell from 0.781 to 0.224 ms forward and from 0.749 to
+    0.226 ms backward. For 8,192 steps on 1,024 numbered lines,
+    it fell from 5.87 to 1.45 ms forward and from 6.00 to 1.45 ms
+    backward. With the installed dictionary, the note took 696 steps.
+    Median time went from 3.77 to 3.72 ms forward and from 3.76 to
+    3.70 ms backward.
   - Acquire the [activation factory](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-rogetactivationfactory)
     for one [segmenter](../host/windows/editor/src/tsf/word/japanese.rs).
     Release both on the calling thread before

@@ -231,9 +231,13 @@ reuses one buffer of child slots across the sibling groups it visits.
 
 A placement takes only the receipt fields from each edit before
 applying the keyed receipt. It then reads the bindings and children
-from the same edits in order. Placing 16 unchanged labels needs at
-most 17 allocations, one for the receipt and one per row for its
-scalars (`keyed_placement_reuses_the_edits_for_publication`).
+from the same edits in order. When updates change only the text of
+declared rows without test identifiers, validate the shape and identity
+of every row before projecting any labels. Borrow the labels through
+publication and retain the text installed by each changed row. Advance
+the version once and apply writes in receipt order, including repeated
+writes to a slot. Placing 16 unchanged labels needs at most one receipt
+allocation (`keyed_placement_reuses_the_edits_for_publication`).
 
 Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count

@@ -390,7 +390,6 @@ final class Snapshot {
 
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
-let macosCanShiftDocument = true
 let macosHasDialogs = false
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
