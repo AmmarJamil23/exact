@@ -598,10 +598,10 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Graphemes and line-break projection (`trim_start`/`trim_end` are `u32`
-        // and 1-to-1 LTR runs omit their cluster map). On 64-bit hosts the
-        // advance prefix has the same allocation size.
-        let expected = 2 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
+        // Plain ASCII needs one grapheme table and no line-break projection.
+        // The advance prefix (f64) matches its size on 64-bit hosts. Both
+        // trim tables (u32) match it on 32-bit hosts.
+        let expected = if usize::BITS == 64 { 2 } else { 3 };
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",

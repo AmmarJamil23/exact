@@ -160,7 +160,7 @@ pub(super) fn run(
         },
     };
     host.settle()?;
-    worker::drive::<false>(
+    worker::drive::<false, _>(
         host,
         Default::default(),
         catalogue,
@@ -168,6 +168,8 @@ pub(super) fn run(
         symbol,
         zero,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 

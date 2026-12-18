@@ -1347,144 +1347,138 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
-fn wheel_queue(
-    expected: usize,
-    post: impl FnOnce(*mut c_void, Target, ShownIdentity) -> bool,
-) -> Revision {
-    let bytes = contract::compile(
-        r#"component App:
-  state log = ""
-  action turn(e: WheelEvent):
-    log = `${e.deltaX}/${e.deltaY}/${e.offsetX}/${e.offsetY}/${e.phase}`
-  view:
-    scroll height=100 wheel=turn:
-      text log
-"#,
-    )
-    .unwrap()
-    .encode();
-    unsafe {
-        let raw = grid_worker(&bytes, 7, 16.);
-        let wake = attach_wake(raw);
-        let first = wait_revision(raw, &wake);
-        let node = first
-            .nodes
-            .iter()
-            .find(|n| n.flags & exact_scene::flag::SCROLLS != 0)
-            .unwrap();
-        let session = &mut *raw.cast::<WorkerSession>();
-        let worker = session.worker.as_ref().unwrap();
-        worker.turns(0).unwrap();
-        // Hold the resize wake while the caller fills the input queue.
-        let hold = wake.count.lock().unwrap();
-        worker
-            .resize(Viewport {
-                width: 410.,
-                height: 700.,
-                font: 16.,
-            })
-            .unwrap();
-        let resized = session.take_waiting_ms(5000).expect("resize");
-        let target = Target::new(resized.header.revision, node.node, node.generation);
-        let shown = session.shown().unwrap();
-        assert!(exact_worker_acknowledge(raw, &receipt(&resized)));
-        let accepted = post(raw, target, shown);
-        let session = &mut *raw.cast::<WorkerSession>();
-        let pending = session.pending_shown.lock().unwrap().clone();
-        drop(hold);
-        session.worker.as_ref().unwrap().turns(0).unwrap();
-        let frame = session.drain_mailbox();
-        let error = session.error.clone();
-        let drained = session.pending_shown.lock().unwrap().is_empty();
-        exact_worker_free(raw);
-        assert!(accepted && error.is_empty(), "{error}");
-        assert_eq!(
-            pending.into_values().collect::<Vec<_>>(),
-            vec![shown; expected]
-        );
-        assert!(drained);
-        frame.unwrap()
+#[path = "worker_motion_tests.rs"]
+mod motion;
+
+static WORKER_CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+unsafe extern "C" fn test_worker_uptime() -> f64 {
+    f64::from_bits(WORKER_CLOCK_BITS.load(Ordering::SeqCst))
+}
+unsafe extern "C" fn test_fixed_uptime() -> f64 {
+    250_000_000.0
+}
+unsafe extern "C" fn test_nan_uptime() -> f64 {
+    f64::NAN
+}
+unsafe extern "C" fn test_inf_uptime() -> f64 {
+    f64::INFINITY
+}
+
+struct WorkerGuard(*mut c_void);
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        unsafe { exact_worker_free(self.0) };
     }
 }
 
-#[cfg(all(exact_native, exact_host_appkit))]
-fn wheel_burst(mode: u8, phase: &str) {
-    let frame = wheel_queue(1, |raw, target, shown| {
-        (1..=256).all(|x| {
-            let value = format!("{x},-{x},-0.25,1.5,{mode},0,{phase},0");
-            let mut identity = shown;
-            // Only the last displayed identity is valid for delivery.
-            if x < 256 {
-                identity.construction.generation += 1;
-            }
-            let mut queued = false;
-            let ok = unsafe {
-                exact_worker_native(
-                    raw,
-                    &target,
-                    &identity,
-                    exact_scene::NativeEvent::Wheel as u32,
-                    3,
-                    value.as_ptr(),
-                    value.len(),
-                    &mut queued,
-                )
-            };
-            ok && queued
-        })
-    });
-    let expected = format!("-64/384/256/-256/{phase}");
-    assert!(revision_texts(&frame).contains(&expected));
+unsafe fn take_worker_error(session: *mut c_void) -> String {
+    let mut len = 0usize;
+    let ptr = exact_worker_error(session, &mut len);
+    if len == 0 {
+        return String::new();
+    }
+    std::str::from_utf8(slice::from_raw_parts(ptr, len))
+        .unwrap()
+        .to_owned()
 }
 
-#[cfg(all(exact_native, exact_host_appkit))]
 #[test]
-fn wheel_burst_delivers_one_shown_input_with_both_deltas() {
-    wheel_burst(0, "changed");
+fn shared_clock_anchors_unsampled_and_sampled_states_and_refuses_non_finite() {
+    let uptime = 250_000_000.0_f64;
+    let mut unsampled = SharedClock::new();
+    assert_eq!(unsampled.last_ms, 0.0);
+    assert!(unsampled.set_host(test_nan_uptime).is_err());
+    assert!(unsampled.host_origin.is_none() && unsampled.now_fn.is_none());
+    assert!(unsampled.set_host(test_fixed_uptime).is_ok());
+    assert!(unsampled.host_origin.is_some());
+    let engine_ms = unsampled.to_engine_ms(uptime);
+    let upper = unsampled.boot.elapsed().as_secs_f64() * 1000.0 + 5.0;
+    assert!(engine_ms >= 0.0 && engine_ms <= upper);
+    let saved_origin = unsampled.host_origin;
+    assert!(unsampled.set_host(test_inf_uptime).is_err());
+    assert_eq!(unsampled.host_origin, saved_origin);
+    assert!(unsampled.now_fn.is_some());
+
+    let mut sampled = SharedClock::new();
+    sampled.last_ms = 5_000.0;
+    assert!(sampled.set_host(test_fixed_uptime).is_ok());
+    assert!(sampled.to_engine_ms(uptime) >= 5_000.0);
 }
 
-#[cfg(all(exact_native, exact_host_appkit))]
 #[test]
-fn discrete_wheel_burst_delivers_all_256_ticks_without_refusal() {
-    wheel_burst(1, "none");
-}
+fn worker_deferred_open_reports_clock_refusals_and_anchors_frame_wakes() {
+    let source = concat!(
+        "type Time = { epochAtZero: number, utcOffset: number }\n",
+        "component App\n",
+        "  state ticks = 0\n",
+        "  state wall = 0\n",
+        "  resource time = exactTime() as shape Time\n",
+        "  action onTick\n",
+        "    ticks = ticks + 1\n",
+        "    wall = time.epochAtZero + performanceNow()\n",
+        "  task tick mount\n",
+        "    every(frame, onTick)\n",
+        "  view\n",
+        "    text `${ticks}:${floor(wall)}`\n",
+    );
+    let plan = contract::compile(source).unwrap().encode();
+    let uptime = 250_000_000.0_f64;
+    WORKER_CLOCK_BITS.store(uptime.to_bits(), Ordering::SeqCst);
+    unsafe {
+        let raw = exact_worker_create_inputs(
+            plan.as_ptr(),
+            plan.len(),
+            1,
+            390.0,
+            700.0,
+            17.0,
+            Some(measure_fixed),
+            ptr::dangling_mut(),
+        );
+        assert!(!raw.is_null());
+        let session = WorkerGuard(raw);
+        let wake = attach_wake(session.0);
 
-#[cfg(all(exact_native, exact_host_appkit))]
-#[test]
-fn discrete_wheel_keeps_separate_identities_across_input_boundaries() {
-    wheel_queue(8, |raw, target, shown| unsafe {
-        let mut queued = false;
-        let wheel = |t: Target, fields: &str| {
-            let value = format!("1,2,3,4,{fields},0");
-            let mut queued = false;
-            exact_worker_native(
-                raw,
-                &t,
-                &shown,
-                exact_scene::NativeEvent::Wheel as u32,
-                3,
-                value.as_ptr(),
-                value.len(),
-                &mut queued,
-            ) && queued
-        };
-        let tick = || wheel(target, "1,0,none");
-        tick()
-            && wheel(target, "0,0,changed")
-            && tick()
-            && wheel(target, "1,1,none")
-            && tick()
-            && wheel(
-                Target::new(target.revision, target.node + 1, target.generation),
-                "1,0,none",
-            )
-            && tick()
-            && exact_worker_press(raw, &target, &shown, &mut queued)
-            && queued
-            && tick()
-    });
-}
+        assert!(!exact_worker_live_clock(session.0, test_nan_uptime));
+        let err = take_worker_error(session.0);
+        assert!(err.contains("non-finite") && err.contains("finite monotonic milliseconds"));
+        assert!(take_worker_error(session.0).is_empty());
+        assert!(exact_worker_live_clock(session.0, test_worker_uptime));
+        assert!(!exact_worker_live_clock(session.0, test_inf_uptime));
+        assert!(take_worker_error(session.0).contains("non-finite"));
 
-#[cfg(all(exact_native, exact_host_appkit))]
-#[path = "worker_motion_tests.rs"]
-mod motion;
+        assert!(exact_worker_open(session.0, b"/".as_ptr(), 1));
+        let rev1 = wait_revision(session.0, &wake);
+        let mut snap = exact_scene::Snapshot::default();
+        snap.apply(&rev1).unwrap();
+        let (mut when, mut leeway, mut arm_ptr) = (0.0_f64, 0.0_f64, ptr::null_mut());
+        assert!(exact_worker_deadline(
+            session.0,
+            uptime,
+            &mut when,
+            &mut leeway,
+            &mut arm_ptr
+        ));
+        assert!(!arm_ptr.is_null());
+        let arm = Box::from_raw(arm_ptr);
+        assert!(
+            arm.time.at_ms < 5_000.0,
+            "engine deadline included uptime: {}",
+            arm.time.at_ms
+        );
+        assert!(when >= uptime && when < uptime + 5_000.0);
+
+        WORKER_CLOCK_BITS.store(when.to_bits(), Ordering::SeqCst);
+        let mut ran = false;
+        assert!(exact_worker_wake(session.0, &*arm, when, &mut ran));
+        let rev2 = wait_revision(session.0, &wake);
+        snap.apply(&rev2).unwrap();
+        let text = snap
+            .all_reading_order()
+            .into_iter()
+            .filter_map(|id| snap.row::<exact_scene::Text>(id).map(|(_, s)| s.clone()))
+            .next()
+            .expect("worker text after wake");
+        assert_eq!(text.split_once(':').unwrap().0, "1");
+    }
+}

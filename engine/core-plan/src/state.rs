@@ -17,7 +17,7 @@ use exact_core::{
     CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
 };
 use exact_core_eval::{check_value, Demand, ReadSite, Scope, Step, Trap};
-use exact_core_regions::mounted::{EventError, Sites};
+use exact_core_regions::mounted::{Bodies, EventError, Sites};
 use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
 use support::Field;
 
@@ -113,7 +113,7 @@ struct State {
     graph: Bindings<Value, Vec<Step>, Destination>,
     derives: Vec<Option<Derived>>,
     executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
-    actions: Vec<Vec<Step>>,
+    actions: Bodies,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,

@@ -25,10 +25,17 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
         busy: None,
         ready: Vec::new(),
     }));
+    let request = |key, number, text: &Rope| Request {
+        key,
+        number,
+        text: text.clone(),
+        format: format.clone(),
+        effects: None,
+    };
     let submit = |revision| {
         let key = Key { revision, ..key };
         pending.requested.set(Some(key));
-        pending.paragraph(key, 0, &text, &factory, &format, Some(7))
+        pending.paragraph(request(key, 0, &text), &factory, Some(7))
     };
     assert_eq!(submit(1).unwrap_err().code(), TS_E_NOLAYOUT);
     let (job, stop) = jobs.try_recv().unwrap();
@@ -36,9 +43,9 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
         let mut slot = pending.worker.borrow_mut();
         let worker = slot.as_mut().unwrap();
         let edited = Key { revision: 2, ..key };
-        worker.collect(Some((edited, 1, &Rope::from_str("B"))))?;
+        worker.collect(Some(&request(edited, 1, &Rope::from_str("B"))))?;
         assert!(!stop.load(Relaxed), "discarded a potential neighbor");
-        worker.collect(Some((edited, 0, &Rope::from_str("B"))))?;
+        worker.collect(Some(&request(edited, 0, &Rope::from_str("B"))))?;
         assert!(stop.load(Relaxed), "continued a superseded edit");
     }
     let aborted = job.shape(&factory, Some(&stop));
@@ -63,7 +70,7 @@ fn seeded_undo_during_cancellation_requires_a_new_reply() -> Result<()> {
     let (held, stop) = jobs.try_recv().unwrap();
     let key = Key { revision: 4, ..key };
     let visit = |number, current| {
-        let waiting = pending.paragraph(key, number, current, &factory, &format, Some(7));
+        let waiting = pending.paragraph(request(key, number, current), &factory, Some(7));
         assert_eq!(waiting.unwrap_err().code(), TS_E_NOLAYOUT);
         assert!(jobs.try_recv().is_err());
     };
