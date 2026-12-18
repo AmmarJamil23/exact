@@ -436,7 +436,7 @@ final class SceneScrollView: NSScrollView {
     return (listInsets(top), reading)
   }
 
-  private var inspectorReader = MacInspectorReader()
+  var inspectorReader = MacInspectorReader()
   private var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
@@ -463,9 +463,11 @@ final class SceneScrollView: NSScrollView {
   // Keep the original clip coordinates independent of intermediate insets.
   private struct ClipPosition {
     var origin: CGPoint
-    let offsetY, visibleTop: CGFloat
-    let left, top: Bool
-    var right, bottom: Bool
+    var offsetY: CGFloat
+    let visibleTop: CGFloat
+    let left: Bool
+    var top, right, bottom: Bool
+    var widthChanged = false
     var extentChange = CGSize.zero
 
     @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
@@ -494,8 +496,17 @@ final class SceneScrollView: NSScrollView {
     defer { adjustingGeometry = adjusting }
     defer {
       beforeResize = nil
+      if primary { recoverInspectorReader() }
       navigationGeneration = primary ? listAnchor?.generation : nil
       navigationRows = listRowCount
+    }
+    // A document can grow before the matching safe-area padding arrives.
+    // Only a change in row content invalidates a clamped inspector reader.
+    if let saved = beforeResize, !saved.widthChanged {
+      let growth = padding.top - documentPadding.top + padding.bottom - documentPadding.bottom
+      if saved.extentChange.width != 0 || saved.extentChange.height != growth {
+        inspectorReader = MacInspectorReader()
+      }
     }
     // A wider pane can reach under an inspector with unchanged document padding.
     // Reconcile its native safe area before discarding the pre-resize origin.
@@ -554,10 +565,18 @@ final class SceneScrollView: NSScrollView {
     if primary && !automaticallyAdjustsContentInsets {
       applyNavigationInsets(previous: documentPadding)
     } else {
+      // AppKit can adjust its own insets without publishing a new document.
+      if primary && beforeResize == nil && !adjusting { recoverInspectorReader() }
       sectionHeaders.position(self)
     }
     if let host { host.scrollGeometry.schedule(host, node: nodeId) }
     refreshReportedRange()
+  }
+
+  private func recoverInspectorReader() {
+    if let y = inspectorReader.recover(self) {
+      moveReadingRow(x: contentView.scrollPosition.x, y: y)
+    }
   }
 
   // A resize can change the range without moving the clip. Preserve
@@ -938,7 +957,8 @@ final class SceneScrollView: NSScrollView {
     let target = CGSize(
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
-    let restore = inspectorReader.beforeResize(self, document: target, pane: paneSize)
+    let reflow = paneSize.map { $0.width != bounds.width } ?? false
+    let restore = reflow ? inspectorReader.beforeResize(self) : nil
     let prev = flippedDoc.frame.size
     // A replacement can have the same estimated height with a different row count.
     var shift = 0.0
@@ -1050,8 +1070,18 @@ final class SceneScrollView: NSScrollView {
       }
       place()
     }
-    if let restore { moveReadingRow(x: contentView.scrollPosition.x, y: restore) }
-    inspectorReader.afterResize(contentView)
+    if let restore {
+      moveReadingRow(x: contentView.scrollPosition.x, y: restore)
+      // Settle the new clearance from the restored row. Keep horizontal edge intent.
+      beforeResize?.origin.y = contentView.bounds.minY
+      beforeResize?.offsetY = contentView.scrollPosition.y
+      beforeResize?.top = false
+      beforeResize?.bottom = false
+    }
+    if reflow {
+      beforeResize?.widthChanged = true
+      inspectorReader.afterResize(contentView)
+    }
     if prev != target || (previous == nil) != (listAnchor == nil) {
       refreshReportedRange()
     }

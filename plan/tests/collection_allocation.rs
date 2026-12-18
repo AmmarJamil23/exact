@@ -445,3 +445,179 @@ fn a_full_binding_dictionary_preserves_the_shared_prefix_and_remaining_rows() {
     assert_eq!(decoded, plan);
     assert_eq!(decoded.encode(), bytes);
 }
+
+#[test]
+fn jump_storage_is_reused_but_instruction_boundaries_are_local_to_each_body() {
+    use exact_plan::{CodeError, Opcode};
+    let mut b = PlanBuilder::new(1, 1);
+    let mut body = Asm::new();
+    let end = body.label();
+    body.jump(end);
+    for _ in 0..59 {
+        body.simple(Opcode::Unit);
+    }
+    body.place(end);
+    let first = b.code(body);
+    let mut body = Asm::new();
+    let end = body.label();
+    body.jump(end);
+    for _ in 0..54 {
+        body.simple(Opcode::Unit);
+    }
+    body.number(1.).place(end);
+    let second = b.code(body);
+    let row = |expr| BindingsRow {
+        kind: BindingKind::Prop,
+        id: 0,
+        expr,
+        written: true,
+    };
+    b.node(0, None, None, 0, &[row(first), row(second)], &[], None);
+    let mut p = b.finish().unwrap();
+    let work = |plan: &Plan| {
+        WATCH.with(|watch| watch.set((usize::MAX, 0)));
+        plan.validate().unwrap();
+        WATCH.with(|watch| watch.replace((0, 0))).1
+    };
+    let pair = work(&p);
+    p.bindings.to_mut().resize(512, row(first));
+    assert_eq!(work(&p), pair);
+    // Offset 64 ends an instruction only in the first body.
+    p.code.to_mut()[second.offset as usize + 1] = 64;
+    assert_eq!(
+        Plan::decode(&p.encode()),
+        Err(PlanError::BadCode {
+            table: "bindings",
+            row: 1,
+            field: "expr",
+            error: CodeError::BadJump { pc: 0, target: 64 },
+        })
+    );
+}
+
+#[test]
+fn fast_single_instruction_checks_and_non_lent_table_discriminants_fail_closed() {
+    use exact_plan::CodeError;
+    let mut b = PlanBuilder::new(1, 1);
+    let ty = b.primitive(TypeKind::Bool);
+    let init = b.constant(&Value::Bool(true));
+    let slot = b.slot("flag", ty, init);
+    let mut load = Asm::new();
+    load.load_slot(slot);
+    let subj = b.code(load);
+    let derive = b.derive("d", ty, init);
+    let mut load_derive = Asm::new();
+    load_derive.load_derive(derive);
+    let derived = b.code(load_derive);
+    let unit = b.constant(&Value::Unit);
+    let root = b.node(0, None, None, 0, &[], &[], None);
+    let (_reg, _arms) = b.region(RegionKind::When, Some(root), None, 0, subj, unit, 2);
+    let num = b.constant(&Value::Number(1.0));
+    let txt = b.constant(&Value::str("ok"));
+    let row = |expr| BindingsRow {
+        kind: BindingKind::Prop,
+        id: 0,
+        expr,
+        written: true,
+    };
+    b.node(
+        0,
+        Some(root),
+        None,
+        1,
+        &[row(num), row(txt), row(derived)],
+        &[],
+        None,
+    );
+    let plan = b.finish().unwrap();
+
+    // Non-finite single-instruction Number literal is refused.
+    let mut bad_num = plan.clone();
+    bad_num.code.to_mut()[num.offset as usize + 1..num.offset as usize + 9]
+        .copy_from_slice(&f64::NAN.to_le_bytes());
+    assert_eq!(
+        Plan::decode(&bad_num.encode()),
+        Err(PlanError::BadCode {
+            table: "bindings",
+            row: 0,
+            field: "expr",
+            error: CodeError::NonFinite { pc: 0 },
+        })
+    );
+
+    // Out-of-bounds single-instruction Str literal is refused.
+    let mut bad_str = plan.clone();
+    bad_str.code.to_mut()[txt.offset as usize + 1..txt.offset as usize + 5]
+        .copy_from_slice(&999u32.to_le_bytes());
+    assert_eq!(
+        Plan::decode(&bad_str.encode()),
+        Err(PlanError::BadCode {
+            table: "bindings",
+            row: 1,
+            field: "expr",
+            error: CodeError::BadIndex {
+                pc: 0,
+                table: "strings",
+                index: 999,
+            },
+        })
+    );
+
+    // Out-of-bounds single-instruction LoadSlot is refused.
+    let mut bad_slot = plan.clone();
+    bad_slot.code.to_mut()[subj.offset as usize + 1..subj.offset as usize + 5]
+        .copy_from_slice(&99u32.to_le_bytes());
+    assert_eq!(
+        Plan::decode(&bad_slot.encode()),
+        Err(PlanError::BadCode {
+            table: "regions",
+            row: 0,
+            field: "subject",
+            error: CodeError::BadIndex {
+                pc: 0,
+                table: "slots",
+                index: 99,
+            },
+        })
+    );
+
+    // Invalid enum discriminant in a fast-decoded non-lent table (`regions.kind`) is refused.
+    let mut bytes = plan.encode();
+    // Corrupt `regions` kind byte (first byte of the regions payload, validated on decode).
+    let mut bad_region_plan = plan.clone();
+    bad_region_plan.regions[0].kind = RegionKind::Match;
+    let alt = bad_region_plan.encode();
+    let kind_at = bytes
+        .iter()
+        .zip(&alt)
+        .position(|(a, b)| a != b)
+        .expect("region kind byte position");
+    bytes[kind_at] = 99;
+    assert_eq!(
+        Plan::decode(&bytes),
+        Err(PlanError::UnknownEnum {
+            table: "regions",
+            field: "kind",
+            value: 99,
+        })
+    );
+
+    // Out-of-bounds single-instruction LoadDerive is refused.
+    let mut bad_derive = plan.clone();
+    bad_derive.code.to_mut()[derived.offset as usize + 1..derived.offset as usize + 5]
+        .copy_from_slice(&77u32.to_le_bytes());
+    assert_eq!(
+        Plan::decode(&bad_derive.encode()),
+        Err(PlanError::BadCode {
+            table: "bindings",
+            row: 2,
+            field: "expr",
+            error: CodeError::BadIndex {
+                pc: 0,
+                table: "derives",
+                index: 77,
+            },
+        })
+    );
+    assert!(Plan::decode(&plan.encode()).is_ok());
+}

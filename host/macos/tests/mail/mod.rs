@@ -453,13 +453,21 @@ fn exercise_inspector(worker: bool) {
         .filter(|line| !line.contains("exactNativeChain(") && !line.contains("firstTop(chain)"))
         .collect::<Vec<_>>()
         .join("\n");
-    for (contract, chain) in [(source, true), (plain.as_str(), false)] {
+    let padded = source.replace(
+        r#"list id="info-list""#,
+        r#"list id="info-list" padding-bottom="min(20px, var(--exact-safe-area-inset-bottom, 0px))""#,
+    );
+    for (contract, chain, pays) in [
+        (source, true, false),
+        (plain.as_str(), false, false),
+        (padded.as_str(), true, true),
+    ] {
         let window = include_str!("InspectorWindow.swift");
         exercise_list_fixture(
             worker,
             "Inspector",
             contract,
-            &format!("private let checksChain = {chain}\n{window}"),
+            &format!("private let checksChain = {chain}\nprivate let padded = {pays}\n{window}"),
         );
     }
 }

@@ -65,3 +65,38 @@ fn seeded_account_packages_bind_the_declared_login() {
     wrong.id = "com.exact.other".into();
     assert!(package::decode(&encode(&wrong, &p).unwrap()).is_err());
 }
+
+#[test]
+fn seeded_collection_field_handlers_require_a_matching_presenter() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+    let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+    let compile = |from: &str, to: &str| {
+        let file = dir.join("app.contract");
+        let edited = source.replace(from, to);
+        assert_ne!(edited, source);
+        std::fs::write(&file, edited).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let old = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
+    let (_, plain) = origin::describe(dir, old.envelope, false).unwrap();
+    assert!(!origin::field_actions(&plain));
+    for handlers in [
+        "input=typeDraft change=typeDraft",
+        "input=typeDraft submit=add",
+    ] {
+        let (app, plan) =
+            origin::describe(dir, compile("input=typeDraft", handlers), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        let bytes = encode(&app, &plan).unwrap();
+        origin::decode(&bytes).unwrap();
+        let unmarked = encode(&app, &plain).unwrap();
+        assert!(origin::decode(&unmarked).is_err());
+    }
+    let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
+    assert!(origin::describe(dir, misplaced, true).is_err());
+}

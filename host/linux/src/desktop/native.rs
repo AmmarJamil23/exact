@@ -621,6 +621,7 @@ pub(super) fn replace_text(field: &TextView, source: &str) {
 
 struct FieldEdit {
     target: Target,
+    focus_serial: Cell<u64>,
     sent: Cell<u64>,
     marked: Cell<bool>,
     settling: Cell<bool>,
@@ -631,6 +632,7 @@ impl FieldEdit {
     fn new(target: Target) -> Rc<Self> {
         Rc::new(Self {
             target,
+            focus_serial: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
@@ -722,7 +724,8 @@ impl Editors {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
-            let next = editors.focused(window).map(|edit| edit.target);
+            let focused = editors.focused(window);
+            let next = focused.as_ref().map(|edit| edit.target);
             if next.is_none() && window.gets_focus_visible() {
                 scroll::reveal_keyboard_focus(window);
             }
@@ -732,8 +735,10 @@ impl Editors {
             if let Some((target, n)) = editors.active.take() {
                 let _ = input.send(Action::Editor(target, n, false));
             }
-            if let Some(target) = next {
+            if let Some(field) = focused {
+                let target = field.target;
                 let n = editors.serial.get() + 1;
+                field.focus_serial.set(n);
                 editors.serial.set(n);
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
@@ -917,8 +922,9 @@ impl Native {
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
                 let should_advance = advance.clone();
+                let editor = edit.as_ref().unwrap().clone();
                 field.connect_activate(move |entry| {
-                    let _ = submit.send(Action::Submit(target));
+                    let _ = submit.send(Action::Submit(target, editor.focus_serial.get()));
                     if should_advance.get() {
                         if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {
                             root.child_focus(gtk4::DirectionType::TabForward);
