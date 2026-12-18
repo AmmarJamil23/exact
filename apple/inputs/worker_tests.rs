@@ -1473,3 +1473,7 @@ mod geometry;
 #[cfg(exact_wakelock)]
 #[path = "worker_wakelock_tests.rs"]
 mod wakelock;
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[path = "tests/system_scheme.rs"]
+mod system_scheme;

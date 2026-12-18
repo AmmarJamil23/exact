@@ -312,9 +312,9 @@ fn walked(
         Some(source) => Refusal::Unanswered(source),
         None => Refusal::Failed(error),
     })?;
-    let sessions = TestApp { path: app, carrying: &carrying, suite: Some(suite) };
+    let sessions = TestApp { suite: Some(suite), ..TestApp::new(app, &carrying) };
     let replay = |path: &[walk::Input], panics| {
-        replay::replay(sessions, (path, panics), (&router, &journal), options.seed, |_| Ok(()))
+        replay::replay(sessions, (path, panics), &context, options.seed, |_| Ok(()))
     };
     let urls = walk.urls.claim(&walk.walked, &replay, sessions, plan);
     let requests = walk.requests.claim(&walk, &replay, sessions, &context, calls);

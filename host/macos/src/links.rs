@@ -1366,9 +1366,8 @@ func postMacImageSizes(
         );
     }
 
-    if selected.vectors {
-        swift.push_str(
-            r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.svg.rawValue }
+    swift.push_str(if selected.vectors {
+        r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.svg.rawValue }
 func makeMacVectorView(_ id: UInt32) -> NSView { SceneVectorView(nodeId: id, frame: .zero) }
 func isMacVectorView(_ view: NSView) -> Bool { view is SceneVectorView }
 func resetRecycledMacVector(_ view: NSView, newId: UInt32) {
@@ -1418,11 +1417,9 @@ func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot
     }
   }
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(
-            r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { false }
+        r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { false }
 @inline(__always) func makeMacVectorView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func isMacVectorView(_ view: NSView) -> Bool { false }
 @inline(__always) func resetRecycledMacVector(_ view: NSView, newId: UInt32) {}
@@ -1430,15 +1427,13 @@ func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot
   _ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?
 ) -> Bool { false }
 @inline(__always) func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {}
-"#,
-        );
-    }
+"#
+    });
 }
 
 fn emit_font_links(selected: &SelectedPlan, swift: &mut String) {
-    if selected.archive_plan.development && !selected.origin {
-        swift.push_str(
-            r#"func applyAppFixturesIfRequested(_ session: UnsafeMutableRawPointer) {
+    swift.push_str(if selected.archive_plan.development && !selected.origin {
+        r#"func applyAppFixturesIfRequested(_ session: UnsafeMutableRawPointer) {
   let args = ProcessInfo.processInfo.arguments
   if let fIdx = args.firstIndex(of: "--exact-fixtures"), fIdx + 1 < args.count {
     let fixtureBytes = Array(args[fIdx + 1].utf8)
@@ -1450,16 +1445,14 @@ fn emit_font_links(selected: &SelectedPlan, swift: &mut String) {
 func queryAppSessionURL(_ session: UnsafeMutableRawPointer) -> String {
   stringBytes { exact_session_url(session, $0) }
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(r#"@inline(__always) func applyAppFixturesIfRequested(_ session: UnsafeMutableRawPointer) {}
+        r#"@inline(__always) func applyAppFixturesIfRequested(_ session: UnsafeMutableRawPointer) {}
 @inline(__always) func queryAppSessionURL(_ session: UnsafeMutableRawPointer) -> String { "/" }
-"#);
-    }
-    if selected.archive_plan.development {
-        swift.push_str(
-            r#"func startMacControlServerIfRequested(_ host: SessionView) {
+"#
+    });
+    swift.push_str(if selected.archive_plan.development {
+        r#"func startMacControlServerIfRequested(_ host: SessionView) {
   let args = ProcessInfo.processInfo.arguments
   guard let idx = args.firstIndex(of: "--exact-control-socket"), idx + 1 < args.count else {
     return
@@ -1472,15 +1465,12 @@ func stopMacControlServer(_ host: SessionView) {
   (host.controlServerStorage as? MacControlServer)?.stop()
   host.controlServerStorage = nil
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(
-            r#"@inline(__always) func startMacControlServerIfRequested(_ host: SessionView) {}
+        r#"@inline(__always) func startMacControlServerIfRequested(_ host: SessionView) {}
 @inline(__always) func stopMacControlServer(_ host: SessionView) {}
-"#,
-        );
-    }
+"#
+    });
     if !selected.custom_fonts {
         swift.push_str(
             "@inline(__always) func resolveMacCustomFont(_ host: SessionView?, _ familyIndex: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32) -> NSFont? { nil }\n",

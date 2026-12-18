@@ -92,6 +92,12 @@ impl<'a> Bundle<'a> {
             .get_or_init(|| locals::analyze(self.src, locals::Scope::Module))
     }
 
+    /// Return the bundle manifest flag and the first use that needs a native formatter.
+    pub fn intl(&self) -> (bool, Option<&Finding>) {
+        let locals = self.locals();
+        (locals.uses_intl, locals.native_intl.as_ref())
+    }
+
     /// Findings and trap offsets are relative to the segment.
     pub fn admit_segment(
         &self,
@@ -104,6 +110,24 @@ impl<'a> Bundle<'a> {
             return Err(report);
         }
         Ok((rewrite(&self.src[range], &report), report))
+    }
+}
+
+const INTL_UNAVAILABLE: &str = "Native app.ts calls have no Intl provider. Return the raw value \
+    and use formatNumber or formatDate in Contract, or format it with an app helper.";
+
+/// Standalone app entries have neither a trap rewriter nor an Intl provider.
+pub fn check_standalone(src: &str, grants: GrantedCapabilities) -> Result<(), Finding> {
+    let bundle = Bundle::new(src);
+    let report = inspect(&bundle, 0..src.len(), ModuleOrigin::AppAuthored, grants);
+    match report
+        .findings
+        .first()
+        .or(report.admitted_traps.first())
+        .or_else(|| bundle.intl().1)
+    {
+        Some(finding) => Err(finding.clone()),
+        None => Ok(()),
     }
 }
 
@@ -138,13 +162,26 @@ fn inspect(
         bridged_e14: Vec::new(),
         guarded_probes: Vec::new(),
     };
-    let tokens = match tokenize(src) {
+    let mut tokens = match tokenize(src) {
         Ok(t) => t,
         Err(err) => {
             report.findings.push(err);
             return report;
         }
     };
+
+    if src.len() == bundle.src.len() && src.contains(':') {
+        let annotations = &locals().annotations;
+        if !annotations.is_empty() {
+            let mut end = 0;
+            tokens.retain(|tok| {
+                if let Some(&next) = annotations.get(&tok.start) {
+                    end = end.max(next);
+                }
+                tok.start >= end
+            });
+        }
+    }
 
     let mut brace_is_fn: Vec<bool> = Vec::new();
     let mut brace_is_async: Vec<bool> = Vec::new();
@@ -708,6 +745,11 @@ fn inspect(
                     Some((m, _, e)) => (format!("globalThis.{m}"), e),
                     None => ("globalThis".into(), tok.end),
                 };
+                let reason = if sym == "globalThis.Intl" {
+                    INTL_UNAVAILABLE
+                } else {
+                    "unguarded globalThis access is build-refused"
+                };
                 report.findings.push(Finding {
                     symbol: sym,
                     line: tok.line,
@@ -716,7 +758,7 @@ fn inspect(
                     in_function: in_fn,
                     shorthand_key: false,
                     disposition: Disposition::Refused,
-                    reason: "unguarded globalThis access is build-refused",
+                    reason,
                 });
                 i += 1;
                 continue;
@@ -1011,13 +1053,19 @@ fn record_ungranted(
     }
 }
 
-/// The app's grant record is metadata. Keep its local value available to app
-/// code while removing it from the named source exports.
+const STATELESS_TIMER_ERROR: &str = "The `timers` grant is unavailable in stateless app calls. \
+    Remove `timers` and replace `setTimeout` with `after(ms, action)` in a Contract task.";
+
+/// Check grants for a stateless app entry. Keep the grant record available
+/// to app code while removing it from the named source exports.
 pub fn entry_source(
     path: &std::path::Path,
     text: &str,
     mut grants: GrantedCapabilities,
 ) -> Result<(String, GrantedCapabilities), &'static str> {
+    if grants.timers {
+        return Err(STATELESS_TIMER_ERROR);
+    }
     let export = grant_export(path, text, &mut grants).map_err(|e| e.message)?;
     let mut source = text.to_owned();
     if let Some(start) = export {
@@ -1084,7 +1132,7 @@ fn grant_export(
         for line in literal.lines().map(str::trim) {
             match line {
                 "clock" => grants.clock = true,
-                "timers" => grants.timers = true,
+                "timers" => return Err(error(STATELESS_TIMER_ERROR)),
                 "crypto.random" => grants.crypto_random = true,
                 _ if line.split_whitespace().next() == Some("sqlite.open") => {
                     return Err(error(
