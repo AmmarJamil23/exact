@@ -88,7 +88,8 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     SwiftHooks::default().emit(&mut plain);
     assert!(plain.contains("typealias RowRecyclePlan = Void"));
     assert!(plain.contains("func prepareRowRecycle("));
-    assert!(!plain.contains("func rowRecycleShapeFlags("));
+    assert!(plain.contains("func viewShapeFlags("));
+    assert!(!plain.contains("SceneFlag.nativeHover"));
 
     let mut list = String::new();
     SwiftHooks {

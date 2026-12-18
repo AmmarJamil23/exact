@@ -327,18 +327,26 @@ final class NavigationChecks {
         finish()
         return
       }
-      let covered = stage == 1
+      let covered = stage == 2
       let view = controller.view!
       let safe = view.safeAreaLayoutGuide.layoutFrame
       let expected = covered ? view.bounds : safe
       let actual = page.convert(page.bounds, to: view)
       check(safe != view.bounds && h.viewportCover == covered, "viewport policy")
       check(actual == expected, "page \(actual) expected \(expected)")
-      if stage == 2 {
+      if stage == 3 {
         finish()
         return
       }
+      let previous = h.snapshot?.header.revision
       press("Toggle fit")
+      if stage == 0 {
+        // Inspect the child edit after the posted press runs, before any queued window sample.
+        DispatchQueue.main.async {
+          self.check(h.snapshot?.header.revision != previous, "applied child edit")
+          self.check(!h.viewportUpdatePending, "child edit scheduled a window sample")
+        }
+      }
       stage += 1
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
       return

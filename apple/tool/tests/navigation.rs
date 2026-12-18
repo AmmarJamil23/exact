@@ -839,7 +839,7 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
         include_str!("navigation/plain_fit.contract"),
         "--plain-fit",
         |row| {
-            assert_eq!(row["comparisons"], 8, "{row}");
+            assert_eq!(row["comparisons"], 13, "{row}");
             Ok(())
         },
     )

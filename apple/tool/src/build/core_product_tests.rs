@@ -763,7 +763,7 @@ fn worlds_with_gestures_preserve_world_cfg_and_canvas_link_guard() {
     // Seeded (W1): a Canvas/World executable missing `exact_snapshot_admits_canvas`
     // must fail verification, and a non-canvas executable carrying it must fail too.
     let seeded_missing = publication::verify_executable_markers(
-        "T _exact_snapshot_create\n",
+        &crate::selection::SymbolIndex::parse("T _exact_snapshot_create\n").unwrap(),
         b"",
         publication::MarkerExpectations {
             flavor: "release",
@@ -787,7 +787,7 @@ fn worlds_with_gestures_preserve_world_cfg_and_canvas_link_guard() {
         "seeded non-canvas archive for a world build must be refused"
     );
     let seeded_leaked = publication::verify_executable_markers(
-        "T _exact_snapshot_admits_canvas\n",
+        &crate::selection::SymbolIndex::parse("T _exact_snapshot_admits_canvas\n").unwrap(),
         b"",
         publication::MarkerExpectations {
             flavor: "release",
