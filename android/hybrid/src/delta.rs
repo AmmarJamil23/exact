@@ -1349,7 +1349,8 @@ fn scroll_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
 #[inline]
 pub fn wire_role(role: Role) -> u8 {
     let raw = role as u8;
-    #[cfg(not(exact_canvas_images))]
+    // The vector catalogue retains the image role even without bitmap support.
+    #[cfg(not(any(exact_canvas_images, exact_vectors)))]
     if raw >= 6 {
         return raw + 1;
     }

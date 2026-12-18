@@ -203,3 +203,40 @@ fn unlinked_vector_plan_fails_closed_without_exact_vectors_cfg() {
         "expected exact_vectors refusal, got: {err}"
     );
 }
+
+#[test]
+fn android_link_role_keeps_its_wire_number_with_or_without_vectors() {
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    let icon = if cfg!(exact_vectors) {
+        "      svg width=24 height=24 viewBox=\"0 0 24 24\"\n        path d=\"M4 12 L20 12\"\n"
+    } else {
+        ""
+    };
+    let plan = contract::compile(&format!(
+        "component App\n  view\n    column\n{icon}      text \"Details\" role=\"link\" testId=\"link\"\n"
+    )).unwrap();
+    assert!(!exact_core_link::plan_uses_images(&plan));
+    assert_eq!(
+        exact_core_link::plan_uses_vectors(&plan),
+        cfg!(exact_vectors)
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut host = Session::boot(
+        &plan.encode(),
+        1,
+        viewport,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut view = wire::Mirror::default();
+    view.apply(&host.take_and_acknowledge_delta().unwrap());
+    let node = view.by_test_id("link").unwrap();
+    assert_eq!(host.snapshot().role(node), Some(exact_scene::Role::Link));
+    assert_eq!(view.nodes[&node].role, 39);
+}
