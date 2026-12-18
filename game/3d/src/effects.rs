@@ -232,7 +232,7 @@ impl Effects {
                 branches.push_str(&format!("if (pat == {id}u) {{\n{body}}}\n"));
             }
         }
-        let mut apply = String::from("let inv_s = 1.0 / pat_scale;\n");
+        let mut apply = String::from(shader!("patterns/prepare.wgsl"));
         if has(Water) {
             apply.push_str(shader!("patterns/water.wgsl"));
         }
@@ -249,7 +249,8 @@ impl Effects {
             );
             apply.push_str("if (pat >= 9u) {\ns = fx_timber(s, world * inv_s, footprint * inv_s, pat, pat_strength);\n}\n");
         }
-        *text = text.replaced("let inv_s = 1.0 / pat_scale;", &apply);
+        apply.push_str("}\nvar strength = 1.0;");
+        *text = text.replaced("var strength = 1.0;", &apply);
     }
 
     #[cfg(not(exact_baked_shaders))]

@@ -682,6 +682,7 @@ fn shader_keeps_only_registered_pattern_families() {
             }
         }
         let (text, key) = shader(&materials);
+        assert_eq!(text.contains("let pat_strength ="), mask != 0);
         for (bit, body) in [
             (1, "water_tint"),
             (2, "fn fx_pattern_2d("),
@@ -697,6 +698,7 @@ fn shader_keeps_only_registered_pattern_families() {
     let planes = [Stone, Brick, Planks, Shingles, Stucco, Cobble, Grass];
     for plane in planes {
         let (text, key) = shader(&[Water, plane]);
+        assert_eq!(text.contains("41.3, 289.1"), plane == Cobble);
         for other in planes {
             let branch = format!("if (pat == {}u)", other as u32);
             assert_eq!(

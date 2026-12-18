@@ -10,7 +10,8 @@ for (var j = -1; j <= 1; j = j + 1) {
     for (var i = -1; i <= 1; i = i + 1) {
         let off = vec2f(f32(i), f32(j));
         let id = ip + off;
-        let jitter = fx_hash2v(id) * 0.72 + 0.14;
+        let offset = vec2f(fx_hash2(id), fx_hash2(id + vec2f(41.3, 289.1)));
+        let jitter = offset * 0.72 + 0.14;
         let diff = off + jitter - fp;
         let dist = length(diff);
         if (dist < d1) {

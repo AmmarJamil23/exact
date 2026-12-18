@@ -31,13 +31,6 @@ fn fx_hash2(p: vec2f) -> f32 {
     return fract(sin(h) * 43758.5453123);
 }
 
-fn fx_hash2v(p: vec2f) -> vec2f {
-    return vec2f(
-        fx_hash2(p),
-        fx_hash2(p + vec2f(41.3, 289.1)),
-    );
-}
-
 fn fx_noise2(p: vec2f) -> f32 {
     let i = floor(p);
     let f = fract(p);
@@ -216,14 +209,7 @@ fn fx_eval_surface(
     let fx_packed = u32(max(m[7].y, 0.0));
     s.rim = m[7].w;
     var mode = fx_packed & 7u;
-    let pat = (fx_packed >> 3u) & 15u;
-    let pat_scale = max(f32((fx_packed >> 7u) & 127u) * 0.125, 0.125);
-    let pat_strength = f32((fx_packed >> 14u) & 31u) / 31.0;
     var strength = 1.0;
-
-    if (pat != 0u && pat_strength > 0.001) {
-        let inv_s = 1.0 / pat_scale;
-    }
 
     if (over != 0u) {
         let o = lit_payloads[over].v;
