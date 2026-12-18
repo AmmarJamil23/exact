@@ -692,3 +692,128 @@ fn seeded_collection_dialogs_reopen_in_place_and_keep_a_write_if_close_refuses()
         },
     );
 }
+
+#[cfg(feature = "commands")]
+pub(in crate::desktop) fn click(
+    frame: &Frame,
+    name: &str,
+) -> (Action, futures_channel::oneshot::Receiver<links::Grant>) {
+    let control = frame.controls.iter().find(|c| c.name == name).unwrap();
+    control.link.as_ref().unwrap().request(control.target)
+}
+
+#[cfg(feature = "commands")]
+pub(in crate::desktop) fn approval(input: &Sender<Action>, frame: &Frame) -> links::Grant {
+    let (help, reply) = click(frame, "Help");
+    input.send(help).unwrap();
+    glib::MainContext::new().block_on(async {
+        match select(reply, glib::timeout_future(Duration::from_secs(8))).await {
+            Either::Left((Ok(grant), _)) => grant,
+            _ => panic!("No browser approval for the displayed link"),
+        }
+    })
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_links_recheck_the_destination_after_an_edit() {
+    let source = r#"routes nav:
+  home "/":
+    note "/notes/:id"
+type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  state draft = "1"
+  action edit(v: string):
+    draft = v
+  action mark:
+    write notes.add(Note(title=draft))
+  view:
+    column:
+      if top(nav).name == "note":
+        text `Detail ${top(nav).params.id}`
+      else:
+        input value=draft input=edit aria-label="Number"
+        link href=path("note", draft) aria-label="Read note":
+          text "Read note"
+        link href="https://example.com/help" aria-label="Help":
+          text "Help"
+        link href=draft aria-label="Preview":
+          text "Preview"
+        link href="/notes/3" press=mark aria-label="Mark note":
+          text "Mark note"
+        list virtualized=true height=200 estimated-item-height=48:
+          for n in notes:
+            row height=48:
+              text `Saved ${n.title}`
+"#;
+    let project = tempfile::tempdir().unwrap();
+    device(
+        project.path(),
+        source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let list = wait_for(input, pages, |f| target(f, "Read note").is_some());
+            send(Action::Presented(list.receipt.id));
+            let row = list
+                .controls
+                .iter()
+                .find(|c| c.name == "Read note")
+                .unwrap();
+            assert!(row.enabled);
+            let old = row.target;
+            send(Action::Edit(
+                target(&list, "Number").unwrap(),
+                1,
+                "2".into(),
+            ));
+            send(click(&list, "Read note").0);
+            send(click(&list, "Mark note").0);
+            send(Action::Size(517, 480));
+            let edited = wait_for(input, pages, |f| f.size == (517, 480));
+            assert_eq!(edited.url, "/");
+            assert_eq!(target(&edited, "Read note"), Some(old));
+            assert!(target(&edited, "Saved 2").is_none());
+            send(Action::Presented(edited.receipt.id));
+            send(click(&edited, "Mark note").0);
+            let marked = wait_for(input, pages, |f| target(f, "Saved 2").is_some());
+            assert_eq!(marked.url, "/");
+            send(Action::Presented(marked.receipt.id));
+            send(click(&marked, "Read note").0);
+            let detail = wait_for(input, pages, |f| target(f, "Detail 2").is_some());
+            assert_eq!(detail.url, "/notes/2");
+            send(Action::Presented(detail.receipt.id));
+            send(Action::Back(detail.back.unwrap()));
+            let list = wait_for(input, pages, |f| target(f, "Read note").is_some());
+            assert_eq!(list.url, "/");
+            send(Action::Presented(list.receipt.id));
+            send(Action::Edit(
+                target(&list, "Number").unwrap(),
+                2,
+                "https://example.com/help?note=private".into(),
+            ));
+            send(Action::Size(518, 480));
+            let edited = wait_for(input, pages, |f| f.size == (518, 480));
+            send(Action::Presented(edited.receipt.id));
+            assert!(
+                !edited
+                    .controls
+                    .iter()
+                    .find(|c| c.name == "Preview")
+                    .unwrap()
+                    .enabled
+            );
+            let (unknown, mut denied) = click(&edited, "Preview");
+            send(unknown);
+            let mut opened = None;
+            approval(input, &edited).submit(|url| opened = Some(url.to_owned()));
+            assert!(denied.try_recv().is_err());
+            assert_eq!(opened.as_deref(), Some("https://example.com/help"));
+        },
+    );
+}

@@ -10,7 +10,7 @@ import { redirects } from '../constants/redirects.ts';
 import { site } from '../constants/site.ts';
 import { archivedVersions, CURRENT_DOCS_VERSION, LATEST_LABEL, LATEST_VERSION, slugFromPath, versionOfPath, versionPrefix } from '../constants/versions.ts';
 import { decode, descriptionOf, plain, repeatedDescriptionProblems, sectionDescriptionProblems } from './descriptions.ts';
-import { resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
+import { repoLinkResolves, repoLinkUrl, resolveAnchor, routeName, routeNamer, slugger, splitDocHeadings, type AnchorTarget, type DocSection } from './headings.ts';
 import { markdownHeadings, pageMarkdown } from './markdown-headings.ts';
 import { siteOverview } from './page-lists.ts';
 import { renderBlocksHtml, type Block } from './render-blocks.ts';
@@ -26,6 +26,7 @@ const REPO = resolve(DOCS, '..');
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8' });
 const mainPath = (path: string) => path.startsWith('@main/') ? path.slice(6) : undefined;
+const repoAnchors = new Map<string, Set<string>>();
 const rootPkgPath = join(REPO, 'package.json');
 if (existsSync(rootPkgPath)) {
   const repoVersion = (JSON.parse(readFileSync(rootPkgPath, 'utf8')) as { name?: unknown }).name;
@@ -336,10 +337,19 @@ for (const declared of versionInputs) {
       if (!input.archived) return href;
       return href.replace(/^(https:\/\/github\.com\/expo\/exact\/(?:blob|tree)\/)main\//, `$1${input.commit}/`);
     }
-    const [path, anchor = ''] = href.split('#');
+    const hash = href.indexOf('#');
+    const path = hash < 0 ? href : href.slice(0, hash);
+    const anchor = hash < 0 ? '' : href.slice(hash + 1);
     const source = path ? posix.join(posix.dirname(from), path) : from;
     const doc = bySource.get(source);
-    if (!doc) return `${repoUrl}/${repoPath(source)}${anchor ? `#${anchor}` : ''}`;
+    if (!doc) {
+      const rel = repoPath(source);
+      if (input.archived) return `${repoUrl}/${rel}${anchor ? `#${anchor}` : ''}`;
+      const escapedMain = from.startsWith('@main/') && !source.startsWith('@main/');
+      const ok = !escapedMain && repoLinkResolves(REPO, rel, anchor, plain, repoAnchors);
+      if (record) links.push({ from: input.sourcePrefix + from, to: `${source}#${anchor}`, anchor, ok });
+      return repoLinkUrl(REPO, rel, anchor, SHA);
+    }
     const id = mainPath(source) && anchor ? slugger()(anchor) : anchor;
     const resolved = resolveAnchor(doc.nav.path, !!doc.nav.split, doc.anchors, id, SKIPPED_SECTIONS);
     if (record) links.push({ from: input.sourcePrefix + from, to: `${source}#${anchor}`, anchor, ok: resolved.ok });
@@ -743,7 +753,7 @@ for (const built of builtVersions) {
       t3Url: `https://t3.chat/new?q=${promptQuery(markdownUrl)}`,
       grokUrl: `https://grok.com/?q=${promptQuery(markdownUrl)}`,
       metaUrl: `https://www.meta.ai/?q=${promptQuery(markdownUrl)}`,
-      blocks: page.route === 'docs' ? blocks.filter(b => b.lang === 'prompt') : [],
+      blocks: page.path === '/' || page.route === 'docs' ? blocks.filter(b => b.lang === 'prompt') : [],
       toc,
     };
     allPageData.push(data);

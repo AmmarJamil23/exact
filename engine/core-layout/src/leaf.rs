@@ -94,6 +94,21 @@ impl CoreLeaf {
             runs,
         };
         let u = LayoutUnit::from_raw;
+        // Offers constrain the returned size. Contributions still describe the natural box.
+        let constrained = |w, h| {
+            let mut m = LeafMetrics::fixed([w, h]);
+            m.size = [known[0].unwrap_or(w), known[1].unwrap_or(h)];
+            m
+        };
+        let with_baseline = |w, h, baseline: LayoutUnit| {
+            let mut m = constrained(w, h);
+            m.baseline = Some(baseline.min(m.size[1]));
+            m
+        };
+        let units = |p: f32| {
+            LayoutUnit::saturating_from_f64(f64::from(p), Rounding::NearestAway)
+                .map_err(|_| LeafFailure::InvalidReply)
+        };
         match self.kind {
             LayoutKind::Button => {
                 let [def_w, def_h] = native_button_size();
@@ -106,6 +121,8 @@ impl CoreLeaf {
                     .natural()
                     .map(|(w, h)| (points(w), points(h)))
                     .unwrap_or_default();
+                let mut w = def_w.max(face_w);
+                let mut h = def_h.max(face_h);
                 if let Some(chrome) = self.button_chrome() {
                     let label = self.text.trim();
                     if !label.is_empty() {
@@ -135,197 +152,71 @@ impl CoreLeaf {
                             if chrome.standard && pts.is_some() {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            let max_w = text_w.saturating_add(chrome_x).max(face_w);
-                            let min_w = max_w.min(def_w);
-                            let h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
-                            let mut m = LeafMetrics::fixed([
-                                known[0].unwrap_or(u(max_w)),
-                                known[1].unwrap_or(u(h)),
-                            ]);
-                            m.baseline = Some(u(h).min(m.size[1]));
-                            m.contributions[0] = MinMaxSizes {
-                                min_content: u(min_w),
-                                max_content: u(max_w),
-                            };
-                            m.contributions[1] = MinMaxSizes {
-                                min_content: u(h),
-                                max_content: u(h),
-                            };
-                            return Ok(m);
+                            w = text_w.saturating_add(chrome_x).max(face_w);
+                            h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
                         }
                     }
                 }
-                let [w, h] = [def_w.max(face_w), def_h.max(face_h)];
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
-                m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w.min(def_w)),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
+                let mut m = with_baseline(u(w), u(h), u(h));
+                m.contributions[0].min_content = u(w.min(def_w));
                 return Ok(m);
             }
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
                 #[cfg(exact_select_control)]
                 let [w, h] = self.select_size([w, h], font)?;
-                let mut m = LeafMetrics::fixed([u(w), u(h)]);
-                m.size = [known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))];
-                m.baseline = Some(u(h).min(m.size[1]));
-                return Ok(m);
+                return Ok(with_baseline(u(w), u(h), u(h)));
             }
             LayoutKind::Progress => {
                 // Indeterminate progress indicator: 20 × 20 points in every column.
-                let [w, h] = [20 * 64, 20 * 64];
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
-                m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
-                return Ok(m);
+                let side = u(20 * 64);
+                return Ok(with_baseline(side, side, side));
             }
             LayoutKind::ProgressBar => {
                 // Determinate progress bar: 10em × 1em of the node's own font size.
                 let h = self.font.units.max(0);
-                let w = h.saturating_mul(10);
-                let mut m =
-                    LeafMetrics::fixed([known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))]);
-                m.baseline = Some(u(h).min(m.size[1]));
-                m.contributions[0] = MinMaxSizes {
-                    min_content: u(w),
-                    max_content: u(w),
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: u(h),
-                    max_content: u(h),
-                };
-                return Ok(m);
+                return Ok(with_baseline(u(h.saturating_mul(10)), u(h), u(h)));
             }
             LayoutKind::Svg | LayoutKind::Video => {
-                let iw = u(300 * 64);
-                let ih = u(150 * 64);
-                let mut m = LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
+                let mut m = constrained(u(300 * 64), u(150 * 64));
                 m.has_natural_size = false;
-                m.contributions[0] = MinMaxSizes {
-                    min_content: LayoutUnit::ZERO,
-                    max_content: iw,
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: ih,
-                    max_content: ih,
-                };
+                m.contributions[0].min_content = LayoutUnit::ZERO;
                 m.ratio = self.natural().map(|(w, h)| f64::from(w) / f64::from(h));
                 return Ok(m);
             }
-            LayoutKind::NativeView => {
-                let (iw, ih, has_natural) = if let Some((w, h)) = self.natural() {
-                    (
-                        LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
-                            .map_err(|_| LeafFailure::InvalidReply)?,
-                        LayoutUnit::saturating_from_f64(f64::from(h), Rounding::NearestAway)
-                            .map_err(|_| LeafFailure::InvalidReply)?,
-                        true,
-                    )
+            LayoutKind::NativeView | LayoutKind::WebView => {
+                let native = self.kind == LayoutKind::NativeView;
+                let natural = self.natural();
+                let (iw, ih) = if let Some((w, h)) = natural {
+                    (units(w)?, units(h)?)
+                } else if native {
+                    (LayoutUnit::ZERO, LayoutUnit::ZERO)
                 } else {
-                    (LayoutUnit::ZERO, LayoutUnit::ZERO, false)
+                    (u(300 * 64), u(150 * 64))
                 };
-                let mut m = LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
-                m.has_natural_size = has_natural;
-                m.contributions[0] = MinMaxSizes {
-                    min_content: LayoutUnit::ZERO,
-                    max_content: iw,
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: ih,
-                    max_content: ih,
-                };
-                m.ratio = self
-                    .natural()
-                    .filter(|&(w, h)| w > 0.0 && h > 0.0)
+                let mut m = constrained(iw, ih);
+                m.has_natural_size = natural.is_some();
+                m.contributions[0].min_content = LayoutUnit::ZERO;
+                m.ratio = natural
+                    .filter(|&(w, h)| !native || (w > 0.0 && h > 0.0))
                     .map(|(w, h)| f64::from(w) / f64::from(h));
-                return Ok(m);
-            }
-            LayoutKind::WebView => {
-                if let Some((w, h)) = self.natural() {
-                    let iw = LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
-                        .map_err(|_| LeafFailure::InvalidReply)?;
-                    let ih = LayoutUnit::saturating_from_f64(f64::from(h), Rounding::NearestAway)
-                        .map_err(|_| LeafFailure::InvalidReply)?;
-                    let mut m =
-                        LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
-                    m.has_natural_size = true;
-                    m.contributions[0] = MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: iw,
-                    };
-                    m.contributions[1] = MinMaxSizes {
-                        min_content: ih,
-                        max_content: ih,
-                    };
-                    m.ratio = Some(f64::from(w) / f64::from(h));
-                    return Ok(m);
-                }
-                let iw = u(300 * 64);
-                let ih = u(150 * 64);
-                let mut m = LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
-                m.has_natural_size = false;
-                m.contributions[0] = MinMaxSizes {
-                    min_content: LayoutUnit::ZERO,
-                    max_content: iw,
-                };
-                m.contributions[1] = MinMaxSizes {
-                    min_content: ih,
-                    max_content: ih,
-                };
                 return Ok(m);
             }
             LayoutKind::Image => {
                 let Some((w, h)) = self.natural() else {
-                    let mut m = LeafMetrics::fixed([
-                        known[0].unwrap_or(LayoutUnit::ZERO),
-                        known[1].unwrap_or(LayoutUnit::ZERO),
-                    ]);
+                    let mut m = constrained(LayoutUnit::ZERO, LayoutUnit::ZERO);
                     m.has_natural_size = false;
-                    m.contributions = [MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: LayoutUnit::ZERO,
-                    }; 2];
                     return Ok(m);
                 };
-                let iw = LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
-                    .map_err(|_| LeafFailure::InvalidReply)?;
-                let ih = LayoutUnit::saturating_from_f64(f64::from(h), Rounding::NearestAway)
-                    .map_err(|_| LeafFailure::InvalidReply)?;
-                let mut m = LeafMetrics::fixed([iw, ih]);
+                let mut m = LeafMetrics::fixed([units(w)?, units(h)?]);
                 m.ratio = Some(f64::from(w) / f64::from(h));
                 return m.measure(known);
             }
             LayoutKind::AbsentText if runs.is_none() => {
                 let measurer = self.measurer.borrow();
                 if measurer.point_geometry() {
-                    let mut m = LeafMetrics::fixed([
-                        known[0].unwrap_or(LayoutUnit::ZERO),
-                        known[1].unwrap_or(LayoutUnit::ZERO),
-                    ]);
+                    let mut m = constrained(LayoutUnit::ZERO, LayoutUnit::ZERO);
                     m.baseline = Some(LayoutUnit::ZERO);
-                    m.contributions[0] = MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: LayoutUnit::ZERO,
-                    };
-                    m.contributions[1] = MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: LayoutUnit::ZERO,
-                    };
                     return Ok(m);
                 }
             }
@@ -373,22 +264,8 @@ impl CoreLeaf {
                 } else {
                     nat.height
                 };
-                let size = [
-                    known[0].unwrap_or(u(nat.width)),
-                    known[1].unwrap_or(u(nat_h)),
-                ];
-                let mut out = LeafMetrics::fixed(size);
-                out.baseline = Some(u(nat.baseline).min(size[1]));
                 self.first_line.set(nat.baseline);
-                out.contributions[0] = MinMaxSizes {
-                    min_content: u(nat.width),
-                    max_content: u(nat.width),
-                };
-                out.contributions[1] = MinMaxSizes {
-                    min_content: u(nat_h),
-                    max_content: u(nat_h),
-                };
-                return Ok(out);
+                return Ok(with_baseline(u(nat.width), u(nat_h), u(nat.baseline)));
             }
             _ => {}
         }
@@ -420,19 +297,8 @@ impl CoreLeaf {
                 self.at_width.set(Some((w.raw(), m)));
                 m
             };
-            let size = [w, known[1].unwrap_or(u(m.height))];
-            let mut out = LeafMetrics::fixed(size);
-            out.baseline = Some(u(m.baseline).min(size[1]));
             self.first_line.set(m.baseline);
-            out.contributions[0] = MinMaxSizes {
-                min_content: w,
-                max_content: w,
-            };
-            out.contributions[1] = MinMaxSizes {
-                min_content: u(m.height),
-                max_content: u(m.height),
-            };
-            return Ok(out);
+            return Ok(with_baseline(w, u(m.height), u(m.baseline)));
         }
 
         // Unconstrained / intrinsic query: measure unwrapped + min_content once and cache.
@@ -480,19 +346,9 @@ impl CoreLeaf {
             self.intrinsic.set(Some((nat, min)));
             (nat, min)
         };
-        let min_w = min.width.min(nat.width);
-        let size = [u(nat.width), known[1].unwrap_or(u(nat.height))];
-        let mut out = LeafMetrics::fixed(size);
-        out.baseline = Some(u(nat.baseline).min(size[1]));
         self.first_line.set(nat.baseline);
-        out.contributions[0] = MinMaxSizes {
-            min_content: u(min_w),
-            max_content: u(nat.width),
-        };
-        out.contributions[1] = MinMaxSizes {
-            min_content: u(nat.height),
-            max_content: u(nat.height),
-        };
+        let mut out = with_baseline(u(nat.width), u(nat.height), u(nat.baseline));
+        out.contributions[0].min_content = u(min.width.min(nat.width));
         Ok(out)
     }
 }

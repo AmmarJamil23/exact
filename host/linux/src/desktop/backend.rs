@@ -8,7 +8,7 @@ pub(super) struct Surface<'a> {
     pub view: View<'a>,
     pub media: Option<&'a crate::host::Media>,
     #[cfg(all(feature = "commands", feature = "origin"))]
-    pub modal_serial: u64,
+    pub collection_modal: Option<u64>,
     pub nav: &'a Navigation,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
@@ -156,7 +156,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         Surface {
             view: self.view(),
             #[cfg(all(feature = "commands", feature = "origin"))]
-            modal_serial: 0,
+            collection_modal: None,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),

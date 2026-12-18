@@ -161,6 +161,18 @@ export const sections: NavSection[] = [
         source: '@main/game/GUIDE.md',
         description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
       },
+      {
+        route: 'twoFinger',
+        path: '/docs/learn/two-finger-input',
+        source: '@main/game/guide/TWO-FINGER.md',
+        description: 'Let a game world on iOS read two contacts in one view, so one thumb steers while the other jumps.',
+      },
+      {
+        route: 'iosHaptics',
+        path: '/docs/learn/ios-haptics',
+        source: 'site/pages/ios-haptics.md',
+        description: 'Bind iOS haptic cues to custom AHAP files in app.json, validate patterns with exact check ios, and fall back cleanly to UIKit.',
+      },
     ],
   },
   {
@@ -227,6 +239,24 @@ export const sections: NavSection[] = [
         source: '@main/apps/stocktake/README.md',
         description: 'Run an inventory app that counts products using a camera or a product code.',
       },
+      {
+        route: 'shop',
+        path: '/docs/examples/shop',
+        source: 'site/pages/shop.md',
+        description: 'Browse a shop app with collections, search, products and a cart, and answer its requests from files.',
+      },
+      {
+        route: 'sdui',
+        path: '/docs/examples/sdui',
+        source: 'site/pages/sdui.md',
+        description: 'Run the server-driven UI demo: screens and widgets a server streams, and a sandboxed web artifact.',
+      },
+      {
+        route: 'terminalHarness',
+        path: '/docs/examples/terminal-harness',
+        source: 'site/pages/terminal-harness.md',
+        description: 'Run a terminal app that reloads its Contract layout and TypeScript while it keeps its scrollback.',
+      },
     ],
   },
   {
@@ -264,6 +294,12 @@ export const sections: NavSection[] = [
         description: 'Find an error by its diagnostic ID and compare failing and corrected examples.',
       },
       {
+        route: 'contractFunctions',
+        path: '/docs/reference/contract-functions',
+        source: '@main/contract/reference/docs/contract-grammar.md',
+        description: 'Look up each standard Contract function with its result and an example, and the forms that read and write a collection.',
+      },
+      {
         route: 'elements',
         path: '/docs/reference/elements',
         source: '@main/web/ELEMENTS-AND-STYLES.md',
@@ -280,6 +316,18 @@ export const sections: NavSection[] = [
         path: '/docs/reference/web',
         source: '@main/web/README.md',
         description: 'Inspect a static build, its output files and the checks the web compiler performs.',
+      },
+      {
+        route: 'replay',
+        path: '/docs/reference/replay',
+        source: '@main/game/replay/REPLAY.md',
+        description: 'Look up how a game recording is kept, the capsule format and every replay and rollback refusal.',
+      },
+      {
+        route: 'security',
+        path: '/docs/reference/security',
+        source: '@main/security-philosophy.md',
+        description: 'Read the threat model, trust boundaries and the security controls that run today, and what is still planned.',
       },
     ],
   },
