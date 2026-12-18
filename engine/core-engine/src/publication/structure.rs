@@ -1135,7 +1135,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             u64::from(node),
             self.stacking,
             &last.tables.sides,
-            &fresh,
+            &mut fresh,
+            false,
             &mut built.rows,
             &mut built.removals,
         );

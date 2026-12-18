@@ -969,7 +969,9 @@ pub fn instruction(r: &mut Reader<'_>) -> Result<(Opcode, [u64; 3]), Trap> {
 
 fn resolve(bytes: &[u8], mut symbol: impl FnMut(&'static str)) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::new();
+    // A literal or direct load followed by Return needs exactly two steps.
+    // Avoid growing to four and then shrinking every such mounted binding.
+    let mut steps = Vec::with_capacity(if bytes.len() <= 10 { 2 } else { 0 });
     let mut jumps = Vec::new();
     while !r.is_empty() {
         let pc = r.position();

@@ -5,7 +5,7 @@ use exact_scene::{
     Table, Text, TextColour, TextStyle,
 };
 #[cfg(exact_native)]
-use exact_scene::{Effect, FieldHints, Gesture, Material};
+use exact_scene::{Effect, FieldHints, Gesture, Material, ScrollPosition};
 #[cfg(exact_canvas_images)]
 use exact_scene::{ImageSource, ImageStyle};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -380,6 +380,10 @@ impl Session {
             if self.sent_inert.is_empty() && !snapshot.has_authored_inert() {
                 self.sent_entry_nodes.clear();
             }
+            #[cfg(exact_native)]
+            for row in &rev.scroll_positions {
+                add_mask(row.node, MASK_GEOM);
+            }
             for row in &rev.roles {
                 add_mask(row.node, MASK_GEOM);
             }
@@ -542,6 +546,8 @@ impl Session {
                 let id = r.key as u32;
                 let bit = match r.table {
                     t if t == Table::Authored as u32 => MASK_GEOM,
+                    #[cfg(exact_native)]
+                    t if t == Table::ScrollPosition as u32 => MASK_GEOM,
                     t if t == Table::Paint as u32 => MASK_PAINT,
                     t if t == Table::TextColour as u32
                         || t == Table::Font as u32
@@ -826,9 +832,25 @@ impl Session {
                 push_f32(&mut buf, n.height);
                 let authored_inert = self.sent_inert.contains(&id);
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
-                // Geometry byte, bit 0 inert and bit 1 horizontal scroll reports.
                 let across = feedback.is_some_and(|(_, _, across)| across);
-                buf.push(u8::from(covered || authored_inert) | (u8::from(across) << 1));
+                let geometry = u8::from(covered || authored_inert) | (u8::from(across) << 1);
+                // Only requested coordinates follow the geometry byte, left before top.
+                #[cfg(not(exact_native))]
+                buf.push(geometry);
+                #[cfg(exact_native)]
+                if let Some((request, _)) =
+                    feedback.and_then(|_| self.snapshot.row::<ScrollPosition>(id))
+                {
+                    buf.push(geometry | ((request.axes as u8) << 2));
+                    if request.axes & 1 != 0 {
+                        push_f32(&mut buf, request.left);
+                    }
+                    if request.axes & 2 != 0 {
+                        push_f32(&mut buf, request.top);
+                    }
+                } else {
+                    buf.push(geometry);
+                }
                 if valued {
                     valued_entries.push((id, ax_value.min(AX_VALUE_MAX)));
                 }
@@ -1336,11 +1358,7 @@ pub fn wire_role(role: Role) -> u8 {
 
 #[inline]
 pub(crate) fn rgba_to_argb(rgba: u32) -> u32 {
-    if rgba == 0 {
-        0
-    } else {
-        ((rgba & 0xFF) << 24) | (rgba >> 8)
-    }
+    rgba.rotate_right(8)
 }
 
 #[inline]

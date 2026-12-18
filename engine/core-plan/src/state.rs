@@ -12,7 +12,7 @@ use exact_core::scene_names::RegionPosition;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::{
-    demand::{CellId, Expr, RootKind},
+    demand::{Expr, RootKind},
     layout_seam::Constraints,
     vm::{text_opcode_table, PlanLoader, VmBudget},
     CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
@@ -43,26 +43,20 @@ struct Derived {
 }
 #[derive(Clone, Copy)]
 enum Alias {
-    Slot(CellId),
-    Projection(CellId),
+    Slot,
+    Projection,
 }
-impl Derived {
-    fn alias_cell(&self) -> Option<CellId> {
-        match self.alias? {
-            Alias::Slot(cell) | Alias::Projection(cell) => Some(cell),
-        }
-    }
-}
+struct StyleTarget(
+    SlotId,
+    Field,
+    Box<dyn crate::BoundStyle>,
+    u32,
+    exact_plan::BindingsId,
+);
 enum Destination {
     Resource(usize),
     Property(SlotId, Field, exact_plan::BindingsId),
-    Style(
-        SlotId,
-        Field,
-        Box<dyn crate::BoundStyle>,
-        u32,
-        exact_plan::BindingsId,
-    ),
+    Style(Box<StyleTarget>),
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
@@ -111,10 +105,13 @@ struct State {
     now_ms: f64,
     settled_ms: f64,
     change_key: Option<f64>,
-    graph: Bindings<Value, Vec<Step>, Destination>,
+    plan: Option<crate::PlanRef>,
+    graph: Bindings<Value, (), Destination>,
     derives: Vec<Option<Derived>>,
-    executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
-    actions: Bodies,
+    #[cfg(test)]
+    alias_cells: Vec<exact_core::demand::CellId>,
+    bodies: Bodies,
+    patched_bodies: BTreeMap<usize, alloc::rc::Rc<[Step]>>,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,
@@ -1352,7 +1349,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             .ok_or(Trap::BadScope { pc, depth })
     }
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.state.executable.get(&id).cloned()
+        let plan = self.state.plan.as_deref()?;
+        let row = plan.unsettled_body(id)?;
+        self.state.bodies.resolve(plan, row.body).ok()
     }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         self.context.cut(region)
@@ -1369,7 +1368,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             // slot, leaving the last reserved source free to record this wait.
             self.reads.insert(self.state.graph.clock_source() - 1);
         }
-        if DATA && matches!(derived.alias, Some(Alias::Projection(_))) {
+        if DATA && matches!(derived.alias, Some(Alias::Projection)) {
             let cell = derived.slot.0 as usize;
             if let Some(value) = self
                 .state

@@ -87,12 +87,14 @@ pub(in crate::desktop) enum Action {
     Control(Target, exact_core_engine::forms::ControlEdit),
     #[cfg(feature = "commands")]
     Command(Target, Option<commands::Chord>),
-    Submit(Target),
+    Submit(Target, u64),
     Hover(Target, bool),
     Height(Target, Box<height::Event>),
     Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     FieldKey(Target, String),
+    #[cfg(feature = "origin")]
+    Change(Target, String),
     Editor(Target, u64, bool),
     Edit(Target, u64, String),
     RefreshField(Target),

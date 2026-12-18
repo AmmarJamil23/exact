@@ -593,6 +593,65 @@ use it to save the start of a resize. Count both views against the
 same limits. Keep the original size through intermediate widths and
 scales. Swap views on return and reuse only matching paragraphs.
 
+When both slots are free, keep the starting size and the most recent
+intermediate size. Reversing a resize by one step can then restore
+a measured paragraph. Keep both views within the same 64 paragraphs
+and 131,072 UTF-16 units. Never replace a saved edit to do this.
+
+[Resize a wrapped field](../host/windows/tests/multiline/reflow.rs)
+containing 4,096 copies of `Latin עברית كتب `. Use widths of 406,
+328 and 296 pixels at 96 DPI and 234 pixels at 144 DPI. Return to
+296, 406 and 234 at their original scales. Require zero new layouts
+and the same caret, text service hit and sampled pixels each time.
+With 65,537 units the previous step no longer fits beside the start.
+Check the same reversal at 120 DPI with a fixed clip and three
+logical widths. Require Home to reach the same offsets on return.
+
+Compare four pairs of optimized builds on Windows 11 x64 build 26300.
+Reverse build order in the middle two pairs. Per paragraph and process
+discard one sequence and keep four. Time each reversal from geometry
+invalidation through `GdiFlush`. All 80 reversals that fit finished
+sooner across English, emoji, English with Nko or Mandaic and the
+mixed paragraph above. For that paragraph the median fell from 91.0
+to 1.5 ms. Median private memory after reversal rose from 13.6 to
+18.2 MiB. Emoji fell from 40.3 to 21.3 ms, still above the 16 ms
+target. These times exclude physical input and presentation.
+
+When returning to a long paragraph with color glyphs, reuse its
+pixels if there is no selection. Drawing emoji can take longer than
+measuring them. Use the two spare bitmaps from the selection budget,
+each at most 1 MiB. Copy the current view before overwriting it.
+When the saved pixels match, swap the bitmaps. Hold the layout
+weakly so history can evict it. Give priority to the starting width
+or the undo view.
+
+Require equal field dimensions, scale and positioned DirectWrite
+layouts. Keep the caret and screen geometry live. Discard saved
+pixels on selection, composition, a palette change or a change of
+drawing target. A failed copy leaves the editor free to paint again.
+
+[Restore a field](../host/windows/tests/multiline/reflow/jumps.rs)
+with 400 repetitions of `👍👍🏾👍🏻❤️🎶🤝` through the widths above,
+then type, undo and redo. Compare every pixel, the caret, text
+service hit and visible range. Change contrast, move to the other
+end of the paragraph and try a 400 × 656 surface. Reject stale or
+oversized bitmaps. [Replace the hardware target](../host/windows/form/tests/desktop/device.rs)
+between two visits. Require a repaint without a new layout.
+
+Repeat the paired comparison above. After returning to 234 pixels,
+insert Z at UTF-16 offset two and time Undo and Redo separately.
+Use four color paragraphs. Repeat the sequence above 400 times,
+`👩‍🚒👨‍👩‍👧‍👦🚒` 320 times, `😀` 3,250 times and
+`불🔥떡🍡호랑이🐯콩🌱` 450 times. Prefix the second and fourth
+with `abc ` to put the edit on a character boundary.
+
+All 320 returns to these paragraphs finished sooner. The 95th
+percentile through flush was 0.20 ms. In the first paragraph the median reversal fell
+from 22.74 to 0.11 ms and Undo from 9.36 to 0.12 ms. Median process
+private memory after reversal rose from 28.58 to 29.00 MiB. A new
+width still requires painting. The first step to 328 pixels rose
+from 40.37 to 43.01 ms and typing from 32.13 to 32.43 ms.
+
 At a fixed width and scale, use the free slots for up to two recent
 views of long paragraphs. Keep them through moves within a paragraph
 and through short rows. A jump to an identical copy can keep the same
@@ -761,6 +820,41 @@ after setting its normal or selected color. Draw a
 from the left edge DirectWrite supplies in either reading direction.
 Use the baseline plus the offset, width and thickness from the callback.
 On error clear and retry with `DrawTextLayout`.
+
+A paragraph can give Direct2D several adjacent runs in the same
+color font. [Draw them together](../host/windows/editor/src/tsf/line/color.rs)
+within a single paint pass. Draw the first color run directly to
+avoid copying isolated emoji between words. Start collecting glyphs
+when two consecutive visible runs qualify. Keep DirectWrite's glyphs
+and advances. Require the same font face, size and baseline,
+natural measuring, bidirectional level zero, the default brush
+and no glyph offsets.
+Each advance must be positive. Require each pen position to fit
+exactly in a single-precision float and the next origin to match
+the previous end. Keep at most 128 glyphs. Copy the callback data
+before returning. Finish the pending draw before any other ink
+and at the end of the paragraph. Compare edited layouts using
+the original runs.
+
+[Check the draw boundaries](../host/windows/editor/tests/shaping.rs)
+at a fractional gap, a new line, a size or font change and the
+glyph limit. [Insert and replace text](../host/windows/form/tests/desktop/device.rs)
+between emoji at 96, 120, 144 and 192 DPI. Compare the field with a
+fresh paint on each renderer, including the caret and selection bounds.
+
+Repeat the color paragraph comparison above with eight pairs of
+optimized builds on one Windows 11 x64 PC. Reverse the order for
+the second set of four pairs. Use 32 observations per build and
+step, timing through the local graphics flush. In the mixed emoji
+paragraph all 128 comparisons at new widths and on insertion were
+faster. At 328 pixels the median fell from 39.68 to 22.29 ms and
+private process memory rose from 27.15 to 28.33 MiB. At 296 pixels
+the median fell from 34.06 to 18.57 ms. At 234 pixels and 144 DPI
+it fell from 47.00 to 41.06 ms. The time to insert Z at that size
+fell from 30.36 to 24.76 ms, above the 16 ms target. The other three
+color paragraphs had no consistent gain. Korean with emoji took
+44.89 and 43.87 ms for insertion, with 18 of 32 pairs faster.
+These times exclude input delivery and display refresh.
 
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.

@@ -15,13 +15,13 @@ pub struct Declaration<T> {
     fields: Vec<(Field, T)>,
     stored: usize,
 }
-pub struct Declarations<T>(alloc::collections::BTreeMap<u32, Declaration<T>>);
+pub struct Declarations<T>(Vec<(u32, Declaration<T>)>);
 impl<T> Declarations<T> {
     pub fn new<E>(
         sites: Vec<u32>,
         mut read: impl FnMut(u32) -> Result<(LayoutKind, Vec<(Field, T)>), E>,
     ) -> Result<Self, E> {
-        let mut nodes = alloc::collections::BTreeMap::new();
+        let mut nodes = Vec::with_capacity(sites.len());
         for id in sites {
             let (kind, fields) = read(id)?;
             let stored = fields
@@ -33,41 +33,50 @@ impl<T> Declarations<T> {
                     )
                 })
                 .count();
-            nodes.insert(
+            nodes.push((
                 id,
                 Declaration {
                     kind,
                     fields,
                     stored,
                 },
-            );
+            ));
         }
+        // Read in traversal order, then lower in id order. A repeated site
+        // keeps its last declaration.
+        nodes.reverse();
+        nodes.sort_by_key(|(id, _)| *id);
+        nodes.dedup_by_key(|(id, _)| *id);
         Ok(Self(nodes))
     }
     pub fn compile<B, E>(
         self,
         mut lower: impl FnMut(T) -> Result<B, E>,
     ) -> Result<Declarations<B>, E> {
-        let mut nodes = alloc::collections::BTreeMap::new();
+        let mut nodes = Vec::with_capacity(self.0.len());
         for (id, n) in self.0 {
             let fields = n
                 .fields
                 .into_iter()
                 .map(|(f, arg)| Ok((f, lower(arg)?)))
                 .collect::<Result<_, E>>()?;
-            nodes.insert(
+            nodes.push((
                 id,
                 Declaration {
                     kind: n.kind,
                     fields,
                     stored: n.stored,
                 },
-            );
+            ));
         }
         Ok(Declarations(nodes))
     }
+    fn declaration(&self, id: u32) -> Option<&Declaration<T>> {
+        let i = self.0.binary_search_by_key(&id, |(key, _)| *key).ok()?;
+        Some(&self.0[i].1)
+    }
     pub fn fields(&self, id: u32) -> Option<&[(Field, T)]> {
-        self.0.get(&id).map(|n| n.fields.as_slice())
+        self.declaration(id).map(|n| n.fields.as_slice())
     }
     pub fn evaluate<V, E>(
         &self,
@@ -75,7 +84,7 @@ impl<T> Declarations<T> {
         key: String,
         mut evaluate: impl FnMut(Field, &T) -> Result<Option<V>, E>,
     ) -> Result<Node<V>, E> {
-        let n = &self.0[&id];
+        let n = self.declaration(id).expect("declared node");
         let mut row = Row {
             key,
             text: None,

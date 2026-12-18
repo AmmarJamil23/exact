@@ -477,6 +477,7 @@ impl Frame {
             && clip.round.is_none()
             && y >= visible.y
             && bottom <= i64::from(visible.y + visible.h);
+        let cell_width = i64::from(u16::BITS) * i64::from(scale);
         let (scale, mut pen) = (scale as i32, x);
         for character in text.chars() {
             if pen >= visible.x + visible.w {
@@ -496,18 +497,17 @@ impl Frame {
                     }
                     base += self.width as usize;
                 }
-                pen += advance as i32;
-                continue;
-            }
-            for (line, bits) in rows.iter().enumerate().filter(|(_, bits)| **bits != 0) {
-                for column in (0..16).filter(|column| bits & 0x8000 >> column != 0) {
-                    let dot = Rect {
-                        x: pen + column * scale,
-                        y: y + line as i32 * scale,
-                        w: scale,
-                        h: scale,
-                    };
-                    self.fill(dot, SQUARE, clip, rgba);
+            } else if i64::from(pen) + cell_width > i64::from(visible.x) {
+                for (line, bits) in rows.iter().enumerate().filter(|(_, bits)| **bits != 0) {
+                    for column in (0..16).filter(|column| bits & 0x8000 >> column != 0) {
+                        let dot = Rect {
+                            x: pen + column * scale,
+                            y: y + line as i32 * scale,
+                            w: scale,
+                            h: scale,
+                        };
+                        self.fill(dot, SQUARE, clip, rgba);
+                    }
                 }
             }
             pen += advance as i32 * scale;
