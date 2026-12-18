@@ -117,11 +117,19 @@ const SNAP: u8 = 64;
 #[cfg(not(exact_core_no_std))]
 const PRESENTATION: u8 = 128;
 
-/// The literal fit is available before any view has been mounted.
-pub fn literal_viewport_cover(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
-    b.kind == BindingKind::Prop
-        && b.id == crate::vocab::PropId::ViewportFit as u16
-        && crate::literal_value(plan, b).is_some_and(|value| value.as_str() == Some("cover"))
+/// Before the first scene, only a literal on the unconditional root can request cover.
+pub fn opening_viewport_cover(plan: &Plan) -> bool {
+    let Some(root) = plan.nodes.iter().find(|node| {
+        node.parent.is_none() && node.arm.is_none() && node.surface.is_none() && node.order == 0
+    }) else {
+        return false;
+    };
+    root.bindings.iter().any(|id| {
+        let b = plan.binding(id);
+        b.kind == BindingKind::Prop
+            && b.id == crate::vocab::PropId::ViewportFit as u16
+            && crate::literal_value(plan, &b).is_some_and(|v| v.as_str() == Some("cover"))
+    })
 }
 
 /// A hostless native scene run can explicitly request the iOS column.

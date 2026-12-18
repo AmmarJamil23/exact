@@ -194,7 +194,6 @@ extension SessionView {
       addGlyphTextTouched(&set, revision)
       addVectorTouched(&set, revision, snapshot)
       includeMacOwners(&set, &placementSet, parent: snapshot.parent, node: snapshot.node)
-      // `O(changed)` incremental touched list — never scan `snapshot.all` (`LLP 1253.000` D1).
       // Inert is published on the ancestor, even when only its children have native views.
       if !inertRoots.isEmpty {
         set.formUnion(snapshot.subtree(inertRoots))
@@ -271,7 +270,7 @@ extension SessionView {
     // Mount and frame strictly `placementIds` (`O(changed)` on incremental revisions; `LLP 1253.000` D1).
     var placedCount = 0
     for id in placementIds {
-      guard let view = views[id], snapshot.node(id) != nil else { continue }
+      guard let view = views[id], let node = snapshot.node(id) else { continue }
       placedCount += 1
       if macosHasDialogs && isExternallyHostedAppDialog(self, id) {
         updateAppScrollExtent(view, snapshot.scrollExtent(id), revision: revision)
@@ -299,6 +298,9 @@ extension SessionView {
           attachedOrMoved = true
         }
       }
+      if node.kind == SceneKind.field.rawValue {
+        fieldMaterials.place(view, node, snapshot)
+      }
       if let box = view as? SceneBoxView, attachedOrMoved || whole || touched.contains(id) {
         applyAppBoxShadow(box, id, snapshot, self)
       }
@@ -325,8 +327,9 @@ extension SessionView {
     }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
+    // Reparented subtrees can inherit new command eligibility without changing their own rows.
     syncAppMenuCommands(
-      self, snapshot, revision, whole: whole, changed: touched, removed: removed,
+      self, snapshot, revision, whole: whole, changed: touched.union(resnapRoots), removed: removed,
       reordered: !reorderedParents.isEmpty)
     if macosHasNavChrome {
       syncAppToolbarChrome(
@@ -370,6 +373,7 @@ extension SessionView {
   private func retireView(_ id: UInt32) {
     MacImageResults.reset(self, id: id)
     guard let view = views.removeValue(forKey: id) else { return }
+    fieldMaterials.remove(id)
     retireMacNativeView(view)
     retireMacVideo(view)
     if macosHasMaterial, let box = view as? SceneBoxView {
@@ -633,7 +637,6 @@ extension SessionView {
         spacing: clampInfo.spacing, lineHeight: lh, clamp: effectiveClamp,
         ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace, paint: paint)
       linkText.paint = nil
-      linkText.hasAuthoredPaint = false
       linkText.pointerEventsNone = pointerNone
       linkText.isDisabled = disabled || inert
       linkText.isPressable = pressable
@@ -709,7 +712,6 @@ extension SessionView {
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
       box.paint = paint
-      box.hasAuthoredPaint = paint != nil
       box.pointerEventsNone = pointerNone
       box.isDisabled = disabled || inert
       box.isPressable = pressable
@@ -867,6 +869,7 @@ extension SessionView {
         for carrier in appOuterShadowCarriers(self, nid) where carrier.superview === parent {
           desired.append(carrier)
         }
+        if let background = fieldMaterials[nid] { desired.append(background) }
         desired.append(v)
       }
       let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }
