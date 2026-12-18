@@ -3602,6 +3602,7 @@ grow = [
   [20, "Admit editable Markdown source in the private Windows form and draw it on the software target (LLP 1197 D2)."],
   [1, "Use the Windows editor for UI Automation line moves (LLP 1197 D2)."],
   [-24, "Remove the Windows form loop over individual text range steps (LLP 1197 D2)."],
+  [-2, "Let the Windows editor bound text search and return the matching range (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3677,6 +3678,7 @@ grow = [
   [4, "Use Windows edit history for a wrapped emoji paragraph that fits below the worker threshold (LLP 1197 D2)."],
   [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
   [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
+  [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
 ]
 
 [[piece]]
