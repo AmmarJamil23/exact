@@ -40,12 +40,14 @@ export name or kind. Architecture and layered-frame checks run both modules;
 The same path optimizes the game's module, its mixer and its check modules.
 Development builds keep the compiler's bytes.
 
-A sidecar name can also occur inside a label. For example, a type called
-`Gate` matches the text `Gate open`. The build gives the byte offset in
-`fixture.wasm` and quotes nearby text when available. Check the matching
-label before changing a type. Use `data::shown` for diagnostic names that
-belong in the sidecar. A substring still counts, and an obsolete entry in
-the page's `namesHeld` also fails the build.
+The build compares the sidecar names found in `fixture.wasm` with the page's
+`namesHeld` for the selected toolchain. It lists every addition and removal,
+then shows the byte offset and nearby text for the first new match. For example,
+`Gate` matches both the label `Gate open` and the Rust path `game::Gate`.
+Check the label in the first case. For a custom look, `Registrar::look`
+keeps the Rust path. Give it a public name with `r.named_look::<Gate>("door")`.
+Use `data::shown` for diagnostic names that belong in the sidecar. A substring
+still counts, and a stale entry in `namesHeld` also fails the build.
 
 When a Wasm module exceeds several function size limits, the build reports
 them together. Under each total it lists up to three of the largest matching

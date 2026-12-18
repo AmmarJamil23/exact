@@ -206,6 +206,7 @@ pub enum Target {
 #[derive(Clone)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Call {
+    pub forced: bool,
     pub target: String,
     pub source: String,
     pub args: Vec<u8>,
@@ -401,6 +402,7 @@ impl Resource {
             })
         } else {
             Work::Call(Call {
+                forced,
                 target: self.name.clone(),
                 source: self.source.clone(),
                 args: Value::list(args.clone()).to_bytes(),

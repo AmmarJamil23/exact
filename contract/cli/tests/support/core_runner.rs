@@ -376,24 +376,9 @@ pub struct CommitReceipt {
     pub layout_invalidated: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct PendingRequest {
-    pub ticket: Ticket,
-    pub target: String,
-    pub request: Request,
-    pub forced: bool,
-}
-
-struct SourceCall {
-    target: String,
-    source: String,
-    args: Items,
-}
-
-struct InFlight {
-    cap: EngineCapability,
-    call: Option<SourceCall>,
-}
+#[path = "requests.rs"]
+mod requests;
+pub use requests::PendingRequest;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command {
@@ -429,8 +414,7 @@ pub struct Runner<D: DataSource = ()> {
     snapshot: DevStyleSnapshot,
     kernel: TestKernel,
     store: Store,
-    pending_http: Vec<PendingRequest>,
-    in_flight: BTreeMap<Ticket, InFlight>,
+    requests: requests::Requests,
     viewport: AnalysisViewport,
     page: Page,
     display_scale: f32,
@@ -531,8 +515,7 @@ impl<D: DataSource> Runner<D> {
             snapshot,
             kernel,
             store,
-            pending_http: Vec::new(),
-            in_flight: BTreeMap::new(),
+            requests: requests::Requests::default(),
             viewport,
             page: Page::default(),
             display_scale: 1.0,
@@ -584,88 +567,6 @@ impl<D: DataSource> Runner<D> {
             self.last_top = top;
             self.route_changed = true;
         }
-    }
-
-    fn pump_data(&mut self) {
-        for _ in 0..32 {
-            for ticket in self.engine.take_cancelled() {
-                self.in_flight.remove(&ticket);
-            }
-            for work in self.engine.take_work() {
-                let ticket = work.capability.ticket();
-                self.in_flight.insert(
-                    ticket,
-                    InFlight {
-                        cap: work.capability,
-                        call: None,
-                    },
-                );
-                let mut req = Request::get(&work.url);
-                req.method = work.method;
-                req.headers = work.headers;
-                req.body = work.body;
-                self.pending_http.push(PendingRequest {
-                    ticket,
-                    target: work.target,
-                    request: req,
-                    forced: work.forced,
-                });
-            }
-            let calls = self.engine.take_calls();
-            if calls.is_empty() {
-                break;
-            }
-            for call in calls {
-                let Ok(Value::List(items)) = Value::from_bytes(&call.args) else {
-                    panic!("invalid arguments for {}", call.source);
-                };
-                let answer = self.data.answer(&mut self.store, &call.source, &items);
-                let source = SourceCall {
-                    target: call.target,
-                    source: call.source,
-                    args: items,
-                };
-                self.answer_call(call.capability, source, answer);
-            }
-        }
-    }
-
-    // A source may ask for more than one request before returning its typed reply.
-    fn answer_call(
-        &mut self,
-        cap: EngineCapability,
-        call: SourceCall,
-        answer: Result<Answer, DataError>,
-    ) -> Option<Verdict> {
-        let result = match answer {
-            Ok(Answer::Now(value)) => Ok(value.to_bytes()),
-            Ok(Answer::Later(request)) => {
-                let ticket = cap.ticket();
-                self.pending_http.push(PendingRequest {
-                    ticket,
-                    target: call.target.clone(),
-                    request,
-                    forced: false,
-                });
-                self.in_flight.insert(
-                    ticket,
-                    InFlight {
-                        cap,
-                        call: Some(call),
-                    },
-                );
-                return None;
-            }
-            Err(error) => {
-                let kind = match error {
-                    DataError::UnknownSource(_) => CallFailureKind::UnknownSource,
-                    DataError::BadArguments(_) => CallFailureKind::BadArguments,
-                    _ => CallFailureKind::Unavailable,
-                };
-                Err(CallFailure::new(kind, format!("{error:?}")))
-            }
-        };
-        Some(self.engine.deliver(&cap, EngineReply::Called(result)))
     }
 
     pub fn plan(&self) -> &Plan {
@@ -799,11 +700,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn journal(&self) -> impl Iterator<Item = &str> {
-        self.engine
-            .session_journal()
-            .iter()
-            .map(String::as_str)
-            .chain(self.snapshot.journal())
+        self.snapshot.journal()
     }
 
     pub fn now_ms(&self) -> f64 {
@@ -1010,71 +907,6 @@ impl<D: DataSource> Runner<D> {
             .into_iter()
             .map(|(name, args)| Command { name, args })
             .collect()
-    }
-
-    pub fn take_requests(&mut self) -> Vec<PendingRequest> {
-        self.pump_data();
-        std::mem::take(&mut self.pending_http)
-    }
-
-    pub fn pending(&self) -> Vec<(String, Ticket)> {
-        self.pending_http
-            .iter()
-            .map(|r| (r.request.url.clone(), r.ticket))
-            .collect()
-    }
-
-    pub fn holds(&self, ticket: Ticket) -> bool {
-        self.in_flight
-            .get(&ticket)
-            .is_some_and(|pending| self.engine.admits_reply(&pending.cap).is_ok())
-    }
-
-    pub fn fulfill(&mut self, ticket: Ticket, outcome: Outcome) -> Result<Option<()>, String> {
-        let Some(InFlight { cap, call }) = self.in_flight.remove(&ticket) else {
-            return Ok(None);
-        };
-        let verdict = if let Some(call) = call {
-            if self.engine.admits_reply(&cap).is_err() {
-                return Ok(None);
-            }
-            let answer = self
-                .data
-                .parse(&mut self.store, &call.source, &call.args, outcome);
-            let Some(verdict) = self.answer_call(cap, call, answer) else {
-                return Ok(None);
-            };
-            verdict
-        } else {
-            let reply = match outcome {
-                Outcome::Response(Response {
-                    status,
-                    headers,
-                    body,
-                }) => EngineReply::Response {
-                    status,
-                    headers,
-                    body,
-                },
-                Outcome::Failed { kind, message } => EngineReply::Failed {
-                    kind: match kind {
-                        FailureKind::Network => exact_engine_api::FailureKind::Network,
-                        FailureKind::Timeout => exact_engine_api::FailureKind::Timeout,
-                        FailureKind::Refused => exact_engine_api::FailureKind::Refused,
-                        _ => exact_engine_api::FailureKind::Status,
-                    },
-                    message,
-                },
-                other => return Err(format!("unsupported outcome: {other:?}")),
-            };
-            self.engine.deliver(&cap, reply)
-        };
-        self.refresh();
-        if verdict == Verdict::Accepted {
-            Ok(Some(()))
-        } else {
-            Err(format!("{verdict:?}"))
-        }
     }
 
     pub fn act(&mut self, name: &str, params: Vec<Value>) -> Result<CommitReceipt, String> {
