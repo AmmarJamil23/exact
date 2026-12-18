@@ -1469,3 +1469,7 @@ mod wheel {
 
 #[cfg(all(exact_native, exact_host_appkit))]
 mod interleaved;
+
+#[cfg(exact_host_appkit)]
+#[path = "scroll_publish_tests.rs"]
+mod scroll_publish_tests;

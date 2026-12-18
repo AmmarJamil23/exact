@@ -257,7 +257,8 @@ where
             if self.view.last.is_some() {
                 let base = s.core().scene_base();
                 if !self.view.status.routed()
-                    && base.head == base.frozen.unwrap_or(base.acknowledged)
+                    && (base.head == base.frozen.unwrap_or(base.acknowledged)
+                        || self.pending_preserves_published_input(s, base.head))
                 {
                     return Some(id);
                 }

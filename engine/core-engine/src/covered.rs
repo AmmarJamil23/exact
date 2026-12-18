@@ -15,8 +15,10 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::collections::BTreeSet;
-use exact_core::scene_delta::{StringProperty, TextNode};
+use exact_core::scene_delta::{PendingItem, StringProperty as Sp, TextNode};
 use exact_core::SlotId;
+use exact_core_plan::vocab::{NodeType, PropId};
+use exact_scene::{flag, Kind};
 
 /// What the pending delta changes of the rows that coverage is read from: nothing, or the
 /// epoch alone, where the delta does not tell and every later one may move coverage, or
@@ -36,6 +38,8 @@ fn number(id: SlotId) -> u64 {
 pub(super) struct Covered {
     /// Selected tab range, change length and contents, then covered node numbers.
     held: core::cell::Cell<Vec<u64>>,
+    /// Reader head epoch whose pending delta leaves published input and coverage intact.
+    preserved: core::cell::Cell<Option<u64>>,
     #[cfg(exact_native)]
     input: core::cell::Cell<Option<(u64, Box<Producer>)>>,
 }
@@ -44,6 +48,7 @@ impl Covered {
     /// The router has moved.
     pub fn clear(&self) {
         self.held.take();
+        self.preserved.set(None);
         #[cfg(exact_native)]
         self.input.take();
     }
@@ -51,6 +56,7 @@ impl Covered {
     /// A revision has been taken: the next change is measured from it.
     pub fn forget(&self) {
         let mut held = self.held.take();
+        self.preserved.set(None);
         #[cfg(exact_native)]
         self.input.take();
         held.truncate(2);
@@ -154,9 +160,59 @@ where
         covered
     }
 
-    /// A reader epoch identifies the mounted rows. Router writes (including
-    /// visit-only changes) clear coverage separately. Keep only the input
-    /// snapshot until either changes or publication advances the base.
+    /// Whether the pending core delta since the published scene leaves every
+    /// input-eligibility and coverage fact of the published snapshot intact.
+    pub(super) fn pending_preserves_published_input(
+        &self,
+        session: &Session<DATA, SELECT>,
+        head: u64,
+    ) -> bool {
+        #[cfg(test)]
+        if self.tests.seed == Seed::FullProjection {
+            return false;
+        }
+        if self.view.status.routed() || self.view.status.recovering() {
+            return false;
+        }
+        if self.view.covered.preserved.get() == Some(head) {
+            return true;
+        }
+        let Some(last) = self.view.last.as_ref() else {
+            return false;
+        };
+        #[cfg(exact_native)]
+        let nav = match (self.view.sites.navigation, last.nav.as_ref()) {
+            (true, Some(nav)) => Some(nav),
+            (true, None) => return false,
+            (false, _) => None,
+        };
+        let (core, snap) = (session.style_reader(), self.view.scene.snapshot());
+        let guard = PendingInput {
+            plan: &self.plan,
+            view: &self.view,
+            core: &core,
+            last,
+            scene: &snap,
+            dup_keys: last.keyed.by_key.values().any(|nodes| nodes.len() > 1),
+            #[cfg(exact_native)]
+            tab_routes: nav.is_some() && self.plan.routes.iter().filter(|r| r.tab).nth(1).is_some(),
+            #[cfg(exact_native)]
+            nav,
+        };
+        let preserved = core.visit_pending(|item| match item {
+            PendingItem::Created(row) => guard.created(row),
+            PendingItem::Removed(slot) => guard.removed(slot),
+            PendingItem::Updated(row) => guard.updated(row),
+            PendingItem::Parent(slot) => guard.parent(slot),
+        }) == Some(true);
+        if preserved {
+            self.view.covered.preserved.set(Some(head));
+        }
+        preserved
+    }
+
+    /// Reuse the published scene when pending edits touch no input or coverage
+    /// state; otherwise project once per reader epoch and router state.
     #[cfg(exact_native)]
     pub(super) fn with_input_scene<T>(
         &self,
@@ -164,37 +220,39 @@ where
     ) -> Option<T> {
         let view = &self.view;
         let session = self.session.as_ref()?;
-        // A quiet turn can dirty the host without leaving any pending rows.
         let base = session.core().scene_base();
         if !view.status.routed()
             && !view.status.recovering()
             && view.last.is_some()
-            && base.head == base.frozen.unwrap_or(base.acknowledged)
+            && (base.head == base.frozen.unwrap_or(base.acknowledged)
+                || self.pending_preserves_published_input(session, base.head))
         {
             return Some(read(view.scene.snapshot()));
         }
         let cache = &view.covered.input;
-        let producer = match cache.take() {
-            Some((held, scene)) if held == base.head && view.last.is_some() => scene,
-            _ => {
-                let mut numbers = view.numbers.clone();
-                let core = session.style_reader();
-                let projected = view
-                    .sites
-                    .project::<EDITS>(&core, &view.entries, &mut numbers);
-                let tables = projected.ok()?.tables;
-                core.table_work()
-                    .count(|c| c.pending_projected += tables.items.len() as u64);
-                let mut scene =
-                    Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
-                scene
-                    .walk_projection(None, alloc::borrow::Cow::Borrowed(&tables))
-                    .ok()?;
-                scene
+        let cached = cache.take();
+        if let Some((held, scene)) = cached.as_ref() {
+            if *held == base.head && view.last.is_some() {
+                let result = read(scene.snapshot());
+                cache.set(cached);
+                return Some(result);
             }
-        };
-        let result = read(producer.snapshot());
-        cache.set(Some((base.head, producer)));
+        }
+        let core = session.style_reader();
+        let mut numbers = view.numbers.clone();
+        let tables = view
+            .sites
+            .project::<EDITS>(&core, &view.entries, &mut numbers)
+            .ok()?
+            .tables;
+        core.table_work()
+            .count(|c| c.pending_projected += tables.items.len() as u64);
+        let mut scene = Box::new(Producer::new(view.scene.session(), view.generation).ok()?);
+        scene
+            .walk_projection(None, alloc::borrow::Cow::Borrowed(&tables))
+            .ok()?;
+        let result = read(scene.snapshot());
+        cache.set(Some((base.head, scene)));
         Some(result)
     }
 
@@ -217,7 +275,7 @@ where
         #[cfg(exact_native)]
         if self.view.status.dirty() && (self.view.sites.dialogs || self.view.sites.navigation) {
             return self
-                .with_input_scene(|scene| scene.inert(node))
+                .with_input_scene(|scene| self.published_covers_in(scene, id, node))
                 .unwrap_or(true);
         }
         let moved = match self.view.status.dirty() {
@@ -280,18 +338,24 @@ where
     /// is the one selected. A node newly mounted while a revision is held is not yet in the
     /// published scene, so its nearest published ancestor stands for it.
     fn published_covers(&self, id: SlotId, node: u32) -> bool {
-        let scene = self.view.scene.snapshot();
-        let target = if scene.parent(node).is_some() {
+        self.published_covers_in(&self.view.scene.snapshot(), id, node)
+    }
+
+    fn published_covers_in(&self, scene: &exact_scene::Snapshot, id: SlotId, node: u32) -> bool {
+        let target = if scene.item(node).is_some() {
             node
         } else if let Some(session) = self.session.as_ref() {
             let reader = session.reader();
             let mut found = node;
             reader.ancestor(id, |at| {
-                if let Some(n) = self.view.numbers.held(at) {
-                    if scene.parent(n).is_some() {
-                        found = n;
-                        return true;
-                    }
+                if let Some(n) = self
+                    .view
+                    .numbers
+                    .held(at)
+                    .filter(|&n| scene.item(n).is_some())
+                {
+                    found = n;
+                    return true;
                 }
                 false
             });
@@ -301,7 +365,7 @@ where
         };
         #[cfg(not(exact_native))]
         if let Some(last) = &self.view.last {
-            return self.covered_in(&scene, last, target);
+            return self.covered_in(scene, last, target);
         }
         scene.inert(target)
     }
@@ -379,7 +443,7 @@ where
         let (Some(change), Some(last)) = (change, &self.view.last) else {
             return whole();
         };
-        let back = |row: &TextNode| row.properties.string(StringProperty::NavigationBack);
+        let back = |row: &TextNode| row.properties.string(Sp::NavigationBack);
         let outlet = |row: &TextNode| {
             let parent = row.layout.and_then(|l| l.parent);
             let outlet = |id| reader.get(id).is_some_and(|row| back(&row).is_some());
@@ -387,7 +451,7 @@ where
         };
         // What a row says: its key, where it has an outlet, and whether it is one itself.
         let says = |row: &TextNode| {
-            let key = row.properties.owned(StringProperty::NavigationKey);
+            let key = row.properties.owned(Sp::NavigationKey);
             let key = key.ok().flatten().and_then(|key| key.parse::<u64>().ok());
             (key.filter(|_| outlet(row)), back(row).is_some())
         };
@@ -452,4 +516,294 @@ where
         let resolve = |node: u32| numbers.resolve(&reader, node);
         Some(nodes.into_iter().filter_map(resolve).collect())
     }
+}
+
+struct PendingInput<'a, const SELECT: u32> {
+    plan: &'a Plan,
+    view: &'a state::PublicationState<SELECT>,
+    core: &'a exact_core_plan::paint::Reader<'a>,
+    last: &'a publication::Projection,
+    scene: &'a exact_scene::Snapshot,
+    dup_keys: bool,
+    #[cfg(exact_native)]
+    nav: Option<&'a crate::native::Navigation>,
+    #[cfg(exact_native)]
+    tab_routes: bool,
+}
+
+impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
+    #[cfg(exact_native)]
+    fn dialogs(&self) -> bool {
+        SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.view.sites.dialogs
+    }
+
+    fn row_error(&self, row: &TextNode, site: exact_core_plan::Site) -> bool {
+        #[cfg(feature = "development")]
+        if self.view.sites.has_unsupported_colour(site.declaration) {
+            return true;
+        }
+        #[cfg(exact_native)]
+        if row.properties.string(Sp::Href).is_some_and(|h| {
+            h.with_str(|s| {
+                !s.is_empty()
+                    && (!s.starts_with('/') || s.starts_with("//"))
+                    && !valid_href_scheme(s)
+            })
+        }) {
+            return true;
+        }
+        site.node_type == NodeType::Head as u8
+            || (SELECT & exact_core_plan::PROPERTY_WORDS != 0
+                && row.properties.role().is_none()
+                && row.properties.string(Sp::RoleTokens).is_some())
+    }
+
+    #[cfg(exact_native)]
+    fn touches_chrome(&self, node: u32) -> bool {
+        self.nav.is_some_and(|n| {
+            n.touches_chrome(node, self.tab_routes, &self.last.tables.sides, self.scene)
+        })
+    }
+
+    #[cfg(exact_native)]
+    fn watched_id(&self, row: Option<&TextNode>, node: Option<u32>) -> bool {
+        let Some(nav) = self.nav.filter(|n| !n.watched_names.is_empty()) else {
+            return false;
+        };
+        node.and_then(|n| nav.nodes.get(&n)?.props.name.as_deref())
+            .is_some_and(|s| nav.watched_names.contains(s))
+            || row
+                .and_then(|r| r.properties.string(Sp::Id))
+                .is_some_and(|id| id.with_str(|s| nav.watched_names.contains(s)))
+    }
+
+    fn created(&self, row: &TextNode) -> bool {
+        let Some((_, site)) = self.view.sites.site(self.core, row.id) else {
+            return false;
+        };
+        let p = &row.properties;
+        if publication::navigates(row)
+            || self.row_error(row, site)
+            || (SELECT & exact_core_plan::CARRIED != 0
+                && p.flag(PropId::Inert as u16) == Some(true))
+        {
+            return false;
+        }
+        #[cfg(exact_native)]
+        if self.nav.is_some() || self.dialogs() {
+            let nav_hit = self.nav.is_some()
+                && (has_nav_bar_prop(p)
+                    || p.string(Sp::SemanticTag).is_some_and(|s| s == "header")
+                    || self.watched_id(Some(row), None));
+            if nav_hit || (self.dialogs() && row_touches_dialogs(p)) {
+                return false;
+            }
+            let Some(parent) = row.layout.and_then(|l| l.parent) else {
+                return false;
+            };
+            return match self.view.numbers.held(parent) {
+                Some(pub_node) => {
+                    !self.touches_chrome(pub_node)
+                        && !(self.dialogs() && self.last.dialogs.in_dialog(self.scene, pub_node))
+                }
+                None => self.core.reader().get(parent).is_some(),
+            };
+        }
+        true
+    }
+
+    fn removed(&self, slot: SlotId) -> bool {
+        let Some(node) = self.view.numbers.held(slot) else {
+            return false;
+        };
+        if self.last.keyed.holds(node)
+            || self.scene.item(node).is_some_and(|i| {
+                i.node.flags & flag::AUTHOREDINERT != 0 || i.node.kind == Kind::Head as u32
+            })
+        {
+            return false;
+        }
+        #[cfg(exact_native)]
+        if self.nav.is_some_and(|n| {
+            self.watched_id(None, Some(node))
+                || self
+                    .scene
+                    .parent(node)
+                    .is_some_and(|p| n.routes.contains_key(&p))
+        }) || self.touches_chrome(node)
+            || (self.dialogs() && !self.last.dialogs.independent(self.scene, node, None))
+        {
+            return false;
+        }
+        true
+    }
+
+    fn updated(&self, row: &TextNode) -> bool {
+        let (Some(node), Some((_, site))) = (
+            self.view.numbers.held(row.id),
+            self.view.sites.site(self.core, row.id),
+        ) else {
+            return false;
+        };
+        let Some(pub_item) = self.scene.item(node) else {
+            return false;
+        };
+        if row
+            .layout
+            .and_then(|l| l.parent)
+            .map(|p| self.view.numbers.held(p))
+            != self.scene.parent(node).map(Some)
+        {
+            return false;
+        }
+        let p = &row.properties;
+        let carried = SELECT & exact_core_plan::CARRIED != 0;
+        let hidden = const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
+            && pub_item.node.kind == Kind::Box as u32
+            && site.node_type == NodeType::Text as u8;
+        let inert = hidden || (carried && p.flag(PropId::Inert as u16) == Some(true));
+        let disabled = carried && p.flag(PropId::Disabled as u16) == Some(true);
+        let kind_diff = site.node_type == NodeType::Control as u8
+            && publication::Sites::<SELECT>::kind(
+                self.plan,
+                site,
+                Some(row),
+                self.view.sites.hidden_text,
+            )
+            .map_or(true, |(k, _)| k as u32 != pub_item.node.kind);
+        if publication::navigates(row)
+            || self.last.keyed.holds(node)
+            || self.row_error(row, site)
+            || inert != (pub_item.node.flags & flag::AUTHOREDINERT != 0)
+            || disabled != (pub_item.node.flags & flag::DISABLED != 0)
+            || kind_diff
+        {
+            return false;
+        }
+        #[cfg(exact_native)]
+        {
+            let href = p
+                .string(Sp::Href)
+                .is_some_and(|s| !s.with_str(str::is_empty));
+            let inter = self
+                .core
+                .reader_extended(row.id)
+                .and_then(|e| e.interactive)
+                .unwrap_or(true);
+            if href != self.scene.row::<exact_scene::Href>(node).is_some()
+                || inter
+                    != self
+                        .scene
+                        .row::<exact_scene::Effect>(node)
+                        .is_none_or(|(r, _)| r.interactive != 0)
+            {
+                return false;
+            }
+            #[cfg(target_os = "ios")]
+            if SELECT & exact_core_plan::PROPERTY_WORDS != 0
+                && pub_item.node.kind == Kind::Text as u32
+                && site.press
+                && (p.role() == Some(exact_scene::Role::Button as u32)
+                    && row
+                        .layout
+                        .and_then(|l| self.view.sites.site(self.core, l.parent?))
+                        .is_some_and(|(k, _)| k == Kind::Text))
+                    != (pub_item.node.flags & flag::PRESSABLE != 0)
+            {
+                return false;
+            }
+            if let Some(nav) = self.nav {
+                if has_nav_bar_prop(p)
+                    || self.watched_id(Some(row), Some(node))
+                    || self.touches_chrome(node)
+                {
+                    return false;
+                }
+                if self
+                    .scene
+                    .parent(node)
+                    .is_some_and(|p| nav.routes.contains_key(&p))
+                {
+                    let same =
+                        exact_core::scene_names::HostRow::update(node, row.clone(), Vec::new())
+                            .ok()
+                            .and_then(|h| {
+                                crate::native::Navigation::extract(&h, site, self.plan, None).ok()
+                            })
+                            .is_some_and(|u| {
+                                u.route.is_none()
+                                    && nav.nodes.get(&node).is_some_and(|o| o.props == u.props)
+                            });
+                    if !same {
+                        return false;
+                    }
+                } else if !nav.watched_names.is_empty()
+                    && row
+                        .layout
+                        .is_some_and(|l| l.display == exact_core::style_ir::Display::None)
+                        != nav
+                            .nodes
+                            .get(&node)
+                            .is_some_and(|n| n.props.facts & exact_schema::bars::fact::HIDDEN != 0)
+                    && nav.is_watched_ancestor(self.scene, node)
+                {
+                    return false;
+                }
+            }
+            if self.dialogs()
+                && (row_touches_dialogs(p)
+                    || self.last.dialogs.has_dialog_binding(node)
+                    || self.last.dialogs.in_dialog(self.scene, node))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn parent(&self, slot: SlotId) -> bool {
+        let Some(p) = (!self.dup_keys)
+            .then(|| self.view.numbers.held(slot))
+            .flatten()
+        else {
+            return false;
+        };
+        if self
+            .scene
+            .item(p)
+            .is_some_and(|i| i.node.kind == Kind::Head as u32)
+        {
+            return false;
+        }
+        #[cfg(exact_native)]
+        if self.touches_chrome(p) || (self.dialogs() && self.last.dialogs.in_dialog(self.scene, p))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(exact_native)]
+fn has_nav_bar_prop(p: &exact_core::scene_delta::Properties) -> bool {
+    p.string(Sp::NavigationBar).is_some() || p.string(Sp::NavigationScroll).is_some()
+}
+
+#[cfg(exact_native)]
+fn row_touches_dialogs(p: &exact_core::scene_delta::Properties) -> bool {
+    p.string(Sp::SemanticTag).is_some_and(|s| s == "dialog")
+        || p.string(Sp::RoleTokens)
+            .is_some_and(|s| s.with_str(exact_core_plan::native_tables::is_alertdialog_role))
+        || p.string(Sp::Id).is_some()
+        || crate::native::has_dialog_prop(p)
+}
+
+#[cfg(exact_native)]
+pub(crate) fn valid_href_scheme(href: &str) -> bool {
+    href.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme.chars().enumerate().all(|(i, c)| {
+                c.is_ascii_alphabetic() || (i > 0 && (c.is_ascii_digit() || "+-.".contains(c)))
+            })
+    })
 }

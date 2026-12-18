@@ -228,6 +228,16 @@ impl Navigation {
         }
     }
 
+    pub fn is_watched_ancestor(&self, scene: &exact_scene::Snapshot, ancestor: u32) -> bool {
+        self.watched_names.iter().any(|name| {
+            self.names.get(name).is_some_and(|nodes| {
+                nodes.iter().any(|&node| {
+                    core::iter::successors(Some(node), |&n| scene.parent(n)).any(|n| n == ancestor)
+                })
+            })
+        })
+    }
+
     pub fn remove(&mut self, node: u32) {
         self.routes.remove(&node);
         if let Some(old) = self.nodes.remove(&node) {
@@ -791,6 +801,20 @@ impl Dialogs {
         }
     }
 
+    pub fn has_dialog_binding(&self, node: u32) -> bool {
+        self.roots.contains_key(&node)
+            || self.ids.contains_key(&node)
+            || self
+                .parts
+                .get(&node)
+                .is_some_and(|(p, _)| has_dialog_prop(p))
+    }
+
+    pub fn in_dialog(&self, scene: &exact_scene::Snapshot, node: u32) -> bool {
+        core::iter::successors(Some(node), |&x| scene.parent(x))
+            .any(|x| self.roots.contains_key(&x))
+    }
+
     pub fn remove(&mut self, node: u32) {
         self.roots.remove(&node);
         self.parts.remove(&node);
@@ -836,8 +860,7 @@ impl Dialogs {
         }
         if self.ids.get(&node) != next.and_then(|e| e.id.as_ref())
             || next.is_some_and(|e| e.root.is_some())
-            || std::iter::successors(Some(node), |&n| scene.parent(n))
-                .any(|n| self.roots.contains_key(&n))
+            || self.in_dialog(scene, node)
         {
             return false;
         }
@@ -1103,6 +1126,21 @@ impl Dialogs {
 #[cfg(test)]
 #[path = "native_dialog_tests.rs"]
 mod dialog_tests;
+
+pub(super) fn has_dialog_prop(props: &Properties) -> bool {
+    let Some(c) = props.carried() else {
+        return false;
+    };
+    [
+        PropId::Popover,
+        PropId::Popovertarget,
+        PropId::Commandfor,
+        PropId::Command,
+        PropId::ContextPopover,
+    ]
+    .into_iter()
+    .any(|p| c.get(p as u16).is_some())
+}
 
 fn command_of(props: &Properties) -> Option<(Option<Text>, Text)> {
     let columns = props.carried()?;

@@ -117,6 +117,80 @@ impl<C> Call<C> {
             && held.revision <= next.revision
     }
 
+    #[cfg(exact_host_appkit)]
+    fn motion_observer(&self) -> bool {
+        match self {
+            Self::Deliver(..)
+            | Self::Window(
+                WindowEvent::ScrollGeometry(..)
+                | WindowEvent::Owner(..)
+                | WindowEvent::Sheet(..)
+                | WindowEvent::Column(..)
+                | WindowEvent::Inspector(..),
+            ) => true,
+            #[cfg(exact_native)]
+            Self::Post(Event::Observed { record, .. }, _) => {
+                record.kind == Observed::Placement as u32
+            }
+            #[cfg(exact_native)]
+            Self::Post(event, _) => match event {
+                Event::Shown { input, .. } => matches!(
+                    input.as_ref(),
+                    Event::Native {
+                        kind: NativeEvent::HoverEnter | NativeEvent::HoverLeave,
+                        ..
+                    }
+                ),
+                Event::Native {
+                    kind:
+                        NativeEvent::PointerMove | NativeEvent::HoverEnter | NativeEvent::HoverLeave,
+                    ..
+                } => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    #[cfg(exact_host_appkit)]
+    fn pointer_motion(&self) -> bool {
+        #[cfg(exact_native)]
+        {
+            let Self::Post(
+                Event::Shown {
+                    revision,
+                    generation,
+                    input,
+                },
+                _,
+            ) = self
+            else {
+                return false;
+            };
+            let Event::Native {
+                target,
+                kind,
+                request,
+                value,
+            } = input.as_ref()
+            else {
+                return false;
+            };
+            if *revision != target.revision || *generation != target.generation {
+                return false;
+            }
+            match kind {
+                NativeEvent::PointerMove => true,
+                NativeEvent::Wheel => WheelRun::default().include(*request, value).is_some(),
+                _ => false,
+            }
+        }
+        #[cfg(not(exact_native))]
+        {
+            false
+        }
+    }
+
     #[cfg(exact_native)]
     fn pointer(&mut self, run: &mut WheelRun) -> Option<(Target, NativeEvent, &mut String)> {
         let Self::Post(
@@ -150,30 +224,34 @@ impl<C> Call<C> {
         Some((*target, *kind, value))
     }
 
-    fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, scroll: &Observation) -> bool {
+    #[cfg(exact_host_appkit)]
+    fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, active: Option<&Observation>) -> bool {
         #[cfg(exact_native)]
         let mut run = WheelRun::default();
         (0..queue.len()).all(|i| {
             let call = &mut queue[i].1;
             #[cfg(exact_native)]
-            if let Some((target, _, _)) = call.pointer(&mut run) {
-                if target.revision < scroll.revision {
-                    return false;
+            if let Some((target, kind, _)) = call.pointer(&mut run) {
+                if let Some(scroll) = active {
+                    if target.revision < scroll.revision {
+                        return false;
+                    }
+                    if target.node == scroll.node {
+                        return target.generation == scroll.node_generation;
+                    }
+                    // Other listeners have independent node generations. Compare
+                    // only occurrences of the same listener, without allocating.
+                    return queue.range(..i).all(|(_, earlier)| {
+                        let Self::Post(Event::Shown { generation, input, .. }, _) = earlier else {
+                            return true;
+                        };
+                        *generation == target.generation
+                            || !matches!(input.as_ref(), Event::Native { target: t, .. } if t.node == target.node)
+                    });
                 }
-                if target.node == scroll.node {
-                    return target.generation == scroll.node_generation;
-                }
-                // Other listeners have independent node generations. Compare
-                // only occurrences of the same listener, without allocating.
-                return queue.range(..i).all(|(_, earlier)| {
-                    let Self::Post(Event::Shown { generation, input, .. }, _) = earlier else {
-                        return true;
-                    };
-                    *generation == target.generation
-                        || !matches!(input.as_ref(), Event::Native { target: t, .. } if t.node == target.node)
-                });
+                return kind == NativeEvent::PointerMove;
             }
-            call.follows_scroll(scroll)
+            active.is_some_and(|scroll| call.follows_scroll(scroll)) || call.motion_observer()
         })
     }
 
@@ -239,6 +317,7 @@ struct State<C> {
     capacity: usize,
     reserved_ends: usize,
     next: Sequence,
+    completed: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
     stopping: bool,
@@ -447,6 +526,7 @@ where
                 capacity,
                 reserved_ends: 0,
                 next: 0,
+                completed: 0,
                 active: None,
                 in_turn: true,
                 stopping: false,
@@ -468,10 +548,12 @@ where
                     let mut e = construct(Mailbox {
                         shared: thread.clone(),
                     });
-                    let publish = |e: &mut E, notification, motion: Option<&Observation>| {
+                    let publish = |e: &mut E, notification, motion: Option<Option<Observation>>| {
                         publish(&thread, e, notification, motion, &wake, &output)
                     };
                     publish(&mut e, None, None);
+                    #[cfg(exact_host_appkit)]
+                    let mut active_scroll: Option<Observation> = None;
                     loop {
                         let next = {
                             let mut s = thread.state.lock().unwrap();
@@ -501,11 +583,27 @@ where
                             publish(&mut e, None, None);
                             continue;
                         };
-                        let motion = if cfg!(exact_host_appkit) {
-                            call.changed_scroll().copied()
+                        #[cfg(exact_host_appkit)]
+                        let motion = if let Some(obs) = call.changed_scroll().copied() {
+                            active_scroll = Some(obs);
+                            Some(Some(obs))
+                        } else if matches!(call, Call::ReservedScrollEnd(..))
+                            || matches!(call, Call::Post(Event::Observed { record, .. }, _)
+                                if record.kind == Observed::Scroll as u32
+                                    && record.phase == Phase::Completed as u32)
+                        {
+                            active_scroll = None;
+                            Some(None)
+                        } else if matches!(call, Call::Acknowledge(_)) || call.motion_observer() {
+                            active_scroll.map(Some)
+                        } else if call.pointer_motion() {
+                            None
                         } else {
+                            active_scroll = None;
                             None
                         };
+                        #[cfg(not(exact_host_appkit))]
+                        let motion = None;
                         let verdict = match call {
                             Call::Post(event, arrival)
                             | Call::ReservedScrollEnd(event, arrival) => {
@@ -554,7 +652,7 @@ where
                         publish(
                             &mut e,
                             Some(Notification::Verdict { sequence, verdict }),
-                            motion.as_ref(),
+                            motion,
                         );
                     }
                     while !e.retire_step() {
@@ -835,7 +933,7 @@ fn publish<E: Engine>(
     shared: &Shared<E::Capability>,
     e: &mut E,
     notification: Option<Notification>,
-    motion: Option<&Observation>,
+    motion: Option<Option<Observation>>,
     wake: &impl Fn(),
     output: &impl Fn(&mut E) -> bool,
 ) {
@@ -843,15 +941,22 @@ fn publish<E: Engine>(
     // marks pending_revision so draining the occupied slot wakes a deferred take.
     let take = {
         let mut s = shared.state.lock().unwrap();
-        // Live AppKit motion can keep the queue nonempty indefinitely.
-        // Only the finished sample belongs to this frame. Queued motion
-        // keeps its sequences and can still coalesce before execution.
+        // Live AppKit motion can keep the queue nonempty with scroll continuations,
+        // pointer/hover/wheel motion, geometry observers, and async deliveries. Only
+        // the finished call belongs to this frame; queued calls keep their sequences.
+        if let Some(seq) = s.active {
+            s.completed = seq;
+        }
+        #[cfg(not(exact_host_appkit))]
+        let _ = motion;
         let through = if s.queue.is_empty() {
             Some(s.next)
-        } else if motion.is_some_and(|scroll| Call::motion_tail(&mut s.queue, scroll)) {
-            s.active
         } else {
-            None
+            #[cfg(exact_host_appkit)]
+            let allow = motion.is_some_and(|m| Call::motion_tail(&mut s.queue, m.as_ref()));
+            #[cfg(not(exact_host_appkit))]
+            let allow = false;
+            allow.then_some(s.completed)
         };
         if through.is_some() {
             s.pending_revision = !matches!(s.published.revision, Ok(None));

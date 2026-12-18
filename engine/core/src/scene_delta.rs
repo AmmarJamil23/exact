@@ -947,6 +947,14 @@ pub struct PendingChange {
     pub parents: Vec<SlotId>,
 }
 
+/// Borrowed view of one directed pending edit or changed parent for read-only inspection.
+pub enum PendingItem<'a> {
+    Updated(&'a TextNode),
+    Created(&'a TextNode),
+    Removed(SlotId),
+    Parent(SlotId),
+}
+
 /// Each record and its root-child splice apply in ascending slot order.
 #[derive(Clone)]
 pub struct SceneDelta {
@@ -1365,6 +1373,53 @@ impl crate::CoreSession {
             }
         }
         Some(change)
+    }
+    /// Visit every directed pending edit and changed parent without cloning rows.
+    /// Returns `None` when a root joins or leaves, or a node is promoted; returns
+    /// `Some(false)` when `visit` stops early.
+    pub fn visit_pending(&self, mut visit: impl FnMut(PendingItem<'_>) -> bool) -> Option<bool> {
+        let pending = &self.scene.pending;
+        for i in 0..pending.edits.len() {
+            let EditRecord {
+                edit,
+                directed,
+                promoted,
+                ..
+            } = pending.edits.select(i)?;
+            let keep = match edit {
+                _ if promoted => return None,
+                StoredEdit::Updated(node) => node.read(|n| visit(PendingItem::Updated(n))),
+                StoredEdit::Created(node) if directed => {
+                    node.read(|n| visit(PendingItem::Created(n)))
+                }
+                StoredEdit::Removed(id) if directed => visit(PendingItem::Removed(id)),
+                StoredEdit::Created(_) | StoredEdit::Removed(_) => return None,
+            };
+            if !keep {
+                return Some(false);
+            }
+        }
+        let created = |id: SlotId| {
+            matches!(
+                pending.edits.get(id.slot),
+                Some(EditRecord {
+                    edit: StoredEdit::Created(_),
+                    ..
+                })
+            )
+        };
+        for t in pending.children.iter() {
+            for i in 0..t.len() {
+                let parent = t.select(i)?.parent();
+                if self.scene.reader.get(parent).is_some()
+                    && !created(parent)
+                    && !visit(PendingItem::Parent(parent))
+                {
+                    return Some(false);
+                }
+            }
+        }
+        Some(true)
     }
     /// Abandon an external publisher's frozen epoch and reserve the current head for
     /// a whole publication. The acknowledged epoch and slot quarantine still apply.
