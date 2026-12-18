@@ -235,7 +235,7 @@ impl Layout {
                         && in_flow(cs)
                         && cs.writing.mode == WritingMode::HorizontalTb
                         && cs.flex_basis == LengthValue::Auto
-                        && cs.flex_item_keywords == FlexItemKeywords::default()
+                        && !has_item_keywords(cs)
                         && cs.aspect_ratio.is_none())
             })
     }
@@ -444,7 +444,7 @@ impl Layout {
                 && !item.basis_definite
                 && fitted_inline.is_none()
                 && (style.flex_grow == 0. || self.c.inner[0].is_none())
-                && style.flex_item_keywords == FlexItemKeywords::default()
+                && !item.has_keywords(style, 0)
                 && style.aspect_ratio.is_none()
                 && (style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px())
                 && style.max_size[0] == LengthValue::Auto
@@ -1081,7 +1081,7 @@ impl Layout {
                         && self.space.fragmentainer.is_none()
                         && s.flex_grow >= 1.
                         && s.flex_shrink >= 1.
-                        && s.flex_item_keywords == FlexItemKeywords::default()
+                        && !item.has_keywords(s, a)
                         && s.aspect_ratio.is_none()
                         && !s.leaf_sizing.is_replaced()
                         && item.axis == a

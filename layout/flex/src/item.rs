@@ -33,10 +33,21 @@ pub(crate) fn intrinsic_input(
         ignore_inline_bounds: space.ignore_own_bounds[0],
     }
 }
+
+/// Before `Item::new` merges preferred sizes with flex-specific keywords,
+/// both representations can require intrinsic measurement.
+pub(crate) fn has_item_keywords(s: &BoxStyle) -> bool {
+    s.flex_item_keywords != FlexItemKeywords::default()
+        || s.size[0].is_intrinsic_keyword()
+        || s.size[1].is_intrinsic_keyword()
+        || s.min_size[0].is_intrinsic_keyword()
+        || s.max_size[0].is_intrinsic_keyword()
+}
+
 pub(crate) struct Item {
     pub node: NodeKey,
     pub metrics: BoxMetrics,
-    keywords: FlexItemKeywords,
+    pub keywords: FlexItemKeywords,
     pub axis: usize, // main axis in the child's writing mode
     pub margin: [U; 4],
     pub auto: [bool; 4],
@@ -464,14 +475,17 @@ impl Item {
             kind,
         }
     }
+    pub fn has_keywords(&self, s: &BoxStyle, axis: usize) -> bool {
+        self.keywords != FlexItemKeywords::default()
+            || s.min_size[axis].is_intrinsic_keyword()
+            || s.max_size[axis].is_intrinsic_keyword()
+    }
+
     pub fn read_content(&mut self, ctx: &StepContext<'_>, offer: Available, c: &Container) {
         let s = ctx.tree.style(self.node);
         match child_answer(ctx) {
             FrameAnswer::Intrinsic(sizes) => {
-                if self.keywords != FlexItemKeywords::default()
-                    || s.min_size[0].is_intrinsic_keyword()
-                    || s.max_size[0].is_intrinsic_keyword()
-                {
+                if self.has_keywords(s, 0) {
                     let available = c.inner[0].map_or(sizes.max_content, |v| {
                         unit(i64::from(v.raw()) - self.margin_sum(c, 0))
                     });
@@ -995,7 +1009,7 @@ fn natural_width_flex(
             || cs.float != FloatSide::None
             || cs.writing.mode != WritingMode::HorizontalTb
             || cs.aspect_ratio.is_some()
-            || cs.flex_item_keywords != FlexItemKeywords::default()
+            || has_item_keywords(cs)
             || !non_scrolling_overflow(cs)
             || cs.columns.is_some()
             || (is_row && cs.flex_basis != LengthValue::Auto)

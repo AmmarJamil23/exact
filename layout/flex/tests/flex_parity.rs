@@ -1345,3 +1345,46 @@ fn a_cross_axis_auto_margin_excludes_the_item_from_baseline_sharing() {
     assert_eq!(lines.first, Some(px(40.)));
     assert_eq!(lines.last, Some(px(100.)));
 }
+
+#[test]
+fn a_capped_row_offers_its_used_width_to_a_fit_content_item() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            size: [LengthValue::Auto; 2],
+            max_size: [LengthValue::Px(150.), LengthValue::Auto],
+            ..container()
+        },
+    );
+    let row = tree.insert(
+        Some(root),
+        BoxStyle {
+            size: [
+                LengthValue::Keyword(SizeKeyword::FitContent),
+                LengthValue::Auto,
+            ],
+            flex_shrink: 0.,
+            flex_wrap: FlexWrap::Wrap,
+            gap: [LengthValue::Px(8.); 2],
+            ..container()
+        },
+    );
+    for width in [80., 120.] {
+        tree.insert(
+            Some(row),
+            BoxStyle {
+                size: [LengthValue::Px(width), LengthValue::Px(37.)],
+                ..container()
+            },
+        );
+    }
+    let result = run(tree, root, ConstraintSpace::default(), flex_factory, 1).0;
+    assert_eq!(
+        children(&result)[0].1,
+        LayoutSize {
+            width: px(150.),
+            height: px(82.)
+        }
+    );
+}

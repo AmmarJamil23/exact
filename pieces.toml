@@ -635,6 +635,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [4, "Distinguish horizontal document growth from safe-area padding when preserving a reader (LLP 1245.000 S3)."],
   [9, "Refresh mounted controllers on a viewport fit revision even on pages without scroll views (LLP 1245.000 S3)."],
   [12, "Refresh mounted UIKit owners on a change of scroll fit, sharing the keyboard report walk (LLP 1245.000 S3)."],
   [6, "Keep UIKit pop gestures on an enabled replacement Back item while respecting horizontal scroll views (LLP 1172.007 E7)."],
@@ -2088,6 +2089,7 @@ grow = [
   [51, "Resolve presentation and edge clearance from mounted panes for layout and scene publication (LLP 1263.001 D1 and D2)."],
   [7, "Keep a clipped vertical overflow out of horizontal strips while preserving short native documents (LLP 1172.023.000 §9)."],
   [16, "Expose the root state carry rule and resolve delivery checks only for the live GTK table (LLP 1231.000 D30)."],
+  [-17, "Pass intrinsic width and height directly to the box solvers (LLP 1244 D2)."],
   [198, "Stage retained byte charges, cached field values, and observed reads when refreshing keyed leaf host styles."],
   [27, "Retire stale draw versions and publish the replacement backings together on a scale change (LLP 1231.000 D30)."],
   [3, "Retain the default paint flags for a compact inspector route (LLP 1263.001 D1)."],
@@ -3092,6 +3094,7 @@ grow = [
   [19, "Check that a fixed button supplies the width and local origin of a Tier 2 text caption (LLP 1186)."],
   [111, "Reuse independent block rows on height-only scrollport changes. LLP 1245.000."],
   [262, "Match small sets of displaced fragments before ordering their parents, account for page changes and check bounded storage and live descendants (LLP 1186 E10)."],
+  [-24, "Share intrinsic size checks across flex paths and resolve measured leaves at their used width (3 fewer lines and 21 unused, LLP 1244 D2)."],
 ]
 
 [[piece]]
