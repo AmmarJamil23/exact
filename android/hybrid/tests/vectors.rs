@@ -279,23 +279,38 @@ fn role_and_href_choices_respect_a_shared_condition() {
         ("active", "button", "link", true),
         ("separate", "button", "", true),
     ] {
-        let plan = contract::compile(&format!(
-            r#"component App
+        for (url, role) in [
+            (
+                r#"(active ? "https://example.com" : "")"#,
+                format!(r#"({guard} ? "{yes}" : "{no}")"#),
+            ),
+            (
+                r#"(active ? "https://example.com" : "")"#,
+                "displayRole".into(),
+            ),
+            ("address", "displayRole".into()),
+        ] {
+            let plan = contract::compile(&format!(
+                r#"component App
   state active = true
   state separate = false
+  derive displayRole = {guard} ? "{yes}" : "{no}"
+  derive address = active ? "https://example.com" : ""
   view
-    link href=(active ? "https://example.com" : "") role=({guard} ? "{yes}" : "{no}") testId="target"
+    link href={url} role={role} testId="target"
       text "Details"
 "#
-        )).unwrap();
-        assert!(exact_core_link::plan_uses_hrefs(&plan));
-        assert_eq!(
-            exact_core_link::plan_uses_link_role(&plan),
-            link,
-            "{guard} {yes} {no}"
-        );
-        #[cfg(all(exact_native, exact_hrefs))]
-        check_role(&plan.encode(), guard == "separate" || yes.is_empty());
+            ))
+            .unwrap();
+            assert!(exact_core_link::plan_uses_hrefs(&plan));
+            assert_eq!(
+                exact_core_link::plan_uses_link_role(&plan),
+                link,
+                "{guard} {yes} {no} {url} {role}"
+            );
+            #[cfg(all(exact_native, exact_hrefs))]
+            check_role(&plan.encode(), guard == "separate" || yes.is_empty());
+        }
     }
 }
 

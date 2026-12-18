@@ -1207,23 +1207,17 @@ pub(crate) fn offset_values(
 }
 
 /// Paired literal outcomes for bindings on one node that test the same Boolean slot.
-/// Independent slots and derived conditions must be considered separately.
+/// A settled derive can expose the same test. Independent conditions stay separate.
 pub fn paired_string_choices<'a>(
     p: &'a exact_plan::Plan,
     left: &exact_plan::BindingsRow,
     right: &exact_plan::BindingsRow,
 ) -> Option<[(&'a str, &'a str); 2]> {
-    let flag = |b: &exact_plan::BindingsRow| {
-        let mut ops = exact_plan::bytecode::instructions(p.code(b.expr));
-        let first = ops.next()?.ok()?;
-        (first.op == Opcode::LoadSlot && ops.next()?.ok()?.op == Opcode::JumpIfFalse)
-            .then_some(first.args[0])
-    };
-    if flag(left)? != flag(right)? {
+    let (left, a) = tested_strings(p, left)?;
+    let (right, b) = tested_strings(p, right)?;
+    if left? != right? {
         return None;
     }
-    let a = string_choice(p, left)?;
-    let b = string_choice(p, right)?;
     Some([(a[0].1, b[0].1), (a[1].1, b[1].1)])
 }
 
@@ -1233,6 +1227,12 @@ pub(crate) fn string_choice<'a>(
     p: &'a exact_plan::Plan,
     b: &exact_plan::BindingsRow,
 ) -> Option<[(u32, &'a str); 2]> {
+    Some(tested_strings(p, b)?.1)
+}
+
+// Only a direct Boolean test identifies the guard. Two comparisons of the
+// same string slot can select different arms.
+fn tested_strings<'a>(p: &'a Plan, b: &BindingsRow) -> Option<(Option<u64>, [(u32, &'a str); 2])> {
     let (expr, ty) = match crate::direct(p.code(b.expr), Opcode::LoadDerive) {
         // A component argument can replace the body of an at-read derive.
         Some(id) => {
@@ -1256,6 +1256,7 @@ pub(crate) fn string_choice<'a>(
         }
         _ => return None,
     };
+    let flag = (kind == exact_plan::TypeKind::Bool).then_some(*slot);
     let slot = p.slots.get(*slot as usize)?;
     // Settled derives run before late initialization and outside component instances.
     if ty.is_some() && (slot.late || slot.owner.is_some()) {
@@ -1272,7 +1273,7 @@ pub(crate) fn string_choice<'a>(
         let offset = expr.offset.checked_add(u32::try_from(pc).ok()?)?;
         Some((offset.checked_add(1)?, word))
     };
-    Some([literal(*yes, *left)?, literal(*no, *right)?])
+    Some((flag, [literal(*yes, *left)?, literal(*no, *right)?]))
 }
 
 pub fn closed_values(

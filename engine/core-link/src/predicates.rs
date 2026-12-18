@@ -627,8 +627,11 @@ pub fn plan_uses_link_role(p: &Plan) -> bool {
                 None => implicit = true,
             });
             // Restored state, fetched data and open expressions can supply other roles.
-            if !closed || explicit || !implicit {
-                return !closed || explicit;
+            if !closed || explicit {
+                return true;
+            }
+            if !implicit {
+                return false;
             }
         }
         href.is_some_and(|b| {
