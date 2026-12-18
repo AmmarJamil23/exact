@@ -2048,6 +2048,20 @@ commit past a one-unit limit with the Japanese IME and start another
 composition. Test other input profiles, long paragraphs and
 bidirectional reflow separately.
 
+When composition starts, remember the visible row of the active end
+if the painted selection still matches. Use the same line pitch as the
+accessibility bounds. On rejection, put the active end back on that row.
+If there was no matching view, bring the restored caret into view.
+
+[Select twenty wrapped rows](../host/windows/tests/multiline/reflow/composition.rs)
+in a mixed-direction note. Move the active end down one row and replace
+the selection with 東京. Convert it to a string of 東京🦊 groups over the
+UTF-16 limit. Rejection must preserve the visible ranges, selection
+rectangles, TSF hit, pixels and Redo. Check at 96, 120, 144 and 192 DPI
+and with a layout reply pending at 96 DPI. Without the saved row the
+first visible offset moved from 7,148 to 7,200 at 96 DPI. Using the
+glyph position directly moved the selection one pixel at 120 DPI.
+
 On Windows 11, [open the emoji picker](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 with Windows + period. [Search for a fox](../host/windows/tests/emoji.rs)
 in the Emoji tab. Combined search can also return GIFs. Require a

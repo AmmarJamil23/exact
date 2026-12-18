@@ -1345,12 +1345,6 @@ class ExactActivity : WakeActivity() {
         const val NATIVE_EVENT_BLUR = 5
         fun shouldInterceptBack(predictiveBackEnabled: Boolean): Boolean = predictiveBackEnabled
 
-        fun shouldDispatchFieldEdit(
-            composing: Boolean,
-            value: String,
-            lastDispatched: String?,
-        ): Boolean = !composing && value != lastDispatched
-
         fun shouldSyncFieldText(
             hasFocus: Boolean,
             composing: Boolean,

@@ -494,6 +494,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::TestFailures => return Ok(Answer::TestFailures(self.test_failures())),
             Op::Screen => Answer::Screen(self.engine.screen()),
+            Op::ImageNodes => {
+                return Ok(Answer::ImageNodes(self.engine.read_engine().image_nodes()))
+            }
             Op::Layout(measures) => Answer::Layout(self.layout(&measures)),
             Op::Named(name) => Answer::Named(self.engine.named(&name)),
             Op::TestName(target) => return Ok(Answer::TestName(self.test_name(&target))),

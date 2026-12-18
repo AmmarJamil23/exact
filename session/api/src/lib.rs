@@ -108,6 +108,8 @@ pub enum Op {
     /// Take failed resource and send deliveries since the preceding authored assertion read.
     TestFailures,
     Screen,
+    /// Mounted image nodes for a verifier replay. The core revision carries them as boxes.
+    ImageNodes,
     /// Read the requested test IDs and dimensions from one settled hostless scene.
     Layout(Vec<(String, String)>),
     /// The controls with this accessible name that a person could press in the settled
@@ -297,6 +299,7 @@ pub enum Answer {
     TestMatches(Result<(), String>),
     TestFailures(Result<Vec<TestFailure>, String>),
     Screen(Result<Vec<String>, String>),
+    ImageNodes(Vec<u32>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
     TestName(Result<String, String>),

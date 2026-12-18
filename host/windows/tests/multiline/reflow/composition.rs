@@ -13,6 +13,7 @@ impl ITfCompositionSink_Impl for Sink_Impl {
 
 enum Action {
     Begin(i32, i32, &'static str),
+    Convert(ITfComposition, String),
     Commit(ITfComposition),
     Replace,
     Reassert,
@@ -42,6 +43,13 @@ impl ITfEditSession_Impl for Session_Impl {
                     self.started
                         .set(Some(owner.StartComposition(cookie, &range, &sink)?));
                     return range.SetText(cookie, 0, &word.encode_utf16().collect::<Vec<_>>());
+                }
+                Action::Convert(composition, word) => {
+                    return composition.GetRange()?.SetText(
+                        cookie,
+                        0,
+                        &word.encode_utf16().collect::<Vec<_>>(),
+                    );
                 }
                 Action::Commit(composition) => {
                     composition.EndComposition(cookie)?;
@@ -346,6 +354,97 @@ fn seeded_conversion_replaces_the_end_or_twenty_wrapped_rows() -> Result<()> {
             let redone = check()?;
             assert!(redone == committed, "redo changed the committed view");
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_rejected_composition_preserves_a_wrapped_selection() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let text = "Latin עברית كتب ".repeat(512) + "draft";
+    let end = text.encode_utf16().count();
+    for (dpi, pending) in [
+        (96, false),
+        (120, false),
+        (144, false),
+        (192, false),
+        (96, true),
+    ] {
+        let mut doc = Document::new(FIELD, 1, &text).unwrap();
+        doc.select(end..end).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        store.enable_history();
+        let binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        let draw = || draw_at(hwnd, &line, &store, RECTANGLE, dpi);
+        draw()?;
+        store.insert("Z")?;
+        assert!(store.undo()?);
+        assert_eq!(store.take_edits().len(), 2);
+        store.set_limit(end);
+        draw()?;
+
+        // Start at the top of the view, then move the active end inward.
+        let (at, steps) = store.span_lines(end, -20, false)?;
+        assert_eq!(steps, -20);
+        write(&binding, Action::Select(at as i32, (end - at) as i32))?;
+        draw()?;
+        store.navigate(Motion::Down, true)?;
+        draw()?;
+        let selected = store.selection();
+        let start = selected.start;
+        assert!(start > at && selected.end == end);
+        let snapshot = || -> Result<_> {
+            assert!(store.value()? == text);
+            assert_eq!(store.painted_selection(), Some((selected.clone(), start)));
+            let ranges = store.visible_spans()?;
+            let bounds = store.span_rects(selected.clone())?;
+            let hit = query(&binding, start as i32)?;
+            assert!(!bounds.is_empty() && !hit.1);
+            let ink = pixels_across(hwnd, RECTANGLE, RECTANGLE.right - RECTANGLE.left)?;
+            Ok((ranges, bounds, hit, ink))
+        };
+        let before = snapshot()?;
+        let comp = write(
+            &binding,
+            Action::Begin(start as i32, selected.len() as i32, "東京"),
+        )?
+        .unwrap();
+        draw()?;
+        let word = "東京🦊".repeat(selected.len() / 4 + 1);
+        let length = word.encode_utf16().count();
+        write(&binding, Action::Convert(comp.clone(), word))?;
+        if pending {
+            wait_for_reply(hwnd, &line, &store)?;
+            assert!(store.painted_selection().is_none());
+        } else {
+            draw()?;
+        }
+        assert_eq!(store.composition(), Some(start..start + length));
+        assert!(!store.undo()?);
+        write(&binding, Action::Commit(comp))?;
+        assert!(!store.is_composing());
+        assert_eq!(store.selection(), selected);
+        assert_eq!(store.history_steps(), (false, true));
+        let edits = store.take_edits();
+        assert_eq!(edits.len(), 3);
+        let correction = &edits[2];
+        assert!(!correction.composing);
+        assert_eq!(correction.replaced, start..start + length);
+        assert_eq!(correction.inserted, store.selected_text()?);
+        draw()?;
+        let after = snapshot()?;
+        assert_eq!(before.0, after.0, "scroll changed at {dpi} DPI");
+        assert_eq!(before.1, after.1);
+        assert_eq!(before.2, after.2);
+        assert!(before.3 == after.3, "changed pixels at {dpi} DPI");
+        store.set_limit(end + 1);
+        assert!(store.redo()?);
+        assert!(store.value()? == format!("{text}Z"));
     }
     Ok(())
 }
