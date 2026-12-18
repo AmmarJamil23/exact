@@ -96,28 +96,23 @@ final class KeyboardHost: NSObject {
       UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification)
   }
 
-  deinit {
-    NotificationCenter.default.removeObserver(self)
+  deinit { NotificationCenter.default.removeObserver(self) }
+
+  private static func endFrame(_ note: NSNotification, hide: Notification.Name) -> CGRect? {
+    // An explicit zero overrides any lag in the layout guide during dismissal.
+    if note.name == hide { return .zero }
+    return (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
   }
 
   @objc private func handleKeyboard(_ notification: NSNotification) {
     if let window = controller?.viewIfLoaded?.window, !Self.belongs(notification, to: window) {
       return
     }
-    let rect: CGRect
-    if notification.name == UIResponder.keyboardWillHideNotification {
-      // Explicit `.zero` overrides any lagging `keyboardLayoutGuide.layoutFrame` during dismissal.
-      rect = .zero
-    } else {
-      guard
-        let end = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?
-          .cgRectValue
-      else { return }
-      rect =
-        (end.origin.x + end.origin.y + end.size.width + end.size.height).isFinite ? end : .zero
-    }
+    guard let end = Self.endFrame(notification, hide: UIResponder.keyboardWillHideNotification)
+    else { return }
     if onRest != nil { cancelPending() }
-    observedFrame = rect
+    observedFrame =
+      (end.origin.x + end.origin.y + end.size.width + end.size.height).isFinite ? end : .zero
     guard let controller, let root = controller.viewIfLoaded else { return }
     let minY = openKeyboardMinY(in: root)
     // Undocking ends the inset even if the keyboard still intersects the window.
@@ -242,12 +237,9 @@ final class KeyboardHost: NSObject {
       cancelPending()
       return
     }
-    let end =
-      note.name == UIResponder.keyboardDidHideNotification
-      ? CGRect.zero
-      : (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-    guard let end, end == observedFrame else { return }
-    guard let view = owner else { return }
+    guard let end = Self.endFrame(note, hide: UIResponder.keyboardDidHideNotification),
+      end == observedFrame, let view = owner
+    else { return }
     let current = generation
     // Removing a focused field can synchronously finish hiding its keyboard
     // before the viewport report queued by resize. Deliver after that report.
@@ -272,12 +264,9 @@ final class KeyboardHost: NSObject {
     guard let screen = at as? ScreenController, let screenRect = attached(to: screen)?.observedFrame
     else { return nil }
     guard !screenRect.isEmpty else { return .zero }
-    let local: CGRect
-    if let space = host.window?.screen.coordinateSpace {
-      local = host.convert(screenRect, from: space)
-    } else {
-      local = host.convert(screenRect, from: nil)
-    }
+    let local =
+      host.window.map { host.convert(screenRect, from: $0.screen.coordinateSpace) }
+      ?? host.convert(screenRect, from: nil)
     // A floating keyboard may cross the bottom of a smaller window. Only
     // a keyboard spanning its usable width creates a shared bottom inset.
     let safe = host.bounds.inset(by: host.safeAreaInsets)

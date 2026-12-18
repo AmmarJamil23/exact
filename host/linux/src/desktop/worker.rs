@@ -735,6 +735,7 @@ fn project<const MOTION: bool>(
 }
 
 pub(super) struct Channels {
+    pub scale: i32,
     pub drain_on_close: bool,
     pub system: appearance::System,
     pub entry: LaunchUrl,
@@ -766,10 +767,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
     mut host: B,
     mut interactions: Interactions,
     catalogue: vector::Catalogue,
-    images: api::Images,
+    images: impl Into<raster::Opening>,
     symbol_size: f32,
     origin: Instant,
     Channels {
+        scale: _,
         drain_on_close,
         entry: _,
         mut system,
@@ -786,7 +788,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
     #[cfg(feature = "commands")]
     let ticket = windows::Ticket::for_port(port.as_ref());
     let mut live = LiveRegions::default();
-    let symbols = vector::symbols(&images)?;
+    let images = images.into();
+    let symbols = vector::symbols(&images.inputs)?;
     let mut cache = raster::Cache::new(images, input);
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     let mut serial = 0;
@@ -865,6 +868,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
                     displayed = paint::Palette::default();
+                    #[cfg(feature = "commands")]
+                    {
+                        cache.revoke();
+                        pickers = input::Pickers::default();
+                    }
                     queued.clear();
                     resume_input = false;
                     previous = None;
@@ -888,6 +896,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     match account::wait(&events, host.deadline(), clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
+                        Action::Image(url, serial, image) => cache.finish(url, serial, image),
                         size @ Action::Size(..) => host.input(size)?,
                         _ => host.settle()?,
                     }
@@ -1425,8 +1434,17 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     changed = true;
                     continue;
                 }
-                Action::Editor(t, _, true) | Action::Submit(t)
+                Action::Editor(t, _, true) | Action::Submit(t, _)
                     if shown(*t) == Some(Kind::Field) => {}
+                #[cfg(feature = "origin")]
+                Action::Editor(t, n, false) if shown(*t) == Some(Kind::Field) => {
+                    if let Some(value) = host.take_change(*t, *n) {
+                        // A change can retire the field. Check the blur against its result.
+                        host.input(Action::Change(*t, value))?;
+                        queued.push_front(action);
+                        continue;
+                    }
+                }
                 Action::Editor(t, _, false) if live(*t) => {}
                 Action::Edit(t, n, _) if t.visit == active || t.visit == visits.page => {
                     // A field may have become disabled or covered since GTK sent the edit.

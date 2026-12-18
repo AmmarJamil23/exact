@@ -106,6 +106,24 @@ final class SessionView: UIView {
     var layers: [UInt32: CALayer] = [:]
     let groupedLines = GroupedLines()
     var paintCache: [ObjectIdentifier: LayerPaint] = [:]
+    var objectIDs: Set<UInt32> { Set(views.keys).union(layers.keys) }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      sceneHit(self, point, event)
+    }
+    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
+      var stack = snapshot.children(scrollId)
+      while let id = stack.popLast() {
+        if let v = views[id],
+          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
+        {
+          return true
+        }
+        stack.append(contentsOf: snapshot.children(id))
+      }
+      return false
+    }
+  #else
+    var objectIDs: Set<UInt32> { Set(views.keys) }
   #endif
   #if COLOUR_SCOPES
     var installedColourScopes = Set<UInt32>()
@@ -126,6 +144,7 @@ final class SessionView: UIView {
       canvasWork = CanvasView.Work()
   #endif
   #if NAVIGATION
+    weak var pendingPushOwner: UIViewController?
     var navigation: [UInt32: UINavigationController] = [:],
       controllers: [UInt64: UIViewController] = [:]
     let modals = ModalChain()
@@ -170,9 +189,9 @@ final class SessionView: UIView {
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
     var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
-    #if FIELD_KEYS
-      var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
-    #endif
+  #endif
+  #if FIELD_KEYS
+    var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
   #endif
   #if REPORTS
     let reports = ScrollReports()
@@ -242,6 +261,7 @@ final class SessionView: UIView {
   #endif
   var publishingKeyboardHeight = false
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 
     func applyViewportFit(cover: Bool, revision: Revision) {
@@ -337,18 +357,6 @@ final class SessionView: UIView {
         updateTestIdentifier(id)
       }
     #endif
-  #endif
-  var objectIDs: Set<UInt32> {
-    #if APPEARANCE
-      return Set(views.keys).union(layers.keys)
-    #else
-      return Set(views.keys)
-    #endif
-  }
-  #if APPEARANCE
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      sceneHit(self, point, event)
-    }
   #endif
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -804,20 +812,6 @@ final class SessionView: UIView {
       return baseAccessibility(root, forAutomation: forAutomation)
     #endif
   }
-  #if APPEARANCE
-    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
-      var stack = snapshot.children(scrollId)
-      while let id = stack.popLast() {
-        if let v = views[id],
-          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
-        {
-          return true
-        }
-        stack.append(contentsOf: snapshot.children(id))
-      }
-      return false
-    }
-  #endif
   func platformFont(_ id: UInt32) -> UIFont {
     if let heading = headingFont(id) {
       return resolveFontFamilyHook(self, id, styledFont(id, heading))
@@ -849,10 +843,9 @@ final class SessionView: UIView {
         guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
           !(scroll is UITextView), scroll.contentSize != .zero
         else { continue }
-        let old = scroll.contentSize
-        let size = CGSize(
-          width: max(old.width, CGFloat(extent.width)),
-          height: max(old.height, CGFloat(extent.height)))
+        var size = scroll.contentSize
+        size.width = max(size.width, CGFloat(extent.width))
+        size.height = max(size.height, CGFloat(extent.height))
         resize(scroll, id, size)
       }
     }
@@ -864,23 +857,27 @@ final class SessionView: UIView {
         scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
       }
       for id in scrolls {
-        if let scroll = views[id] as? UIScrollView, !(scroll is UITextView) {
-          let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
-          #if REPORTS
-            (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
-          #endif
-          let dismissal =
-            UIScrollView.KeyboardDismissMode(
-              rawValue: Int(scrollRow?.keyboard_dismissal ?? 0)) ?? .none
-          if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
-          let size = snapshot.scrollExtent(id)
-          resize(scroll, id, size)
-          #if APPEARANCE
-            if let sceneScroll = scroll as? SceneScroll {
-              sceneScroll.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
-            }
-          #endif
+        guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
+        let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
+        #if REPORTS
+          (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
+        #endif
+        let mode = Int(scrollRow?.keyboard_dismissal ?? 0)
+        let dismissal = UIScrollView.KeyboardDismissMode(rawValue: mode) ?? .none
+        if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
+        var size = snapshot.scrollExtent(id)
+        // UIKit can round the port down to a pixel boundary. A wider child still
+        // needs its full travel even when the scene has no explicit width.
+        if scroll.maximumZoomScale == 1, (scrollRow?.width ?? 0) == 0,
+          let owner = snapshot.node(id), size.width <= owner.frame.width
+        {
+          let inset = scroll.adjustedContentInset
+          size.width = min(size.width, max(0, scroll.bounds.width - inset.left - inset.right))
         }
+        resize(scroll, id, size)
+        #if APPEARANCE
+          (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
+        #endif
       }
     }
   #endif

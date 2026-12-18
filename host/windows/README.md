@@ -131,7 +131,7 @@ use offscreen textures and leave the desktop alone.
 ```powershell
 cargo test -p exact-windows --test quads
 cargo test -p exact-windows --features quads --test shaders
-cargo test -p exact-windows --features quads --test shaders seeded_bitmap_labels_match_hardware_readback -- --ignored --nocapture
+cargo test -p exact-windows --features quads --test shaders -- --ignored --exact seeded_labels_match_hardware_readback --nocapture
 ```
 
 Repeat the pointer and keyboard steps at each scale. Resize, minimize
@@ -211,7 +211,7 @@ or right edge. Move back inside or release the button to stop scrolling.
 Try a long paragraph of color emoji in Notes. Scroll, select across
 a wrap and type at the end. Windows still lays out the entire paragraph.
 The editor can skip [drawing offscreen runs](editor/src/tsf/line/visible.rs)
-in a paragraph taller than twice the field or a single line scrolled
+in a paragraph taller than the field or a single line scrolled
 by more than the field width. Try alternating letters and emoji in
 Note, then select back across the left edge. Marks that reach the
 field should stay visible.
@@ -219,10 +219,19 @@ field should stay visible.
 In a wrapped paragraph with color emoji, the editor can keep pixels
 above and beside an edit. Type after Hebrew and English text on the
 same line until the text wraps and the field scrolls up. The editor
-can move unchanged rows up in the bitmap. Undo the last word and
-check the top and bottom edges for missing or duplicated text. Try
-resizing and changing scale. On Windows builds without the color
-drawing API, the editor uses the full layout.
+can move unchanged rows in either direction. Delete the last word.
+Scroll up two rows and back down. Check the top and bottom edges for
+missing or duplicated text, especially the skin tones of emoji.
+Make the field tall enough for ten rows. When a deletion brings
+back a row at the top, the editor can keep the rows between that
+edge and the last word. Try resizing and changing scale. On Windows
+builds without the color drawing API, the editor uses the full layout.
+
+In Notes, repeat `👍👍🏾👍🏻❤️🎶🤝` until the text wraps. Place the caret after
+the first thumb, type Z and resize the field. Check that the other
+thumbs keep their skin tones and the heart stays beside the musical
+notes. The [redraw tests](form/tests/desktop/device.rs) compare the
+caret, selection bounds and every pixel at four scales.
 
 In Notes, try a long Japanese or Khmer paragraph. Type in the
 middle, resize the window and undo. Check that the original characters
@@ -236,10 +245,17 @@ undo. Repeat with halfwidth katakana, or with a mix of English and
 Ethiopic labels. A zero-width space can affect wrapping. Check that
 the caret stays beside the letters you enter.
 
+Try 55 copies of `불🔥떡🍡호랑이🐯콩🌱` in Notes. Press **Ctrl+End** and
+type W, then X. Check that both letters appear after the last sprout.
+From 512 UTF-16 units, the editor can shorten [font searches](editor/src/tsf/fallback.rs)
+in paragraphs with many emoji while keeping layout on the window thread.
+
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
-alternate with Han or Hangul. Try a few hundred copies of
+alternate with Han or Hangul. Even shorter paragraphs use the worker
+when they contain at least 256 units of Nko or Mandaic in total.
+Try 128 copies of `ߞߊ߲ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
 `A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
 `1호선 2호선 3호선 4호선 `. Type two letters at the end, select
 across languages and check the selection after delete and undo.
@@ -312,6 +328,18 @@ and Delete. The first character on the previous visual line disappears.
 Try Backspace, Ctrl+Delete, Ctrl+Backspace or Enter in place of Delete.
 These keys keep their order while Windows wraps the paragraph. Tab
 finishes the edits before moving focus.
+
+In a note with several screens of emoji, press **Ctrl+End**. Type W,
+press Backspace and repeat with X. Both times the last line and caret
+should return to their original positions. The editor can restore a
+saved drawing of the paragraph when the text matches.
+
+Place the caret at the end of a long note. Make the window taller,
+type until a word wraps and press Backspace to remove what you typed.
+Shorten the window again. The caret and the last word should stay
+visible. Scroll up until the caret leaves the field, then shorten the
+window again. The top line should stay in place even if part of it
+is out of view.
 
 Moving the window keeps a scrolled note in place. Try scrolling far
 enough to hide the caret, then resize the window or change the text
@@ -591,6 +619,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 ```
 
 ## Check the editor
+
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
 
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab
@@ -916,9 +956,19 @@ cargo test --profile host-dev -p exact-windows --features directwrite --test mul
 
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
-and sampled ink on each return. Then type, resize, restore and undo.
-The previous size can use the spare layout only while Undo and Redo
-leave it free.
+and sampled ink on each return. Reverse the drag by one step, then go
+back to the starting width. The field can remember both sizes when
+they fit and Undo and Redo leave both slots free. Then type, resize,
+restore and undo.
+
+For [color text](tests/multiline/reflow/jumps.rs), check the whole
+field after resize, Undo and Redo. A return can reuse pixels until
+a selection needs the same memory. A palette change, a new scroll
+position or a replacement hardware target requires fresh pixels.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_color_views -- --ignored
+```
 
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits

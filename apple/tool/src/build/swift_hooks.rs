@@ -9,14 +9,6 @@ pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
-/// C header declarations for the opt-in `ibex3` app carrier (`exact-apple-session --features ibex-carrier`).
-pub const IBEX_CARRIER_C_HEADER: &str = "\
-void *exact_ibex_carrier_create(const uint8_t *, size_t, const uint8_t *, size_t);\n\
-bool exact_ibex_carrier_call(void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t **, size_t *);\n\
-const uint8_t *exact_ibex_carrier_error(void *, size_t *);\n\
-void exact_ibex_carrier_free(void *);\n\
-bool exact_ibex_carrier_pump_session(void *, void *);\n";
-
 /// Delivery hooks for an app with `delivery.json`. They outrank the session view's private
 /// generic fallbacks: a launch the host refuses runs the embedded plan (LLP 1172.014 E5).
 const DELIVERY_HOOKS: &str = "\
@@ -216,7 +208,7 @@ pub(super) struct SwiftHooks {
     pub slider: bool,
     pub switch_control: bool,
     pub file_picker: bool,
-    pub date_picker: bool,
+    pub date_picker: crate::selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
@@ -390,6 +382,7 @@ impl SwiftHooks {
     }
 
     pub(super) fn emit(&self, out: &mut String) {
+        self.emit_scroll_positions(out);
         let base = if self.scroll_touch {
             "SceneTapScroll"
         } else {
@@ -725,39 +718,40 @@ impl SwiftHooks {
                     out.push_str("  func recordTextInputSink(_ target: ExactSceneTarget) { textSink?(target) }\n");
                 }
             }
-            if self.textarea {
-                if self.native_hints {
-                    out.push_str(
-                        "  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {\n\
-                         \x20   guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }\n\
-                         \x20   let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }\n\
-                         \x20   let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil\n\
-                         \x20   input.textInputSetPlaceholder(value, colour: colour)\n\
-                         \x20   return input.textInputApplyTraits(\n\
-                         \x20     field_capitalization(r.capitalization),\n\
-                         \x20     r.keyboard == 1 ? UIView(frame: .zero) : nil, field_keyboard(r.keyboard),\n\
-                         \x20     field_returnkey(r.returnkey), fieldContent(r.content),\n\
-                         \x20     r.correction_off != 0 ? .no : .default, r.spelling_off != 0 ? .no : .default,\n\
-                         \x20     r.secure != 0)\n\
-                         \x20 }\n",
-                    );
-                }
-                if self.text_styles {
-                    out.push_str(
-                        "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n",
-                    );
-                }
-                if self.typography {
-                    out.push_str(
-                        "  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {\n\
-                         \x20   switch writingDirection(id) {\n\
-                         \x20   case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft\n\
-                         \x20   case .leftToRight: input.semanticContentAttribute = .forceLeftToRight\n\
-                         \x20   default: input.semanticContentAttribute = .unspecified\n\
-                         \x20   }\n\
-                         \x20 }\n",
-                    );
-                }
+            if self.native_hints {
+                out.push_str(
+                    "  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {\n\
+                     \x20   guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }\n\
+                     \x20   let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }\n\
+                     \x20   let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil\n\
+                     \x20   input.textInputSetPlaceholder(value, colour: colour)\n\
+                     \x20   var keyboard = field_keyboard(r.keyboard)\n\
+                     \x20   var correction: UITextAutocorrectionType = r.correction_off != 0 ? .no : .default\n\
+                     \x20   if let field = input as? UITextField { searchKeyboardDefaults(field, &keyboard, &correction) }\n\
+                     \x20   return input.textInputApplyTraits(\n\
+                     \x20     field_capitalization(r.capitalization),\n\
+                     \x20     r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,\n\
+                     \x20     field_returnkey(r.returnkey), fieldContent(r.content),\n\
+                     \x20     correction, r.spelling_off != 0 ? .no : .default,\n\
+                     \x20     r.secure != 0)\n\
+                     \x20 }\n",
+                );
+            }
+            if self.text_styles {
+                out.push_str(
+                    "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n",
+                );
+            }
+            if self.typography {
+                out.push_str(
+                    "  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {\n\
+                     \x20   switch writingDirection(id) {\n\
+                     \x20   case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft\n\
+                     \x20   case .leftToRight: input.semanticContentAttribute = .forceLeftToRight\n\
+                     \x20   default: input.semanticContentAttribute = .unspecified\n\
+                     \x20   }\n\
+                     \x20 }\n",
+                );
             }
         }
         let sdui = self.sdui;
@@ -1026,16 +1020,11 @@ impl SwiftHooks {
             );
         }
         if self.field && self.textarea {
-            self.emit_textarea_type(out);
             out.push_str(
-                "@MainActor @inline(__always) func installTextAreaView(_ view: SessionView, _ child: UIView) { if let area = child as? SceneTextArea { view.installTextArea(area) } }\n\
-                 @MainActor @inline(__always) func retireTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { view.retireTextInput(id, area) } }\n\
+                "@MainActor @inline(__always) func retireTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { view.retireTextInput(id, area) } }\n\
                  @MainActor @inline(__always) func disposeTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { area.textInputRetireDelegate(); view.retireTextInput(id, area) } }\n\
                  @MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
             );
-        }
-        if self.slider {
-            out.push_str(super::swift_link::SLIDER_HOOKS);
         }
         window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
         self.emit_control_hooks(out);

@@ -571,6 +571,19 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
+        for letter in ['ߞ', 'ࡌ'] {
+            let mut text = [u16::from(b' '); 1024];
+            text[..255].fill(letter as u16);
+            assert!(!defer(&text));
+            text[255] = letter as u16;
+            assert!(!defer(&text[..255]));
+            assert!(defer(&text[..256]));
+            assert!(defer(&text));
+            assert!(!dense_fallback(text.len(), text.iter().copied()));
+        }
+        let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
+        assert!(defer(&mixed));
+        assert!(!defer(&['ܫ' as u16; 4095]));
         for source in [65, 97, 48, 57] {
             for syllable in [0x4e00, 0xac00] {
                 let mut text = [source; 1024];
@@ -822,6 +835,31 @@ mod local {
                 "{insert:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_short_picture_searches_keep_local_carets() -> Result<()> {
+        for (phrase, repeats) in [
+            ("불🔥떡🍡호랑이🐯콩🌱", 55),
+            ("さ🍣な🍡か🦊", 64),
+            ("英🇬🇧日🇯🇵韓🇰🇷米🇺🇸", 40),
+            ("春夏🌱秋冬❄️", 90),
+            ("👍👍🏾👍🏻❤️🎶🤝", 32),
+        ] {
+            let mut text: Vec<_> = phrase.repeat(repeats).encode_utf16().collect();
+            for tail in ["", "W", "X"] {
+                text.extend(tail.encode_utf16());
+                assert!(
+                    Table::for_text(&text, None).is_some_and(|t| t.dense),
+                    "{phrase}"
+                );
+                assert!(!defer_layout(text.len(), text.iter().copied()));
+                compare_layout(&text)?;
+            }
+        }
+        let short = "🦊".repeat(255) + "X";
+        assert!(!dense_fallback(511, short.encode_utf16()));
         Ok(())
     }
 

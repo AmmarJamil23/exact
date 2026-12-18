@@ -15,6 +15,8 @@ fn seeded_dense_paragraph_keeps_an_edit_while_shaping() -> Result<()> {
         UpdateWindow(hwnd).ok()?;
     }
     cross_worker_threshold(hwnd)?;
+    dense_typing(hwnd, &"ߞߊ߲ ".repeat(128), 96)?;
+    dense_typing(hwnd, &"City ࡌࡀࡍࡃࡀ ".repeat(370), 192)?;
     typing(hwnd, &"Αθήνα תל אביב ".repeat(1800), 96, true)?;
     typing(hwnd, &"Київ بيروت ".repeat(1800), 192, true)?;
     dense_typing(hwnd, &"City ߞߊ߲ ".repeat(520), 96)?;

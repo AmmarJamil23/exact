@@ -350,6 +350,11 @@ final class PlatformScroll: UIScrollView {}
 final class SceneProgressView: UIProgressView {}
 final class SceneActivityIndicator: UIActivityIndicatorView {}
 typealias RowRecyclePlan = [(old: UInt32, new: UInt32)]
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
+  func apply(to views: [UInt32: UIView]) {}
+}
+
 typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 
 @MainActor func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? {

@@ -43,6 +43,7 @@ struct Table {
     by_text: Mutex<HashMap<Lookup, Mapping>>,
 }
 
+const MIN_LOCAL_LOOKUP: usize = 512;
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
 
 pub(super) fn bmp_picture(c: u16) -> bool {
@@ -58,12 +59,20 @@ fn ascii_letter(c: u16) -> bool {
     matches!(c, 0x41..=0x5a | 0x61..=0x7a)
 }
 
-// Frequent font changes can stall input even when every label is different.
-// Count switches during the density scan without changing which searches shorten.
+// Nko and Mandaic can stall input even in a single run. Count their
+// units independently of font changes and eligibility for shorter searches.
 pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> bool {
+    const SCRIPT_THRESHOLD: usize = 256;
+    let nko_or_mandaic = |c: u16| matches!(c, 0x07c0..=0x07ff | 0x0840..=0x085f);
+    if units < DENSE_PARAGRAPH {
+        return units >= SCRIPT_THRESHOLD
+            && text.filter(|&c| nko_or_mandaic(c)).count() >= SCRIPT_THRESHOLD;
+    }
     let mut after_ascii = false;
     let mut switches = 0;
+    let mut script_units = 0;
     let counted = text.inspect(|&c| {
+        script_units += usize::from(nko_or_mandaic(c));
         if ascii_letter(c) || matches!(c, 0x30..=0x39) {
             after_ascii = true;
         } else if after_ascii && han_or_hangul(c) {
@@ -71,11 +80,11 @@ pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> boo
             after_ascii = false;
         }
     });
-    dense_fallback(units, counted) || (units >= DENSE_PARAGRAPH && switches * 32 >= units)
+    dense_fallback(units, counted) || switches * 32 >= units || script_units >= SCRIPT_THRESHOLD
 }
 
 fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
-    if units < DENSE_PARAGRAPH {
+    if units < MIN_LOCAL_LOOKUP {
         return false;
     }
     // Count both units of U+1F000..=U+1FBFF at the leading surrogate.
@@ -86,16 +95,15 @@ fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {
         match c {
             0xd83c..=0xd83e => pictures += 2,
             0xfe0f => pictures += 1,
-            c if han(c) => ideographs += 1,
-            c if syllable_or_punctuation(c) => others += 1,
+            c if units >= DENSE_PARAGRAPH && han(c) => ideographs += 1,
+            c if han(c) || syllable_or_punctuation(c) => others += 1,
             c if bmp_picture(c) => pictures += 1,
             _ => (),
         }
     }
-    let score = pictures + ideographs;
-    // Count at most one syllable or punctuation mark per picture unit so
-    // typing beside alternating text and emoji keeps layout off the UI thread.
-    (score + others.min(pictures)) * 3 >= units * 2
+    // Below the worker threshold, count Han only alongside pictures.
+    // Count at most one other qualifying unit per picture unit.
+    (pictures + ideographs + others.min(pictures)) * 3 >= units * 2
 }
 
 impl Table {
@@ -438,7 +446,7 @@ fn label_unit(c: u16) -> bool {
 }
 
 fn frequent(text: &[u16]) -> bool {
-    if text.len() < 512 {
+    if text.len() < MIN_LOCAL_LOOKUP {
         return false;
     }
     // Transitions into and out of kana or Khmer often produce many

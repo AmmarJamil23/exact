@@ -20,7 +20,8 @@ use std::{
     process::Command,
 };
 
-const STUB_C: &str = r#"
+const STUB_C: &str = concat!(
+    r#"
 #include "Session.h"
 #include "Clock.h"
 #include <stdlib.h>
@@ -304,7 +305,9 @@ bool exact_snapshot_accepts_target(const void *s, uint32_t node, uint32_t genera
     (void)s; (void)node; (void)generation;
     return true;
 }
-"#;
+"#,
+    include_str!("support/snapshot_grid.c")
+);
 
 const HARNESS_SWIFT: &str = r#"
 import Foundation
