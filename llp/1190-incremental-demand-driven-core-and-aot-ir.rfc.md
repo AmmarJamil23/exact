@@ -103,6 +103,8 @@ The hourly acceptance commands are `cargo test -p exact-core`, `cargo test -p ex
 
 When a conditional returns fixed colours, the product generator includes every reachable colour even if only one branch calls a helper. A jump over an inlined helper skips that helper’s local cleanup. The plan reader strips only cleanup shared by both branches. A branch that returns a runtime value keeps the set open (`a_paint_choice_can_call_a_helper_in_just_its_last_arm`).
 
+Only an open border, background, pressed background or text colour links the sRGB parser (`only_open_colours_link_the_srgb_parser`). It shares the literal reader’s hex, named, RGB, HSL and HWB rules and reads both colours of a `light-dark()` pair. A malformed colour refuses the whole turn, including any text change from the same press (`live_border_and_label_commit_together_on_press`).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).
@@ -158,9 +160,21 @@ Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
 
-The Rows product holds 148,656 bytes through the first revision at one
-row and 80,178,012 bytes at 10,000 rows on arm64 macOS, including the
-applied scene (`cargo test --release -p exact-core-cost --test phases`).
+The reader stores membership in a non-root child order as one bit per
+slot. Each page covers 4,096 slots. A snapshot shares the directory.
+The first edit copies the shared directory and the affected page.
+Further edits to a private page use it in place. Orders with one or
+two children fit in the reader entry.
+
+When a bulk revision releases its pending records, trim each empty
+scratch list to at most 8 KiB and release bulk mark and staged text
+pages. A single edit at a high slot keeps its scratch pages for reuse.
+
+In a release build on arm64 macOS, the Rows product holds 148,177 bytes
+at one row and 62,171,876 bytes at 10,000 rows through the first presented
+revision, including the applied scene. The difference must be at most 6,600
+bytes per additional row (`the_first_revision_holds_what_its_rows_use`
+in `cargo test --release -p exact-core-cost --test phases`).
 
 Lookup checks bounds, membership and generation. Removal clears membership in place. No column addressed by the journal or a reader snapshot uses swap-remove. Turn-local dense scratch may use swap-remove when no persistent reference addresses its indices. There are no per-mounted-node boxes or hot-path string-keyed lookups for mounted identity. A turn's candidate reader and pending delta write a directory page they alone hold, under pages they alone hold, where it is; the first write below a page the held reader shares copies it, so a held reader's pages never change. A removal is decided before a page is asked for: under no page it removes nothing, and the only row under a page takes the page with it, so removing the last node of a scene whose every page slot is in use needs no free page and commits. The pending delta's pools of records and pages give back, in the take that releases a revision's records, what a bulk revision grew them to, and keep what an ordinary turn uses; only a product whose plan mounts rows after boot links the request, and acknowledging stays constant work. Layout rows styled alike hold one computed style between them, the last few styled being kept and searched from the one last found, since the boxes of a list are styled alike in runs. A style is an entry of the seam's pool in an allocation of its own, and the list of those kept has its room before its first, so a turn that has to allocate a style can be refused it: the turn's verdict is `AllocationRefused` and the previous frame stands (C5). The journal keeps what a new style replaced among those kept, and a refused turn puts it back, so the next turn shares the styles the committed turns left. The journal keeps a layout preimage only for a row that stood before the turn.
 
@@ -204,11 +218,22 @@ When the last live reader leaves a derive, retire its reverse subscriptions and 
 
 The keyed collection link unit maintains a **fixed-fanout counted order tree**, with fanout 32, over stable occurrence slots. Each internal entry carries logical occurrence count and rendered-child count. Leaves include zero-width filtered or conditional occurrences and the rendered widths of contributions that produce multiple children. Each rendered parent accounts for all its child contributions, including static and conditional siblings. A slot resolves to a leaf and its path by bounded-width parent references. Splitting or merging a node repairs at most one fixed-width block per level. The turn journal retains the committed orders once. Each shared directory node and block is copied on its first write. Further edits to that path use its private storage. A refusal restores the journaled collection and mixed child order together. A standalone order edit retains its own root until all reservations succeed. A single leaf finds a slot among its at most 32 entries. The first split installs locators and gives each half its own entry buffer. The first directory node lives in the order’s shared arena. Further nodes use pages of one, two, four and up to 64 slots. A radix directory allocates only the branches that lead to those pages. Releasing the last node returns the page and its empty directory branches. Discarding a prepared extension restores the directory’s prior allocation even when the original order already spans several pages. An insertion descends once, recording each block and the widths before the row: while no block splits, each block above the leaf counts the row under the child it holds, and the row's rank is the width the descent read. A slot that has a locator is refused where its locator would be placed, with nothing changed, so an insertion into an order of several blocks reads the slot's place once. A whole reconcile whose wanted rows repeat the parent's keys in order compares each row with the one at its place and indexes no key, and an empty parent takes every row as an insertion. That comparison is one pass, which reads each held row once through the collection's counted accessor and charges each comparison where it is made, the pairs before a mismatch included: 1,000 rows whose last key alone changed count 2,999 comparisons to the mismatch and 3,000 for the matching by key that follows, and each row read twice. The parent of a declared tree keeps no index of its keys, which a receipt's matcher asks only of a source's rows. A turn's insertions that each begin where the one before ends are coalesced as one span of the parent's order.
 
+A new order keeps up to six occurrences and their rendered widths in
+one slice. The seventh insertion reserves an arena from the session
+pool and builds the first block before replacing the slice. A refused
+reservation leaves the slice and both counts intact.
+
 The order cursor carries its path and remaining logical count. The
 root can be small. Each lower block has at least 16 entries, so nine
 levels suffice for a 32-bit count. Iteration allocates nothing, including
 across split blocks and rows with no rendered width. A reconciliation
 reuses one buffer of child slots across the sibling groups it visits.
+
+A placement takes only the receipt fields from each edit before
+applying the keyed receipt. It then reads the bindings and children
+from the same edits in order. Placing 16 unchanged labels needs at
+most 17 allocations, one for the receipt and one per row for its
+scalars (`keyed_placement_reuses_the_edits_for_publication`).
 
 Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
@@ -230,6 +255,11 @@ rank in each order. Every collection row contributes one child, so its
 rendered rank also gives its logical position. A mixed child order can
 contain zero-width markers. Within a single leaf, insert at the logical
 index and subtract the trailing widths from the old rendered count.
+
+A declared row shares its label with the scene when the source text
+matches. An independent label edit must leave the source fields intact.
+Key lookup reads the stored key directly. Only a request for the entire
+receipt expands the row into its seven scalar fields.
 
 Reserve the five text fields and, for a declared row, its declaration
 and kind in one allocation. During insertion or update, borrow a plain
@@ -646,6 +676,12 @@ A format-6 session owns one committed typed value per source cell. Writes evalua
 
 The build reads opcode and roster operands from the validated plan. A lowered instruction references its selected evaluator function directly. A standard call selects the individual function. Its step checks the arguments, charges the evaluation's budget of 65,536 list steps where the current engine charges it and maps a refusal to its trap; the function is the body the current engine runs. That body is in a leaf crate both engines call (`exact-stdlib` for rounding, the extremes, numerals, a list index, trimming, the bounded case mappings the kernel's case link also names, calendar counts and `en-US` times; `exact-num`, `exact-route` and `exact-motion` for number text, routing and the pinned sine and cosine) or in a source both compile (`runner/src/lists.rs`, `runner/src/strings.rs` and the `en-US` entries of `runner/src/format`, each entry its own function, so a product links the entries its plan calls). The byte checks read a plan's every body for its instructions and compare the steps they use with the steps its release product holds, by the evaluator's own two tables of steps, an opcode's and a standard call's (100 steps): a product that holds a step no body of its plan uses is refused by that step, whatever instruction runs it, as the calls product is with the step of `ceil` added, with the `filter` callback step added, and with the dynamic resolver, which holds every step and is refused once by each of the 77 its plan does not use. A plan that needs no session links no evaluator and may hold no step. The calls product's bytes over the state product's are a ratchet on the measured target; a step both products hold is hidden in those bytes and is refused in each product by its own plan (`engine/core-link/tests/link_map.rs`, `engine/core-cost/tests/product.rs`). A call is a step of the body that holds it: the cells its arguments read are that node's dependencies, and an edit no argument reads evaluates nothing (`cargo test -p exact-core-plan a_call_is_evaluated_with_its_node_and_by_no_other_edit`). Of the format's 61 roster functions the core evaluates 53, `map` and `filter` as their opcodes (each VM runs its own callback loop, and a `filter` that keeps every item answers the list it was given on both: `cargo test -p exact-core-plan --test traps a_filter_that_keeps_every_item_answers_its_own_list`), and each agrees with the current engine in every case of the function differential (`cargo test -p exact-core-engine --test comparison calls::`; `engine/core-engine/tests/calls.tsv`). A function's forms are expressions over six state cells, compiled for sixteen draws of the cells' values, with forms at the list budget and one step past it. A form any binding may hold makes two programs on each draw: in one it is a slot's initializer, the derive a text shows at boot and an action's write; in the other the initializer always holds, and the form is an action's write before and after an edit of the cells and a derive that edit arms. A case is a program whose document opens (5,677); a document both engines refuse at boot (83) is compared and is not a case, and a function with no case does not count. A program's open status is recorded apart from what else it came to: the 288 programs of the eight functions the core refuses at admission open nothing, so each of those rows records no case beside its refusal, the rows' cases sum to the 5,677, and the ledger lists the functions not counted (`calls::a_program_refused_at_admission_is_no_case`). Each input must reach its handler, and each refusal, at boot or of a turn, must be the trap the current engine's VM gives for the same body on the same values, which the current engine does not tell a host: a turn both engines refuse, the core by another trap, does not agree (`calls::a_case_counts_only_when_its_document_opens`). A turn's refusal is compared by its kind. The model expects the body's trap, else a write its slot's declared type refuses, else the location table's refusal of the router the turn would commit, read by the current engine's router; the core must report that kind, and its route link's refusal has its own name (`RouterRefused`), so a turn both engines refuse, the core for another kind of reason, does not agree (`calls::a_refusal_of_another_kind_does_not_agree`). Of the cases, 111 expect a trap, 22 the location table's refusal and none a slot's type, which the compiler holds every write to. Each counted function is refused when another roster function's step stands in for its own. The six layout reads, `sharedFiles` and `t` are refused at admission, and a format locale other than `en-US` by the call; `engine/core-plan/tests/awaited.tsv` says what admits each. The evaluator's normal closure reaches neither `exact-kernel` nor `exact-runner`. The table that resolves format-6 operands is a compiler input; the deployed evaluator takes the selected functions. `write_linked_body` appends the Rust slice of selected step symbols to the product source after resolving the whole expression. The build-time link generator in `exact-core-link` emits one body per distinct referenced byte sequence, the evaluator entry when the plan needs a session, and the route, region, clip and layout links when the plan declares a router, a region, a scroll view or overflow, or a formatting container. An unselected link is absent, and admission refuses a plan that needs a link its product lacks. `boot_selected` accepts these links and refuses a body absent from the product, including a direct-slot alias or a literal that no evaluator step runs. The dynamic reader uses the same session and supplies every link. It lives in `exact-core-link` with the current engine's style parser, so `exact-core-plan`, which a generated product names, does not depend on `exact-runner`. The standalone text link uses only its existing text opcode table. Hostless launch supplies the location and initial monotonic clock. A refused location boots `/`, and a refused route verb returns the router unchanged; each refusal is journaled once per commit and only when its turn commits. The session holds the clock, and its range is the same with and without state. A route value is decoded against the declared table for a pure routing operation. An open routed document applies a canonical host URL to its settled router through the same write and binding settlement as an action. The adapter publishes the resulting visits and URL with the turn.
 
+Use the plan's selected lowerer for deferred reads as well. A component
+event can bind an argument at its call site, and a windowed list can
+subscribe to a follow policy. Either path would otherwise retain the
+dynamic opcode and standard call tables even in products that use
+neither feature (LLP 1243.002 D2 and LLP 1172.002.001 D1).
+
 Above the static step limits in LLP 1172.008.002 D1, the compiler emits
 one handler selection per used opcode or standard call. The product checks
 the wire bytes for membership before `lower_linked` resolves a body with
@@ -667,6 +703,15 @@ allocations on average, with the row count and last cell checked after
 each load.
 
 A native button can own a conditional caption, including the only region on a page. The button keeps its identity and press target as the branch changes. A symbol occupies its declared position beside the title and has no independent layout box. Removing it drops its size. A late measurement from an earlier mount cannot resize a replacement. Contract still checks the possible captions and refuses repeated children. Check `cargo test -p exact-core-engine --test layout_env_1245 a_native_button_owns_its_only_conditional_region`.
+
+Admission keeps four bytes per box for checks that read other nodes.
+Binding facts occupy pages of up to 4,096 slots. Each slot holds a two-byte
+index into the page's checked results. A property can reuse a result only
+when all its facts match. Each wire binding keeps its own counts and sites.
+An overflow binding reports a missing link at its first use, even when
+another binding shares its result. In the repeated caption test, moving a
+caption across the page boundary preserves the verdict and costs at most
+four bytes of extra allocation per added binding on average.
 
 A region forest validates each distinct bytecode body once, including bodies
 in closed arms. Fields, subjects, keys, local initializers and component
@@ -850,6 +895,14 @@ the same key updates the item used on the next shared edit
 Nested regions can switch readers even at the same charge, so a render
 that replaces one rebuilds the occurrence record
 (`stationary_row_switches_its_nested_readers_at_equal_charge`).
+
+Stationary leaves with matching fields may keep their field storage.
+Compare field order, presence and value bits. Stop checking after the
+first mismatch in a render so that only one changing row repeats a
+comparison during publication. Labels and test identifiers still go
+through the keyed receipt. When two leaf labels change and the second
+height changes, the first leaf keeps its field storage
+(`stationary_labels_keep_only_identical_field_storage`).
 
 When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.

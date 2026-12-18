@@ -1,5 +1,5 @@
-//! Closed style alternatives are parsed before mount. Settlement selects the retained
-//! declaration by its evaluated number or string and never parses CSS.
+//! Settlement selects a prepared declaration for closed alternatives. Only open
+//! bindings parse their evaluated values at runtime.
 use crate::code::guarded_values;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -444,9 +444,7 @@ pub(crate) fn parse_pixel_length_open(token: &str) -> Option<f32> {
 }
 
 pub(crate) fn parse_translate_parts_open(text: &str) -> Option<([f32; 2], [f32; 2], f32)> {
-    let mut parts = text
-        .split(['\t', '\n', '\u{c}', '\r', ' '])
-        .filter(|s| !s.is_empty());
+    let mut parts = legacy::words(text);
     let axis = |token: &str| match token.strip_suffix('%') {
         Some(n) => {
             let v = parse_css_number_open(n)?;
@@ -475,17 +473,70 @@ pub fn math_px(value: &Value, prefix: &str, suffix: &str, subtract: bool) -> Opt
     Some((offset + 0.).to_le_bytes())
 }
 
-fn open_colour(p: &Plan, raw: &str) -> Option<StyleValue> {
-    let resolved = crate::theme::colour(p, raw).unwrap_or(raw);
-    let lit = literal::Literal::Str(resolved);
-    literal::value_in(P::COLOR, lit, None)
+// Keep the kernel and the wide-colour machinery out of generated products.
+#[path = "../../../color/src/legacy.rs"]
+mod legacy;
+use crate::vocab::f64_round as round;
+
+fn srgb(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let c = if s.contains('(') {
+        let lower = s.to_ascii_lowercase();
+        let (name, body) = lower.strip_suffix(')')?.split_once('(')?;
+        legacy::function(name, body)?.0
+    } else {
+        legacy::simple(s)?
+    };
+    let alpha = legacy::channel(c.a * 255.);
+    Some(u32::from_be_bytes([c.r, c.g, c.b, alpha]))
 }
 
-/// Scalar-only parser for open style/paint bindings in generated products (`#![no_std]` safe).
-pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+fn open_colour(s: &str) -> Option<StyleValue> {
+    let Some(pair) = s.strip_prefix("light-dark(") else {
+        return srgb(s).map(StyleValue::Color);
+    };
+    // Each half is a single sRGB colour. Skip the first function's internal commas.
+    let pair = pair.strip_suffix(')')?;
+    let mut function = false;
+    let (light, dark) = pair.split_once(|c| {
+        function = c == '(' || (function && c != ')');
+        c == ',' && !function
+    })?;
+    Some(StyleValue::ColorPair([srgb(light)?, srgb(dark)?]))
+}
+
+/// Read an open style or paint binding with all supported scalar forms.
+pub fn parse_scalar_open(p: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    parse_scalar_open_with::<true>(p, b, value)
+}
+
+/// Generated products link the sRGB reader only for an open colour binding.
+pub fn parse_scalar_open_with<const SRGB: bool>(
+    p: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+) -> Option<Declaration> {
+    parse_scalar(p, b, value, SRGB.then_some(open_colour))
+}
+
+fn parse_scalar(
+    p: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    parse_colour: Option<fn(&str) -> Option<StyleValue>>,
+) -> Option<Declaration> {
     if let Some(id) = crate::vocab::StyleId::from_bit(u32::from(b.id)) {
         if let Some(field) = crate::paint::field(id.name()) {
             use crate::paint::{PaintField, PaintOp};
+            let number = || {
+                let n = match value {
+                    Value::Number(n) => *n as f32,
+                    v => v.as_str()?.trim().parse::<f32>().ok()?,
+                };
+                n.is_finite().then_some(n)
+            };
+            let opacity = || Some(number()?.clamp(0., 1.).to_bits());
+            let paint = |op| Some(Declaration::Paint(op));
             match field {
                 #[cfg(any(not(exact_core_product), exact_vectors))]
                 PaintField::VectorMetric(i) => {
@@ -500,27 +551,22 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                         return None;
                     }
                     let n = if i == 2 { n.clamp(0., 1.) } else { n.max(0.) };
-                    return Some(Declaration::Paint(PaintOp::vector_metric(i, n.to_bits())));
+                    return paint(PaintOp::vector_metric(i, n.to_bits()));
                 }
                 PaintField::ZIndex => {
                     let index = match value {
-                        Value::Number(n) => {
-                            let index = *n as i32;
-                            if f64::from(index) != *n {
-                                return None;
-                            }
-                            Some(index)
-                        }
+                        Value::Number(n) if f64::from(*n as i32) == *n => Some(*n as i32),
+                        Value::Number(_) => return None,
                         v => match v.as_str()?.trim() {
                             s if s.eq_ignore_ascii_case("auto") => None,
                             s => Some(s.parse().ok()?),
                         },
                     };
-                    return Some(Declaration::Paint(PaintOp::z_index(index)));
+                    return paint(PaintOp::z_index(index));
                 }
                 PaintField::Corner(i) => {
                     if let Some(text) = value.as_str() {
-                        let text = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
+                        let text = legacy::trim(text);
                         if let Some(number) = strip_unit(text, "rem") {
                             return PaintOp::rem(i, parse_css_number_open(number)? as f32)
                                 .map(Declaration::Paint);
@@ -533,32 +579,14 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                     return (n.is_finite() && n >= 0.)
                         .then(|| Declaration::Paint(PaintOp::points(i, n.to_bits())));
                 }
-                PaintField::Opacity
-                | PaintField::PressOpacity
-                | PaintField::PressOpacityTo
-                | PaintField::Scale
-                | PaintField::PressScale => {
-                    let n = match value {
-                        Value::Number(n) => *n as f32,
-                        v => v.as_str()?.trim().parse::<f32>().ok()?,
-                    };
-                    let unit = n.clamp(0., 1.).to_bits();
-                    let op = match field {
-                        PaintField::Scale => PaintOp::scale(n.to_bits()),
-                        PaintField::PressScale => PaintOp::press_scale(n.to_bits()),
-                        PaintField::Opacity => PaintOp::opacity(unit),
-                        PaintField::PressOpacity => PaintOp::press_opacity(unit),
-                        PaintField::PressOpacityTo => PaintOp::press_opacity_to(unit),
-                        _ => unreachable!(),
-                    };
-                    return n.is_finite().then_some(Declaration::Paint(op));
-                }
+                PaintField::Opacity => return paint(PaintOp::opacity(opacity()?)),
+                PaintField::PressOpacity => return paint(PaintOp::press_opacity(opacity()?)),
+                PaintField::PressOpacityTo => return paint(PaintOp::press_opacity_to(opacity()?)),
+                PaintField::Scale => return paint(PaintOp::scale(number()?.to_bits())),
+                PaintField::PressScale => return paint(PaintOp::press_scale(number()?.to_bits())),
                 PaintField::Translate | PaintField::TranslatePercent | PaintField::TranslateZ => {
                     let text = value.as_str()?;
-                    if text
-                        .trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
-                        .eq_ignore_ascii_case("none")
-                    {
+                    if legacy::trim(text).eq_ignore_ascii_case("none") {
                         return Some(Declaration::Clear);
                     }
                     let (px, pct, z) = parse_translate_parts_open(text)?;
@@ -570,7 +598,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                         PaintField::TranslateZ => PaintOp::translate_z(z.to_bits()),
                         _ => unreachable!(),
                     };
-                    return Some(Declaration::Paint(op));
+                    return paint(op);
                 }
                 PaintField::Shadows => {
                     use crate::paint::{ShadowColour, ShadowLayer, ShadowList};
@@ -625,25 +653,31 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                         });
                     }
                     use crate::paint::{ScopeColor, Tint};
-                    if matches!(
+                    let scoped = matches!(
                         field,
                         PaintField::AccentColor | PaintField::GlassTint | PaintField::Tint
-                    ) && raw.eq_ignore_ascii_case("unset")
-                    {
+                    );
+                    if scoped && raw.eq_ignore_ascii_case("unset") {
                         return Some(Declaration::Clear);
                     }
                     if field == PaintField::AccentColor && raw.eq_ignore_ascii_case("auto") {
-                        return Some(Declaration::Paint(PaintOp::accent_color(ScopeColor::Auto)));
+                        return paint(PaintOp::accent_color(ScopeColor::Auto));
                     }
                     if field == PaintField::Tint && raw.eq_ignore_ascii_case("currentcolor") {
-                        return Some(Declaration::Paint(PaintOp::tint(Tint::Current)));
+                        return paint(PaintOp::tint(Tint::Current));
                     }
-                    let pair = match open_colour(_p, raw)? {
+                    let resolved = crate::theme::colour(p, raw).unwrap_or(raw);
+                    let colour = if scoped {
+                        literal::value_in(P::COLOR, literal::Literal::Str(resolved), None)?
+                    } else {
+                        parse_colour?(resolved)?
+                    };
+                    let pair = match colour {
                         StyleValue::Color(c) => [c, c],
                         StyleValue::ColorPair(p) => p,
                         _ => return None,
                     };
-                    return Some(Declaration::Paint(match field {
+                    return paint(match field {
                         PaintField::Background => PaintOp::background(pair),
                         PaintField::AccentColor => PaintOp::accent_color(ScopeColor::Pair(pair)),
                         PaintField::GlassTint => PaintOp::glass_tint(pair),
@@ -651,7 +685,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                         PaintField::PressBackgroundColor => PaintOp::press_background_color(pair),
                         PaintField::Border(i) => PaintOp::border(i, pair),
                         _ => unreachable!(),
-                    }));
+                    });
                 }
                 PaintField::ScrollEdgeEffect | PaintField::ScrollEdgeHidden => {
                     let trimmed = value.as_str()?.trim();
@@ -667,7 +701,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                             crate::vocab::ScrollEdgeEffect::parse_style(trimmed)?.into(),
                         )
                     };
-                    return Some(Declaration::Paint(op));
+                    return paint(op);
                 }
                 _ => {}
             }
@@ -679,11 +713,8 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
     }
     let percentage = value
         .as_str()
-        .and_then(|s| {
-            s.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
-                .strip_suffix('%')
-        })
-        .filter(|_| crate::binding_closed_values(_p, b, |_| Some(())).is_none());
+        .and_then(|s| legacy::trim(s).strip_suffix('%'))
+        .filter(|_| crate::binding_closed_values(p, b, |_| Some(())).is_none());
     if let Some(number) = percentage {
         let id = crate::vocab::StyleId::from_bit(u32::from(b.id))?;
         if id.codec() != exact_schema::StyleCodec::Dimension || id.refuses_percent() {
@@ -708,7 +739,7 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
         {
             return Some(Declaration::Clear);
         }
-        return open_colour(_p, raw).map(Declaration::Set);
+        return parse_colour?(crate::theme::colour(p, raw).unwrap_or(raw)).map(Declaration::Set);
     }
     if property == P::FONT_FAMILY {
         let idx = match value {
@@ -716,12 +747,12 @@ pub fn parse_scalar_open(_p: &Plan, b: &BindingsRow, value: &Value) -> Option<De
                 if n.is_finite()
                     && crate::vocab::f64_fract_is_zero(*n)
                     && *n >= 0.0
-                    && (*n as usize) < _p.stacks.len() =>
+                    && (*n as usize) < p.stacks.len() =>
             {
                 Some(*n as u16)
             }
             v => v.as_str().and_then(|s| {
-                crate::theme::font_family_stack(_p, crate::theme::family(_p, s).unwrap_or(s))
+                crate::theme::font_family_stack(p, crate::theme::family(p, s).unwrap_or(s))
             }),
         };
         if let Some(idx) = idx {

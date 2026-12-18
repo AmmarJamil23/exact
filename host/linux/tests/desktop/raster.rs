@@ -513,3 +513,71 @@ impl Photo {
         self.asset.is_some()
     }
 }
+
+#[test]
+fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
+    use png::ColorType::{Rgb, Rgba};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    let paths = ["assets/opaque.png", "assets/alpha.png"];
+    let samples = [[17, 31, 89, 255], [200, 0, 100, 128]];
+    for (i, path) in paths.iter().enumerate() {
+        let file = std::fs::File::create(dir.path().join(path)).unwrap();
+        let mut encoder = png::Encoder::new(file, 512, 512);
+        encoder.set_color([Rgb, Rgba][i]);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&samples[i][..3 + i].repeat(512 * 512))
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    for (view, visible) in [
+        (r#"image "assets/opaque.png" width=96 height=96"#, true),
+        ("if on:\n        image \"assets/opaque.png\"", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state on = false\n  view:\n    column:\n      {view}\n"
+        ))
+        .unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let bytes = api::encode(&app, &plan).unwrap();
+        let (app, _) = api::open_window::<false, false>(&bytes).unwrap();
+        let mut images = app.images;
+        assert_eq!(images.take_initial(paths[0]).is_some(), visible);
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      image "assets/opaque.png" width=96 height=96
+      image "assets/alpha.png" width=96 height=96
+"#,
+    )
+    .unwrap();
+    let app = api::describe(dir.path(), &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    let (app, _) = api::open_window::<false, false>(&bytes).unwrap();
+    let mut images = app.images;
+    for (i, path) in paths.iter().enumerate() {
+        let mut copy = images.clone();
+        assert!(copy.take_initial(path).unwrap().rgba == samples[i].repeat(512 * 512));
+        let mut changed = images.clone();
+        changed.files.get_mut(*path).unwrap()[34] ^= 1;
+        assert!(changed.take_initial_pixels(path, None, prepare).is_none());
+        assert!(images
+            .take_initial_pixels(path, Some((256, 256)), prepare)
+            .is_none());
+        let mut converted = false;
+        let (w, h, data) = images
+            .take_initial_pixels(path, Some((96, 96)), |rgba| {
+                converted = true;
+                prepare(rgba)
+            })
+            .unwrap();
+        assert_eq!(converted, i == 1, "only rows with alpha need conversion");
+        assert_eq!((w, h), (512, 512));
+        let expected = [0xff111f59u32, 0x80640032][i].to_ne_bytes();
+        assert!(data == expected.repeat(512 * 512));
+        assert!(images.take_initial(path).is_none());
+    }
+}

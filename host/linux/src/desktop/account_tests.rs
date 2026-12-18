@@ -460,3 +460,66 @@ fn seeded_collection_dialogs_back_reaches_the_account_guard_and_retires_on_lock(
         assert!(target(&next, "Sign in").is_some());
     });
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_links_retire_pending_browser_approval_on_lock() {
+    use origin::tests::{approval, click};
+    let source = fixture::NOTES.replace(
+        "          if !pending(saved):",
+        r#"          link href="https://example.com/help" aria-label="Help":
+            text "Help"
+          if !pending(saved):"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        let grant = approval(input, &editor);
+        let (queued, mut reply) = click(&editor, "Help");
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        assert!(matches!(page(pages).screen, Screen::Waiting));
+        let locked = page(pages);
+        assert!(editor.screen.expired());
+        grant.submit(|_| panic!("Retired account opened a browser"));
+        send(Action::Presented(locked.receipt.id));
+        send(queued);
+        send(Action::Size(510, 460));
+        let next = wait_for(input, pages, |f| f.size == (510, 460));
+        assert!(target(&next, "Sign in").is_some());
+        assert!(reply.try_recv().is_err());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
+    let source = fixture::NOTES.replace(
+        "input value=title",
+        r#"textarea markup="markdown" value=title"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        let body = editor.controls.iter().find(|c| c.name == "Title").unwrap();
+        assert!(body.multiline && body.meta.markup_markdown);
+        send(Action::Presented(editor.receipt.id));
+        send(Action::Edit(body.target, 1, "**draft**".into()));
+        let draft = wait_for(input, pages, |f| {
+            f.controls.iter().any(|c| c.title == "**draft**")
+        });
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(draft.screen.expired());
+        send(Action::Edit(body.target, 2, "late".into()));
+        send(Action::Press(target(&draft, "Save").unwrap()));
+        send(Action::Size(511, 470));
+        let locked = wait_for(input, pages, |f| f.size == (511, 470));
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(target(&locked, "Title").is_none());
+        assert!(note_ids(&locked).is_empty());
+    });
+}

@@ -530,7 +530,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
         let r = self.state.as_ref()?.region.as_ref()?;
-        let key = self.core.repeated_row(id)?.fields().first()?;
+        let key = self.core.repeated_row(id)?.key(0)?;
         let exact_core::keyed::Scalar::Utf8(key) = key else {
             return None;
         };
@@ -726,8 +726,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             snapshot.context = caller_context;
             let mut combined = Vec::with_capacity(ua.curried.len as usize + args.len());
             for arg_id in ua.curried.iter() {
-                let code = self.plan.code(self.plan.arg(arg_id).expr);
-                let steps = exact_core_eval::lower(code).map_err(|_| {
+                let expr = self.plan.arg(arg_id).expr;
+                let steps = state.bodies.resolve(&self.plan, expr).map_err(|_| {
                     ActionError::Event(EventError::Argument(Trap::Malformed { pc: 0 }))
                 })?;
                 let val = eval(state.run, &steps, &self.plan, &mut snapshot)

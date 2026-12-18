@@ -180,6 +180,7 @@ pub struct AdmitCounts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBundle {
+    grants: GrantedCapabilities,
     pub bundle_mjs: BundleSource,
     pub manifest: BundleManifest,
     pub manifest_json: String,
@@ -326,7 +327,8 @@ fn build_staged(
     let stage = snapshot.path().canonicalize()?;
     let entry = snapshot::input(&stage, req.entry_file)?;
     let source = fs::read_to_string(&entry)?;
-    let (mut source, grants) = snapshot::entry_source(&entry, &source, req.grants)?;
+    let (mut source, grants) = exact_js_admit::entry_source(&entry, &source, req.grants)
+        .map_err(|message| BuildError::new("contract-ts-grants", message))?;
     if local::enabled(&stage) {
         source.push_str(local::REEXPORT);
     }
@@ -374,7 +376,11 @@ pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
         exact_js_ibex_compile::compile_module(BUNDLE_FILENAME, &built.bundle_mjs)
     };
     compiled
-        .map(|module| module.bytes)
+        .map(|module| {
+            module
+                .with_grants(exact_js_prelude::stateless_grants(built.grants))
+                .bytes
+        })
         .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))
 }
 
@@ -558,6 +564,7 @@ fn bundle(
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| bundle_error(e.to_string()))?;
     Ok(BuiltBundle {
+        grants,
         bundle_mjs,
         manifest,
         manifest_json: format!("{json}\n"),

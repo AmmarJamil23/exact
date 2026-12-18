@@ -648,3 +648,54 @@ fn seeded_candidate_location_follows_composing_fields_through_scroll() {
         window.close();
     }
 }
+
+#[cfg(feature = "commands")]
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_collection_markdown_projects_only_acknowledged_source() {
+    let mut frames = replies(note(), [Action::End]);
+    let c = frames[0].controls.iter_mut().find(|c| c.multiline).unwrap();
+    let source = "# 🌻 Cafe\u{301}\n**שלום**";
+    c.title = source.into();
+    let (tx, rx) = mpsc::channel();
+    let (mut native, editor) = mounted_field(c, tx);
+    let view = editor.downcast::<gtk4::TextView>().unwrap();
+    let buffer = view.buffer();
+    let value = || buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+    let mut sources = Default::default();
+    view.emit_by_name::<()>("preedit-changed", &[&"月"]);
+    c.meta.markup_markdown = true;
+    native.apply(c, 0, &mut sources);
+    view.emit_by_name::<()>("preedit-changed", &[&""]);
+    buffer.insert(&mut buffer.end_iter(), "月");
+    settle_composition();
+    let edited = format!("{source}月");
+    assert!(matches!(rx.try_recv(), Ok(Action::Edit(t, 1, s)) if t == c.target && s == edited));
+    assert!(rx.try_recv().is_err());
+    native.apply(c, 0, &mut sources);
+    assert_eq!(value(), edited);
+    c.title = edited.clone();
+    native.apply(c, 1, &mut sources);
+    settle_composition();
+    assert_eq!(value(), edited);
+    assert!(buffer.can_undo());
+    buffer.undo();
+    assert!(matches!(rx.try_recv(), Ok(Action::Edit(t, 2, s)) if t == c.target && s == source));
+    c.title = source.into();
+    c.meta
+        .preferences
+        .get_or_insert_with(Default::default)
+        .read_only = true;
+    native.apply(c, 2, &mut sources);
+    assert!(!view.is_editable());
+    let preview = exact_markdown::spoken(&exact_markdown::pieces(source));
+    assert_ne!(preview, source);
+    assert_eq!(value(), preview);
+    assert_eq!(buffer.char_count() as usize, value().chars().count());
+    assert!(!buffer.can_undo());
+    c.meta.preferences.as_mut().unwrap().read_only = false;
+    native.apply(c, 2, &mut sources);
+    assert_eq!(value(), source);
+    assert!(!buffer.can_undo());
+    assert!(rx.try_recv().is_err());
+}
