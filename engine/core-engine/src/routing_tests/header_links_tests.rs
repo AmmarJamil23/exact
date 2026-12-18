@@ -608,7 +608,9 @@ component App:
 }
 
 #[test]
-fn a_plain_back_action_releases_the_native_pop_only_while_enabled() {
+fn only_uikit_releases_an_enabled_plain_back_action_for_native_pop() {
+    use exact_core_plan::{AdmissionHost, StyleColumn};
+
     let source = r#"routes nav:
   home "/":
     detail "/detail"
@@ -632,14 +634,24 @@ component App:
               text "Edit" role="heading" aria-level=2
               button "Done" press=done testId="done"
 "#;
-    for (case, src, intercepts) in [
-        ("plain", source.to_owned(), false),
+    // Only the portable test host can select UIKit by requesting iOS metrics.
+    let host = AdmissionHost::CURRENT;
+    let ios_pop = matches!(host, AdmissionHost::Portable | AdmissionHost::UIKit);
+    for (case, src, column, intercepts) in [
+        ("plain", source.to_owned(), StyleColumn::Ios, !ios_pop),
+        (
+            "web metrics",
+            source.to_owned(),
+            StyleColumn::Web,
+            host != AdmissionHost::UIKit,
+        ),
         (
             "conditional",
             source.replace(
                 "    nav = back(nav)",
                 "    if !editing:\n      nav = back(nav)",
             ),
+            StyleColumn::Ios,
             true,
         ),
         (
@@ -648,11 +660,13 @@ component App:
                 "    nav = back(nav)",
                 "    editing = true\n    nav = back(nav)",
             ),
+            StyleColumn::Ios,
             true,
         ),
         (
             "sheet",
             source.replace("detail \"/detail\"", "detail \"/detail\" modal"),
+            StyleColumn::Ios,
             true,
         ),
     ] {
@@ -662,7 +676,7 @@ component App:
             height: 844.0,
             font: 16.0,
         });
-        inputs.column = exact_core_plan::StyleColumn::Ios;
+        inputs.column = column;
         let mut h = Host {
             engine: CoreEngine::new(&plan, 7, inputs).unwrap(),
             scene: Default::default(),
@@ -695,4 +709,77 @@ component App:
         assert_eq!(h.apply(&Op::Back), "(Queued, Accepted)");
         assert_eq!(h.engine.url(), "/");
     }
+}
+
+#[test]
+fn routed_header_passive_status_readouts_project_and_refuse_pointer_targets() {
+    let source = r#"
+routes nav:
+  home "/"
+
+component App:
+  state hits = 0
+  action runAction:
+    hits = hits + 1
+
+  view:
+    main width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            header:
+              text "Live" role="status"
+              image "symbol:sf/wifi" role="status" aria-label="Online" width=18 height=18
+              h1 "Home"
+              progress role="status" aria-label="Loading"
+              text role="status" testId="inline-parent":
+                text "Inline "
+                text "Bold" font-weight=700
+              row role="status":
+                progress
+              button role="status":
+                text "PassiveBtn"
+              button press=runAction aria-label="Settings":
+                image "symbol:sf/gear" width=20 height=20
+            text "Body"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let (h, _) = host(&plan);
+    let rev = h.scene.header.revision;
+    let inline_parent = h
+        .scene
+        .all_reading_order()
+        .into_iter()
+        .find(|&id| {
+            h.scene.item(id).is_some_and(|item| {
+                item.node.kind == exact_scene::Kind::Text as u32 && !item.children.is_empty()
+            })
+        })
+        .expect("inline status text parent must exist in scene with child text runs");
+    assert!(
+        h.scene.row::<ChromeItem>(inline_parent).is_none(),
+        "inline status text parent with child runs must not project as a passive leaf readout"
+    );
+    let summary: Vec<_> = h
+        .scene
+        .all_reading_order()
+        .into_iter()
+        .filter_map(|id| {
+            h.scene.row::<ChromeItem>(id).map(|(row, spec)| {
+                let gen = h.scene.item(row.node).unwrap().node.generation;
+                let accepts = h.scene.accepts_target(&Target::new(rev, row.node, gen));
+                (row.flags, row.ordinal, spec.as_str(), accepts)
+            })
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (32, 0, "4:Live0:0:", false),
+            (32, 1, "0:4:wifi6:Online", false),
+            (33, 0, "0:0:7:Loading", false),
+            (1, 4, "0:4:gear8:Settings", true),
+        ],
+        "home header must emit leading text and image readouts, trailing progress readout, and trailing button while excluding container status nodes"
+    );
 }

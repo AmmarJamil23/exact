@@ -90,6 +90,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         WindowReader::new(self.state.as_ref())
     }
 
+    pub(in crate::state) fn unnamed_windows(&self) -> Option<WindowReader<'_>> {
+        let windows = self.window_reader()?;
+        let region = self.state.as_ref()?.region.as_ref()?;
+        let p = &self.plan;
+        // A row can mount a different arm later. Look for declarations,
+        // including descendants of a component or a slot fill.
+        let named = region.row_names.get_or_init(|| {
+            p.nodes.iter().any(|n| {
+                n.bindings.iter().any(|id| {
+                    let b = p.binding(id);
+                    b.kind == exact_plan::BindingKind::Prop
+                        && b.id == crate::vocab::PropId::TestId as u16
+                }) && core::iter::successors(Some(n), |a| a.parent.map(|id| p.node(id)))
+                    .any(|a| a.arm.is_some())
+            })
+        });
+        (!named).then_some(windows)
+    }
+
     pub(super) fn list(&self, id: SlotId) -> Option<&List> {
         self.window_reader()?.get(id).map(|(list, _)| list)
     }
@@ -136,6 +155,92 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Returns the total logical row count of a virtualized list (`LLP 1215.004`).
     pub fn list_total_count(&self, id: SlotId) -> Option<usize> {
         self.list(id).map(List::len)
+    }
+
+    /// Return sources from a direct item field on the same unconditional image
+    /// declaration. Reading the records runs no row body and mounts no nodes.
+    pub fn next_image_sources(
+        &self,
+        id: SlotId,
+        image: SlotId,
+        forward: bool,
+    ) -> Option<Vec<&str>> {
+        use crate::vocab::{NodeType, PropId, StyleId};
+        use exact_plan::{BindingKind, Opcode};
+        let list = self.list(id)?;
+        let p = &self.plan;
+        let node = p.nodes.get(self.core().declaration(image)? as usize)?;
+        let arm = node.arm?;
+        if node.node_type != NodeType::Image as u8
+            || p.arm(arm).region.0 != list.site.region
+            || !list.mounts.live.contains_key(&image)
+            || !node.handlers.is_empty()
+        {
+            return None;
+        }
+        for parent in core::iter::successors(Some(node), |n| n.parent.map(|i| p.node(i))) {
+            if parent.arm != Some(arm)
+                || parent.bindings.iter().any(|b| {
+                    let binding = p.binding(b);
+                    binding.kind == BindingKind::Style
+                        && binding.id == StyleId::Display as u16
+                        && !crate::direct(p.code(binding.expr), Opcode::Str).is_some_and(|key| {
+                            matches!(p.str(exact_plan::StrId(key)), "flex" | "block")
+                        })
+                })
+            {
+                return None;
+            }
+        }
+        let mut field = None;
+        for binding in node
+            .bindings
+            .iter()
+            .map(|i| p.binding(i))
+            .filter(|b| b.kind == BindingKind::Prop)
+        {
+            if binding.id == PropId::Loading as u16 {
+                return None;
+            }
+            if binding.id == PropId::ImageSource as u16 {
+                let [first, 0, 0, get, lo, hi, end] = *p.code(binding.expr) else {
+                    return None;
+                };
+                if first != Opcode::LoadItem as u8
+                    || get != Opcode::Field as u8
+                    || end != Opcode::Return as u8
+                    || field.is_some()
+                {
+                    return None;
+                }
+                field = Some(u16::from_le_bytes([lo, hi]) as usize);
+            }
+        }
+        let field = field?;
+        let mut rows = list.mounted_row_indices();
+        let edge = if forward {
+            rows.next_back()
+        } else {
+            rows.next()
+        };
+        Some(
+            (1..=4)
+                .filter_map(|n| {
+                    let i = if forward {
+                        edge?.checked_add(n)?
+                    } else {
+                        edge?.checked_sub(n)?
+                    };
+                    let Value::Record(record) = &list.get_row(i)?.item else {
+                        return None;
+                    };
+                    let source = record.get(field)?.as_str()?;
+                    (source.len() <= 4096
+                        && (source.starts_with("https://") || source.starts_with("http://")))
+                    .then_some(source)
+                })
+                .collect(),
+        )
     }
 
     pub fn list_placement(&self, id: SlotId) -> Option<crate::ListPlacement> {
@@ -630,6 +735,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 next.observed_offset = (next.offset + leading).max(0.);
             }
             next.port = Some((height, width, body));
+            next.retain_at_bottom =
+                step.abs() < 1. && old.port == next.port && old.retain_at_bottom;
             if shift_at_edges && height > 0. {
                 // A first clip movement can exceed a viewport before the worker
                 // replies. Borrow an eighth of the clipped buffer at an opening
@@ -824,7 +931,27 @@ impl List {
     pub(super) fn row_window(&self, index: &SizeIndex, height: f64) -> Result<Window, IndexError> {
         let window = |lead| index.window_led(self.offset, height, lead, [None, None]);
         let Some(jump) = self.jump_buffer else {
-            return window(self.lead_mult.map(|multiple| height * multiple));
+            let lead = self.lead_mult.map(|multiple| height * multiple);
+            if self.retain_at_bottom {
+                // Spend only the part of the viewport and lead occupied by
+                // padding. Count whole positive rows to avoid rounding into
+                // an extra row or filling a gap after measurement.
+                let clipped =
+                    (self.offset + height + lead[1] - index.total_height()).min(index.trailing());
+                if clipped > 0. {
+                    let held = window([lead[0] + clipped, lead[1]])?;
+                    if held
+                        .segments
+                        .iter()
+                        .cloned()
+                        .flatten()
+                        .eq(self.mounted_row_indices())
+                    {
+                        return Ok(held);
+                    }
+                }
+            }
+            return window(lead);
         };
         let compact = [height * 0.25, height * 0.35];
         if matches!(jump, JumpBuffer::Fixed) {
@@ -1041,6 +1168,8 @@ impl List {
                 }
             }
             lead[ahead] = lead[ahead].min(4.2 - lead[back]);
+            self.retain_at_bottom =
+                index.trailing() > 0. && lead[1] <= 1. && start + h * (1. + lead[1]) > total;
             return;
         }
         // Spend the clipped part of the buffer on rows already mounted

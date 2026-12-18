@@ -9,6 +9,14 @@ private final class StripScroll: UIScrollView {
   override var isDragging: Bool { simulateDrag || super.isDragging }
 }
 
+private final class ResizingStrip: ViewportScroll {
+  enum Motion: CaseIterable { case idle, returnedToStart, moved, tracking, dragging, decelerating }
+  var motion = Motion.idle
+  override var isTracking: Bool { motion == .tracking || super.isTracking }
+  override var isDragging: Bool { motion == .dragging || super.isDragging }
+  override var isDecelerating: Bool { motion == .decelerating || super.isDecelerating }
+}
+
 extension FoldHostProbeMain {
   static func nestedStrip(_ parent: UIScrollView, controller: UIViewController) {
     let host = SessionView(frame: parent.bounds)
@@ -147,7 +155,7 @@ extension FoldHostProbeMain {
       frame: CGRect(x: left, y: parent.bounds.minY + 100, width: width, height: 48))
     parent.addSubview(group)
     defer { group.removeFromSuperview() }
-    let strip = ViewportScroll(frame: group.bounds)
+    let strip = ResizingStrip(frame: group.bounds)
     group.addSubview(strip)
     strip.tag = 11
     strip.contentSize = CGSize(width: width + 40, height: 48)
@@ -249,6 +257,41 @@ extension FoldHostProbeMain {
         apply()
       }
     }
+    // A second widening can hide a swipe by clamping both the old and
+    // the new position to the same point before the next inset report.
+    for motion in ResizingStrip.Motion.allCases {
+      func resize(travel: CGFloat) {
+        var frame = group.bounds
+        frame.size.width = strip.contentSize.width - travel
+        strip.frame = stripBacking(strip, frame)
+        // The gesture ends before the inset report can observe it.
+        strip.motion = .idle
+        apply()
+      }
+      strip.contentOffset.x = 21 - left
+      host.sideCredit = nil
+      apply()
+      resize(travel: 10)
+      check(strip.contentOffset.x == 10, "expected a partial clamp")
+      strip.motion = motion
+      let expected: CGFloat
+      switch motion {
+      case .idle: expected = 21
+      case .returnedToStart, .moved:
+        expected = motion == .moved ? 4 : 0
+        strip.contentOffset.x = expected
+      case .tracking, .dragging, .decelerating: expected = 0
+      }
+      resize(travel: 0)
+      check(strip.contentOffset.x == 0, "expected a full clamp")
+      resize(travel: 68)
+      check(
+        strip.contentOffset.x == expected,
+        "after \(motion) expected \(expected), got \(strip.contentOffset.x)")
+      strip.frame = group.bounds
+      host.sideCredit = credit
+      apply()
+    }
     strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()
@@ -347,6 +390,39 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func appendedCards() {
+    for growth: CGFloat in [0, 80] {
+      for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
+        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
+        host.snapshot?.header.revision = 9
+        let strip = UIScrollView(frame: host.bounds)
+        let native = UIScrollView(frame: host.bounds)
+        for port in [strip, native] {
+          host.addSubview(port)
+          port.contentSize = CGSize(width: 920, height: 140)
+          port.contentOffset.x = 600
+        }
+        host.views[11] = strip
+        host.locateScrollInset(11, under: host)
+        let saved = ViewportScrollInsets.Position(strip)
+        native.contentSize.width += growth
+        strip.contentSize.width += left + right + growth
+        host.terms.overlap.left = Float(left)
+        host.terms.overlap.right = Float(right)
+        host.padding = host.terms.overlap
+        host.applyReportedInsets([11: saved])
+        let expected = native.contentOffset.x + left + (growth == 0 ? right : 0)
+        check(
+          strip.contentOffset.x == expected,
+          "clearance followed appended cards: expected \(expected), got \(strip.contentOffset.x)")
+        check(strip.contentInset == .zero, "the cards duplicated the safe area")
+        check(strip.horizontalScrollIndicatorInsets.right == right, "last card hid the indicator")
+        host.applyReportedInsets()
+        check(strip.contentOffset.x == expected, "the repeated sample moved the strip")
+      }
+    }
+  }
+
   private static func changedLeadingInsets() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     host.snapshot?.header.revision = 9
@@ -432,6 +508,7 @@ extension FoldHostProbeMain {
 
   static func movingScrollGroup() {
     appendedRows()
+    appendedCards()
     changedLeadingInsets()
     returningBar()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
