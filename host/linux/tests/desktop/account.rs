@@ -2,16 +2,13 @@
 use super::*;
 use exact_linux_api::{account as package, origin, Payload};
 
-#[test]
-fn seeded_account_packages_bind_the_declared_login() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
-    let compiled = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
-    let auth = contract::Manifest::read(&root)
+fn login(root: &Path) -> package::AuthConfig {
+    let auth = contract::Manifest::read(root)
         .unwrap()
         .auth()
         .unwrap()
         .unwrap();
-    let login = package::AuthConfig {
+    package::AuthConfig {
         issuer: auth.issuer,
         authorization_endpoint: auth.authorization_endpoint,
         token_endpoint: auth.token_endpoint,
@@ -19,7 +16,14 @@ fn seeded_account_packages_bind_the_declared_login() {
         scopes: auth.scopes,
         callback_uri: auth.callback,
         access_secret: auth.secret,
-    };
+    }
+}
+
+#[test]
+fn seeded_account_packages_bind_the_declared_login() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let compiled = contract::compile_path_collection_mapped(&root.join("app.contract")).unwrap();
+    let login = login(&root);
     let (app, p) = package::describe(&root, compiled.envelope, login.clone(), false).unwrap();
     let bytes = encode(&app, &p).unwrap();
     assert!(decode(&bytes).is_err());
@@ -97,6 +101,14 @@ fn seeded_collection_field_handlers_require_a_matching_presenter() {
         let unmarked = encode(&app, &plain).unwrap();
         assert!(origin::decode(&unmarked).is_err());
     }
+    for event in ["focusin", "focusout"] {
+        let listener = format!("column gap=8 {event}=done:");
+        let (app, plan) =
+            origin::describe(dir, compile("column gap=8:", &listener), false).unwrap();
+        assert!(origin::field_actions(&plan));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&app, &plain).unwrap()).is_err());
+    }
     let misplaced = compile("column gap=8:", "column gap=8 focus=done:");
     assert!(origin::describe(dir, misplaced, true).is_err());
 }
@@ -141,7 +153,7 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v5"));
+            .ends_with("/origin-commands-v6"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
     for source in [&source, &menu] {
@@ -154,7 +166,7 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v5"));
+            .ends_with("/origin-commands-v6"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
     for dialog in [
@@ -168,7 +180,7 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v5"));
+            .ends_with("/origin-commands-v6"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
         assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
     }
@@ -219,8 +231,131 @@ fn seeded_device_routes_keep_the_origin_boundary() {
     assert!(linked
         .provider(&routes)
         .protocol()
-        .ends_with("/origin-commands-v5"));
+        .ends_with("/origin-commands-v6"));
     origin::decode(&encode(&linked, &routes).unwrap()).unwrap();
     app.payload = Some(Payload::Device(link));
     assert!(origin::decode(&encode(&app, &plan).unwrap()).is_err());
+}
+
+#[test]
+fn seeded_collection_markdown_picks_an_editor_before_the_first_visit() {
+    for (sample, provider, flavor) in [
+        (
+            "fixtures/local",
+            Provider::OriginCommands,
+            "/origin-commands-v6",
+        ),
+        ("release", Provider::AccountCommands, "/account-commands-v6"),
+    ] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/notes")
+            .join(sample);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        std::fs::copy(root.join("app.json"), dir.join("app.json")).unwrap();
+        let source = std::fs::read_to_string(root.join("app.contract")).unwrap();
+        let account = provider == Provider::AccountCommands;
+        let compile = |field: &str| {
+            let file = dir.join("app.contract");
+            let edited = source.replace("input value=title", &format!("{field} value=title"));
+            assert_ne!(source, edited);
+            std::fs::write(&file, edited).unwrap();
+            let bytes = contract::compile_path_collection_mapped(&file)
+                .unwrap()
+                .envelope;
+            if account {
+                package::describe(dir, bytes, login(dir), false)
+            } else {
+                origin::describe(dir, bytes, false)
+            }
+        };
+        let read = |bytes: &[u8]| {
+            if account {
+                package::decode(bytes)
+            } else {
+                origin::decode(bytes).map(|(app, _)| app)
+            }
+        };
+        let (ordinary, plain) = compile("textarea").unwrap();
+        assert_eq!(ordinary.provider(&plain), provider.base());
+        for field in [
+            r#"textarea markup="markdown""#,
+            r#"textarea markup="none""#,
+            r#"textarea markup=(draft == "" ? "none" : "markdown")"#,
+        ] {
+            let (app, plan) = compile(field).unwrap();
+            assert_eq!(app.provider(&plan), provider);
+            assert!(provider.protocol().ends_with(flavor));
+            let bytes = encode(&app, &plan).unwrap();
+            read(&bytes).unwrap();
+            assert!(read(&encode(&app, &plain).unwrap()).is_err());
+            assert!(read(&encode(&ordinary, &plan).unwrap()).is_err());
+        }
+
+        // The compiler rejects markup on an input. Check a package that changes the tag.
+        let (mut app, plan) = compile(r#"textarea markup="markdown""#).unwrap();
+        let envelope = match app.payload.as_mut().unwrap() {
+            Payload::Device(bytes) => bytes,
+            Payload::Account(account) => &mut account.envelope,
+            _ => unreachable!(),
+        };
+        let at = envelope.windows(8).position(|w| w == b"textarea").unwrap();
+        envelope[at..at + 8].copy_from_slice(b"password");
+        let error = read(&encode(&app, &plan).unwrap()).err().unwrap();
+        assert!(error.contains("multiline"), "{error}");
+    }
+}
+
+#[test]
+fn seeded_device_script_checks_the_envelope_and_exports_on_each_load() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::copy(fixture.join("app.json"), dir.join("app.json")).unwrap();
+    let file = dir.join("app.contract");
+    let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
+    let compile = |source: &str| {
+        std::fs::write(&file, source).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let bytes = compile(
+        &source
+            .replace(
+                "  resource wall",
+                "  resource summary = heading(draft) as shape string else empty()\n  resource wall",
+            )
+            .replace("    column gap=8:", "    column gap=8:\n      text summary"),
+    );
+    let module = |name| {
+        exact_js_ibex_compile::compile_module(
+            "app.ts",
+            &format!("export function {name}(s: string): string {{ return s; }}"),
+        )
+        .unwrap()
+        .bytes
+    };
+    assert!(origin::describe(dir, bytes.clone(), false).is_err());
+    let describe = |bytes, name| origin::describe_script(dir, bytes, false, module(name));
+    assert!(describe(compile(&source), "heading").is_err());
+    assert!(describe(bytes.clone(), "other").is_err());
+    let (mut app, plan) = describe(bytes.clone(), "heading").unwrap();
+    let package = encode(&app, &plan).unwrap();
+    let (loaded, envelope) = origin::decode_script(&package).unwrap();
+    assert_eq!(encode(&loaded, envelope.plan()).unwrap(), package);
+    assert!(origin::decode(&package).is_err());
+    assert!(package::decode(&package).is_err());
+    assert!(exact_linux_api::script::decode(&package).is_err());
+
+    // A fresh digest cannot make the wrong export or collection usable.
+    for payload in [
+        Payload::DeviceScript(bytes.clone(), module("other")),
+        Payload::DeviceScript(bytes.clone(), Vec::new()),
+        Payload::DeviceScript(compile(&source), module("heading")),
+        Payload::Device(bytes),
+    ] {
+        app.payload = Some(payload);
+        assert!(origin::decode_script(&encode(&app, &plan).unwrap()).is_err());
+    }
 }

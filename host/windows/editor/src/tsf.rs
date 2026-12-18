@@ -113,7 +113,7 @@ mod object {
         pub(super) service_epoch: Cell<u64>,
         pub(super) input_scope: InputScope,
         pub(super) pending_scope: Cell<Option<bool>>,
-        pub(super) before: Cell<(TS_SELECTIONSTYLE, bool)>,
+        pub(super) before: Cell<(TS_SELECTIONSTYLE, bool, Option<f32>)>,
         pub(super) rejecting: Cell<bool>,
         pub(super) target: RefCell<Option<Range<usize>>>,
         pub(super) composition_events: RefCell<Option<Vec<CompositionEvent>>>,
@@ -121,7 +121,7 @@ mod object {
         pub(super) spans: RefCell<span::Spans>,
         pub(super) history: RefCell<Option<History>>,
         pub(super) words: RefCell<Option<word::Words>>,
-        pub(super) implicit_direction: Cell<Option<u64>>,
+        pub(super) direction_check: Cell<Option<(u64, usize, bool)>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
         pub(super) text_scale: Cell<f32>,
@@ -158,6 +158,14 @@ fn require(valid: bool) -> Result<()> {
         return Err(E_INVALIDARG.into());
     }
     Ok(())
+}
+
+fn text_change(old: &Range<usize>, end: usize) -> TS_TEXTCHANGE {
+    TS_TEXTCHANGE {
+        acpStart: old.start as i32,
+        acpOldEnd: old.end as i32,
+        acpNewEnd: end as i32,
+    }
 }
 
 fn caret() -> TS_SELECTIONSTYLE {
@@ -227,7 +235,7 @@ impl Store {
             service_epoch: Cell::default(),
             input_scope: scope.unwrap_or(if multiline { IS_TEXT } else { IS_DEFAULT }),
             pending_scope: Cell::default(),
-            before: Cell::new((caret(), false)),
+            before: Cell::new((caret(), false, None)),
             rejecting: Cell::default(),
             target: RefCell::default(),
             composition_events: RefCell::default(),
@@ -235,7 +243,7 @@ impl Store {
             spans: RefCell::default(),
             history: RefCell::default(),
             words: RefCell::default(),
-            implicit_direction: Cell::default(),
+            direction_check: Cell::default(),
             waiting: Cell::default(),
             wheel: Cell::default(),
             ready_rows: RefCell::default(),
@@ -273,11 +281,7 @@ impl Store {
         if start == end {
             return Ok(());
         }
-        let change = TS_TEXTCHANGE {
-            acpStart: start as i32,
-            acpOldEnd: start as i32,
-            acpNewEnd: end as i32,
-        };
+        let change = text_change(&(start..start), end);
         let reported = self.notify(Some(change), true);
         let flags = self.deferred.take();
         if flags != 0 {
@@ -323,9 +327,7 @@ impl Store {
     pub fn set_text_scale(&self, factor: f32) -> Result<()> {
         require((1.0..=2.25).contains(&factor))?;
         if self.text_scale.get() != factor {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.text_scale.set(factor);
             self.column.take();
             self.invalidate_layout();
@@ -337,9 +339,7 @@ impl Store {
     pub fn set_wrap_width(&self, dips: i32) -> Result<()> {
         require(self.multiline && dips > 0)?;
         if self.wrap_dips.get() != Some(dips) {
-            unsafe {
-                windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok()?
-            };
+            self.request_repaint()?;
             self.wrap_dips.set(Some(dips));
             self.invalidate_geometry();
         }
@@ -422,9 +422,14 @@ impl Store {
     }
 
     pub fn selected_text(&self) -> Result<String> {
+        Ok(self.selected_rope()?.to_string())
+    }
+
+    /// Share the selection without holding a document borrow across a clipboard call.
+    pub fn selected_rope(&self) -> Result<ropey::Rope> {
         let doc = self.document.borrow();
         let range = doc.chars(&doc.selection()).map_err(position)?;
-        Ok(doc.text.slice(range).to_string())
+        Ok(doc.text.slice(range).into())
     }
 
     pub fn take_edits(&self) -> Vec<Edit> {
@@ -454,11 +459,13 @@ impl Store {
         self.service_epoch.get()
     }
 
+    fn request_repaint(&self) -> Result<()> {
+        unsafe { windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false).ok() }
+    }
+
     fn service_paint(&self) {
         if self.service_paints.get() && self.lock.get() == 0 && !self.hwnd.is_invalid() {
-            unsafe {
-                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(self.hwnd), None, false);
-            }
+            let _ = self.request_repaint();
         }
     }
 
@@ -523,11 +530,7 @@ impl Store {
             Err(Refused::TooLong) => return Ok(None),
             other => other.map_err(position)?,
         };
-        let change = TS_TEXTCHANGE {
-            acpStart: at.start as i32,
-            acpOldEnd: at.end as i32,
-            acpNewEnd: doc.selection().end as i32,
-        };
+        let change = text_change(&at, doc.selection().end);
         if edit.as_ref().is_some_and(|edit| edit.composing) {
             let inserted = self.composed_part(&doc, &(at.start..doc.selection().end));
             self.report_change(removed, inserted);
@@ -624,15 +627,8 @@ impl Store {
                     word.end.max(end)
                 }
             }
-            ParagraphUp | ParagraphDown => {
-                let count = steps as i32;
-                let count = if matches!(motion, ParagraphDown) {
-                    count
-                } else {
-                    -count
-                };
-                self.span_paragraphs(point, count, false)?.0
-            }
+            ParagraphUp => self.span_paragraphs(point, -(steps as i32), false)?.0,
+            ParagraphDown => self.span_paragraphs(point, steps as i32, false)?.0,
             Home => 0,
             End | SelectAll => self.document.borrow().units(),
             Left | Right => {
@@ -1136,7 +1132,15 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
         if let Some(history) = self.history.borrow_mut().as_mut() {
             history.begin(State::capture(self, &self.document.borrow()));
         }
-        self.before.set((self.style.get(), self.trailing.get()));
+        // A conversion can scroll the selection offscreen before the
+        // service submits an overlong replacement.
+        let row = self.painted_layout().and_then(|view| {
+            let (_, at) = self.painted_selection()?;
+            let (_, y, _) = view.caret(at).ok()??;
+            Some(view.row_top(y))
+        });
+        self.before
+            .set((self.style.get(), self.trailing.get(), row));
         Ok(true.into())
     }
     fn OnUpdateComposition(&self, view: Ref<ITfCompositionView>, new: Ref<ITfRange>) -> Result<()> {
@@ -1177,21 +1181,17 @@ impl Store {
             self.report(CompositionEvent::Finalized(text));
         }
         if let Some(history) = self.history.borrow_mut().as_mut() {
-            history.commit(
-                State::capture(self, &self.document.borrow()),
-                edit.is_some(),
-            );
+            let state = State::capture(self, &self.document.borrow());
+            history.commit(state, edit.is_some());
         }
         self.service_paint();
         if let Some(edit) = edit {
-            let change = TS_TEXTCHANGE {
-                acpStart: edit.replaced.start as i32,
-                acpOldEnd: edit.replaced.end as i32,
-                acpNewEnd: (edit.replaced.start + edit.inserted.encode_utf16().count()) as i32,
-            };
+            let end = edit.replaced.start + edit.inserted.encode_utf16().count();
+            let change = text_change(&edit.replaced, end);
             self.record_edit(edit);
             self.column.take();
-            let (style, trailing) = self.before.get();
+            let (style, trailing, row) = self.before.get();
+            self.reveal.set(row.map_or(Reveal::Caret, Reveal::Page));
             self.style.set(style);
             self.trailing.set(trailing);
             self.notify(Some(change), true)?;

@@ -745,7 +745,7 @@ pub unsafe extern "C" fn exact_session_take_clipboard(
     }
 }
 
-/// The session's committed wake result, which a UIKit host reads after each take
+/// The session's committed wake result, which an Apple host reads after each take
 /// (LLP 1172.008.001 D2). `incarnation` and `revision` order deliveries, so the host can
 /// skip intermediate ones and drop stale or repeated ones.
 #[repr(C)]
@@ -754,6 +754,18 @@ pub struct WakeRecord {
     pub incarnation: u64,
     pub revision: u64,
     pub held: bool,
+}
+
+#[cfg(all(any(exact_wakelock, test), not(exact_apple_canvas)))]
+impl WakeRecord {
+    pub fn read(engine: &CoreEngine) -> Self {
+        let state = engine.wakelock();
+        Self {
+            incarnation: state.incarnation,
+            revision: state.revision,
+            held: state.held,
+        }
+    }
 }
 
 /// # Safety
@@ -766,12 +778,46 @@ pub unsafe extern "C" fn exact_session_wakelock(raw: *const Session, out: *mut W
     else {
         return false;
     };
-    let state = loaded.engine.wakelock();
-    *out = WakeRecord {
-        incarnation: state.incarnation,
-        revision: state.revision,
-        held: state.held,
+    *out = WakeRecord::read(&loaded.engine);
+    true
+}
+
+/// A scene supplies its allowed directions and actual interface orientation together.
+/// Zero is an unknown observation. All masks use the plan's orientation bit order.
+#[repr(C)]
+pub struct OrientationSample {
+    pub manifest: u8,
+    pub platform: u8,
+    pub natural: u8,
+    pub observed: u8,
+}
+
+#[cfg(any(exact_orientationlock, test))]
+pub use exact_core_engine::orientation::Orientation as OrientationRecord;
+
+/// # Safety
+/// The session is live and exclusive and `out` is writable. An invalid sample
+/// or an unopened session leaves the caller's record unchanged.
+#[cfg(all(any(exact_orientationlock, test), not(exact_apple_canvas)))]
+#[cfg_attr(not(feature = "captured-archive"), no_mangle)]
+pub unsafe extern "C" fn exact_session_orientationlock(
+    raw: *mut Session,
+    sample: OrientationSample,
+    out: *mut OrientationRecord,
+) -> bool {
+    let (Some(loaded), Some(out)) = (raw.as_mut().and_then(|s| s.engine.as_mut()), out.as_mut())
+    else {
+        return false;
     };
+    let Some(state) = loaded.engine.observe_orientation(
+        sample.manifest,
+        sample.platform,
+        sample.natural,
+        sample.observed,
+    ) else {
+        return false;
+    };
+    *out = state;
     true
 }
 
