@@ -84,12 +84,6 @@ impl Sole for Sites<'_> {
         self.keeps_window(region)
     }
 
-    fn tracks_owned(&self) -> bool {
-        false
-    }
-
-    fn entered_fill(&self) {}
-
     fn selects_panels(&self) -> bool {
         self.preserved.is_none()
     }
@@ -1163,11 +1157,7 @@ impl Windows {
     }
 
     pub(super) fn mounted_slots(&self) -> Vec<SlotId> {
-        self.registry
-            .mounted
-            .iter()
-            .map(|(key, _)| slot(key))
-            .collect()
+        self.slots().collect()
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + '_ {

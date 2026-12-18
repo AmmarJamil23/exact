@@ -10,16 +10,12 @@ struct WindowReads<'a> {
 }
 
 impl exact_core_regions::template::Sole for WindowReads<'_> {
-    fn keeps(&self, _: &Plan, _: u32, _: bool) -> bool {
-        false
-    }
-
     fn tracks_owned(&self) -> bool {
         true
     }
 
     fn row_style(&mut self, region: u32) -> Option<&mut Option<RowStyle>> {
-        (self.region == region && self.style.is_none()).then_some(&mut self.style)
+        (self.region == region).then_some(&mut self.style)
     }
 
     fn entered_fill(&self) {
@@ -35,14 +31,10 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
         self.facts = Some(Rc::new(*facts.downcast().expect("window row panel facts")));
     }
 
-    fn keeps_window(&self, _: u32) -> bool {
-        false
-    }
     fn selects_panels(&self) -> bool {
         false
     }
 
-    fn begin(&mut self) {}
     fn charge_outer(&mut self, _: &Plan, bytes: usize) -> Result<(), Trap> {
         self.left = self
             .left
@@ -50,22 +42,9 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
             .ok_or_else(|| Trap::ValueTooLarge { pc: 0 }.at(ReadSite::Region(self.region)))?;
         Ok(())
     }
+
     fn release_outer(&mut self, bytes: usize) {
         self.left = self.left.saturating_add(bytes);
-    }
-    fn placed(&mut self, _: &str, _: SlotId) -> bool {
-        false
-    }
-    fn replaced(&mut self, _: &[SlotId]) {}
-    fn retiring(&mut self, _: &[SlotId]) {}
-    fn before_kept(
-        &mut self,
-        _: &Plan,
-        _: SlotId,
-        _: &mut dyn Scope,
-        _: &Turn<'_>,
-    ) -> Result<(), Trap> {
-        Ok(())
     }
 
     fn render(
@@ -86,9 +65,9 @@ impl RowFacts {
         &self,
         list: &List,
         index: usize,
-        program: &rows::Program<'_>,
         p: &Plan,
         scope: &mut dyn Scope,
+        scratch: &mut exact_core_eval::Scratch,
         changed: &BTreeSet<usize>,
     ) -> bool {
         let Some((only, style)) = &self.style else {
@@ -98,12 +77,8 @@ impl RowFacts {
         let Some(&cell) = dirty.next() else {
             return false;
         };
-
-        *only != cell
-            || dirty.next().is_some()
-            || !crate::links::forest(program.program).is_ok_and(|forest| {
-                style.unchanged(forest, p, scope, &list.site, &list.row(index).item, index)
-            })
+        (*only != usize::MAX && (*only != cell || dirty.next().is_some()))
+            || !style.unchanged(p, scope, scratch, &list.site, &list.row(index).item, index)
     }
 }
 
@@ -176,9 +151,13 @@ impl List {
                 (r.nodes, r.reads, r.bytes)
             }
         };
-        // Only an input read exclusively by the style can bypass the subtree.
+        // Only inputs read exclusively by captured checks can bypass the subtree.
         let style = window.style.and_then(|style| {
-            let cell = style.reads.difference(&reads).next().copied();
+            let cell = if reads.is_empty() {
+                Some(usize::MAX)
+            } else {
+                style.reads.difference(&reads).next().copied()
+            };
             reads.extend(&style.reads);
             cell.map(|cell| (cell, Rc::new(style)))
         });

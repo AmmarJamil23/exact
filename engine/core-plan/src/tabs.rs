@@ -33,7 +33,7 @@ use exact_core::scene_delta::{Field, StringProperty};
 use exact_core::{SlotId, Turn};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_core_regions::template::gated::{self, Gate, Stand};
-use exact_core_regions::template::{Forest, Hook, Keyed, Rendered, Sole, SoleSite};
+use exact_core_regions::template::{address, Forest, Hook, Keyed, Rendered, Sole, SoleSite};
 use exact_plan::{BindingKind, NodesId, Opcode, Plan, StrId, Value};
 
 /// The region link with the tab panels: the plan's program wrapped with its panels, its
@@ -82,22 +82,30 @@ const FNS: rows::Fns = rows::Fns {
         None => (rows::FNS.placed)(kept, turn, parent),
     },
     turn,
-    install: |kept, patch, live| match kept.downcast_mut::<TabRows>() {
-        Some(t) => t.install(patch, live),
-        None => (rows::FNS.install)(kept, patch, live),
-    },
-    reads_any: |kept, changed| match kept.downcast_ref::<TabRows>() {
-        Some(t) => {
-            (rows::FNS.reads_any)(t.rows.as_ref(), changed)
-                || (t.waits() && changed.iter().any(|c| t.cells.contains(c)))
+    install: |kept, patch, live| {
+        if let Some(t) = kept.downcast_mut::<TabRows>() {
+            t.install(patch, live);
+        } else {
+            (rows::FNS.install)(kept, patch, live);
         }
-        None => (rows::FNS.reads_any)(kept, changed),
+    },
+    reads_any: |kept, changed| {
+        kept.downcast_ref::<TabRows>().map_or_else(
+            || (rows::FNS.reads_any)(kept, changed),
+            |t| {
+                (rows::FNS.reads_any)(t.rows.as_ref(), changed)
+                    || (t.waits() && changed.iter().any(|c| t.cells.contains(c)))
+            },
+        )
     },
     reads_index: rows::FNS.reads_index,
     #[cfg(test)]
-    rendered: |patch| match patch.downcast_ref::<TabPatch>() {
-        Some(t) => (rows::FNS.rendered)(t.rows.as_ref()),
-        None => (rows::FNS.rendered)(patch),
+    rendered: |patch| {
+        (rows::FNS.rendered)(
+            patch
+                .downcast_ref::<TabPatch>()
+                .map_or(patch, |t| t.rows.as_ref()),
+        )
     },
     #[cfg(debug_assertions)]
     describe: |kept, out| match kept.downcast_ref::<TabRows>() {
@@ -315,12 +323,6 @@ impl<'a> Blocks<'a> {
     }
 }
 
-/// The address of the occurrence `identity` of the region at `path`.
-#[inline]
-fn address(path: &str, identity: &str) -> String {
-    format!("{path}:{}:{identity}", identity.len())
-}
-
 /// Passes each keyed region an occurrence's render keeps to the rows' own hook, and records
 /// its site.
 struct Holes<'a, 'h> {
@@ -339,6 +341,13 @@ impl Sole for Holes<'_, '_> {
         self.keep.tracks_owned()
     }
 
+    fn row_style(
+        &mut self,
+        region: u32,
+    ) -> Option<&mut Option<exact_core_regions::template::RowStyle>> {
+        self.keep.row_style(region)
+    }
+
     fn entered_fill(&self) {
         self.keep.entered_fill();
     }
@@ -346,44 +355,9 @@ impl Sole for Holes<'_, '_> {
     fn keeps_window(&self, region: u32) -> bool {
         self.keep.keeps_window(region)
     }
-    fn begin(&mut self) {
-        self.keep.begin();
-    }
+
     fn charge_outer(&mut self, p: &Plan, bytes: usize) -> Result<(), Trap> {
         self.keep.charge_outer(p, bytes)
-    }
-    fn release_outer(&mut self, bytes: usize) {
-        self.keep.release_outer(bytes);
-    }
-    fn panel_facts(&mut self, facts: Box<dyn Any>) {
-        self.keep.panel_facts(facts);
-    }
-    fn collects_panel_facts(&self) -> bool {
-        self.keep.collects_panel_facts()
-    }
-    fn window_facts(&self, node: &str) -> Option<Vec<&dyn Any>> {
-        self.keep.window_facts(node)
-    }
-    fn selects_panels(&self) -> bool {
-        self.keep.selects_panels()
-    }
-    fn placed(&mut self, key: &str, id: SlotId) -> bool {
-        self.keep.placed(key, id)
-    }
-    fn replaced(&mut self, ids: &[SlotId]) {
-        self.keep.replaced(ids);
-    }
-    fn retiring(&mut self, ids: &[SlotId]) {
-        self.keep.retiring(ids);
-    }
-    fn before_kept(
-        &mut self,
-        p: &Plan,
-        id: SlotId,
-        scope: &mut dyn Scope,
-        turn: &Turn<'_>,
-    ) -> Result<(), Trap> {
-        self.keep.before_kept(p, id, scope, turn)
     }
 
     #[inline]
@@ -466,27 +440,84 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
         kids.sort_unstable_by_key(|&c| mounted[c].order);
         mounted[i].kids = kids;
     }
+    let windows: Vec<u32> = if WINDOWS {
+        (0..p.nodes.len() as u32)
+            .filter(|&n| crate::lists::enabled(p, NodesId(n)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let window_link = (WINDOWS
+        && !windows.is_empty()
+        && (root
+            || windows.binary_search(&span.parent.0).is_ok()
+            || windows_inform_tabs(p, &windows)))
+    .then_some(WindowLink(window_selection));
     Ok(Box::new(Tabbed {
         forest: program,
         panels,
-        windows: if WINDOWS {
-            (0..p.nodes.len() as u32)
-                .filter(|&n| crate::lists::enabled(p, NodesId(n)))
-                .collect()
-        } else {
-            Vec::new()
-        },
-        window_link: if WINDOWS {
-            Some(WindowLink(window_selection))
-        } else {
-            None
-        },
+        windows,
+        window_link,
         mounted,
         parent: span.parent,
         first: span.first,
         root,
         seen: RefCell::default(),
     }))
+}
+
+/// True when any virtualized window template can emit a tab, tablist, tabpanel,
+/// or navigation root that affects panel selection.
+fn windows_inform_tabs(p: &Plan, windows: &[u32]) -> bool {
+    let mut arms = vec![false; p.arms.len()];
+    let under = |arms: &[bool], mut node: Option<NodesId>, mut arm: Option<exact_plan::ArmsId>| loop {
+        if let Some(n) = node {
+            if windows.binary_search(&n.0).is_ok() {
+                return true;
+            }
+            let row = p.node(n);
+            (node, arm) = (row.parent, row.arm);
+        } else if let Some(a) = arm {
+            if arms[a.0 as usize] {
+                return true;
+            }
+            let r = p.region(p.arm(a).region);
+            (node, arm) = (r.parent, r.arm);
+        } else {
+            return false;
+        }
+    };
+    let mut grew = true;
+    while core::mem::take(&mut grew) {
+        for (i, u) in p.component_uses.iter().enumerate() {
+            if under(&arms, u.parent, u.arm) {
+                grew |= !core::mem::replace(&mut arms[p.component_def(u.def).arm.0 as usize], true);
+                for f in &p.component_use_frames {
+                    if let Some(slot) = f.slot_arm.filter(|_| f.use_id.0 as usize == i) {
+                        grew |= !core::mem::replace(&mut arms[slot.0 as usize], true);
+                    }
+                }
+            }
+        }
+    }
+    let tab_prop = |id: exact_plan::BindingsId| {
+        let b = p.binding(id);
+        let pos = (b.kind == BindingKind::Prop)
+            .then(|| READ.iter().position(|r| *r as u16 == b.id))
+            .flatten();
+        match pos {
+            Some(ROLE) => !matches!(
+                crate::direct(p.code(b.expr), Opcode::Str).map(|s| p.str(StrId(s))),
+                Some(r) if !matches!(r, "tab" | "tablist" | "tabpanel")
+            ),
+            Some(ID) | None => false,
+            Some(_) => true,
+        }
+    };
+    (0..p.nodes.len() as u32).any(|i| {
+        let n = p.node(NodesId(i));
+        n.bindings.iter().any(tab_prop) && under(&arms, Some(NodesId(i)), n.arm)
+    })
 }
 
 /// Holds an unmade panel's children back; a panel made or asked for at its site is made.
@@ -1020,24 +1051,19 @@ fn facts_of(
         let kept = hole.is_some();
         // A contextual host can keep a declared virtual list as eager keyed rows.
         let window = !kept && tabbed.windows.binary_search(&n.declaration).is_ok();
-        let below = match read || kept || window {
-            true => {
-                out.push(Fact {
-                    up,
-                    direct,
-                    strings: entry.strings,
-                    selected: entry.selected,
-                    site: panel.then(|| n.row.key.clone()),
-                    contents: if window {
-                        Some(n.row.key.clone())
-                    } else {
-                        hole
-                    },
-                    window,
-                });
-                (Some(out.len() as u32 - 1), true)
-            }
-            false => (up, false),
+        let below = if read || kept || window {
+            out.push(Fact {
+                up,
+                direct,
+                strings: entry.strings,
+                selected: entry.selected,
+                site: panel.then(|| n.row.key.clone()),
+                contents: window.then(|| n.row.key.clone()).or(hole),
+                window,
+            });
+            (Some(out.len() as u32 - 1), true)
+        } else {
+            (up, false)
         };
         if !kept {
             stack.extend(n.children.iter().rev().map(|c| (c, below.0, below.1)));

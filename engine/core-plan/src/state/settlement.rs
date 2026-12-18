@@ -553,7 +553,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     && windows.is_none_or(|w| !w.reads_changed(&changed))
                 {
                     region_reads = Some(RegionChange::Unread(locals));
-                } else if reads_changed || !locals.is_empty() || windows.is_some() {
+                } else if reads_changed
+                    || !locals.is_empty()
+                    || windows.is_some_and(|w| w.reads_changed(&changed))
+                {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
                     // A family aggregate and each page projection read the
