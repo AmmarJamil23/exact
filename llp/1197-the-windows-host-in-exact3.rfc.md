@@ -207,6 +207,37 @@ Recompute UTF-16 offsets after each splice. Retain the visual side
 of a soft wrap for the caret and preserve the preferred column through
 short lines. Clip text extents to the field.
 
+For [line movement](../host/windows/editor/src/tsf/span.rs), use
+the same paragraph layout for UI Automation and the keyboard. On the
+first line query, read its
+[DirectWrite line lengths](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-getlinemetrics).
+Keep one 32-bit UTF-16 offset per internal row boundary. Measure from
+the start of the paragraph so an edit above it can move all its rows
+without invalidating its breaks. Read the final boundary from the
+current document, including any LF or CRLF. Count a terminal separator
+only once even when DirectWrite reports an empty row after it.
+
+At a shared edge, move into the next row going forward and the previous
+row going back. Look up the requested row by index before crossing to
+another paragraph. Preserve a nonempty final range on a forward move.
+Outside the painted view, and while a newer revision awaits paint, only
+the document's hard breaks are available.
+
+[Compare the range endpoints](../host/windows/tests/multiline.rs)
+with text service rectangles after moving a paragraph, shortening its
+line ending and resizing the field. In an optimized build, wrap 4,096
+copies of `Latin עברית كتب ` at 144 DIPs and 96 DPI. Walk all rows
+forward and back. After one warmup take the median of five round trips
+per method. Require single steps to cost less than eight
+times as much as the same number of paragraph steps, and two bulk
+requests to take less than a quarter of the time for single steps.
+
+On Windows 11 x64 build 26300, visiting all 4,096 rows in both directions
+took 32.93 ms with repeated line queries, 2.81 ms with saved offsets
+and 1.2 µs for two bulk requests. The offsets occupied 16,380 bytes
+before allocation overhead. These are text store times. They exclude
+the first query, calls across processes, layout and presentation.
+
 For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
 [limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
 on the full layout. Probe two line heights above and below the field
@@ -252,6 +283,31 @@ Ctrl+Up moves to the start of the current paragraph or, from there, to
 the previous start. Ctrl+Down moves to the next start or document end.
 Use the [rope line index](../host/windows/editor/tests/words.rs) even
 during layout. Include empty paragraphs and treat CRLF as one break.
+
+Share the [paragraph index](../host/windows/editor/src/tsf/span.rs)
+with UI Automation. For a paragraph request, convert the starting
+position to a hard line number and look up the destination directly.
+For a line request, stop at the first laid-out paragraph in the
+direction of travel. Count its visual rows before continuing. This
+keeps jumps across distant paragraphs independent of the number of
+unpainted lines. No request starts layout.
+
+Return the actual signed distance for a
+[range endpoint](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-moveendpointbyunit).
+A final newline and the end of the document are one stop. Leave room
+for the last unit when [moving a nonempty range](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-move).
+[Compare with Ctrl+Up and Ctrl+Down](../host/windows/editor/tests/words.rs)
+from inside CRLF, at an empty paragraph and at both document edges.
+
+[Put a two-row paragraph](../host/windows/tests/multiline.rs) between
+8,192 short paragraphs on each side. End with a newline. Before paint,
+count 16,385 steps. After paint, count 16,386 and reach the wrap on
+step 8,193 from either end. Time five warm round trips in the editor
+at 96 DPI. Require the median for two bulk requests to be less than
+a quarter of a forward walk in individual steps. In an optimized
+Windows 11 x64 build, the round trip fell from 8.72 ms to 4.4 µs and
+the individual forward walk from 7.68 to 5.66 ms. The times exclude
+layout, painting and calls across processes.
 
 Page Up and Page Down move by the number of complete visual rows less
 one, with a minimum step of one row. Keep the preferred column and the
@@ -2945,6 +3001,28 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      All eight background results matched fresh geometry and pixels.
      Preparing ahead removed the four stalls in this sample at the
      cost of two full layouts per cycle instead of one.
+
+   - **Font context at a restart.** Resolve the requested family,
+     weight, stretch and style in the format's collection. Keep the
+     whole layout when the family is absent or the matching
+     [font](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nn-dwrite-idwritefont)
+     reports `IsSymbolFont`. A restart at a space can change the
+     first draw even when all row lengths agree.
+
+     On Windows 11 x64 build 26300, use 138 installed families at
+     16 DIPs. For each family start with 15 paragraphs containing
+     Latin, Hebrew and Arabic text, including uncommon letters and
+     repeated spaces. Use widths of 42, 83.5, 144 and 190 DIPs.
+     Append X or a space and `بيت`. Nine of 8,280 starting layouts
+     had no restart. Without the font check, 74 accepted edits
+     differed from fresh layout. All involved one of six symbol
+     families. In 38 cases the number of draws differed. In 36 the
+     counts matched but individual draws differed.
+
+     With the [font check](../host/windows/editor/tests/shaping/suffix.rs),
+     15,840 edits kept earlier rows and 702 used a full layout.
+     All 16,542 matched fresh row metrics and draws, including
+     visual order, face, clusters, glyphs, offsets and advances.
 
      Keep partial layout offscreen. A space alone gives no general
      guarantee about a font's shaping context. Before use in a field,

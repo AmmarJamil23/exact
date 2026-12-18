@@ -32,36 +32,163 @@ pub(super) fn route_detent_specs(plan: &exact_plan::Plan) -> Vec<(u32, Vec<Strin
         .collect()
 }
 
-fn swift_detent_expr(word: &str, route: u32, idx: usize) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetentKind {
+    FitContent,
+    Points,
+    Fraction,
+    Large,
+}
+
+struct SwiftDetent {
+    expr: String,
+    identifier: String,
+    kind: DetentKind,
+    value: f64,
+    declared: usize,
+}
+
+fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> {
     if word == "medium" {
-        return Some(".medium()".into());
+        return Some(SwiftDetent {
+            expr: ".medium()".into(),
+            identifier: ".medium".into(),
+            kind: DetentKind::Fraction,
+            value: 50.0,
+            declared: idx,
+        });
     }
     if word == "large" {
-        return Some(".large()".into());
+        return Some(SwiftDetent {
+            expr: ".large()".into(),
+            identifier: ".large".into(),
+            kind: DetentKind::Large,
+            value: 100.0,
+            declared: idx,
+        });
     }
     if word == "fit-content" {
-        return Some(format!(
-            ".custom(identifier: .init(\"exact.route.{route}.fit.{idx}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-        ));
+        let id = format!("exact.route.{route}.fit.{idx}");
+        return Some(SwiftDetent {
+            expr: format!(
+                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
+            ),
+            identifier: format!(".init(\"{id}\")"),
+            kind: DetentKind::FitContent,
+            value: 0.0,
+            declared: idx,
+        });
     }
     if let Some(pct) = word.strip_suffix('%') {
         if let Ok(v) = pct.parse::<f64>() {
             if v.is_finite() && v > 0.0 && v <= 100.0 {
+                let id = format!("exact.route.{route}.pct.{idx}");
                 let frac = v / 100.0;
-                return Some(format!(
-                    ".custom(identifier: .init(\"exact.route.{route}.pct.{idx}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
-                ));
+                return Some(SwiftDetent {
+                    expr: format!(
+                        ".custom(identifier: .init(\"{id}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
+                    ),
+                    identifier: format!(".init(\"{id}\")"),
+                    kind: if v >= 100.0 {
+                        DetentKind::Large
+                    } else {
+                        DetentKind::Fraction
+                    },
+                    value: v,
+                    declared: idx,
+                });
             }
         }
     }
     if let Ok(h) = word.parse::<f64>() {
         if h.is_finite() && h > 0.0 {
-            return Some(format!(
-                ".custom(identifier: .init(\"exact.route.{route}.pt.{idx}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
-            ));
+            let id = format!("exact.route.{route}.pt.{idx}");
+            return Some(SwiftDetent {
+                expr: format!(
+                    ".custom(identifier: .init(\"{id}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
+                ),
+                identifier: format!(".init(\"{id}\")"),
+                kind: DetentKind::Points,
+                value: h,
+                declared: idx,
+            });
         }
     }
     None
+}
+
+/// Sort comparable detents into UIKit's ascending height order, giving `medium` a nominal 50%
+/// sort key and always placing `large` (and `100%`) last without reordering cross-kind detents
+/// across one another. Reports the first declared detent's identifier when sorting moves it out
+/// of index 0 (`LLP 1212`, `P18`). Actual system detent heights and availability remain UIKit's.
+fn ordered_route_detents(route: u32, words: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let mut specs: Vec<SwiftDetent> = words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| swift_detent_spec(w, route, i))
+        .collect();
+    if specs.is_empty() {
+        return None;
+    }
+    let first_declared = specs[0].declared;
+    let first_id = specs[0].identifier.clone();
+    let non_large_kind = specs
+        .iter()
+        .find(|s| s.kind != DetentKind::Large)
+        .map(|s| s.kind);
+    let comparable = non_large_kind.map_or(true, |kind| {
+        specs
+            .iter()
+            .all(|s| s.kind == DetentKind::Large || s.kind == kind)
+    });
+    if comparable {
+        specs.sort_by(|a, b| {
+            (a.kind == DetentKind::Large)
+                .cmp(&(b.kind == DetentKind::Large))
+                .then_with(|| a.value.total_cmp(&b.value))
+                .then_with(|| a.declared.cmp(&b.declared))
+        });
+    } else {
+        specs.sort_by(|a, b| {
+            (a.kind == DetentKind::Large)
+                .cmp(&(b.kind == DetentKind::Large))
+                .then_with(|| a.declared.cmp(&b.declared))
+        });
+    }
+    let initial = (specs[0].declared != first_declared).then_some(first_id);
+    let exprs = specs.into_iter().map(|s| s.expr).collect();
+    Some((exprs, initial))
+}
+
+/// Emit module-scope `routeInitialDetent` hook when any route's first declared detent
+/// is not its shortest ascending UIKit detent (`P9`: omitted when unused).
+pub(super) fn emit_initial_detent_hook(
+    out: &mut String,
+    window_host: bool,
+    route_detents: &[(u32, Vec<String>)],
+) {
+    if !window_host {
+        return;
+    }
+    let cases: Vec<String> = route_detents
+        .iter()
+        .filter_map(|(route, words)| {
+            let (_, Some(initial)) = ordered_route_detents(*route, words)? else {
+                return None;
+            };
+            Some(format!("  case {route}: return {initial}"))
+        })
+        .collect();
+    if cases.is_empty() {
+        return;
+    }
+    out.push_str(
+        "@MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32) -> UISheetPresentationController.Detent.Identifier? {\n  switch route {\n",
+    );
+    for line in cases {
+        let _ = writeln!(out, "{line}");
+    }
+    out.push_str("  default: return nil\n  }\n}\n");
 }
 
 #[cfg(test)]
@@ -154,13 +281,8 @@ pub(super) fn emit_session_hooks(
         let cases: Vec<String> = route_detents
             .iter()
             .filter_map(|(route, words)| {
-                let exprs: Vec<String> = words
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, w)| swift_detent_expr(w, *route, i))
-                    .collect();
-                (!exprs.is_empty())
-                    .then(|| format!("    case {route}: return [{}]", exprs.join(", ")))
+                let (exprs, _) = ordered_route_detents(*route, words)?;
+                Some(format!("    case {route}: return [{}]", exprs.join(", ")))
             })
             .collect();
         if cases.is_empty() {
@@ -721,6 +843,20 @@ impl super::SwiftHooks {
             if self.owner.inspector && self.window_host {
                 sources.push(crate::root().join("apple/swift/InspectorPaint.swift"));
             }
+        }
+    }
+
+    pub(crate) fn select_chrome_extras(
+        &mut self,
+        chrome: bool,
+        plan: &exact_plan::Plan,
+        reloadable: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        self.select_chrome_badges(chrome, sources);
+        self.chrome_readouts = chrome && (reloadable || crate::selection::status_role(plan));
+        if self.chrome_readouts {
+            sources.push(crate::root().join("apple/swift/ChromeReadout.swift"));
         }
     }
 

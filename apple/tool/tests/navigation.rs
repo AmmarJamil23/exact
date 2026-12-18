@@ -5,6 +5,8 @@ mod applier_helpers;
 mod hourly;
 #[path = "navigation/modal_sheet_bounds.rs"]
 mod modal_sheet_bounds;
+#[path = "navigation/readouts.rs"]
+mod readouts;
 use exact_apple_tool::{
     build::{self, Options, Product},
     root,
@@ -207,11 +209,11 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                             .find_map(|row| row["reference"]["header"][3].as_f64())
                     });
                 }
-                // Each of six stages also holds the two outlet comparisons.
+                // Each of six stages also holds the two outlet comparisons, plus two Detail bar readout checks.
                 let counts = if reset == "direct" {
-                    (72, 11)
+                    (74, 11)
                 } else {
-                    (73, 12)
+                    (75, 12)
                 };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
@@ -839,7 +841,7 @@ fn window_padding_tracks_insets_without_a_new_scene() -> Result<()> {
         include_str!("navigation/plain_fit.contract"),
         "--plain-fit",
         |row| {
-            assert_eq!(row["comparisons"], 8, "{row}");
+            assert_eq!(row["comparisons"], 13, "{row}");
             Ok(())
         },
     )

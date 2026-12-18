@@ -520,10 +520,11 @@ fn run_lines(
                 value,
                 ..
             } => {
-                let Answer::TestValue(result) = call(client, Op::TestValue(name.clone()))? else {
-                    return Err("the session did not return a test value".into());
+                let request = crate::test_value::request(name, *comparison, value)?;
+                let Answer::TestMatches(result) = call(client, request)? else {
+                    return Err("the session did not return a state assertion".into());
                 };
-                if let Err(why) = crate::test_value::check(result, *comparison, value) {
+                if let Err(why) = result {
                     assertions.push(format!("state {name}: {why}"));
                 }
             }

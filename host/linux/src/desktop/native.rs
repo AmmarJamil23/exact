@@ -642,13 +642,11 @@ impl FieldEdit {
         field: &Widget,
         applying: Rc<Cell<bool>>,
     ) -> impl Fn(&str) + 'static {
-        let reveal = scroll::watch_caret(field, applying);
+        let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
-            if !text.is_empty() {
-                reveal();
-            }
+            preedit(!text.is_empty());
             let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
             if !ended || edit.settling.replace(true) {
                 return;

@@ -601,13 +601,8 @@ impl<const SELECT: u32> Sites<SELECT> {
     fn keep_paint_order(&self, node: u32, held: &exact_scene::Sides, new: &mut exact_scene::Sides) {
         if const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking {
             let key = u64::from(node);
-            match held.stacking.get(&key) {
-                Some(row) => {
-                    new.stacking.insert(key, row.clone());
-                }
-                None => {
-                    new.stacking.remove(&key);
-                }
+            if let Some(row) = held.stacking.get(&key) {
+                new.stacking.insert(key, row.clone());
             }
         }
     }
@@ -733,7 +728,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 staged.dialog_updates.push((node, entry));
             }
             let record = self.row(core, host, &mut fresh)?.node;
-            self.keep_paint_order(node, &last.tables.sides, &mut fresh);
             core.table_work().count(|c| {
                 c.sites_projected += 1;
                 c.entries_compared += 1;
@@ -753,6 +747,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             let compared = crate::carried::diff_node_sides(
                 u64::from(node),
+                self.stacking,
                 &last.tables.sides,
                 &fresh,
                 &mut staged.rows,
@@ -875,7 +870,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             if let Some(tables) = linked {
                 if let Some(viewport) = tables.viewport {
-                    viewport(&row.properties, node, sides)?;
+                    let root = self.roots.first() == Some(&row.id);
+                    viewport(&row.properties, node, root, sides)?;
                 }
                 if let Some(effect) = tables.effect {
                     let disabled = SELECT & exact_core_plan::CARRIED != 0
@@ -990,19 +986,21 @@ impl<const SELECT: u32> Sites<SELECT> {
                         if s.with_str(|w| exact_schema::MATERIALS.contains(&w))
                 )
             });
-        let button = SELECT & exact_core_plan::CARRIED != 0
-            && kind == Kind::Button
-            && site.node_type == NodeType::Control as u8
-            && crate::carried::button_policy(&row.properties);
-        if let Some((positioned, policy)) = row.paint_position_for(
-            tinted || button || has_material || kind == Kind::Canvas,
-            SELECT & exact_core_plan::PROPERTY_WORDS != 0,
-        ) {
-            let rank = i64::from(positioned || policy);
-            side(
-                sides,
-                exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
-            );
+        if !self.stacking {
+            let button = SELECT & exact_core_plan::CARRIED != 0
+                && kind == Kind::Button
+                && site.node_type == NodeType::Control as u8
+                && crate::carried::button_policy(&row.properties);
+            if let Some((positioned, policy)) = row.paint_position_for(
+                tinted || button || has_material || kind == Kind::Canvas,
+                SELECT & exact_core_plan::PROPERTY_WORDS != 0,
+            ) {
+                let rank = i64::from(positioned || policy);
+                side(
+                    sides,
+                    exact_scene::PaintOrder::new(node, rank, 0, policy.into()),
+                );
+            }
         }
         // A text whose paragraph resolves to right-to-left under a direction its author
         // wrote is flagged, as the current engine's walk flags it; a direction the compiler
@@ -1043,11 +1041,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             | indicators
             | helpers::header_flags::<SELECT>(&self.plan, site, row)
             | if rtl { exact_scene::flag::LAYOUTRTL } else { 0 }
-            | if kind == Kind::Field {
-                helpers::editor_flags(row)
-            } else {
-                0
-            };
+            | helpers::editor_flags(kind, row);
         #[cfg(exact_native)]
         let flags =
             if presentation.target && row.layout.is_some_and(|layout| layout.pinned_bottom()) {

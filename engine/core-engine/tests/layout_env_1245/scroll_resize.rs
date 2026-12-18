@@ -609,7 +609,7 @@ fn viewport_fit_belongs_to_the_first_window_root() {
 component App
   view
     main {fit} width="100%" height="100%" testId="document"
-      column viewport-fit="{child}" testId="child"
+      column viewport-fit="{child}" testId="child" -exact-layout-margins="3"
         text "Notes"
 "#
         ));
@@ -621,6 +621,16 @@ component App
         assert_eq!(
             scene.roots().first().copied(),
             Some(node_id(&mut engine, "document"))
+        );
+        let child_id = node_id(&mut engine, "child");
+        assert!(scene.row::<exact_scene::ViewportFit>(child_id).is_none());
+        assert_eq!(
+            scene
+                .row::<exact_scene::ViewMargins>(child_id)
+                .unwrap()
+                .0
+                .top,
+            3.
         );
         assert_eq!(
             (opening, engine.viewport_cover()),
@@ -667,6 +677,10 @@ component App
             );
             assert_eq!(engine.run(), Verdict::Accepted);
             sync_snapshot(&mut engine, &mut scene);
+            assert_eq!(
+                scene.rows::<exact_scene::ViewportFit>().len(),
+                usize::from(!root.is_empty())
+            );
             *value = engine.viewport_cover();
         }
         assert_eq!(observed, expected, "{root:?}");

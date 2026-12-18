@@ -886,6 +886,25 @@ and bounds at the top, middle and end. The test also times three queries
 together on a warm layout. It reads the visible text ranges, document
 rectangles and selection bounds.
 
+The [line range test](tests/multiline.rs) checks UI Automation
+movement against text service rectangles. It inserts an emoji above
+a wrapped line, changes CRLF to LF and widens the field. It also
+compares moving 4,096 rows one at a time with moving the full distance
+in one request. Run it on an isolated desktop in an optimized build.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_line_ranges -- --ignored --nocapture
+```
+
+In a long document, a UI Automation client can move a range by many
+paragraphs in one call. A line move counts the wraps in the current
+view even when both endpoints are several screens away. Check a jump
+to the middle of a wrapped paragraph from both ends of a note.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_paragraph_ranges -- --ignored --nocapture
+```
+
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
 and sampled ink on each return. Then type, resize, restore and undo.

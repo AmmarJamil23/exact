@@ -1016,6 +1016,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         let compared = crate::carried::diff_node_sides(
             u64::from(node),
+            self.stacking,
             &last.tables.sides,
             &fresh,
             &mut built.rows,

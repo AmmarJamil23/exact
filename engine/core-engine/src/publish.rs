@@ -450,6 +450,8 @@ where
     }
 
     pub(super) fn freeze_revision(&mut self, next: Option<&Revision>) -> Result<(), String> {
+        // A new projection can replace boxes read earlier at the same live epoch.
+        self.view.forget_frames();
         let session = self.session.as_mut().expect("a booted session");
         session
             .taken(&mut self.view.status, next.map(|r| r.header.revision))

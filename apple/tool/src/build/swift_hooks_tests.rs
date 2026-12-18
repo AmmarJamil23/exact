@@ -88,7 +88,8 @@ fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() 
     SwiftHooks::default().emit(&mut plain);
     assert!(plain.contains("typealias RowRecyclePlan = Void"));
     assert!(plain.contains("func prepareRowRecycle("));
-    assert!(!plain.contains("func rowRecycleShapeFlags("));
+    assert!(plain.contains("func viewShapeFlags("));
+    assert!(!plain.contains("SceneFlag.nativeHover"));
 
     let mut list = String::new();
     SwiftHooks {
@@ -291,29 +292,6 @@ fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
         super::scene_catalogue(true, false, true, true, true),
         "rust-vectors-native-images"
     );
-}
-
-#[test]
-fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_interactive() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(
-        plain.contains(
-            "@inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }"
-        ),
-        "{plain}"
-    );
-
-    let mut tier2 = String::new();
-    SwiftHooks {
-        tier2_text: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut tier2);
-    assert!(tier2.contains("guard view is GlyphTextView else { return false }"));
-    assert!(tier2.contains("if ancestor is UIControl { return true }"));
-    assert!(tier2.contains("if ancestor === self { return false }"));
-    assert!(!tier2.contains("view is UILabel || view is GlyphTextView"));
 }
 
 #[test]

@@ -327,18 +327,26 @@ final class NavigationChecks {
         finish()
         return
       }
-      let covered = stage == 1
+      let covered = stage == 2
       let view = controller.view!
       let safe = view.safeAreaLayoutGuide.layoutFrame
       let expected = covered ? view.bounds : safe
       let actual = page.convert(page.bounds, to: view)
       check(safe != view.bounds && h.viewportCover == covered, "viewport policy")
       check(actual == expected, "page \(actual) expected \(expected)")
-      if stage == 2 {
+      if stage == 3 {
         finish()
         return
       }
+      let previous = h.snapshot?.header.revision
       press("Toggle fit")
+      if stage == 0 {
+        // Inspect the child edit after the posted press runs, before any queued window sample.
+        DispatchQueue.main.async {
+          self.check(h.snapshot?.header.revision != previous, "applied child edit")
+          self.check(!h.viewportUpdatePending, "child edit scheduled a window sample")
+        }
+      }
       stage += 1
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
       return
@@ -408,6 +416,25 @@ final class NavigationChecks {
       if let nav = h.navigation.values.first {
         check(nav.viewControllers.count == 2, "derived stack")
         check(nav.topViewController?.title == "Detail", "detail title")
+        nav.view.layoutIfNeeded()
+        nav.navigationBar.layoutIfNeeded()
+        let bar = nav.navigationBar
+        let trailing = nav.topViewController?.navigationItem.rightBarButtonItems ?? []
+        let presented: (UIView) -> Bool = { v in
+          let rect = bar.convert(v.bounds, from: v)
+          return v.window != nil && v.isDescendant(of: bar) && !v.isHidden
+            && !v.isUserInteractionEnabled
+            && v.bounds.width > 0 && v.bounds.height > 0 && !bar.bounds.intersection(rect).isEmpty
+        }
+        let moveLabel = trailing.compactMap { $0.customView as? UILabel }.first {
+          $0.text == "1 move"
+        }
+        check(moveLabel.map(presented) == true, "detail move count readout not presented in bar")
+        let readyImg = trailing.compactMap { $0.customView as? UIImageView }.first {
+          ($0.image?.size.width ?? 0) > 0 && ($0.image?.size.height ?? 0) > 0
+            && ($0.accessibilityLabel == "Ready" || $0.superview?.accessibilityLabel == "Ready")
+        }
+        check(readyImg.map(presented) == true, "detail symbol readout not presented in bar")
         nav.popViewController(animated: false)
       }
     case 6:

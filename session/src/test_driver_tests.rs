@@ -16,6 +16,8 @@ mod expect_no_failures_tests;
 mod menu_tests;
 #[path = "test_driver_tests/source_error_code_tests.rs"]
 mod source_error_code_tests;
+#[path = "test_driver_tests/state_literal_tests.rs"]
+mod state_literal_tests;
 #[path = "test_driver_tests/tap_name_tests.rs"]
 mod tap_name_tests;
 
@@ -78,6 +80,14 @@ fn verification_replay_opens_the_origin_notes_collection() {
     assert!(matches!(
         call(&client, Op::TestValue("draft".into())).unwrap(),
         Answer::TestValue(Err(_))
+    ));
+    let check = Op::TestMatches {
+        path: "draft".into(),
+        comparison: crate::api::TestComparison::Equal(crate::api::TestValue::None),
+    };
+    assert!(matches!(
+        call(&client, check).unwrap(),
+        Answer::TestMatches(Err(_))
     ));
     let wait = Step::Clock {
         arg: "until state draft == null within 1".into(),
