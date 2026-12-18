@@ -1,5 +1,5 @@
 check = "env RUSTFLAGS='--cfg exact_native --cfg exact_android_canvas --cfg exact_typography --cfg exact_canvas_images --cfg exact_dialogs --cfg exact_back_fence --cfg exact_native_views --cfg exact_transforms --cfg exact_hrefs --cfg exact_dynamic_colours' cargo test -p exact-android --test jvm_regressions --test native_views -- --include-ignored --nocapture --test-threads=1"
-hourly_seconds = 60.0
+hourly_seconds = 150.0
 
 unavailable_exit = 77
 

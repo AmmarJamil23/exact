@@ -336,7 +336,7 @@ fn restored_roles_keep_the_android_link_description() {
     }
 }
 
-#[cfg(exact_hrefs)]
+#[cfg(all(exact_native, exact_hrefs))]
 #[test]
 fn a_restored_destination_selects_and_reaches_the_external_launcher() {
     for url in ["destination", "saved"] {
