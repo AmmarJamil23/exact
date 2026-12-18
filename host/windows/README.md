@@ -824,6 +824,16 @@ cargo test -p exact-windows-editor --test words -- --nocapture
 cargo test --release -p exact-windows-editor --test words repeated_word_movement_cost -- --ignored --nocapture
 ```
 
+Compare one request to move across a Japanese note with pressing
+Ctrl+Right or Ctrl+Left one word at a time. Check both directions.
+Windows can supply different word counts depending on the installed
+dictionary. Each grouped move must reach the same word as the
+individual steps on that machine.
+
+```powershell
+cargo test --release -p exact-windows-editor --test words japanese_word_movement_cost -- --ignored --nocapture
+```
+
 On an interactive Windows desktop, check composition, readback and the
 position of the first character through the system text services.
 

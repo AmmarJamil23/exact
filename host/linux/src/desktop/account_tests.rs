@@ -616,3 +616,31 @@ fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
         assert!(note_ids(&locked).is_empty());
     });
 }
+
+#[test]
+fn seeded_field_group_only_sees_the_live_account_visit() {
+    let source = fixture::NOTES
+        .replace("  state draftText", "  state trace = \"\"\n  state draftText")
+        .replace("  action typeDraft", "  action visit(tag: string, e: FocusEvent):\n    trace = trace + tag + e.target\n  action typeDraft")
+        .replace("    column gap=8:", "    column gap=8 focusin=visit(\"+\") focusout=visit(\"-\"):\n      text `Trace ${trace}`")
+        .replace("input value=draft ", "input id=\"draft\" value=draft ");
+    signed_in(&source, |input, pages, next, retired, _| {
+        let field = target(&next, "New note").unwrap();
+        let stale = Target {
+            visit: retired,
+            ..field
+        };
+        for (target, serial, entered) in [
+            (stale, 1, true),
+            (field, 2, true),
+            (stale, 2, false),
+            (field, 1, false),
+            (field, 2, false),
+        ] {
+            input.send(Action::Editor(target, serial, entered)).unwrap();
+        }
+        input.send(Action::Size(520, 460)).unwrap();
+        let log = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(target(&log, "Trace +draft-draft").is_some());
+    });
+}

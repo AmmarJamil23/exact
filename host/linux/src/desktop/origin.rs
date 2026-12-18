@@ -22,7 +22,7 @@ pub(super) mod startup;
 
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
-    let Some((bundle, dev, entry)) = package(provider)? else {
+    let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
     let (app, plan) = bundle.decode(|bytes| decode(bytes, provider))?;
