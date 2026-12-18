@@ -713,12 +713,17 @@ impl Editors {
 
     pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
         let editors = Rc::new(Self::default());
+        // The first Tab after a click can move focus on press and show
+        // the keyboard indicator only on release.
         let weak = Rc::downgrade(&editors);
-        window.connect_focus_widget_notify(move |window| {
+        let changed = move |window: &Window| {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
             let next = editors.focused(window).map(|edit| edit.target);
+            if next.is_none() && window.gets_focus_visible() {
+                scroll::reveal_keyboard_focus(window);
+            }
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
@@ -731,7 +736,9 @@ impl Editors {
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
             }
-        });
+        };
+        window.connect_focus_widget_notify(changed.clone());
+        window.connect_focus_visible_notify(changed);
         editors
     }
 

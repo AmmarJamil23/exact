@@ -267,20 +267,27 @@ where
                     accepts(scene, &target).then_some(id)
                 })?;
             }
-            let projection = self.view.sites.project::<EDITS>(
+            let tables = self.view.sites.project::<EDITS>(
                 &s.style_reader(),
                 &self.view.entries,
                 &mut self.view.numbers.clone(),
             );
-            let tables = projection.ok()?.tables;
-            let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
             #[cfg(exact_native)]
-            fresh.walked(tables).ok()?;
+            {
+                let mut producer =
+                    Producer::new(self.view.scene.session(), self.view.generation).ok()?;
+                producer.walked(tables.ok()?.tables).ok()?;
+                target.revision = producer.snapshot().header.revision;
+                return accepts(producer.snapshot(), &target).then_some(id);
+            }
             #[cfg(not(exact_native))]
-            fresh.make(None, &tables).ok()?;
-            let shown = fresh.snapshot();
-            target.revision = shown.header.revision;
-            return accepts(&shown, &target).then_some(id);
+            {
+                let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
+                fresh.make(None, &tables.ok()?.tables).ok()?;
+                let shown = fresh.snapshot();
+                target.revision = shown.header.revision;
+                return accepts(&shown, &target).then_some(id);
+            }
         }
         Some(id)
     }

@@ -85,6 +85,22 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return false
     #endif
   }
+  func makePrimaryNavigationController(outlet: UInt32) -> UINavigationController {
+    let nav = makeNavigationController(outlet: outlet)
+    nav.delegate = self
+    return nav
+  }
+  func switchPrimaryNavigation(outlet: UInt32, to nav: UINavigationController) {
+    if let previous = navigation[outlet], previous !== nav {
+      let id = ObjectIdentifier(previous)
+      pendingPops.removeValue(forKey: outlet)
+      pendingBarHidden.removeValue(forKey: outlet)
+      interactiveReconcileOutlets.removeValue(forKey: outlet)
+      interactiveDivergedNavs.removeValue(forKey: id)
+      interactiveChromeCoords.removeValue(forKey: id)
+    }
+    navigation[outlet] = nav
+  }
   func makeNavigationController(outlet: UInt32) -> UINavigationController {
     #if BACK_GUARDS
       if backGuardsActive { return GuardedNavigationController(outlet: outlet) }
@@ -119,7 +135,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       // A realised visit can keep content while its stack is off screen.
       for entry in entries
       where entry.node != 0 && entry.presented_stack == 0 && controllers[entry.visit] == nil {
-        _ = entryController(entry)
+        _ = modalEntryController(entry)
       }
     #endif
     installing = true
@@ -133,6 +149,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     let groups = entryGroups()
     var stacks: [UInt32: [UIViewController]] = [:]
     for (outlet, group) in groups {
+      prepareTabStack(self, outlet, group)
       for entry in group {
         stacks[outlet, default: []].append(modalEntryController(entry))
       }
@@ -228,9 +245,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     for (outlet, stack) in stacks.sorted(by: {
       (snapshot.all.firstIndex(of: $0.key) ?? 0) < (snapshot.all.firstIndex(of: $1.key) ?? 0)
     }) {
-      let nav = navigation[outlet] ?? makeNavigationController(outlet: outlet)
+      let nav = navigation[outlet] ?? makePrimaryNavigationController(outlet: outlet)
       if navigation[outlet] == nil {
-        nav.delegate = self
         hostViewController()?.addChild(nav)
         worked("navigation-insert", outlet)
         addSubview(nav.view)
@@ -279,22 +295,18 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     return responder as? UIViewController
   }
   func modalEntryController(_ entry: ExactSceneEntry) -> UIViewController {
-    #if NATIVE_HINTS
-      return entryController(entry)
-    #else
-      if let existing = controllers[entry.visit] {
-        existing.view.tag = Int(entry.node)
-        return existing
-      }
-      let modalController = UIViewController()
-      let content = SceneContent()
-      content.host = self
-      content.tag = Int(entry.node)
-      content.backgroundColor = .systemBackground
-      modalController.view = content
-      controllers[entry.visit] = modalController
-      return modalController
-    #endif
+    if let existing = controllers[entry.visit] {
+      existing.view.tag = Int(entry.node)
+      return existing
+    }
+    let modalController = UIViewController()
+    let content = SceneContent()
+    content.host = self
+    content.tag = Int(entry.node)
+    content.backgroundColor = .systemBackground
+    modalController.view = content
+    controllers[entry.visit] = modalController
+    return modalController
   }
   /// The controller the first modal group is presented from: the host, or the topmost
   /// controller above it that is no modal group, not retiring, and not being dismissed.
@@ -312,9 +324,14 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     _ destination: UIViewController, _ entry: ExactSceneEntry?, on nav: UINavigationController
   ) {
     #if NAV_CHROME
-      // A sheet can keep the smaller subtitle font UIKit chose when the push began.
+      // A sheet can keep the smaller subtitle font UIKit chose when the push began,
+      // and UIKit takes both navigation items into the push transition.
       if let entry, let snapshot {
-        projectChromeTitle(destination, entry.node, in: snapshot, on: nav.navigationBar)
+        let bar = projectChromeTitle(destination, entry.node, in: snapshot, on: nav.navigationBar)
+        if !nav.viewControllers.isEmpty {
+          bindChromeBackItem(destination, routeNode: entry.node, chrome: bar)
+        }
+        applyChromeBarItems(destination, routeNode: entry.node, chrome: bar, in: snapshot)
       }
     #endif
     withAnimationsEnabled {
@@ -979,16 +996,19 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
 
     func updateBackGuard(_ entry: ExactSceneEntry) {
-      worked("back-guard-check", entry.node)
-      guard entry.visit < Self.placeholderVisitBit else { return }
+      #if DEVELOPMENT
+        worked("back-guard-check", entry.node)
+      #endif
+      guard entry.visit < Self.placeholderVisitBit,
+        let controller = controllers[entry.visit]
+      else { return }
       let ownerNav: UINavigationController? =
         entry.modal_group != 0
         ? modals.navigation[entry.modal_group]
         : (entry.column > 0
-          ? splitColumnNav(entry.outlet, entry.column) : navigation[entry.outlet])
-      guard let controller = controllers[entry.visit],
-        let nav = ownerNav as? GuardedNavigationController
-      else { return }
+          ? splitColumnNav(entry.outlet, entry.column)
+          : (controller.navigationController ?? navigation[entry.outlet]))
+      guard let nav = ownerNav as? GuardedNavigationController else { return }
       if entry.modal_group != 0 {
         let groupGuarded =
           modalEntryGroups().first(where: { $0.group == entry.modal_group })?.entries
@@ -1016,23 +1036,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       if nav.topViewController === controller { nav.updatePopGuard() }
     }
   #endif
-  #if NATIVE_HINTS
-    private func entryController(_ entry: ExactSceneEntry) -> UIViewController {
-      if let controller = controllers[entry.visit] {
-        controller.view.tag = Int(entry.node)
-        return controller
-      }
-      let controller = UIViewController()
-      let content = SceneContent()
-      content.host = self
-      content.tag = Int(entry.node)
-      content.backgroundColor = .systemBackground
-      controller.view = content
-      controllers[entry.visit] = controller
-      return controller
-    }
-  #endif
-  func layoutEntries() {
+  func layoutEntries(containersOnly: Bool = false) {
     defer { layoutSearchPanes(self) }
     #if DEVELOPMENT && OBSERVATION
       let countCoverWork = argument("--viewport-cover-work") != nil
@@ -1061,6 +1065,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         if !tabbedDelta { orderParents.insert(ObjectIdentifier(self)) }
         continue
       }
+      // Native tab and split containers above can resize independently of the session.
+      if containersOnly { continue }
       let placed =
         snapshot?.entries.contains(where: { $0.node == outlet }) == true ? nil : placement(outlet)
       var frame = bounds
@@ -1160,6 +1166,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       #endif
       nav.view.layoutIfNeeded()
     }
+    if containersOnly { return }
     if tabbedDelta && orderParents.isEmpty { return }
     if let snapshot, !orderParents.isEmpty {
       for id in mountOrder(snapshot.all) {
@@ -1347,6 +1354,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     runPosted()
   }
 }
+@MainActor @inline(__always)
+private func prepareTabStack<T: UIView>(_: T, _: UInt32, _: [ExactSceneEntry]) {}
 @inline(__always)
 private func needsFullscreenBackdrop<T: UIView>(_: T, _: UInt32) -> Bool { false }
 @inline(__always)
@@ -1380,97 +1389,6 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
     let entries = groups.flatMap(\.entries)
     guard !entries.isEmpty else { return }
     entries.withUnsafeBufferPointer { view.applyBackGuards($0) }
-  }
-
-  class GuardedNavigationController: UINavigationController {
-    let outlet: UInt32
-
-    init(outlet: UInt32) {
-      self.outlet = outlet
-      super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { return nil }
-
-    private lazy var edge = PopGuard()
-    private lazy var content = PopGuard()
-    private weak var completing: UIViewController?
-
-    func expectCompletion(_ destination: UIViewController?) { completing = destination }
-
-    func consumeCompletion(_ destination: UIViewController) -> Bool {
-      let expected = completing
-      completing = nil
-      return expected === destination
-    }
-
-    override func viewDidLayoutSubviews() {
-      super.viewDidLayoutSubviews()
-      // A restored sheet can hide its bar after UIKit has installed the gesture delegates.
-      updatePopGuard()
-    }
-
-    // A replacement hides UIKit's Back button even while the bar is visible.
-    fileprivate var needsPopDelegate: Bool {
-      viewControllers.count > 1
-        && (isNavigationBarHidden || topViewController?.navigationItem.hidesBackButton == true)
-    }
-
-    func updatePopGuard() {
-      let guarded = topViewController?.navigationItem.routeBackAction != nil
-      edge.stack = needsPopDelegate ? self : nil
-      edge.update(interactivePopGestureRecognizer, guarded: guarded || edge.stack != nil)
-      if #available(iOS 26.0, *) {
-        content.stack = edge.stack
-        content.update(
-          interactiveContentPopGestureRecognizer, guarded: guarded || content.stack != nil)
-      }
-    }
-  }
-
-  private final class PopGuard: NSObject, UIGestureRecognizerDelegate {
-    private weak var platform: UIGestureRecognizerDelegate?
-
-    func update(_ recognizer: UIGestureRecognizer?, guarded: Bool) {
-      guard let recognizer else { return }
-      if guarded && recognizer.delegate !== self {
-        platform = recognizer.delegate
-        recognizer.delegate = self
-      } else if !guarded && recognizer.delegate === self {
-        recognizer.delegate = platform
-        platform = nil
-      }
-    }
-
-    weak var stack: GuardedNavigationController?
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-      guard let nav = stack, nav.needsPopDelegate,
-        nav.transitionCoordinator == nil, nav.presentedViewController == nil,
-        let item = nav.topViewController?.navigationItem, item.routeBackAction == nil,
-        !item.hidesBackButton || item.leftBarButtonItem?.isEnabled == true
-      else { return false }
-      if gestureRecognizer === nav.interactivePopGestureRecognizer { return true }
-      guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else {
-        return false
-      }
-      let travel = pan.translation(in: view)
-      // UIKit can report rounding noise for translation when recognition starts.
-      let velocity = pan.velocity(in: view)
-      let direction = velocity == .zero ? travel : velocity
-      let forward =
-        view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -direction.x : direction.x
-      // After a cancellation UIKit can ask again before it reports any motion.
-      guard direction == .zero || forward > abs(direction.y) else { return false }
-      let point = pan.location(in: view)
-      var hit = view.hitTest(CGPoint(x: point.x - travel.x, y: point.y - travel.y), with: nil)
-      while let child = hit, child !== view {
-        if child is UISlider || child is UITextField || child is UITextView { return false }
-        if let scroll = child as? UIScrollView, gestureScrollAxes(scroll) & 1 != 0 { return false }
-        hit = child.superview
-      }
-      return true
-    }
   }
 #endif
 

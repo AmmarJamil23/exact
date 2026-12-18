@@ -350,6 +350,17 @@ extension SessionView {
   func chromeOwnsBackTestIdentifier(_ id: UInt32) -> Bool {
     ChromeBarCache.attached(to: self)?.backByNode[id]?.controller != nil
   }
+  func bindChromeBackItem(
+    _ controller: UIViewController, routeNode: UInt32, chrome row: ExactSceneChrome?
+  ) {
+    #if TEST_IDENTIFIERS || BACK_GUARDS
+      guard let row, row.bar != 2, row.back != 0 else { return }
+      let cache = ChromeBarCache.ensure(on: self)
+      cache.backByNode[row.back] = ChromeBarCache.BackBinding(
+        controller: controller, routeNode: routeNode)
+      projectBackTestIdentifier(row.back, native: true)
+    #endif
+  }
   private func syncChromeBackBindings(for entries: [ExactSceneEntry]) -> Bool {
     let hidden =
       entries.last.flatMap { chrome($0.node) }.map { $0.bar == 2 } ?? (entries.count <= 1)
@@ -362,9 +373,7 @@ extension SessionView {
             row.bar != 2, row.back != 0
           else { continue }
           active.insert(row.back)
-          cache.backByNode[row.back] = ChromeBarCache.BackBinding(
-            controller: c, routeNode: entry.node)
-          projectBackTestIdentifier(row.back, native: true)
+          bindChromeBackItem(c, routeNode: entry.node, chrome: row)
         }
       }
       let routes = Set(entries.map(\.node))
@@ -401,7 +410,7 @@ extension SessionView {
         controller, routeNode: binding.routeNode, chrome: chrome(binding.routeNode), in: s)
     }
   }
-  private func applyChromeBarItems(
+  func applyChromeBarItems(
     _ controller: UIViewController, routeNode: UInt32, chrome: ExactSceneChrome?, in s: Snapshot
   ) {
     let cache = ChromeBarCache.ensure(on: self)
@@ -626,7 +635,10 @@ extension SessionView {
       let scroll = r.flatMap {
         $0.scroll != 0 || zeroIsView ? views[$0.scroll] as? UIScrollView : nil
       }
-      if !arrangementOwnsBar(self, c) { c.setContentScrollView(scroll, for: .top) }
+      if !arrangementOwnsBar(self, c) {
+        c.setContentScrollView(
+          scroll ?? nativeRootScrollView(self, views[entry.node] ?? c.viewIfLoaded), for: .top)
+      }
       applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)
     }
     if pending { return }
@@ -738,3 +750,5 @@ func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UIn
 }
 @MainActor @inline(__always) private func remountReleasedReadoutsHook<T: UIView>(_: T, _: Snapshot)
 {}
+@MainActor @inline(__always)
+private func nativeRootScrollView<T: UIView>(_: T, _: UIView?) -> UIScrollView? { nil }

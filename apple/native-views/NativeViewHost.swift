@@ -272,3 +272,30 @@ extension SessionView {
     AppModuleHost.detach(from: self)
   }
 }
+
+#if canImport(UIKit)
+  // Adding, reparenting, or removing either a native view container or an ordinary
+  // scroll view can change whether a route has a lone native root scroll candidate.
+  @MainActor func affectsNativeRootScroll(_ session: SessionView, _ view: UIView) -> Bool {
+    view is SceneNativeViewContainer || view is UIScrollView
+  }
+
+  // A lone native list directly under a route with no competing scroll view is
+  // the screen's scroll view. Leave mixed or ambiguous layouts to UIKit or navigationScroll.
+  @MainActor func nativeRootScrollView(_ session: SessionView, _ root: UIView?) -> UIScrollView? {
+    if let container = root as? SceneNativeViewContainer {
+      return container.instance?.view as? UIScrollView
+    }
+    if root is UIScrollView { return nil }
+    var candidate: UIScrollView?
+    for view in root?.subviews ?? [] {
+      if view is UIScrollView { return nil }
+      guard let container = view as? SceneNativeViewContainer,
+        let scroll = container.instance?.view as? UIScrollView
+      else { continue }
+      if candidate != nil { return nil }
+      candidate = scroll
+    }
+    return candidate
+  }
+#endif

@@ -21,6 +21,10 @@ func macLabelInk(_ drawing: NSAppearance) -> CGColor {
   return ink ?? NSColor.labelColor.cgColor
 }
 
+protocol MacAccessibilityLeaf: AnyObject {
+  var axHidden: Bool { get set }
+}
+
 final class SessionView: NSView {
   var vectorStoreStorage: AnyObject?
 }
@@ -121,6 +125,11 @@ let layers = shapeLayers(of: view)
 precondition(layers.count == 2, "expected path + circle layers")
 let pathLayer = layers[0]
 let circleLayer = layers[1]
+let artwork: MacAccessibilityLeaf = view
+artwork.axHidden = true
+precondition(!view.isAccessibilityElement())
+artwork.axHidden = false
+precondition(view.isAccessibilityElement() && shapeLayers(of: view)[0] === pathLayer)
 precondition(pathLayer.actions?["path"] is NSNull)
 precondition(pathLayer.actions?["lineWidth"] is NSNull)
 precondition(nearRect(pathLayer.path!.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 12, height: 12)))
