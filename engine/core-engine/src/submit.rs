@@ -684,17 +684,17 @@ where
                 .ok_or(Verdict::Dropped)?;
                 Ok(*input)
             }
+            // Origin posts directly. Both paths still validate the live site in observe.
+            #[cfg(all(exact_native, exact_geometry_observers))]
+            Event::Native {
+                target,
+                kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
+                ..
+            } => (revision == target.revision && generation == target.generation)
+                .then_some(*input)
+                .ok_or(Verdict::Dropped),
             #[cfg(exact_native)]
             Event::Native { target, kind, .. } if captured => {
-                #[cfg(exact_geometry_observers)]
-                if matches!(
-                    kind,
-                    exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect
-                ) {
-                    return (revision == target.revision && generation == target.generation)
-                        .then_some(*input)
-                        .ok_or(Verdict::Dropped);
-                }
                 if kind == exact_scene::NativeEvent::IntrinsicSize {
                     return (revision == target.revision && generation == target.generation)
                         .then_some(*input)

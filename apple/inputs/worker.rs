@@ -1269,7 +1269,14 @@ impl WorkerSession {
         };
         let mut identities = self.pending_shown.lock().unwrap();
         identities.push_back(identity);
-        match worker.post_pointer_coalesced(event) {
+        let post = || {
+            #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
+            if geometry {
+                return worker.post_before_revision(event).map(|seq| (seq, false));
+            }
+            worker.post_pointer_coalesced(event)
+        };
+        match post() {
             Ok((_sequence, replaced)) => {
                 if replaced {
                     // The replaced move's identity is the one before this.
@@ -1288,7 +1295,7 @@ impl WorkerSession {
             }
             // The observer keeps the unposted reading and reports it on a later pass.
             #[cfg(all(exact_native, exact_geometry_observers, any(exact_host_appkit, test)))]
-            Err(Verdict::QueueFull) if geometry => {
+            Err(Verdict::QueueFull | Verdict::Dropped) if geometry => {
                 identities.pop_back();
                 false
             }

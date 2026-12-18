@@ -66,8 +66,10 @@ class Flipped: NSView {
   override var isFlipped: Bool { true }
 }
 
-final class SessionView: Flipped {
-  let observers = MacGeometryObservers()
+final class SessionView: SessionViewBase {
+  override var isFlipped: Bool { true }
+  var observers: MacGeometryObservers { geometryObservers }
+  var markerY: CGFloat = 80
   let session: Int? = 1
   let scene = Snapshot()
   var snapshot: Snapshot? { scene }
@@ -80,7 +82,7 @@ final class SessionView: Flipped {
   func take() { takes += 1 }
   func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
     samples += 1
-    return (scene.scroll ? document : self, CGRect(x: 0, y: 80, width: 80, height: 40), .zero)
+    return (scene.scroll ? document : self, CGRect(x: 0, y: markerY, width: 80, height: 40), .zero)
   }
   func apply(_ publishSite: Bool = false, accepted: Bool = true) {
     scene.header.revision += 1
@@ -131,8 +133,12 @@ final class SessionView: Flipped {
   a.expect(["1,0.0"])
   a.scene.hidden = true
   a.apply()
+  a.expect([])
+  a.document.isHidden = true
+  a.apply()
   a.expect(["0,0.0"])
   a.scene.hidden = false
+  a.document.isHidden = false
   a.scene.mount += 1
   a.apply()
   a.expect(["size", "1,0.0"])
@@ -173,11 +179,29 @@ final class SessionView: Flipped {
   b.apply(true)
   b.expect(["size", "0,0.0"])
   b.setFrameSize(CGSize(width: 90, height: 130))
-  b.apply()
   b.expect(["1,1.0"])
   b.scene.site.content_height = 60
   b.apply(true)
   b.retired = true
   b.expect([])
 }
-MainActor.assumeIsolated { exercise() }
+
+@MainActor func exerciseViewport() {
+  _ = NSApplication.shared
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 100, height: 350))
+  host.scene.scroll = false
+  host.markerY = 400
+  host.apply(true)
+  host.expect(["size", "0,0.0"])
+  host.setFrameSize(CGSize(width: 100, height: 450))
+  host.expect(["1,1.0"])
+  host.setFrameSize(CGSize(width: 100, height: 460))
+  host.expect([])
+  host.frame.size = CGSize(width: 100, height: 350)
+  host.expect(["0,0.0"])
+  precondition(host.scene.header.revision == 1)
+}
+MainActor.assumeIsolated {
+  exerciseViewport()
+  exercise()
+}

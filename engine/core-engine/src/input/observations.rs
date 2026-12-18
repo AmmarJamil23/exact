@@ -177,36 +177,38 @@ where
         if request != 0 || session.handler(id, event).is_none() {
             return Verdict::Dropped;
         }
-        if event == EventKind::Resize && !self.receiver.readings.accept(target, site) {
-            return Verdict::Dropped;
-        }
+        let before = if event == EventKind::Resize {
+            if !self.receiver.readings.accept(target, site) {
+                return Verdict::Dropped;
+            }
+            self.live_size(id)
+        } else {
+            None
+        };
         let result = self.deliver_action_args(id, event, &args, writes);
-        if event == EventKind::Resize && result == Verdict::Accepted {
-            self.check_feedback(target, id, site);
+        if let Some(before) = before.filter(|_| result == Verdict::Accepted) {
+            if let Some((width, height)) = self.live_size(id).filter(|size| *size != before) {
+                self.receiver.readings.feedback.insert(
+                    target.node,
+                    (
+                        target.revision.wrapping_add(1),
+                        target.generation,
+                        width,
+                        height,
+                    ),
+                );
+            }
         }
         result
     }
 
-    // Re-layout inside the callback can change its own box. Only suppress the exact
-    // resulting size on the next revision. An intervening viewport change still wins.
-    fn check_feedback(&mut self, target: Target, id: SlotId, site: Site) {
-        let Some(session) = &self.session else { return };
-        let Some(row) = session.reader().get(id) else {
-            return;
-        };
-        let mut next = site;
-        measure(session.core(), &row, &mut next);
-        if (next.content_width, next.content_height) != (site.content_width, site.content_height) {
-            self.receiver.readings.feedback.insert(
-                target.node,
-                (
-                    target.revision.wrapping_add(1),
-                    target.generation,
-                    next.content_width,
-                    next.content_height,
-                ),
-            );
-        }
+    // A previous listener can already have changed this box since publication.
+    fn live_size(&self, id: SlotId) -> Option<(f32, f32)> {
+        let session = self.session.as_ref()?;
+        let row = session.reader().get(id)?;
+        let mut site = Site::default();
+        measure(session.core(), &row, &mut site);
+        Some((site.content_width, site.content_height))
     }
 }
 

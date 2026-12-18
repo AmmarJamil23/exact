@@ -572,7 +572,7 @@ fn build_compiled(
             selected.archive_plan.images,
             selected.archive_plan.literal_colours,
             options.release,
-            selected.archive_plan.geometry_observers,
+            selected.archive_plan.appkit_host,
             selected.archive_plan.geometry_observers,
         )
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;

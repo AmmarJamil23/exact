@@ -193,11 +193,14 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
 
 **Geometry observers.** A compiled `resize` or `intersect` handler selects the scene fields,
 native input and AppKit observer together (LLP 1047.001). After acknowledgement, sample
-only mounted listener sites. Compare content sizes once per applied revision and suppress
-the exact size produced by the callback itself. Report the initial intersection and
-crossings of the nearest scroll clip or viewport, including edge contact. A clip move
-visits only its registered targets, even inside a quiet scroll interval. Reuse and detach
-invalidate the old mount. Each session owns its readings and pending delivery.
+only mounted listener sites. Deliver the displayed content size. Compare the live size
+immediately before and after each callback to suppress only that callback's own resize.
+Report the initial intersection and crossings of the nearest scroll clip or viewport,
+including edge contact. A viewport resize can cross a target without a scene change.
+An accessibility exclusion leaves visual intersection unchanged. A clip move visits
+only its registered targets, even inside a quiet scroll interval. Reuse and detach
+invalidate the old mount. Each session owns its readings and pending delivery. Origin
+and captured inputs check the displayed revision and generation against the live site.
 `cargo test -p exact-macos --test geometry_observers` checks selection and native delivery.
 
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**

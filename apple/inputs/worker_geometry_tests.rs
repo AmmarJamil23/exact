@@ -1,5 +1,83 @@
 use super::*;
 
+#[cfg(exact_host_appkit)]
+#[test]
+fn geometry_retries_the_second_listener_after_publication_between_posts() {
+    use exact_scene::NativeEvent;
+    let bytes = contract::compile(
+        r#"component App:
+  state count = 0
+  state seen = 0
+  action measure(w: number, h: number):
+    count = count + 1
+  action see(e: IntersectionObserverEntry):
+    seen = seen + e.intersectionRatio
+  view:
+    column:
+      view resize=measure width=80 height=20
+      view intersect=see width=80 height=20
+      text `${count}:${seen}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    unsafe {
+        let raw = grid_worker(&bytes, 12, 16.);
+        let wake = attach_wake(raw);
+        let first = wait_revision(raw, &wake);
+        let post = |revision: u64, kind: NativeEvent, value: &str| {
+            let site = first
+                .sites
+                .iter()
+                .find(|s| match kind {
+                    NativeEvent::Resize => s.resize != 0,
+                    _ => s.intersect != 0,
+                })
+                .unwrap();
+            let node = first.nodes.iter().find(|n| n.node == site.node).unwrap();
+            let target = Target::new(revision, node.node, node.generation);
+            let shown = (*raw.cast::<WorkerSession>()).shown().unwrap();
+            let mut queued = false;
+            let ok = mac::exact_worker_native(
+                raw,
+                &target,
+                &shown,
+                kind as u32,
+                0,
+                value.as_ptr(),
+                value.len(),
+                &mut queued,
+            );
+            assert_eq!(ok, queued);
+            ok
+        };
+        let barrier = || {
+            (*raw.cast::<WorkerSession>())
+                .worker
+                .as_ref()
+                .unwrap()
+                .turns(0)
+                .unwrap()
+        };
+        barrier();
+        assert!(post(first.header.revision, NativeEvent::Resize, ""));
+        // The first barrier may itself postpone the take until its turn.
+        barrier();
+        barrier();
+        let cached = post(first.header.revision, NativeEvent::Intersect, "1,1");
+        let second = wait_revision(raw, &wake);
+        assert!(revision_texts(&second).contains(&"1:0".into()));
+        assert!(!cached, "an unread revision invalidates the second reading");
+        barrier();
+        assert!(post(second.header.revision, NativeEvent::Intersect, "1,1"));
+        let third = wait_revision(raw, &wake);
+        assert!(revision_texts(&third).contains(&"1:1".into()));
+        barrier();
+        assert!(exact_worker_take(raw).is_null());
+        exact_worker_free(raw);
+    }
+}
+
 #[test]
 fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
     let bytes = contract::compile("component App:\n  view:\n    text \"Hello\" width=\"100%\"\n")

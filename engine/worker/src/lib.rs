@@ -90,6 +90,8 @@ enum Admission {
     CoalesceScroll,
     ReserveOrWake,
     CoalescePointer,
+    #[cfg(any(test, exact_geometry_observers))]
+    BeforeRevision,
 }
 
 impl<C> Call<C> {
@@ -137,6 +139,8 @@ struct State<C> {
     next: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
+    #[cfg(any(test, exact_geometry_observers))]
+    taking: bool,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -345,6 +349,8 @@ where
                 next: 0,
                 active: None,
                 in_turn: true,
+                #[cfg(any(test, exact_geometry_observers))]
+                taking: false,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -504,6 +510,12 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
+        #[cfg(any(test, exact_geometry_observers))]
+        if admission == Admission::BeforeRevision
+            && (s.taking || !matches!(s.published.revision, Ok(None)))
+        {
+            return Err(Verdict::Dropped);
+        }
         let replace = s.queue.back().is_some_and(|(_, tail)| match admission {
             Admission::CoalesceScroll | Admission::ReserveOrWake => {
                 call.follows_scroll(tail.changed_scroll())
@@ -573,6 +585,12 @@ where
     /// Admit input while reserving one queue slot for settlement, counting active work too.
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
+    }
+    /// Reserve settlement and enqueue before the next take. A take in progress
+    /// or an unread revision returns Dropped so the host can sample again.
+    #[cfg(any(test, exact_geometry_observers))]
+    pub fn post_before_revision(&self, event: Event) -> Enqueued {
+        self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
     }
     /// Like post_reserving_slot, but a pointer move replaces a move for the same
     /// shown node at the queue's tail. True when it replaced that queued move.
@@ -766,7 +784,12 @@ fn publish<E: Engine>(
         if through.is_some() {
             s.pending_revision = !matches!(s.published.revision, Ok(None));
         }
-        through.filter(|_| !s.pending_revision)
+        let take = through.filter(|_| !s.pending_revision);
+        #[cfg(any(test, exact_geometry_observers))]
+        {
+            s.taking = take.is_some();
+        }
+        take
     };
     let revision = if take.is_some() {
         e.take_revision()
@@ -790,6 +813,10 @@ fn publish<E: Engine>(
     let actionable = actionable && !tests::quiet_delay(s.seed, notification.as_ref());
     s.active = None;
     s.in_turn = false;
+    #[cfg(any(test, exact_geometry_observers))]
+    {
+        s.taking = false;
+    }
     let retry = s.waiting_to_deliver && !s.full(true);
     if retry {
         s.waiting_to_deliver = false;

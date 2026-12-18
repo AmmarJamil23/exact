@@ -2,6 +2,14 @@ import AppKit
 
 class SessionViewBase: NSView {
   let geometryObservers = MacGeometryObservers()
+
+  override func setFrameSize(_ newSize: NSSize) {
+    let previous = bounds.size
+    super.setFrameSize(newSize)
+    if previous != bounds.size, let host = self as? SessionView {
+      geometryObservers.moved(host, nil)
+    }
+  }
 }
 
 @MainActor final class MacGeometryObservers {
@@ -21,8 +29,8 @@ class SessionViewBase: NSView {
   private var revision: UInt64 = 0
   private var readings = [UInt32: Reading]()
   private var order = [UInt32]()
-  private var byRoot = [UInt32: [UInt32]]()
-  private var dirty = Set<UInt32>()
+  private var byRoot = [Int64: [UInt32]]()
+  private var dirty = Set<Int64>()
   private var layout = false
   private(set) var scheduled = false
 
@@ -69,9 +77,14 @@ class SessionViewBase: NSView {
     if layout { schedule(host) }
   }
 
-  func moved(_ host: SessionView, _ root: UInt32) {
-    guard !layout, byRoot[root] != nil else { return }
-    dirty.insert(root)
+  private func rootKey(_ node: UInt32?) -> Int64 {
+    node.map(Int64.init) ?? -1
+  }
+
+  func moved(_ host: SessionView, _ root: UInt32?) {
+    let key = rootKey(root)
+    guard !layout, byRoot[key] != nil else { return }
+    dirty.insert(key)
     schedule(host)
   }
 
@@ -120,7 +133,7 @@ class SessionViewBase: NSView {
       }
       if site.intersect != 0 && !deferred {
         let (root, inside, ratio) = intersection(host, scene, id, site)
-        if reindex, let root { byRoot[root.node, default: []].append(id) }
+        if reindex { byRoot[rootKey(root?.node), default: []].append(id) }
         if reading.root != root || reading.inside != inside,
           post(target, EXACT_GEOMETRY_INTERSECT, "\(inside ? 1 : 0),\(ratio)")
         {
@@ -146,7 +159,6 @@ class SessionViewBase: NSView {
     let view = host.views[id]
     let source = view ?? parent
     let box = view?.bounds ?? frame
-    let hidden = source.isHiddenOrHasHiddenAncestor || scene.hiddenByAuthor(id)
     var visible = box
     var root: Root?
     var at = scene.parent(id)
@@ -174,7 +186,7 @@ class SessionViewBase: NSView {
       root = Root(node: owner, generation: ancestor.generation)
       break
     }
-    guard !hidden else { return (root, false, 0) }
+    guard !source.isHiddenOrHasHiddenAncestor else { return (root, false, 0) }
     func margin(_ value: Float, _ bit: UInt32, _ extent: CGFloat) -> CGFloat {
       CGFloat(value) * (site.margin_percent & bit == 0 ? 1 : extent / 100)
     }

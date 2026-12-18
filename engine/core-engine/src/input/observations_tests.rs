@@ -35,6 +35,55 @@ fn label(h: &mut Host) -> &str {
 }
 
 #[test]
+fn geometry_sites_read_older_native_records_and_round_trip() {
+    let mut site: Site = serde_json::from_str(r#"{"node":2,"site":3,"grouped_edges":5}"#).unwrap();
+    assert_eq!(
+        site,
+        Site {
+            grouped_edges: 5,
+            ..Site::new(2, 3)
+        }
+    );
+    site.intersect = 1;
+    site.margin = [2., 4., 6., 8.];
+    let encoded = serde_json::to_string(&site).unwrap();
+    assert_eq!(serde_json::from_str::<Site>(&encoded).unwrap(), site);
+}
+
+#[test]
+fn geometry_resize_keeps_a_change_made_by_an_earlier_listener() {
+    let mut h = mounted(
+        r#"component App:
+  state size = 100
+  state answer = ""
+  action grow(w: number, h: number):
+    size = 120
+  action record(w: number, h: number):
+    answer = `${answer}[${w}]`
+  view:
+    column:
+      view testId="a" resize=grow width=50 height=20
+      view testId="b" resize=record width=size height=20
+      text answer testId="result"
+"#,
+    );
+    for name in ["a", "b"] {
+        let shown = target(&mut h, name);
+        assert_eq!(
+            post(&mut h, shown, NativeEvent::Resize, ""),
+            Verdict::Accepted
+        );
+    }
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    assert_eq!(label(&mut h), "[100]");
+    let b = target(&mut h, "b");
+    assert_eq!(h.scene.row::<Site>(b.node).unwrap().0.content_width, 120.);
+    assert_eq!(post(&mut h, b, NativeEvent::Resize, ""), Verdict::Accepted);
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    assert_eq!(label(&mut h), "[100][120]");
+}
+
+#[test]
 fn resize_measures_content_and_stops_its_own_relayout() {
     let mut h = mounted(
         r#"component App:

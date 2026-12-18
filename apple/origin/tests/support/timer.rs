@@ -114,6 +114,59 @@ macro_rules! host_clock {
 }
 
 #[test]
+#[cfg(all(exact_native, exact_geometry_observers))]
+fn geometry_origin_delivers_both_native_readings_only_to_the_displayed_mount() {
+    use exact_scene::NativeEvent;
+    let app = timed_view(
+        r#"  state measured = 0
+  state fraction = 0
+  action measure(w: number, h: number):
+    measured = measured + w
+  action see(e: IntersectionObserverEntry):
+    fraction = fraction + e.intersectionRatio
+"#,
+        "      view testId=\"marker\" width=80 height=20 resize=measure intersect=see\n",
+    );
+    let (raw, _directory) = mounted(&app);
+    host_clock!(now, 50_000., 50_000.);
+    unsafe {
+        assert!(exact_origin_view_live_clock(raw, now));
+        open(raw, true);
+        let frame = exact_origin_view_take(raw).cast::<Revision>();
+        assert!(!frame.is_null());
+        let frame = Box::from_raw(frame);
+        let marker = target(raw, &frame, "marker");
+        let h = &frame.header;
+        assert!(exact_origin_view_acknowledge(
+            raw,
+            &Acknowledgement::new(h.session, h.revision, h.generation)
+        ));
+        for (kind, value) in [(NativeEvent::Resize, ""), (NativeEvent::Intersect, "1,0.5")] {
+            for t in [
+                Target {
+                    generation: marker.generation + 1,
+                    ..marker
+                },
+                marker,
+            ] {
+                assert!(exact_origin_view_native(
+                    raw,
+                    &t,
+                    kind as u32,
+                    0,
+                    value.as_ptr(),
+                    value.len()
+                ));
+                assert!(exact_origin_view_run(raw));
+            }
+        }
+        let result = (slot(raw, "measured"), slot(raw, "fraction"));
+        exact_origin_view_free(raw);
+        assert_eq!(result, (Some(Value::Number(80.)), Some(Value::Number(0.5))));
+    }
+}
+
+#[test]
 fn a_timer_origin_session_arms_its_deadline_and_fires_its_wake_on_the_host_clock() {
     extern "C" fn record(context: *mut c_void, code: u8) {
         unsafe { (*context.cast::<Vec<u8>>()).push(code) }
