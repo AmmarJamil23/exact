@@ -2163,8 +2163,8 @@
         "css-snap"
       ],
       "infrastructure": false,
-      "find": "    return s.snapAreas.target(id, port, proposed, range: range, visible: visible)\n",
-      "replace": "    if seeded(\"css-snap\") { return CGPoint(x: proposed.x + 17, y: proposed.y) }\n    return s.snapAreas.target(id, port, proposed, range: range, visible: visible)\n"
+      "find": "    target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)\n",
+      "replace": "    if seeded(\"css-snap\") {\n      target.pointee.x += 17\n    } else {\n      target.pointee = s.snapAreas.target(id, port, target.pointee, range: range, visible: visible)\n    }\n"
     },
     {
       "file": "Style.swift",

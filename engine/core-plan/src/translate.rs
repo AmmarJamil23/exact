@@ -449,7 +449,13 @@ pub(super) fn scene<const SELECT: u32>(
             match kind {
                 LayoutKind::Text
                     if links.property_mask & crate::CONTROLS != 0
-                        && nodes.iter().any(|&other| p.node(other).parent == Some(id)) =>
+                        && nodes.iter().any(|&other| p.node(other).parent == Some(id))
+                        && !crate::sites::literal_prop(
+                            p,
+                            &n,
+                            crate::vocab::PropId::SemanticTag,
+                        )
+                        .is_some_and(|tag| p.str(tag) == "time") =>
                 {
                     LayoutKind::Container
                 }
