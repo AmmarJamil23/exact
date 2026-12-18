@@ -5,7 +5,7 @@
 use crate::no_std_prelude::*;
 #[cfg(test)]
 use crate::sides::decode;
-use crate::sides::{decode_for_apply, Pass};
+use crate::sides::{decode_for_apply, validate_sides, Pass};
 #[path = "pixel_grid.rs"]
 pub mod pixel_grid;
 use crate::*;
@@ -55,12 +55,117 @@ pub(crate) struct NavigationChanges {
     keep_empty_top: bool,
 }
 
+/// Dense node storage indexed by node id, avoiding sparse `Item`-sized hash buckets.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ItemStore {
+    dense: Vec<Item>,
+    index: IdMap<u32, u32>,
+}
+
+impl ItemStore {
+    #[cfg(any(not(exact_core_no_std), test))]
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.dense.len()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.dense.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, id: &u32) -> Option<&Item> {
+        self.index.get(id).map(|&idx| &self.dense[idx as usize])
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn get_mut(&mut self, id: &u32) -> Option<&mut Item> {
+        self.index.get(id).map(|&idx| &mut self.dense[idx as usize])
+    }
+
+    #[inline]
+    pub(crate) fn contains_key(&self, id: &u32) -> bool {
+        self.index.contains_key(id)
+    }
+
+    pub(crate) fn insert(&mut self, id: u32, item: Item) -> Option<Item> {
+        if let Some(&idx) = self.index.get(&id) {
+            return Some(core::mem::replace(&mut self.dense[idx as usize], item));
+        }
+        let idx = self.dense.len() as u32;
+        self.dense.push(item);
+        self.index.insert(id, idx);
+        None
+    }
+
+    pub(crate) fn remove(&mut self, id: &u32) -> Option<Item> {
+        let idx = self.index.remove(id)? as usize;
+        let removed = self.dense.swap_remove(idx);
+        if let Some(moved) = self.dense.get(idx) {
+            *self.index.get_mut(&moved.node.node).unwrap() = idx as u32;
+        }
+        Some(removed)
+    }
+
+    pub(crate) fn replace_whole(&mut self, items: Vec<Item>) {
+        self.index.clear();
+        #[cfg(not(exact_core_no_std))]
+        self.index.reserve(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            self.index.insert(item.node.node, idx as u32);
+        }
+        self.dense = items;
+    }
+
+    pub(crate) fn maybe_shrink(&mut self) {
+        if self.dense.capacity() > 64 && self.dense.len().saturating_mul(4) <= self.dense.capacity()
+        {
+            self.dense.shrink_to(self.dense.len().saturating_mul(2));
+        }
+        shrink_id_map(&mut self.index);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &u32> + '_ {
+        self.index.keys()
+    }
+}
+
+impl core::ops::Index<&u32> for ItemStore {
+    type Output = Item;
+
+    #[inline]
+    fn index(&self, id: &u32) -> &Self::Output {
+        self.get(id).expect("no item found for node")
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for ItemStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.dense.len() == other.dense.len()
+            && self.dense.iter().all(|item| other.get(&item.node.node) == Some(item))
+    }
+}
+
+#[inline]
+pub(super) fn shrink_id_map<K: Eq + core::hash::Hash, V>(map: &mut IdMap<K, V>) {
+    #[cfg(not(exact_core_no_std))]
+    if map.capacity() > 64 && map.len().saturating_mul(4) <= map.capacity() {
+        map.shrink_to(map.len().saturating_mul(2));
+    }
+    #[cfg(exact_core_no_std)]
+    let _ = map;
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     /// The last applied revision's header; revision 0 before the first.
     pub header: Header,
     pub(crate) roots: Vec<u32>,
-    pub(crate) items: IdMap<u32, Item>,
+    pub(crate) items: ItemStore,
     /// Each non-root node's parent.
     pub(crate) parents: IdMap<u32, u32>,
     pub(crate) sides: Sides,
@@ -130,7 +235,20 @@ impl Snapshot {
             self.header = *h;
             return Ok(());
         }
-        let (roots, items, entries) = decode_for_apply(r)?;
+        #[cfg(test)]
+        let plain_seed = seed == ApplySeed::None;
+        #[cfg(not(test))]
+        let plain_seed = true;
+        if plain_seed
+            && !whole
+            && r.nodes.is_empty()
+            && r.removals.is_empty()
+            && h.roots as usize == self.roots.len()
+            && r.children == self.roots
+        {
+            return self.apply_sides_only(r);
+        }
+        let (roots, items, present_mask, entries) = decode_for_apply(r)?;
         let gone = self.removed(&r.removals)?;
         self.generations(&items, &gone, whole)?;
         // A whole snapshot is checked and installed against an empty scene; a refusal puts the
@@ -143,7 +261,7 @@ impl Snapshot {
         }
         let result = self.change(
             r,
-            (roots, items, entries),
+            (roots, items, present_mask, entries),
             &gone,
             removal_mask,
             #[cfg(test)]
@@ -155,12 +273,85 @@ impl Snapshot {
         result
     }
 
+    /// Fast path for a delta that updates side rows without changing tree structure or removals.
+    fn apply_sides_only(&mut self, r: &Revision) -> Refusal {
+        let (present_mask, entries) = validate_sides(r)?;
+        let empty_gone = Ids::new();
+        let after = |n: u32| self.items.contains_key(&n);
+        #[cfg(any(test, exact_canvas_measure))]
+        let mut touched = 0usize;
+        let run_pass =
+            |held: &mut Sides,
+             commit: bool,
+             #[cfg(any(test, exact_canvas_measure))] touched: &mut usize| {
+                if present_mask == 0 {
+                    return Ok(());
+                }
+                let mut pass = Pass {
+                    held,
+                    revision: r,
+                    removals: &[],
+                    removal_mask: 0,
+                    active_mask: present_mask,
+                    gone: &empty_gone,
+                    after: &after,
+                    commit,
+                    result: Ok(()),
+                    #[cfg(any(test, exact_canvas_measure))]
+                    touched,
+                    #[cfg(test)]
+                    defer_label: false,
+                };
+                each_side(&mut pass);
+                pass.result
+            };
+        run_pass(
+            &mut self.sides,
+            false,
+            #[cfg(any(test, exact_canvas_measure))]
+            &mut touched,
+        )?;
+        let entry_changes = if !entries.is_empty() {
+            for (&visit, (e, _)) in &entries {
+                #[cfg(test)]
+                self.work.count(|work| work.entry_reads += 1);
+                #[cfg(any(test, exact_canvas_measure))]
+                {
+                    touched += 1;
+                }
+                if [e.node, e.outlet].iter().any(|&n| n != 0 && !after(n)) {
+                    return Err(format!("entry {visit} names a node with no record; publish it"));
+                }
+            }
+            Some(self.navigation_changes(&entries, &[], 0))
+        } else {
+            None
+        };
+        run_pass(
+            &mut self.sides,
+            true,
+            #[cfg(any(test, exact_canvas_measure))]
+            &mut touched,
+        )?;
+        if let Some(changes) = entry_changes {
+            self.update_navigation(changes);
+        }
+        self.header = r.header;
+        #[cfg(any(test, exact_canvas_measure))]
+        {
+            self.copied_side_rows += touched;
+            #[cfg(test)]
+            self.work.count(|work| work.side_rows += touched);
+        }
+        Ok(())
+    }
+
     /// Check a decoded revision against what is held, then commit it: nothing held changes
     /// before every check has passed, and the commit moves the revision's rows in place.
     fn change(
         &mut self,
         r: &Revision,
-        (roots, items, entries): (Vec<u32>, Vec<Item>, Rows<Entry>),
+        (roots, items, present_mask, entries): (Vec<u32>, Vec<Item>, u64, Rows<Entry>),
         gone: &Ids,
         removal_mask: u64,
         #[cfg(test)] seed: ApplySeed,
@@ -170,20 +361,35 @@ impl Snapshot {
         let walk_all = seed == ApplySeed::WalkUnchangedParents;
         #[cfg(not(test))]
         let walk_all = false;
+        let active_mask = present_mask | removal_mask;
+        let single_in_place = !walk_all
+            && gone.is_empty()
+            && roots == self.roots
+            && items.len() == 1
+            && self
+                .items
+                .get(&items[0].node.node)
+                .is_some_and(|held| held.children == items[0].children);
         let mut upserts = Upserts::default();
-        #[cfg(not(exact_core_no_std))]
-        upserts.reserve(items.len());
-        for i in &items {
-            let path = if i.children.is_empty() { Ancestry::Leaf } else { Ancestry::Branch };
-            if upserts.insert(i.node.node, path).is_some() {
-                return Err(format!("node {} has two records in one revision", i.node.node));
+        let parents = if single_in_place {
+            IdMap::default()
+        } else {
+            #[cfg(not(exact_core_no_std))]
+            if !items.is_empty() {
+                upserts.reserve(items.len());
             }
-        }
-        let mut check = |walk| tree(self, &roots, &items, &mut upserts, gone, walk);
-        let parents = match check(walk_all) {
-            Ok(parents) => parents,
-            // A refusal names what a walk of every listed node names.
-            Err(e) => return Err(check(true).err().unwrap_or(e)),
+            for i in &items {
+                let path = if i.children.is_empty() { Ancestry::Leaf } else { Ancestry::Branch };
+                if upserts.insert(i.node.node, path).is_some() {
+                    return Err(format!("node {} has two records in one revision", i.node.node));
+                }
+            }
+            let mut check = |walk| tree(self, &roots, &items, &mut upserts, gone, walk);
+            match check(walk_all) {
+                Ok(parents) => parents,
+                // A refusal names what a walk of every listed node names.
+                Err(e) => return Err(check(true).err().unwrap_or(e)),
+            }
         };
         let after = |n: u32| {
             upserts.contains_key(&n) || (self.items.contains_key(&n) && !gone.contains(&n))
@@ -198,11 +404,15 @@ impl Snapshot {
             |held: &mut Sides,
              commit: bool,
              #[cfg(any(test, exact_canvas_measure))] touched: &mut usize| {
+                if active_mask == 0 {
+                    return Ok(());
+                }
                 let mut pass = Pass {
                     held,
                     revision: r,
                     removals: &r.removals,
                     removal_mask,
+                    active_mask,
                     gone,
                     after: &after,
                     commit,
@@ -258,17 +468,32 @@ impl Snapshot {
                 self.parents.remove(g);
             }
         }
-        for item in items {
-            self.put_item(item);
+        if self.items.is_empty() && !items.is_empty() {
+            self.authored_inert =
+                items.iter().filter(|item| item.node.flags & flag::AUTHOREDINERT != 0).count()
+                    as u32;
+            self.items.replace_whole(items);
+        } else {
+            for item in items {
+                self.put_item(item);
+            }
         }
         #[cfg(test)]
         self.work.count(|work| work.parent_writes += parents.len());
+        #[cfg(not(exact_core_no_std))]
+        if self.parents.is_empty() && parents.len() > 16 {
+            self.parents.reserve(parents.len());
+        }
         for (node, parent) in parents {
             if let Some(parent) = parent {
                 self.parents.insert(node, parent);
             } else {
                 self.parents.remove(&node);
             }
+        }
+        if !gone.is_empty() {
+            self.items.maybe_shrink();
+            shrink_id_map(&mut self.parents);
         }
         (self.roots, self.header) = (roots, *h);
         #[cfg(test)]
@@ -698,6 +923,10 @@ fn tree(
     #[cfg(test)]
     scene.work.count(|sample| sample.listings += links.len());
     let mut parents = IdMap::default();
+    #[cfg(not(exact_core_no_std))]
+    if walk_all || held_items.is_empty() {
+        parents.reserve(items.len());
+    }
     let mut starts = Vec::new();
     let mut reparented = walk_all;
     let mut first = None;
