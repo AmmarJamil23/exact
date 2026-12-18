@@ -108,12 +108,13 @@ pub enum Group {
     Node(u32),
     Arm(u32),
 }
-#[derive(Clone, Copy)]
+/// Equal orders keep the declaration tables' traversal order, then row id.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Site {
-    Node(u32),
     Branch(u32),
     Use(u32),
     Slot(u32),
+    Node(u32),
 }
 #[derive(Clone, Copy)]
 pub struct Place {
@@ -140,17 +141,28 @@ impl Topology {
         nodes: &[Place],
         regions: &[Place],
     ) -> Result<Self, &'static str> {
-        Self::with_uses(
-            span,
-            nodes.iter().copied(),
-            |i| nodes[i as usize].arm,
-            regions.iter().copied(),
-            core::iter::empty(),
-            core::iter::empty(),
-            &[],
-        )
+        Self::with_uses(span, nodes, regions, &[], &[], &[])
     }
     pub fn with_uses(
+        span: Interval<u32>,
+        nodes: &[Place],
+        regions: &[Place],
+        uses: &[Place],
+        slots: &[Place],
+        skip_regions: &[bool],
+    ) -> Result<Self, &'static str> {
+        Self::from_places(
+            span,
+            nodes.iter().copied(),
+            |id| nodes[id as usize].arm,
+            regions.iter().copied(),
+            uses.iter().copied(),
+            slots.iter().copied(),
+            skip_regions,
+        )
+    }
+
+    pub fn from_places(
         span: Interval<u32>,
         nodes: impl ExactSizeIterator<Item = Place>,
         node_arm: impl Fn(u32) -> Option<u32>,
@@ -159,42 +171,39 @@ impl Topology {
         slots: impl ExactSizeIterator<Item = Place>,
         skip_regions: &[bool],
     ) -> Result<Self, &'static str> {
-        let root = Group::Node(span.parent);
-        let mut entries =
-            Vec::with_capacity(nodes.len() + regions.len() + uses.len() + slots.len());
+        let mut rows = Vec::with_capacity(nodes.len() + regions.len() + uses.len() + slots.len());
         let outside = |p: Place| {
             p.arm.is_none() && p.parent == Some(span.parent) && !span.contains(p.parent, p.order)
         };
-        let mut add = |place: Place, site: Site| {
-            if place.parent.is_some_and(|n| node_arm(n) != place.arm) {
+        let mut add = |p: Place, site| {
+            if p.parent.is_some_and(|n| node_arm(n) != p.arm) {
                 return Err("regions.container");
             }
-            entries.push((place.group().ok_or("regions.container")?, place.order, site));
+            rows.push((p.group().ok_or("regions.container")?, p.order, site));
             Ok(())
         };
-        for (i, r) in regions.enumerate() {
+        for (i, p) in regions.enumerate() {
             if !skip_regions.get(i).copied().unwrap_or(false) {
-                add(r, Site::Branch(i as u32))?;
+                add(p, Site::Branch(i as u32))?;
             }
         }
-        for (i, u) in uses.enumerate() {
-            if !outside(u) {
-                add(u, Site::Use(i as u32))?;
+        for (i, p) in uses.enumerate() {
+            if !outside(p) {
+                add(p, Site::Use(i as u32))?;
             }
         }
-        for (i, slot) in slots.enumerate() {
-            add(slot, Site::Slot(i as u32))?;
+        for (i, p) in slots.enumerate() {
+            add(p, Site::Slot(i as u32))?;
         }
-        for (i, node) in nodes.enumerate() {
-            if let Some(group) = node.group().filter(|_| !outside(node)) {
-                entries.push((group, node.order, Site::Node(i as u32)));
+        for (i, p) in nodes.enumerate() {
+            if let Some(group) = p.group().filter(|_| !outside(p)) {
+                rows.push((group, p.order, Site::Node(i as u32)));
             }
         }
-        // Retain insertion order for siblings with the same declared order.
-        entries.sort_by_key(|&(group, order, _)| (group, order));
+        rows.sort_unstable();
         let mut groups = Vec::new();
-        let mut sites = Vec::with_capacity(entries.len());
-        for (group, order, site) in entries {
+        let mut sites = Vec::with_capacity(rows.len());
+        for (group, order, site) in rows {
             if groups.last().is_none_or(|&(g, _)| g != group) {
                 let start = u32::try_from(sites.len()).map_err(|_| "regions.container")?;
                 groups.push((group, start));
@@ -203,7 +212,7 @@ impl Topology {
         }
         groups.shrink_to_fit();
         Ok(Self {
-            root,
+            root: Group::Node(span.parent),
             groups,
             sites,
         })
@@ -264,4 +273,40 @@ impl Topology {
         }
         Ok(nodes)
     }
+}
+
+#[test]
+fn equal_orders_keep_table_then_row_order_inside_the_interval() {
+    let root = Place {
+        arm: None,
+        parent: None,
+        order: 0,
+    };
+    let child = Place {
+        parent: Some(0),
+        order: 2,
+        ..root
+    };
+    let sibling = Place { order: 3, ..child };
+    let span = Interval::new(core::iter::once((child.parent, child.order))).unwrap();
+    let tree = Topology::with_uses(
+        span,
+        &[root, child, sibling, child],
+        &[child, child],
+        &[sibling, child],
+        &[child],
+        &[true, false],
+    )
+    .unwrap();
+    assert!(matches!(
+        tree.children(tree.root),
+        [
+            (_, Site::Branch(1)),
+            (_, Site::Use(1)),
+            (_, Site::Slot(0)),
+            (_, Site::Node(1)),
+            (_, Site::Node(3))
+        ]
+    ));
+    assert!(tree.children(Group::Node(1)).is_empty());
 }

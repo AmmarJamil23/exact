@@ -963,6 +963,8 @@ impl Session {
                 let mut text_align = 0u8;
                 #[allow(unused_mut)]
                 let mut text_flags = 0u8;
+                #[cfg(exact_typography)]
+                let mut max_lines = 0;
                 #[allow(unused_mut)]
                 let mut font_family = 0u16;
                 #[allow(unused_mut)]
@@ -1009,10 +1011,14 @@ impl Session {
                         if cfg!(feature = "inline-text") {
                             text_flags |= ((ts.decoration & 3) as u8) << 2;
                         }
-                        if crate::measure::single_line(ts.whitespace, ts.clamp) {
-                            let ellipsis = ts.clamp == 1 || ts.overflow != 0;
-                            text_flags |= (1 << 6) | (u8::from(ellipsis) << 7);
-                        }
+                        max_lines = crate::measure::line_limit(ts.whitespace, ts.clamp);
+                        // Bit 7 without bit 6 announces a multiline limit after font_family.
+                        text_flags |= match max_lines {
+                            0 => 0,
+                            1 if ts.clamp != 1 && ts.overflow == 0 => 0x40,
+                            1 => 0xc0,
+                            _ => 0x80,
+                        };
                         font_family = ts.family.min(u32::from(u16::MAX)) as u16;
                     }
                 }
@@ -1041,6 +1047,10 @@ impl Session {
                 push_f32(&mut buf, opacity);
                 buf.push(object_fit);
                 push_u16(&mut buf, font_family);
+                #[cfg(exact_typography)]
+                if max_lines > 1 {
+                    push_u32(&mut buf, max_lines);
+                }
             }
 
             if mask & MASK_CLIP != 0 {

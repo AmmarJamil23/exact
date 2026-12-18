@@ -629,7 +629,7 @@ fn an_acknowledgement_reclaims_no_projection_rows_or_pages() {
             s.table_work().read().acknowledgement_visits - before,
         )
     }
-    // A leaf holds 16 slots. Only a larger projection needs branch pages.
+    // The projection adds a level only when a slot exceeds the root's span.
     for (n, pages) in [
         (1, 1),
         (16, 1),

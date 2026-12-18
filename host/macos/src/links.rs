@@ -22,29 +22,6 @@ pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
     emit_with_updates(selected, false, selected.archive_plan.ibex_carrier)
 }
 
-pub(crate) fn emit_route_owners(selected: &SelectedPlan, swift: &mut String) {
-    let inspector = selected.route_inspectors && !selected.worker_engine;
-    if selected.native_chain {
-        swift.push_str(include_str!("../swift/SheetChain.swift"));
-        if inspector {
-            swift.push_str(include_str!("../swift/InspectorChain.swift"));
-        } else {
-            swift.push_str(
-                "private func reportColumn(_ sample: SheetSource.Sample, _ handle: UnsafeMutableRawPointer, _ id: ExactContentOwnerId, _ report: UnsafePointer<ExactOwnerSample>) -> Int32 { -1 }\n",
-            );
-        }
-    } else {
-        swift.push_str(include_str!("../swift/PlainSheet.swift"));
-    }
-    swift.push_str(include_str!("../swift/RouteOwners.swift"));
-    swift.push_str(include_str!("../swift/RoutePlacement.swift"));
-    swift.push_str(if inspector {
-        include_str!("../swift/Inspector.swift")
-    } else {
-        include_str!("../swift/NoInspector.swift")
-    });
-}
-
 pub(crate) fn emit_with_updates(
     selected: &SelectedPlan,
     delivery: bool,
@@ -338,12 +315,12 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                     "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
                 );
                 swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
-                if selected.nav_chrome {
-                    header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                    swift.push_str(
-                        "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                    );
-                }
+            }
+            if selected.navigation_scroll {
+                header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
+                swift.push_str(
+                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
+                );
             }
         } else if selected.styled_measure {
             header.push_str(&format!(

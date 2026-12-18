@@ -714,7 +714,8 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   just the two Han ranges as labels. Keep the counts separate.
   Also count halfwidth katakana and Hangul (U+FF66–FFDC) and the
   [Unicode scripts](../text/tables/src/lib.rs) Bopomofo, Braille,
-  Canadian Aboriginal, Cherokee, Ethiopic, Han, Vai and Yi. This
+  Canadian Aboriginal, Cherokee, Ethiopic, Han, Mandaic, Nko,
+  Samaritan, Syriac, Thaana, Vai and Yi. This
   includes compatibility ideographs. For Han outside the Basic
   Multilingual Plane, sample runs of surrogate pairs separately.
   Count a run if its first scalar is Han. Keep both units of every
@@ -863,6 +864,11 @@ different font at every character. Schedule distinct and repeating
 labels alike. Keep font reuse and shorter searches independent of
 scheduling. A digit alone cannot enable either.
 
+Use the worker from 256 units in the Nko and Mandaic blocks combined
+(U+07C0–07FF and U+0840–085F). Count these units even in a shorter
+paragraph. A single run can take longer to measure than a frame.
+This count changes only where the paragraph is measured.
+
 [Check the threshold](../host/windows/tests/multiline/reflow/dense.rs)
 with 4,093 letters and a supplementary character. Type X, undo before
 the new text appears, then redo. Require the original text and caret on
@@ -876,6 +882,19 @@ two pairs. Across the 176 comparisons, moving the cutoff from 8,192
 to 4,096 cut median dispatch time from 23.79 to 0.05 ms and time
 through `GdiFlush` from 23.79 to 11.36 ms. The worker can measure
 both edits together.
+
+For Nko and Mandaic on Windows 11 x64 build 26300, compare four pairs
+of optimized builds at 96 and 192 DPI. Reverse order in pairs two and
+three. At the end of each paragraph, type W alone, then W and X
+together. Ask for paint after each key. Discard one warmup and keep
+three trials of each edit per scale. All 192 paired two-key edits in
+eight affected paragraphs finished sooner through `GdiFlush`.
+
+With 128 copies of `ߞߊ߲ `, the median for two keys fell from 17.12
+to 7.56 ms through flush. With 370 copies of `City ࡌࡀࡍࡃࡀ `, median
+time on the window thread fell from 80.42 to 0.13 ms. Time through
+flush fell from 80.42 to 36.20 ms, still above the 16 ms goal.
+These times exclude keyboard hardware and display refresh.
 
 The handoff can cost time for a single edit. At 96 DPI in a paragraph
 of 4,097 English units, median time through flush rose from 0.89 to
@@ -955,6 +974,28 @@ to 6.01 ms. The 213th sorted time fell from 16.17 to 9.51 ms. With
 420 copies of three numbered stations separated from their numbers
 by U+200B, median time fell from 15.88 to 9.49 ms. These times
 exclude keyboard hardware and display refresh.
+
+For five more scripts, repeat each phrase below with a trailing
+space. In the same field, append W and X with a paint request after
+each letter. Send both before submitting the new text to the worker.
+Use four optimized pairs on Windows 11 x64 at 96 and 192 DPI with
+reuse first in the middle pairs. Discard one warmup and keep three
+edits per phrase, scale and process. Times are medians in milliseconds
+from W through the local graphics flush, excluding input delivery
+and display refresh.
+
+| Repeated text | Copies | System lookup | With reuse | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| `City ܫܠܡܐ` | 1,000 | 14.02 | 9.74 | 24/24 |
+| `שלום ދިވެހި` | 850 | 13.95 | 9.94 | 24/24 |
+| `Name ࠀࠁࠂࠃ` | 1,000 | 13.56 | 9.22 | 24/24 |
+| `City ߞߊ߲` | 1,100 | 61.84 | 56.35 | 24/24 |
+| `City ࡌࡀࡍࡃࡀ` | 900 | 91.43 | 86.78 | 22/24 |
+
+Keep the 512-unit cutoff and the existing limit on whole requests.
+Check the caret on both sides of every offset after a middle edit.
+A number alone between labels still cannot enable reuse. Nko and
+Mandaic remain above the 16 ms goal.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
 per field. Pass text, DirectWrite formatting and any Markdown brushes. [Invalidate the

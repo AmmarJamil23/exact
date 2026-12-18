@@ -551,9 +551,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else {
             None
         };
-        // A wire binding may be unused. Report a missing link for a computed
-        // horizontal axis only when a node uses it.
-        let mut refused_axis = None;
         let mut constant = None;
         let mut computed_style = false;
         let mut themed_display = false;
@@ -561,7 +558,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let mut check_press_target = false;
         if let Some(reason) = unlinked {
             if bound_overflow(p, &b) {
-                refused_axis = Some(AxisGap::MissingStyles);
+                refused_axes.insert(id, AxisGap::MissingStyles);
             } else {
                 mapped(reason.into(), 1);
             }
@@ -747,11 +744,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if !computed_style
                         && style == Some(exact_core::style_ir::StylePropId::OVERFLOW_X)
                     {
-                        refused_axis = Some(if closed {
+                        let gap = if closed {
                             AxisGap::Closed
                         } else {
                             AxisGap::Open
-                        });
+                        };
+                        refused_axes.insert(id, gap);
                     } else if !computed_style && (masked || controls_need_style) {
                         site(AdmissionSite::Binding(id), "style-binding.computed");
                         refused_layout += 1;
@@ -781,9 +779,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     }
                 }
             }
-        }
-        if let Some(gap) = refused_axis {
-            refused_axes.insert(id, gap);
         }
         // Count every wire position, but page only distinct dictionary entries.
         let index = slot(id);

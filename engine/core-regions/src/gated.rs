@@ -179,32 +179,17 @@ impl<G: Gate> Walk<'_, '_, G> {
         self.outer(prefix.len(), &self.forest.region(region, self.p)?.subject)?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
-            let (p, previous, writes) = (self.p, self.previous, self.writes);
-            let forest = self.forest;
-            let (value, index) = (frame.value.clone(), frame.index);
-            within_tracking(
-                core::slice::from_ref(&frame),
-                scope,
-                self.track_owned,
-                |frame| {
-                    live.enter_in(
-                        previous,
-                        writes,
-                        context,
-                        prefix.clone(),
-                        value,
-                        index,
-                        Some(region),
-                        || {
-                            // Reuse the enclosing scope without adding a lexical level.
-                            let mut init = crate::Item::inputs(&Context::default(), frame, None);
-                            for (slot, body) in forest.initializers(arm.0) {
-                                let value = forest.initial(slot, body, p, &mut init)?;
-                                init.initializing.insert(slot.0, value);
-                            }
-                            Ok(init.initializing)
-                        },
-                    )
+            live.enter_in(
+                self.previous,
+                self.writes,
+                context,
+                prefix.clone(),
+                frame.value.clone(),
+                frame.index,
+                Some(region),
+                || {
+                    let mut item = frame.item(scope, self.track_owned);
+                    self.forest.initialize_arm(next, self.p, &mut item)
                 },
             )?
         } else {

@@ -17,13 +17,18 @@ private final class SheetSource {
       _ report: UnsafePointer<ExactOwnerSample>
     ) -> Int32 {
       guard let frames = window.frames else { return -1 }
-      if embedded { return reportColumn(self, handle, id, report) }
       var geometry = ExactSheetGeometry(
         pane: window.rect(frames.session), presenter: window.rect(parent),
         session: window.rect(session), display: window.rect(frames.display),
         presenter_safe: window.edges(parentSafe), session_safe: window.edges(sessionSafe),
         content: window.edges(window.content), screen: window.edges(window.screen),
         has_screen: window.screen == nil ? 0 : 1)
+      if embedded {
+        var document = ExactWindowFrames(
+          session: geometry.session, content: window.rect(frames.content),
+          display: geometry.display, content_safe: window.edges(frames.safe))
+        return reportColumn(handle, id, report, &geometry, &document)
+      }
       return reportSheet(handle, id, report, &geometry)
     }
   }

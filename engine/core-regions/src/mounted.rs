@@ -204,3 +204,23 @@ fn named_event(p: &Plan, site: NodesId, text: &str) -> Result<(ActionsId, Vec<Va
         .collect::<Result<_, _>>()?;
     Ok((h.action, values))
 }
+
+#[test]
+fn repeated_bodies_share_steps_without_merging_distinct_programs() {
+    use exact_plan::Opcode::{Bool, Return};
+    let yes = [Bool as u8, 1, Return as u8];
+    let no = [Bool as u8, 0, Return as u8];
+    let bodies = Bodies::new(
+        exact_core_eval::lower,
+        [&yes[..], &no[..], &yes[..]].into_iter(),
+    )
+    .unwrap();
+    assert!(!Rc::ptr_eq(
+        &bodies.get(0, &yes).unwrap(),
+        &bodies.get(1, &no).unwrap()
+    ));
+    assert!(Rc::ptr_eq(
+        &bodies.get(0, &yes).unwrap(),
+        &bodies.get(2, &yes).unwrap()
+    ));
+}

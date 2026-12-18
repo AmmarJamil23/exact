@@ -17,8 +17,8 @@ extension ExactMacAppDelegate {
       until("mount " + key) { view(key)?.window != nil && !host.routeSheets.transitioning }
       precondition(host.performAccessiblePress(find(key)!))
     }
-    func resize(_ width: CGFloat) {
-      window.setContentSize(NSSize(width: width, height: 700))
+    func resize(_ width: CGFloat, _ height: CGFloat = 700) {
+      window.setContentSize(NSSize(width: width, height: height))
       window.layoutIfNeeded()
     }
     resize(1024)
@@ -45,12 +45,14 @@ extension ExactMacAppDelegate {
       let expected = pane.safeAreaLayoutGuide.frame
       return abs(panel.frame.minX - expected.minX) < 1 && abs(panel.frame.minY - expected.minY) < 1
         && abs(panel.bounds.width - expected.width) < 1
-        && abs(panel.bounds.height - expected.height) < 1
+        && abs(panel.frame.maxY - pane.bounds.maxY) < 1
     }
-    until("native chain disagreed with inspector safe area") {
-      let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
-      return host.snapshot?.text(find("reported")!)
-        == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+    if checksChain {
+      until("native chain disagreed with inspector safe area") {
+        let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
+        return host.snapshot?.text(find("reported")!)
+          == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+      }
     }
     let choice = view("choose")!
     let point = choice.convert(
@@ -58,18 +60,109 @@ extension ExactMacAppDelegate {
     precondition(host.hitTest(point)?.isDescendant(of: choice) == true)
     press("choose")
     until("missing selection") { host.snapshot?.text(find("selection")!) == "Activities" }
-    resize(390)
-    until("compact inspector did not move to a sheet") {
-      guard let sheet = host.routeSheets.front else { return false }
-      return sheet.sheetParent === window && panel.window === sheet
-        && !host.routeSheets.transitioning
+    func checkSheet(_ page: NSView) {
+      until("compact inspector did not move to a sheet") {
+        guard let sheet = host.routeSheets.front else { return false }
+        return sheet.sheetParent === window && page.window === sheet
+          && !host.routeSheets.transitioning
+      }
+      until("sheet reused the old column width") {
+        guard let sheet = host.routeSheets.front?.contentView else { return false }
+        return abs(sheet.bounds.width - host.bounds.width) < 1
+      }
     }
-    until("sheet reused the old column width") {
-      guard let sheet = host.routeSheets.front?.contentView else { return false }
-      return abs(sheet.bounds.width - host.bounds.width) < 1
+    func reader() -> SceneScrollView { view("reader") as! SceneScrollView }
+    func move(_ offset: CGFloat) {
+      let scroll = reader()
+      let clip = scroll.contentView
+      clip.scroll(to: CGPoint(x: 0, y: clip.scrollRange.minY + offset))
+      scroll.reflectScrolledClipView(clip)
+      precondition(abs(distance() - offset) < 1)
     }
+    func distance() -> CGFloat {
+      let clip = reader().contentView
+      return clip.bounds.minY - clip.scrollRange.minY
+    }
+    func checkClearance(_ owner: NSView, at offset: CGFloat) {
+      let list = reader()
+      let clip = list.contentView
+      let initial = clip.scrollRange.height
+      move(offset)
+      for depth: CGFloat in [34, 15, 0] {
+        owner.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: depth, right: 0)
+        owner.window!.layoutIfNeeded()
+        until("inspector lost automatic bottom clearance at \(depth)") {
+          let port = list.convert(list.bounds, to: owner)
+          return abs(port.maxY - owner.bounds.maxY) < 1 && list.safeAreaInsets.bottom == depth
+            && list.automaticallyAdjustsContentInsets && clip.contentInsets.bottom == depth
+            && list.scrollerInsets.bottom == 0 && abs(clip.scrollRange.height - initial - depth) < 1
+        }
+        guard abs(distance() - offset) < 1 else {
+          fatalError("bottom inset \(depth) moved reader from \(offset) to \(distance())")
+        }
+        move(clip.scrollRange.height)
+        let document = list.flippedDoc.convert(list.flippedDoc.bounds, to: owner)
+        let end = owner.bounds.maxY - owner.safeAreaInsets.bottom
+        guard abs(document.maxY - end) < 1 else {
+          fatalError("document ended at \(document.maxY), expected \(end)")
+        }
+        move(offset)
+      }
+    }
+    func compact() {
+      resize(390, 430)
+      checkSheet(panel)
+      until("short sheet never settled") {
+        reader().bounds.width > 300 && reader().contentView.scrollRange.height > 160
+      }
+    }
+    func expand() {
+      resize(1024)
+      until("inspector did not return to the split", attached)
+      until("expected a shorter range") {
+        let range = reader().contentView.scrollRange
+        return reader().bounds.width < 300 && range.height > 10 && range.height < 300
+      }
+    }
+    compact()
+    let list = reader()
+    checkClearance(host.routeSheets.front!.contentView!, at: 69)
     resize(1024)
-    until("inspector did not return to the split", attached)
+    until("whole list did not fit") { attached() && list.contentView.scrollRange.height == 0 }
+    compact()
+    until("lost position through a zero range") { abs(distance() - 69) < 1 }
+    press("append")
+    until("expected overflow in both presentations") { list.contentView.scrollRange.height > 350 }
+    precondition(scriptAppScroll(host, find("reader")!, 320))
+    expand()
+    precondition(scriptAppScrollSettle(host, find("reader")!))
+    let released = distance()
+    compact()
+    until("restored a position from a live scroll") { abs(distance() - released) < 1 }
+    for offset in [0, 26, 320, list.contentView.scrollRange.height] {
+      move(offset)
+      expand()
+      let expected = min(offset, list.contentView.scrollRange.height)
+      precondition(abs(distance() - expected) < 1)
+      compact()
+      precondition(reader() === list)
+      until("lost inspector position at \(offset)") { abs(distance() - offset) < 1 }
+    }
+    expand()
+    checkClearance(panel.superview!, at: 7)
+    compact()
+    until("restored over a user scroll") { abs(distance() - 7) < 1 }
+    move(320)
+    expand()
+    let limit = list.contentView.scrollRange.height
+    press("append")
+    until("missing new row") { list.contentView.scrollRange.height > limit + 30 }
+    move(list.contentView.scrollRange.height)
+    let end = distance()
+    compact()
+    until("restored across an append") { abs(distance() - end) < 1 }
+    move(320)
+    expand()
     precondition(view("panel") === panel && host.snapshot?.text(find("selection")!) == "Activities")
     let previous = panel.superview!
     resize(900)
@@ -80,6 +173,23 @@ extension ExactMacAppDelegate {
     until("detail lost on close") { view("panel") == nil && view("detail")?.window === window }
     press("inspect")
     until("could not reopen", attached)
+    let reopened = view("panel")!
+    resize(390, 430)
+    checkSheet(reopened)
+    until("another visit inherited the reader") {
+      reader().contentView.scrollRange.height > 350 && abs(distance()) < 1
+    }
+    precondition(host.performNavigationBack())
+    until("compact Back should leave the detail") {
+      view("panel") == nil && host.routeSheets.front == nil && view("detail")?.window === window
+    }
+    resize(1024)
+    until("detail did not expand") {
+      guard let id = find("detail") else { return false }
+      return host.snapshot?.entries.contains { $0.node == id && $0.column == 1 } == true
+    }
+    press("inspect")
+    until("could not attach after compact Back", attached)
     precondition(host.performNavigationBack())
     until("Back did not close detail and its inspector") {
       view("detail") == nil && view("panel") == nil && view("home")?.window === window

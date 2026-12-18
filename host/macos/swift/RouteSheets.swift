@@ -10,6 +10,14 @@ final class AppRouteSheets {
   @MainActor private lazy var inspector = MacInspector()
   private var applying = false
   private var takeAgain = false
+  private var retryAfterDrain = false
+
+  @MainActor func retry(_ host: SessionView) {
+    if retryAfterDrain { settle(host) }
+  }
+
+  func retryAttachment() { retryAfterDrain = true }
+
   private var chromeChanged = false
   func changedChrome() { chromeChanged = true }
 
@@ -58,11 +66,13 @@ final class AppRouteSheets {
   // AppKit can synchronously move focus while beginning or ending a sheet.
   // Only reconcile acknowledged entries. Leave a reentrant take in the engine.
   @MainActor func settle(_ host: SessionView) {
+    let reconcile = pending != nil || retryAfterDrain
     guard !applying, ending == nil, !host.retired,
-      pending != nil || chromeChanged || inspector.resized(host),
+      reconcile || chromeChanged || inspector.resized(host),
       let snapshot = host.snapshot, let document = host.window
     else { return }
-    if pending != nil && waitingForDialog(host) { return }
+    if reconcile && waitingForDialog(host) { return }
+    retryAfterDrain = false
     applying = true
     defer {
       applying = false
@@ -73,13 +83,22 @@ final class AppRouteSheets {
         DispatchQueue.main.async { [weak host] in host?.take() }
       }
     }
-    if inspector.reconcile(host, snapshot, changed: pending != nil) {
+    if inspector.reconcile(host, snapshot, changed: reconcile) {
       pending = nil
-      takeAgain = true
+      if !macCoreOffMain { takeAgain = true }
       return
     }
+    if retryAfterDrain { return }
     // A released column still has its old width in this snapshot.
-    if takeAgain, pending?.isEmpty == false { return }
+    if pending?.isEmpty == false {
+      if takeAgain { return }
+      if macCoreOffMain, let session = host.session,
+        host.routeOwners.clearing || !macOwnersReleased(session)
+      {
+        retryAfterDrain = true
+        return
+      }
+    }
     if let stacks = pending {
       var kept = 0
       while kept < windows.count, kept < stacks.count,

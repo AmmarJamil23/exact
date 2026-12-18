@@ -53,6 +53,7 @@ struct AppRouteOwners {
 
   private var admitted: [UInt32: Report] = [:]
   private var pending: [UInt32: Retry] = [:]
+  var clearing: Bool { pending.values.contains { $0.source == nil } }
 
   mutating func retainMounted(_ snapshot: Snapshot) {
     func mounted(_ id: ExactContentOwnerId) -> Bool {

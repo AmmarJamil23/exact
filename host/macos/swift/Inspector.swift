@@ -39,21 +39,19 @@ private final class MacInspector {
     {
       retire()
     }
-    var columns = [ExactColumnRect](repeating: ExactColumnRect(), count: 3)
-    let count = columns.withUnsafeMutableBufferPointer {
-      exact_session_column_rects(session, $0.baseAddress, $0.count)
-    }
-    let column = columns.prefix(count).first { $0.visible && $0.column == detail.column }
-    let fits =
-      column.map { row in
-        let frame = CGRect(
-          x: CGFloat(row.x_px), y: 0, width: CGFloat(row.width_px), height: host.bounds.height)
-        return layout(host, body, panel, frame)
-      } ?? false
+    let row = macInspectorColumn(session)
+    let frame = CGRect(
+      x: CGFloat(row.x_px), y: 0, width: CGFloat(row.width_px), height: host.bounds.height)
+    let fits = row.visible && row.column == detail.column && layout(host, body, panel, frame)
     if !fits { retire() }
     size = host.bounds.size
     if fits != (info.column == 3) {
-      if exact_session_attach_inspector(session, info.visit, panel, fits) > 0 { return true }
+      let result = exact_session_attach_inspector(session, info.visit, panel, fits)
+      if result > 0 { return true }
+      if result == -2 {
+        host.routeSheets.retryAttachment()
+        return false
+      }
       retire()
       return false
     }

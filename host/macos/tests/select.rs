@@ -128,7 +128,7 @@ component App:
 }
 
 #[test]
-fn only_a_direct_inspector_plan_links_the_native_split() {
+fn only_an_inspector_plan_links_the_native_split() {
     let config = MacosAppConfig::defaults_for("Window");
     let source = include_str!("mail/inspector.contract");
     let plain = source.replace(" navigationInspector=true", "");
@@ -139,9 +139,18 @@ fn only_a_direct_inspector_plan_links_the_native_split() {
             selected.worker_engine = worker;
             let (_, links) = emit_links(&selected);
             assert!(links.contains("final class MacRouteSheet"));
+            assert_eq!(links.contains("NSSplitViewController"), inspector);
             assert_eq!(
-                links.contains("NSSplitViewController"),
-                inspector && !worker
+                links.contains("exact_worker_attach_inspector"),
+                inspector && worker
+            );
+            assert_eq!(
+                links.contains("exact_worker_inspector_column"),
+                inspector && worker
+            );
+            assert_eq!(
+                links.contains("exact_worker_update_column"),
+                inspector && worker
             );
         }
     }

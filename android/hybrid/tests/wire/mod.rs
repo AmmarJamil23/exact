@@ -49,6 +49,7 @@ pub struct Node {
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
+    pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
     pub children: Vec<u32>,
@@ -224,6 +225,11 @@ impl Mirror {
                 node.pointer_none = (node.text_flags & 32) != 0;
                 node.opacity = Some(r.f32());
                 r.take(1 + 2);
+                node.max_lines = if node.text_flags & 0xc0 == 0x80 {
+                    r.u32()
+                } else {
+                    u32::from(node.text_flags & 0x40 != 0)
+                };
             }
             if mask & MASK_CLIP != 0 {
                 let on = r.u8() != 0;

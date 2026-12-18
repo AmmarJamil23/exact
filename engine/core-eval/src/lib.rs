@@ -1001,7 +1001,9 @@ pub fn lower_selected(
     mut choose: impl FnMut(Opcode, Option<exact_plan::Stdlib>) -> Option<Handler>,
 ) -> Result<Vec<Step>, String> {
     let mut r = Reader::new(bytes);
-    let mut steps = Vec::new();
+    // A literal or direct load followed by Return needs exactly two steps.
+    // Avoid growing to four and then shrinking every such mounted binding.
+    let mut steps = Vec::with_capacity(if bytes.len() <= 10 { 2 } else { 0 });
     let mut jumps = Vec::new();
     while !r.is_empty() {
         push_step(&mut r, &mut steps, &mut jumps, &mut choose)?;

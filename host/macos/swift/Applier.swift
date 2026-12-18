@@ -135,7 +135,6 @@ extension SessionView {
   var rowRecycleAllowed: Bool {
     !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
   }
-
   // Only inherited input and accessibility changed. Leave the content and frame alone.
   private func applyInheritedState(_ id: UInt32, _ snapshot: Snapshot) -> Bool {
     guard let view = views[id], !macHeaderCovered(snapshot, id) else { return false }
@@ -143,7 +142,8 @@ extension SessionView {
       let node = snapshot.node(id)
     {
       // The default glass interaction follows the pressable owner's enabled state.
-      if macosHasMaterial && box.isPressable && box.subviews.first.map(isAppBackdropSubview) == true
+      if macosHasMaterial && box.isPressable,
+        let _: ExactSceneMaterial = snapshot.row(id, .material)
       {
         return false
       }

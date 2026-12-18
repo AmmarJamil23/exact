@@ -13,13 +13,17 @@ routes nav:
       info "/detail/info" detents="large"
 component App:
   resource chain = exactNativeChain("inspector-probe") as shape Chain
+  state rows = range(80)
   state selection = "Map"
+  state lines = 12
   action enter:
     nav = push(nav, "/detail")
   action inspect:
     nav = push(nav, "/detail/info")
   action pop:
     nav = back(nav)
+  action extend:
+    lines = max(20, lines + 1)
   action change:
     selection = "Activities"
   view:
@@ -30,15 +34,24 @@ component App:
             header:
               h2 "Library"
             button "Open" press=enter testId="enter"
+            list virtualized=true listStyle="none" width=210 height=160 estimated-item-height=40:
+              for i in rows key=`r${i}`:
+                row height=40:
+                  text `Item ${i}`
         if e.name == "detail":
           column navigationKey=`${e.id}` testId="detail" position="absolute" inset=0:
             header:
               h2 "Detail"
             button "Inspect" press=inspect testId="inspect"
         if e.name == "info":
-          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true testId="panel" position="absolute" inset=0:
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true -exact-safe-area-ignore="container bottom" navigationScroll="info-list" testId="panel" position="absolute" inset=0:
+            button "Append" press=extend testId="append"
             button "Select" press=change testId="choose"
             text selection testId="selection"
             button "Close" press=pop testId="close-panel"
             column id="inspector-probe" width=4 height=8
             text `${round(firstTop(chain))},${round(relationTop(chain, "window"))}` testId="reported"
+            list id="info-list" listStyle="none" flex=1 min-height=0 testId="reader":
+              for i in range(lines) key=`row${i}`:
+                row height=40:
+                  text `Line ${i}`

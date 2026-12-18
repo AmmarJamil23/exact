@@ -865,7 +865,7 @@ use worker_text::ContextStyledMeasure;
 pub use worker_text::{WorkerCtxCreate, WorkerCtxDrop, WorkerPlainMeasure, WorkerStyledMeasure};
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
+/// Transient bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
 /// execute exclusively on the worker thread (zero global state, `P12`).
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(

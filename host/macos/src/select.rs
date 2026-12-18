@@ -160,6 +160,7 @@ selected_plan! {
     window_commands: true,
     page_zoom: true,
     nav_chrome: true,
+    navigation_scroll: true,
     header_search: true,
     hrefs: true,
     drag_links: true,
@@ -841,6 +842,9 @@ pub(crate) fn select_with_modules(
         page_zoom,
         window_commands: exact_core_link::plan_uses_window_commands(plan),
         nav_chrome,
+        navigation_scroll: nav_chrome
+            && scroll
+            && (viewport || plan_uses_prop(plan, PropId::NavigationScroll)),
         header_search: nav_chrome && field && selection::header_search(plan),
         hrefs,
         drag_links: selection::drag_links(plan),

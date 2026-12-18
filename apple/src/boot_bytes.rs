@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 pub struct BootBytes(Storage);
 
 enum Storage {
+    Borrowed(&'static [u8]),
     Heap(Vec<u8>),
     #[cfg(target_os = "macos")]
     Mapped(Mapping),
@@ -13,6 +14,9 @@ enum Storage {
 
 impl From<&[u8]> for BootBytes {
     fn from(bytes: &[u8]) -> Self {
+        if let Some(bundle) = crate::bundled_plan(bytes) {
+            return Self(Storage::Borrowed(bundle));
+        }
         #[cfg(target_os = "macos")]
         if bytes.len() >= 1024 * 1024 {
             if let Some(mapping) = Mapping::copy(bytes) {
@@ -27,6 +31,7 @@ impl core::ops::Deref for BootBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match &self.0 {
+            Storage::Borrowed(bytes) => bytes,
             Storage::Heap(bytes) => bytes,
             #[cfg(target_os = "macos")]
             // SAFETY: copy initialized the entire mapping. Only Drop unmaps it.
