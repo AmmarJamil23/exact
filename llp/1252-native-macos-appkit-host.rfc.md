@@ -879,6 +879,15 @@ even if a separate layout already moved its last row above a new
 bottom inset. Check both orders with 32 points of bottom clearance
 and readers inside and at the four-point follow threshold.
 
+A collapsing header can make a list shorter even as rows arrive. Use
+the row count and the change in top padding to recognize that append.
+During a gesture let AppKit clamp the clip. Keep the original row
+through consecutive appends and cancel the saved position on movement.
+On release an opted-in reader within tolerance follows the new last
+row even when the range is unchanged. Otherwise keep the old row.
+Check a 32-point header with one, two and three new 16-point rows,
+at the end and two and four points away.
+
 The two Mac scroll action tests swap 24 points of padding between the
 ends, reveal a distant key and remove the padding. Check the position
 and signed offset in every scroll callback. The navigation inset test
@@ -999,6 +1008,8 @@ The clip view owns the legal bounds. Its resting origin includes negative leadin
 AppKit can lay out the resized document before receiving its new padding. Keep the reader off the temporary end while the clip and document both supply clearance. At settlement compare the extent change with the change in padding on each axis. Padding alone keeps the last item visible. Growth beyond that padding keeps the previous document point. For a keyed list retain its row placement decision.
 
 In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`, start at (600, 600) in a 320 by 200 pane. Give it 84 points of right clearance and 32 below. Padding alone moves the end to (684, 632). Append 80 points of cards and 60 of rows in the same update. The range reaches (764, 692) and the reader stays at (600, 600), as in an automatically adjusted AppKit scroll view. If native layout already moved the reader before the append, keep that position instead. Check fixed minimums independently and repeat the report without another inset write.
+
+Count an unchanged extent as zero growth when comparing it with a change in padding. For a 320 by 200 pane, release 84 points on the left and 32 at the top, then add that much content. The document with padding stays 1004 by 832. The offset moves from (684, 632) to (600, 600) to preserve the same item. Compare both axes separately and together with a plain scroll view after AppKit lays out the released edges.
 
 A resized pane can reach under a fixed control while the document's padding and credit stay unchanged. When the host handles the inset, reconcile the view's safe area before releasing the saved clip position. Check both orders of AppKit layout and navigation refresh (LLP 1263 R67). Keep the reader at (91, 91) through a temporary limit of (38, 38) and report the final range of (122, 122) once. A subsequent append alone leaves the position and inset values untouched.
 

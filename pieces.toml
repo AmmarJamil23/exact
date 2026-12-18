@@ -3913,6 +3913,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [10, "Keep the AppKit reading row through appends that replace header padding during a gesture (LLP 1252 D3)."],
   [21, "Distinguish content growth from each axis’s padding and credit during AppKit layout (LLP 1252 D3)."],
   [-11, "Use Core’s opening fit check for both AppKit session modes (LLP 1252 D3)."],
   [250, "Apply signed presentations and observe fresh query and canvas results in the running window (LLP 1231.000 D30)."],

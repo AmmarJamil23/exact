@@ -540,6 +540,117 @@ MainActor.assumeIsolated {
   }
 }
 
+// Cards and rows can replace the space vacated by a sidebar and a header
+// without changing the document size. Compare the same item in both views.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let size = CGSize(width: 920, height: 800)
+  let zero = NSEdgeInsets()
+  for (left, top): (CGFloat, CGFloat) in [(84, 0), (0, 32), (84, 32)] {
+    let band = NSEdgeInsets(top: top, left: left, bottom: 0, right: 0)
+    pane.additionalSafeAreaInsets = band
+    let native = NSScrollView(frame: frame)
+    native.documentView = FlippedDocumentView(frame: CGRect(origin: .zero, size: size))
+    native.automaticallyAdjustsContentInsets = true
+    let page = SceneScrollView(nodeId: 34, frame: frame)
+    pane.addSubview(native)
+    pane.addSubview(page)
+    defer {
+      page.removeFromSuperview()
+      native.removeFromSuperview()
+    }
+    let filled = CGSize(width: size.width + left, height: size.height + top)
+    page.updateExtent(filled)
+    page.setNavigationInsets(primary: true, creditLimit: band, padding: band, readsInset: true)
+    pane.layoutSubtreeIfNeeded()
+    let end = CGPoint(x: 600 + left, y: 600 + top)
+    for clip in [native.contentView, page.contentView] {
+      clip.scrollToPosition(end)
+      precondition(clip.scrollPosition == end)
+    }
+    pane.additionalSafeAreaInsets = zero
+    pane.layoutSubtreeIfNeeded()
+    native.documentView!.frame.size = filled
+    page.updateExtent(filled)
+    page.setNavigationInsets(primary: true, creditLimit: zero, padding: zero, readsInset: true)
+    pane.layoutSubtreeIfNeeded()
+    let expected = native.contentView.scrollPosition
+    precondition(expected == CGPoint(x: 600, y: 600))
+    let clip = page.contentView
+    precondition(clip.scrollRange == native.contentView.scrollRange)
+    precondition(
+      clip.scrollPosition == expected,
+      "gallery: released \(band) at fixed size, expected \(expected), got \(clip.scrollPosition)")
+  }
+}
+
+// A 32-point header can collapse as one, two or three 16-point rows arrive.
+// Only the follow policy can ask to move from the old last row to a new one.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 320, 200)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let center = NotificationCenter.default
+  enum Change: CaseIterable { case idle, live, appendAgain, moveAway }
+  for change in Change.allCases {
+    for slack in [0.0, 4] {
+      for rows in 1...3 {
+        for distance in (change == .moveAway ? [0.0] : [0.0, 2, 4]) {
+          let host = SessionView()
+          let list = SceneScrollView(nodeId: 8, frame: frame)
+          host.views[8] = list
+          host.snapshot?.childIds[8] = [111]
+          list.host = host
+          host.endSlack = slack
+          pane.addSubview(list)
+          defer { list.removeFromSuperview() }
+          func show(_ count: Int, top: CGFloat) {
+            let edges = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+            pane.additionalSafeAreaInsets = edges
+            pane.layoutSubtreeIfNeeded()
+            host.rowCount = count
+            host.snapshot?.frames[111] = NSMakeRect(0, top, 320, 16)
+            list.updateExtent(CGSize(width: 320, height: CGFloat(count * 16) + top))
+            list.setNavigationInsets(
+              primary: true, creditLimit: edges, padding: edges, readsInset: true)
+            pane.layoutSubtreeIfNeeded()
+          }
+          show(50, top: 32)
+          let start = 632 - distance
+          list.contentView.scrollToPosition(CGPoint(x: 0, y: start))
+          if change != .idle {
+            center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+          }
+          show(50 + rows, top: 0)
+          var end = Double(600 + rows * 16)
+          precondition(list.mainAxis().maximum == end)
+          if change != .idle {
+            precondition(list.mainAxis().offset == min(start, end))
+            if change == .appendAgain {
+              show(51 + rows, top: 0)
+              end += 16
+              precondition(list.mainAxis().offset == min(start, end - 16))
+            }
+            if change == .moveAway {
+              list.contentView.scrollToPosition(CGPoint(x: 0, y: 440))
+            }
+            center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+          }
+          let expected = change == .moveAway ? 440 : (distance < slack ? end : 600 - distance)
+          precondition(
+            list.mainAxis().offset == expected,
+            "After \(change) with \(rows) new rows, slack \(slack), distance \(distance), expected \(expected), got \(list.mainAxis().offset)"
+          )
+        }
+      }
+    }
+  }
+}
+
 // A sheet can gain a bottom inset in the same turn that adds rows.
 MainActor.assumeIsolated {
   let frame = NSMakeRect(0, 0, 320, 200)

@@ -208,6 +208,7 @@ final class SceneScrollView: NSScrollView {
   fileprivate var measuredPort: CGSize = .zero
   private struct ListPosition {
     let generation: UInt32
+    let rows: Int
     let offset, limit, bottom: CGFloat
     let following: Bool
   }
@@ -451,7 +452,7 @@ final class SceneScrollView: NSScrollView {
     let offset = min(range.height, max(0, origin - range.minY))
     guard following || (mayClamp && offset > 0) else { return nil }
     return ListPosition(
-      generation: anchor.generation, offset: offset, limit: range.height,
+      generation: anchor.generation, rows: listRowCount, offset: offset, limit: range.height,
       bottom: contentView.contentInsets.bottom, following: following)
   }
 
@@ -462,7 +463,7 @@ final class SceneScrollView: NSScrollView {
     let offsetY, visibleTop: CGFloat
     let left, top: Bool
     var right, bottom: Bool
-    var extentChange: CGSize?
+    var extentChange = CGSize.zero
 
     @MainActor init(_ scroll: SceneScrollView, following: Bool? = nil) {
       let clip = scroll.contentView
@@ -641,17 +642,15 @@ final class SceneScrollView: NSScrollView {
     guard let previous, var saved else { return }
     let left = documentPadding.left - previous.left
     let top = documentPadding.top - previous.top
-    // A pending measurement can temporarily include both the new padding and
-    // the old clip inset. Keep the reader off that temporary end. A change
-    // in credit alone still pins the end under fixed padding.
-    if let change = saved.extentChange {
-      let right = documentPadding.right - previous.right
-      let bottom = documentPadding.bottom - previous.bottom
-      let fixedX = creditChanged.x && left == 0 && right == 0
-      let fixedY = creditChanged.y && top == 0 && bottom == 0
-      if !fixedX && change.width > left + right { saved.right = false }
-      if !fixedY && listAnchor == nil && change.height > top + bottom { saved.bottom = false }
-    }
+    let right = documentPadding.right - previous.right
+    let bottom = documentPadding.bottom - previous.bottom
+    // New items can replace leading padding at unchanged document size.
+    // Only a change in credit under fixed padding still pins a growing end.
+    let fixedX = creditChanged.x && left == 0 && right == 0
+    let fixedY = creditChanged.y && top == 0 && bottom == 0
+    let change = saved.extentChange
+    if !fixedX && change.width > left + right { saved.right = false }
+    if !fixedY && listAnchor == nil && change.height > top + bottom { saved.bottom = false }
     let range = contentView.scrollRange
     func resolve(_ value: CGFloat, _ start: Bool, _ end: Bool, _ low: CGFloat, _ high: CGFloat)
       -> CGFloat
@@ -800,7 +799,10 @@ final class SceneScrollView: NSScrollView {
     guard let start = listAnchor.liveStart, start.insets != current else {
       return pendingShift
     }
-    guard pendingPosition?.following != true, start.reading,
+    // An append makes the old end a reading position until the user moves.
+    let wasLastRow =
+      pendingPosition.map { $0.rows < listRowCount && $0.offset == $0.limit } ?? false
+    guard pendingPosition?.following != true, start.reading || wasLastRow,
       (pendingPosition?.offset ?? contentView.scrollPosition.y) > start.insets.gap,
       pendingPosition != nil || contentView.bounds.minY < contentView.scrollRange.maxY
     else { return 0 }
@@ -852,7 +854,7 @@ final class SceneScrollView: NSScrollView {
     let original = pendingPosition
     if let original, let host, host.snapshot?.node(nodeId)?.generation == original.generation {
       if original.following, shift == 0,
-        original.limit != contentView.scrollRange.height
+        original.rows != listRowCount || original.limit != contentView.scrollRange.height
           || original.bottom != contentView.contentInsets.bottom
       {
         if let session = host.session, appListPlacement(session, nodeId, nil, nil) == listRowCount {
@@ -936,6 +938,7 @@ final class SceneScrollView: NSScrollView {
     let rows = host?.session.map { appListPlacement($0, nodeId, &shift, &endSlack) } ?? 0
     let previous = listAnchor?.generation
     var paddingChanged = false
+    var replacesPadding = false
     if rows > 0 || endSlack > 0, let snapshot = host?.snapshot,
       let generation = snapshot.node(nodeId)?.generation
     {
@@ -947,6 +950,7 @@ final class SceneScrollView: NSScrollView {
       if let listAnchor, listAnchor.generation == generation {
         pendingShift += shift - listAnchor.shift
         paddingChanged = top != listAnchor.top
+        replacesPadding = rows > listRowCount && top < listAnchor.top
         next.liveStart = listAnchor.liveStart
         if paddingChanged, next.liveStart == nil, isLiveScrolling || !primary {
           let start = readingStart(listAnchor.top)
@@ -970,8 +974,14 @@ final class SceneScrollView: NSScrollView {
     let continued = rows > 0 && previous != nil && previous == listAnchor?.generation
     let sameCount = continued && rows == listRowCount
     let follows = continued && endSlack > 0
+    // A collapsing header can clamp the clip before release. Keep the
+    // original reader through consecutive appends until the user moves.
+    let reading = continued && rows > listRowCount && pendingPosition?.following == false
+    if !sameCount && !follows && !reading { pendingPosition = nil }
+    if isLiveScrolling, replacesPadding, pendingPosition == nil {
+      pendingPosition = listPosition(sameCount: false, mayClamp: true)
+    }
     listRowCount = rows
-    if !sameCount && !follows { pendingPosition = nil }
     let correction = isLiveScrolling ? 0 : pendingShift
     if prev != target || correction != 0 || paddingChanged {
       let position = contentView.scrollPosition
@@ -980,7 +990,7 @@ final class SceneScrollView: NSScrollView {
         pendingPosition = listPosition(sameCount: true, mayClamp: true)
       }
       // Only an opted-in list follows a changed row count or its first overflow.
-      let growingList = continued && target.height > prev.height
+      let growingList = continued && (target.height > prev.height || replacesPadding)
       let end = growingList && (sameCount || follows) ? listPosition(sameCount: sameCount) : nil
       if primary && !isLiveScrolling {
         beforeResize = ClipPosition(self, following: growingList ? end != nil : nil)
