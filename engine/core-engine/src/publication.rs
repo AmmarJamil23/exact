@@ -49,7 +49,7 @@ pub(super) struct Sites<const SELECT: u32> {
     pub native_views: bool,
     #[cfg(exact_native)]
     pub field_policy: bool,
-    #[cfg(exact_native)]
+    #[cfg(not(exact_core_no_std))]
     pub focus_bubbles: bool,
     #[cfg(exact_native)]
     pub hover: bool,
@@ -133,9 +133,9 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             authored.push(Self::kind(plan, s, None, hidden_text).map_err(fault)?);
         }
-        #[cfg(exact_native)]
+        #[cfg(not(exact_core_no_std))]
         let has = |key: &str| _uses.contains_key(key);
-        #[cfg(exact_native)]
+        #[cfg(not(exact_core_no_std))]
         let focus_bubbles = has("handlers.event.focusin") || has("handlers.event.focusout");
         #[cfg(exact_native)]
         let navigation =
@@ -184,7 +184,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             submit: false,
             #[cfg(exact_native)]
             native_views: has("node.NativeView"),
-            #[cfg(exact_native)]
+            #[cfg(not(exact_core_no_std))]
             focus_bubbles,
             #[cfg(exact_native)]
             field_policy: focus_bubbles
@@ -952,6 +952,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,
@@ -1269,6 +1270,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),

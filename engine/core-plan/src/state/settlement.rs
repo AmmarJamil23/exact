@@ -87,7 +87,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             paint_rows,
-            state.region.as_ref().and_then(|r| r.links.descriptions),
+            state.region.as_ref().and_then(|r| r.descriptions),
         );
         let mut refusal = None;
         let mut turn_did_reset = false;
@@ -563,27 +563,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             changed.insert(cell(&self.plan, resource, ResourcePart::Value));
                         }
                     }
-                    let base = region.links.kept.map(|links| rows::Program {
-                        page_append: if const { DATA && SELECT & crate::PAGINATED != 0 }
-                            && !self.plan.resource_pages.is_empty()
-                            && !questions.is_empty()
-                        {
-                            Some(append::appended)
-                        } else {
-                            None
-                        },
-                        member_questions: if DATA && !questions.is_empty() {
-                            state.data.as_deref().map(|book| (book, &questions))
-                        } else {
-                            None
-                        },
-                        links,
-                        program: region.program::<SELECT>(),
-                        theme: state.theme,
-                        positions: region.positions,
-                        publish: &publish_row,
-                        hook: None,
-                        enclosing: &[],
+                    let base = region.kept_links.map(|links| {
+                        let mut program = rows::Program::new(
+                            state,
+                            links,
+                            region.program::<SELECT>(),
+                            region.positions,
+                            &publish_row,
+                        );
+                        if DATA && !questions.is_empty() {
+                            program.member_questions =
+                                state.data.as_deref().map(|book| (book, &questions));
+                            if const { SELECT & crate::PAGINATED != 0 }
+                                && !self.plan.resource_pages.is_empty()
+                            {
+                                program.page_append = Some(append::appended);
+                            }
+                        }
+                        program
                     });
                     let sites = windows.map(|windows| {
                         core::cell::RefCell::new(windows.sites(
@@ -618,12 +615,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 &region.live,
                                 outer,
                             )
-                            .map_err(|e| match e {
-                                rows::Failure::Trap(e) => {
-                                    refuse(region_refusal(&self.plan, e), CoreFault::InvalidPlan)
-                                }
-                                rows::Failure::Fault(f) => f,
-                            })?
+                            .map_err(|e| region_fault(&self.plan, e, &mut refuse))?
                             .map(|patch| (*k, patch)),
                             _ => None,
                         };
@@ -644,7 +636,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                     .render_whole::<DATA, SELECT>(
                                         &self.plan,
                                         program.as_ref(),
-                                        state.theme,
                                         &mut image,
                                         outer,
                                         turn,

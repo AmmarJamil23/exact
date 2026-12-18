@@ -13,14 +13,6 @@ struct PixelGrid {
     let dy = CGFloat(new.y) - CGFloat(old.y)
     return snap(dx) != dx || snap(dy) != dy
   }
-  // Snap in scene coordinates before converting to the document's local space.
-  @MainActor func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
-    var rect = snapRect(frame, origin: origin)
-    if macosCanShiftDocument, macScrollDocumentNode(parent) != nil {
-      rect.origin.y += parent.bounds.minY
-    }
-    return rect
-  }
   func snapRect(_ frame: CGRect, origin: CGPoint) -> CGRect {
     // Placement already includes the local offset in the absolute origin.
     let x0 = snap(origin.x)
@@ -46,7 +38,7 @@ func includeMacOwners(
     var foundButton = false
     while at >= 0 {
       let aid = UInt32(at)
-      // Each path needs only its nearest button but every enclosing scroll and select.
+      // Each path needs only its nearest native button but every enclosing scroll and select.
       // A sibling can reach this ancestor without passing through the same button.
       if shared,
         foundButton ? !aboveButton.insert(aid).inserted : !seekingButton.insert(aid).inserted
@@ -59,6 +51,8 @@ func includeMacOwners(
         if isFormControlSceneKind(pn.kind) && pn.kind == SceneKind.select.rawValue {
           set.insert(aid)
         }
+        // Custom buttons and links can take their accessible name from descendant text.
+        if pn.kind == SceneKind.pressable.rawValue { set.insert(aid) }
         if !foundButton && pn.kind == SceneKind.button.rawValue {
           set.insert(aid)
           foundButton = true
@@ -243,7 +237,7 @@ extension SessionView {
     var placementSet = Set<UInt32>()
     var movedParents = Set<UInt32>()
     var changedColumns: [UInt32] = []
-    var shifts: [UInt32: (dy: CGFloat, rows: [UInt32])] = [:]
+    var motion = MacDocumentMotion()
     var extentTriggers = Set<UInt32>()
     var scrollExtentDirty = Set<UInt32>()
     let grid = PixelGrid(scale: textScale)
@@ -342,20 +336,8 @@ extension SessionView {
         }
         guard let before else { continue }
         if before.generation != row.generation { transitions.placing(self, snapshot, row.node) }
-        if macosCanShiftDocument, !newScale, before.y != row.y,
-          row.kind == SceneKind.box.rawValue || row.kind == SceneKind.button.rawValue
-            || row.kind == SceneKind.pressable.rawValue || row.kind == SceneKind.text.rawValue,
-          (before.generation, before.kind, before.flags, before.x, before.width, before.height)
-            == (row.generation, row.kind, row.flags, row.x, row.width, row.height),
-          !grid.changesAlignment(from: before, to: row),
-          let doc = views[row.node]?.superview, let port = macScrollDocumentNode(doc),
-          snapshot.parent(row.node) == Int64(port), sameChildren,
-          row.children_count > 0 || snapshot.firstChild(row.node) == nil
-        {
-          let dy = CGFloat(row.y) - CGFloat(before.y)
-          if (shifts[port]?.dy ?? dy) == dy {
-            shifts[port, default: (dy, [])].rows.append(row.node)
-          }
+        if !newScale && sameChildren && before.y != row.y {
+          motion.collect(self, snapshot, before, row, grid)
         }
         let changed = before.flags ^ row.flags
         if changed & SceneFlag.authoredInert != 0 { inertRoots.append(row.node) }
@@ -370,6 +352,7 @@ extension SessionView {
     }
     restoreMacCovers(self, snapshot, revision, &inertRoots)
     restoreMacScaleVisibility(self, snapshot, revision)
+    let positions = ScrollPositionWrites(revision, snapshot)
     accessibilityRoots += try snapshot.apply(revision)
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
     let changedRoots = routeRoots.update(self, snapshot, revision)
@@ -435,21 +418,7 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
-      // Only a complete set of direct rows can move the document coordinate system.
-      // Merge side-table updates afterwards so controls still receive content changes.
-      if macosCanShiftDocument && resnapRoots.isEmpty {
-        for (port, shift) in shifts {
-          guard shift.rows.count > 1, snapshot.childCount(port) == shift.rows.count,
-            let scroll = views[port], let doc = macScrollDocumentContainer(scroll),
-            snapshot.node(port)?.kind == SceneKind.scroll.rawValue,
-            doc.subviews.count == shift.rows.count,
-            shift.rows.allSatisfy({ snapshot.parent($0) == Int64(port) })
-          else { continue }
-          doc.setBoundsOrigin(CGPoint(x: 0, y: doc.bounds.minY - shift.dy))
-          set.subtract(shift.rows)
-          set.insert(port)
-        }
-      }
+      if resnapRoots.isEmpty { motion.apply(self, snapshot, &set) }
       set.formUnion(changedRoots)
       for id in changedColumns where snapshot.node(id) != nil { set.insert(id) }
       set.formUnion(revision.presented)
@@ -675,6 +644,7 @@ extension SessionView {
     }
     syncMacTabs(self, snapshot, placementIds)
     syncMacWorkspace(self, snapshot, whole, touched, removed, revision)
+    positions.apply(self, revision, touched)
     drainMacWorldCommands(self)
 
     for id in newlyMountedIds {
