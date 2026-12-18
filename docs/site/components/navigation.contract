@@ -1,0 +1,88 @@
+use Page, Nav, Link, NavTab, NavGroup, NavItem, VersionNav from "./shapes.contract"
+
+data site: Nav from "../content/nav.json"
+data latestPages: Page[] from "../content/pages-latest.json"
+data archivedLearnPages: Page[] from "../content/pages-archived-learn.json"
+data archivedRecipePages: Page[] from "../content/pages-archived-recipes.json"
+data archivedRefPages: Page[] from "../content/pages-archived-reference.json"
+data archivedOtherPages: Page[] from "../content/pages-archived-other.json"
+
+fn stripHash(url: string) -> string = match first(url.split("#")) { case some(p) => p, case none => url }
+
+fn cleanPath(url: string) -> string = match first(stripHash(url).split("?")) { case some(p) => p, case none => stripHash(url) }
+
+fn versionTabs(nav: Nav, version: string) -> NavTab[] = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.tabs, case none => nav.tabs }
+
+fn versionGroups(nav: Nav, version: string) -> NavGroup[] = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.groups, case none => nav.groups }
+
+fn archivedLabelOf(nav: Nav, version: string) -> string = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.label, case none => "" }
+
+fn currentSlug(path: string, version: string) -> string = version == "latest" ? (cleanPath(path).startsWith("/docs/") ? cleanPath(path).slice(5) : "") : (cleanPath(path).startsWith(`/docs/${version}/`) ? cleanPath(path).slice(6 + version.length) : "")
+
+fn latestSwitchHref(nav: Nav, path: string, currentVersion: string) -> string = currentSlug(path, currentVersion) != "" && nav.latestSlugs.includes(currentSlug(path, currentVersion)) ? `/docs${currentSlug(path, currentVersion)}` : "/docs/start"
+
+fn archivedSwitchHref(target: VersionNav, path: string, currentVersion: string) -> string = currentSlug(path, currentVersion) != "" && target.slugs.includes(currentSlug(path, currentVersion)) ? `${target.prefix}${currentSlug(path, currentVersion)}` : target.fallback
+
+fn groupHasCurrent(parent: NavItem, items: NavItem[], current: string) -> bool = parent.route == current || items.filter(c => c.parent == parent.route && c.route == current).length > 0
+
+fn overviewItem(parent: NavItem) -> NavItem = NavItem(id=`${parent.id}-overview`, title="Overview", href=parent.href, route=parent.route, depth=1, parent=parent.route, children=0)
+
+fn sentenceCase(s: string) -> string = s.startsWith("app.json") ? s : `${s.slice(0, 1).toUpperCase()}${s.slice(1)}`
+
+fn sidebarLabel(title: string) -> string = title.startsWith("Recipe: ") ? sentenceCase(title.slice(8)) : (title.startsWith("Start here: ") ? sentenceCase(title.slice(12)) : (title.startsWith("Contract: ") ? sentenceCase(title.slice(10)) : title))
+
+fn groupHeading(g: NavGroup, groups: NavGroup[]) -> string = g.tab == "learn" && g.title == "Learn" ? "Contract" : (groups.filter(x => x.tab == g.tab).length > 1 ? g.title : "")
+
+fn emptyPage() -> Page = Page(
+  slug="notfound",
+  version="latest",
+  tab="home",
+  path="",
+  canonical="",
+  movedFrom=[],
+  section="",
+  crumbs=[],
+  title="Page Not Found",
+  headTitle="Page Not Found",
+  description="No page of the Exact docs is at this address.",
+  updated="",
+  prev=Link(title="", href=""),
+  next=Link(title="", href=""),
+  editUrl="",
+  feedbackUrl="",
+  markdownPath="",
+  markdownUrl="",
+  claudeUrl="",
+  claudeCodeUrl="",
+  chatgptUrl="",
+  codexUrl="",
+  cursorUrl="",
+  t3Url="",
+  grokUrl="",
+  metaUrl="",
+  blocks=[],
+  toc=[]
+)
+
+members App:
+  derive matchedPage = (current.name.startsWith("docsExact2Learn")
+    ? archivedLearnPages.find(p => p.slug == current.name)
+    : (current.name.startsWith("docsExact2Recipes") || current.name.startsWith("exact2Recipe"))
+      ? archivedRecipePages.find(p => p.slug == current.name)
+      : current.name.startsWith("docsExact2Reference")
+        ? archivedRefPages.find(p => p.slug == current.name)
+        : latestPages.find(p => p.slug == current.name))
+  derive page = match matchedPage {
+    case some(p) => p,
+    case none => match archivedOtherPages.find(p => p.slug == current.name) {
+      case some(p) => p,
+      case none => emptyPage()
+    }
+  }
+  derive missing = current.name == "notfound" || page.slug == "notfound"
+  derive isPlaceholder = current.name == "home"
+  derive isHome = current.name == "docs"
+  derive activeVersion = (page.version == "" ? "latest" : page.version)
+  derive activeTabs = versionTabs(site, activeVersion)
+  derive activeGroups = versionGroups(site, activeVersion)
+  derive tab = (page.tab == "" ? "home" : page.tab)

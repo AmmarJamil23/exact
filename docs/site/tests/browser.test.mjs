@@ -476,6 +476,10 @@ test('copying delivers the agent prompt and the current article after navigation
     });
   });
   await visit(page, '/docs/agents');
+  const body = page.getByTestId('agent-prompt-text');
+  expect(await body.isVisible()).toBe(false);
+  await page.getByTestId('agent-prompt-toggle').click();
+  expect(await body.isVisible()).toBe(true);
   await page.getByTestId('agent-prompt-copy').click();
   await page.waitForFunction(() => window.clipboardWrites.length === 1);
   const prompt = await page.evaluate(() => window.clipboardWrites[0]);
@@ -487,6 +491,7 @@ test('copying delivers the agent prompt and the current article after navigation
   await page.getByTestId('copy-markdown').click();
   await page.waitForFunction(() => window.clipboardWrites.length === 2);
   expect(await page.evaluate(() => window.clipboardWrites[1])).toContain('# Agent resources');
+  expect(await page.getByTestId('copy-markdown').innerText()).toBe('Copied');
 
   await page.getByTestId('nav-startHereSite').click();
   await page.waitForSelector('html[data-boot-ms]');
@@ -498,6 +503,30 @@ test('copying delivers the agent prompt and the current article after navigation
   expect(markdown).toContain('# Build a website');
   expect(markdown).toContain('## Routes with parameters');
   expect(markdown).not.toContain('# Agent resources');
+}));
+
+test('copying a prompt again restarts its confirmation and restores the label', () => withPage({}, async page => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async text => { window.copiedText = text; } },
+    });
+  });
+  await page.clock.install({ time: 0 });
+  await visit(page, '/docs/agents');
+  await page.clock.pauseAt(60000);
+  const prompt = page.getByTestId('agent-prompt-copy');
+  const link = page.getByTestId('copy-link');
+  await link.click();
+  expect(await page.evaluate(() => window.copiedText)).toBe(page.url());
+  expect(await link.innerText()).toBe('Copied');
+  await prompt.click();
+  expect(await link.innerText()).toBe('Copy link');
+  await page.clock.runFor(1500);
+  await prompt.click();
+  await page.clock.runFor(1799);
+  expect(await prompt.innerText()).toBe('Copied');
+  await page.clock.runFor(1);
+  expect(await prompt.innerText()).toBe('Copy prompt');
 }));
 
 const headTags = page => page.evaluate(() => [...document.head.children].filter(tag => tag.localName !== 'style').map(tag => tag.outerHTML).sort());
@@ -691,6 +720,9 @@ test('the home page copies the start prompt, and the whole setup prompt from its
   await setup.getByTestId('copy').click();
   await page.waitForFunction(previous => window.copiedText !== previous, guide);
   expect(await page.evaluate(() => window.copiedText)).toBe(setupPrompt);
+  await setup.getByTestId('setup-more').click();
+  expect(await setup.getByTestId('setup-prompt-full').isVisible()).toBe(true);
+  expect(await setup.getByTestId('setup-more').innerText()).toBe('Show less');
 }));
 
 registerAgentPillTests({ visit, withPage });
@@ -725,6 +757,17 @@ registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTag
 test('Open in AI uses the public page or its repository source', () => withPage({}, async page => {
   await visit(page, '/docs/start-site');
   await page.getByTestId('actions').click();
+  const choices = page.getByTestId('actions-menu').locator('[data-testid^="open-"]');
+  expect(await choices.evaluateAll(items => items.map(item => item.dataset.testid).sort())).toEqual([
+    'open-chatgpt',
+    'open-claude',
+    'open-claude-code',
+    'open-codex',
+    'open-cursor',
+    'open-grok',
+    'open-meta',
+    'open-t3',
+  ]);
   const href = await page.getByTestId('open-chatgpt').getAttribute('href');
   const prompt = new URL(href).searchParams.get('q');
   if (site.origin) expect(prompt).toContain(site.origin + '/docs/start-site.md');
@@ -771,6 +814,25 @@ test('search groups hits by section, each page with its description or matching 
   expect(await page.getByTestId('search-hit-1-page').innerText()).toContain('Create a Rust game and simulate it one tick at a time.');
   expect(await page.getByTestId('search-hit-1').getAttribute('href')).toBe('/docs/learn/games#the-loop');
   expect(await page.getByTestId('search-hit-3-page').innerText()).toContain('run exact <verb> --game');
+}));
+
+test('one letter clears suggested pages before Enter can open one', () => withPage({}, async page => {
+  await page.clock.install({ time: 0 });
+  await visit(page, '/docs');
+  await page.getByTestId('search-open').click();
+  await page.getByTestId('search-hit-suggested-startHere').waitFor();
+  expect(await page.getByTestId('search-hits').textContent()).toContain('Get started');
+  expect(await page.getByTestId('search-dialog').innerText()).toContain('Search by');
+  await page.clock.pauseAt(60000);
+  const input = page.getByTestId('search-input');
+  await input.fill('a');
+  await input.press('Enter');
+  expect(await page.getByTestId('search-dialog').isVisible()).toBe(true);
+  expect(await page.getByTestId('search-hint').isVisible()).toBe(true);
+  expect(await page.getByRole('option').count()).toBe(0);
+  expect(await input.getAttribute('aria-expanded')).toBe('false');
+  await input.press('Escape');
+  await page.getByTestId('search-hit-suggested-startHere').waitFor();
 }));
 
 test('Enter on a search hit, and a click on one, open its page and leave Search closed', () => withPage({}, async page => {

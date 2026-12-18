@@ -2,6 +2,103 @@ import { expect, test } from 'bun:test';
 import { ogSiteName, site } from '../constants/site.ts';
 
 export function registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTags, headBecomes, getOrigin }) {
+  test('the home page presents the principles, guide cards and agent resources', () => withPage({}, async page => {
+    await visit(page, '/docs');
+    const principles = page.getByTestId('principles');
+    for (const title of ['Agent native', 'Speed is king', 'Platform native']) {
+      expect(await principles.getByText(title, { exact: true }).isVisible()).toBe(true);
+    }
+    const cards = page.getByTestId('explore-grid').getByRole('link');
+    expect(await cards.evaluateAll(links => links.map(a => a.pathname))).toEqual([
+      '/docs/start', '/docs/start-site', '/docs/learn/contract-for-humans', '/docs/learn/games', '/docs/modules', '/docs/reference/cli',
+    ]);
+    expect(await page.getByTestId('for-agents').locator('a[href="/docs/agents#markdown-pages"]').isVisible()).toBe(true);
+    await page.getByTestId('all-agent-resources').click();
+    await page.waitForURL('**/docs/agents');
+    expect(await page.getByTestId('toc').isVisible()).toBe(true);
+    expect(await page.getByTestId('page-next').count()).toBe(0);
+    await page.getByTestId('page-previous').click();
+    await page.waitForURL('**/docs/migrate');
+    await page.getByTestId('page-next').click();
+    await page.waitForURL('**/docs/agents');
+  }));
+
+  test('a chapter opens its guide group and its breadcrumb leads back to the overview', () => withPage({}, async page => {
+    await visit(page, '/docs/learn/contract-for-humans/values-and-types#records');
+    await headingInView(page, 'h-records');
+    expect(await page.getByTestId('crumb-current').innerText()).toBe('Values and types');
+    for (const id of ['header-rule', 'updated', 'page-previous', 'page-next', 'edit-page', 'toc-active']) {
+      expect(await page.getByTestId(id).isVisible(), id).toBe(true);
+    }
+    const toggle = page.getByTestId('nav-toggle-contractForHumans');
+    const chapter = page.getByTestId('nav-docsLearnContractForHumansValuesAndTypes');
+    expect(await chapter.getAttribute('aria-current')).toBe('page');
+    await toggle.click();
+    expect(await chapter.isVisible()).toBe(false);
+    await toggle.click();
+    expect(await chapter.isVisible()).toBe(true);
+    await page.getByTestId('crumb-Contract: a guide for humans').click();
+    await page.waitForURL('**/docs/learn/contract-for-humans');
+    expect(await page.getByTestId('nav-contractForHumans').getAttribute('aria-current')).toBe('page');
+  }));
+
+  test('phone readers can open search and follow a menu link', () => withPage({ viewport: { width: 390, height: 844 } }, async page => {
+    await visit(page, '/docs');
+    await page.getByTestId('search-bar').click();
+    await page.getByTestId('search-input').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('menu').click();
+    expect(await page.getByTestId('menu-tab-reference').isVisible()).toBe(true);
+    await page.getByTestId('menu-nav-startHereSite').click();
+    await page.waitForURL('**/docs/start-site');
+    expect(await page.getByTestId('site-menu').isVisible()).toBe(false);
+    expect(await page.getByTestId('page-actions').isVisible()).toBe(true);
+  }));
+
+  test('an unknown path suggests related pages', () => withPage({}, async page => {
+    await visit(page, '/missing-website');
+    await page.getByTestId('not-found').waitFor();
+    await page.getByTestId('suggestions').locator('a[href="/docs/start-site"]').waitFor();
+  }));
+
+  test('a negative vote offers the page issue link and a positive vote only thanks the reader', () => withPage({}, async page => {
+    await visit(page, '/docs/start-site/');
+    await page.getByTestId('helpful-yes').click();
+    expect(await page.getByTestId('helpful-thanks').innerText()).toBe('Thanks for the feedback.');
+    expect(await page.getByTestId('helpful-issue').count()).toBe(0);
+    expect(await page.getByTestId('helpful-no').count()).toBe(0);
+    await page.reload();
+    await page.getByTestId('helpful-no').click();
+    const url = new URL(await page.getByTestId('helpful-issue').getAttribute('href'));
+    expect(url.searchParams.get('body')).toContain('/docs/start-site');
+  }));
+
+  test('the component gallery renders article blocks and opens the linked guide', () => withPage({}, async page => {
+    await visit(page, '/dev-components');
+    for (const id of ['filetree', 'step-3', 'callout-note', 'callout-tip', 'callout-warning', 'diff-add', 'diff-del', 'image-caption']) {
+      expect(await page.getByTestId(id).first().isVisible(), id).toBe(true);
+    }
+    expect(await page.getByTestId('code-title').allInnerTexts()).toContain('app.json');
+    const detail = page.getByText('The plan is baked at build', { exact: false });
+    expect(await detail.isVisible()).toBe(false);
+    await page.getByTestId('collapsible-details-0').click();
+    expect(await detail.isVisible()).toBe(true);
+    const tabs = page.getByTestId('terminal');
+    expect(await tabs.nth(0).isVisible()).toBe(true);
+    expect(await tabs.nth(1).isVisible()).toBe(false);
+    await page.getByTestId('tab-tabs-0-1').click();
+    expect(await tabs.nth(1).isVisible()).toBe(true);
+    expect(await tabs.nth(0).isVisible()).toBe(false);
+    await page.getByTestId('image-zoom').click();
+    expect(await page.getByTestId('image-dialog').isVisible()).toBe(true);
+    await page.getByTestId('image-close').click();
+    expect(await page.getByTestId('image-dialog').isVisible()).toBe(false);
+    expect(await page.getByTestId('card-Contract for humans').getAttribute('href')).toBe('/docs/learn/contract-for-humans');
+    await page.getByTestId('card-Start here').click();
+    await page.waitForURL('**/docs/start');
+    await page.getByTestId('h-install-exact').waitFor();
+  }));
+
   test('known moved paths redirect to /docs/... with their redirect banner', () => withPage({}, async page => {
     for (const [from, to] of [
       ['/start-here', '/docs/start'],
