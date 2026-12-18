@@ -14,6 +14,7 @@ use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
 use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Plan};
+use exact_schema::StyleId;
 use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode, HostEnvironment, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1030,27 +1031,21 @@ pub fn container_nodes(plan: &Plan) -> impl Iterator<Item = NodesId> + '_ {
         .chain(plan.component_slots.iter().filter_map(|sl| sl.parent))
 }
 
-// Trimming depends on the first and last baseline of one native label.
-// Inline runs and controls have a different owner for those baselines.
-fn trim_label(plan: &Plan, site: NodesId) -> bool {
+// UIKit takes each run’s paragraph settings from the enclosing label.
+// Selection supports automatic hyphenation but takes over the baselines used for trimming.
+fn owns_paragraph(plan: &Plan, node: &NodesRow, style: StyleId) -> bool {
     use exact_schema::NodeType;
-    let node = plan.node(site);
-    node.node_type == NodeType::Text as u8
-        && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site)
-        && !container_nodes(plan).any(|parent| parent == site)
-        && !ancestor_nodes(plan, node.parent, node.arm)
-            .into_iter()
-            .any(|id| {
-                let parent = plan.node(id);
-                let kind = parent.node_type;
-                parent
-                    .bindings
-                    .iter()
-                    .any(|b| exact_core_plan::selection_binding(plan, &plan.binding(b)))
-                    || kind == NodeType::Control as u8
-                    || kind == NodeType::Text as u8
-                    || kind == NodeType::TextInput as u8
-            })
+    let selected = |id| exact_core_plan::selection_binding(plan, &plan.binding(id));
+    ancestor_nodes(plan, node.parent, node.arm)
+        .into_iter()
+        .all(|id| {
+            let parent = plan.node(id);
+            match NodeType::from_wire(parent.node_type) {
+                Some(NodeType::Text | NodeType::Control | NodeType::TextInput) => false,
+                _ if style == StyleId::TextBoxTrim => !parent.bindings.iter().any(selected),
+                _ => !exact_core_plan::button_box(plan, &parent),
+            }
+        })
 }
 
 /// The vector record draws the contents of an SVG. Its root view still
@@ -1072,8 +1067,8 @@ pub fn uikit_style_nodes(
                 b.kind == BindingKind::Style
                     && (!vector
                         || exact_core_plan::presentation::rotates(b)
-                        || b.id == exact_schema::StyleId::TransformOrigin as u16
-                        || b.id == exact_schema::StyleId::LayoutTransition as u16)
+                        || b.id == StyleId::TransformOrigin as u16
+                        || b.id == StyleId::LayoutTransition as u16)
             });
         Some((i, n, styles))
     })
@@ -1094,7 +1089,7 @@ pub fn uikit_node_style(
         let eligible = if presentation::rotates(binding) {
             *rotation.get_or_insert_with(|| presentation::rotation_on_node::<true>(plan, &node))
         } else {
-            binding.id != exact_schema::StyleId::LayoutTransition as u16
+            binding.id != StyleId::LayoutTransition as u16
                 || !presentation::may_have_gesture(plan, &node)
         };
         let carried = carried
@@ -1102,9 +1097,12 @@ pub fn uikit_node_style(
             || presentation::scale_origin(plan, &node, binding)
             || exact_scene::uikit_style(id).is_some_and(|r| r.1)
             || native_row_default(plan, &node, binding, glyph_conflict)
-            || (id == exact_schema::StyleId::TextBoxTrim as u32
+            || (id == StyleId::TextBoxTrim as u32
                 && !glyph_conflict
-                && trim_label(plan, site))
+                && node.node_type == exact_schema::NodeType::Text as u8
+                && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site)
+                && !container_nodes(plan).any(|parent| parent == site)
+                && owns_paragraph(plan, &node, StyleId::TextBoxTrim))
             || exact_core_plan::plain_text_style(plan, &node, binding) == Some(true)
             || exact_core_plan::uikit_inert(plan, &node, binding)
             || exact_core_plan::selectable_group(plan, site, binding)
@@ -1129,16 +1127,14 @@ pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
         .collect()
 }
 
-/// UILabel wraps whole words and breaks an overlong token, including when an
-/// author requests break-word explicitly. Standard rows also supply a cleared
-/// card shape and automatic hyphenation.
+/// A label can request the same wrapping and hyphenation as a standard row.
 pub fn native_row_default(
     plan: &Plan,
-    node: &exact_plan::NodesRow,
-    b: &exact_plan::BindingsRow,
+    node: &NodesRow,
+    b: &BindingsRow,
     glyph_conflict: bool,
 ) -> bool {
-    use exact_schema::{metrics, MetricValue, NodeType, StyleId};
+    use exact_schema::{metrics, MetricValue, NodeType};
     if b.kind != BindingKind::Style {
         return false;
     }
@@ -1152,8 +1148,11 @@ pub fn native_row_default(
     };
     match (StyleId::from_bit(u32::from(b.id)), b.written) {
         (Some(StyleId::OverflowWrap), written) => value == "break-word" && (!written || label()),
-        (Some(StyleId::Hyphens), true) => !glyph_conflict && value == "none" && label(),
-        (Some(StyleId::Hyphens), false) => !glyph_conflict && value == "auto",
+        (Some(StyleId::Hyphens), written) if !glyph_conflict => match value {
+            "auto" => !written || (label() && owns_paragraph(plan, node, StyleId::Hyphens)),
+            "none" => written && label(),
+            _ => false,
+        },
         (Some(StyleId::CornerShape), false) => metrics::named(value).is_some_and(|metric| {
             matches!(
                 metrics::value(metric, metrics::Column::Web),

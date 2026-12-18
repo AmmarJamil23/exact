@@ -17,6 +17,8 @@ use exact_engine_origin::{Collecting, Origin};
 use exact_origin_state::Draws;
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
+#[cfg(feature = "script")]
+pub use product::run_script as run_script_product;
 use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant};
 
@@ -40,9 +42,14 @@ enum Answer {
     Profile(DoorCapability, Reply),
 }
 
+#[cfg(feature = "script")]
+type Calls = script::AccountCalls<DoorCapability>;
+
 type Authorize = Arc<dyn Fn(&str) -> Result<String, AuthError> + Send + Sync>;
 
 struct Session<'a, B: LeasedBackend + 'static> {
+    #[cfg(feature = "script")]
+    calls: Option<Calls>,
     door: AccountDoor<'a, B>,
     born: Option<(u64, Arc<()>)>,
     view: origin::Display,
@@ -66,6 +73,25 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         });
     }
 
+    fn dispatch_calls(
+        &mut self,
+        work: Vec<exact_engine_api::Call<DoorCapability>>,
+    ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            let generation = self.door.generation();
+            let mut work = work;
+            // Dispatching a credentialed request can retire the same batch.
+            work.retain(|call| call.capability.generation() == generation);
+            calls.dispatch(generation, work, &self.input);
+            return Ok(());
+        }
+        if !work.is_empty() {
+            return Err("Unsupported account source".into());
+        }
+        Ok(())
+    }
+
     fn pump(&mut self) -> Result<(), String> {
         if let Some(engine) = self.door.engine() {
             while engine.run() != exact_engine_api::Verdict::Idle {}
@@ -77,6 +103,12 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                 Answer::Refresh(ticket, reply) => self.door.refreshed(&ticket, reply),
                 Answer::Profile(cap, reply) => self.door.deliver(&cap, reply),
             };
+        }
+        #[cfg(feature = "script")]
+        if let Some(calls) = &mut self.calls {
+            calls.drain(|capability, reply| {
+                self.door.deliver(&capability, reply);
+            });
         }
         let outbound = self.door.take_outbound();
         for step in outbound.sign_in {
@@ -130,9 +162,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         if again {
             let _ = self.input.send(Action::Wake);
         }
-        if !outbound.calls.is_empty() {
-            return Err("Unsupported account source".into());
-        }
+        self.dispatch_calls(outbound.calls)?;
         if self.door.failure().is_some() {
             return Err("Cannot open the account view".into());
         }
@@ -247,6 +277,8 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         events: &Receiver<Action>,
         #[cfg(feature = "commands")] _: &super::windows::Ticket,
     ) -> Result<(), String> {
+        #[cfg(feature = "script")]
+        drop(self.calls);
         if let Some(closing) = self.door.begin_close() {
             origin::drain(closing, events)?;
         }
@@ -260,6 +292,7 @@ fn present(
     browser: Browser,
     name: String,
     options: Options,
+    #[cfg(feature = "script")] script: Option<(exact_plan::Plan, Vec<u8>)>,
 ) -> Result<(), String> {
     let Browser {
         route,
@@ -285,7 +318,20 @@ fn present(
                     let _ = input.send(Action::Wake);
                 })
                 .map_err(|e| e.to_string())?;
-            run(config, &store, authorize, font, channels, size)
+            #[cfg(feature = "script")]
+            let calls = script
+                .map(|(plan, module)| Calls::open(plan, module))
+                .transpose()?;
+            run(
+                config,
+                &store,
+                authorize,
+                font,
+                channels,
+                size,
+                #[cfg(feature = "script")]
+                calls,
+            )
         },
     );
     dialogs.abort();
@@ -323,6 +369,7 @@ fn run<B: LeasedBackend + 'static>(
     font: text::Font,
     channels: worker::Channels,
     size: (u32, u32),
+    #[cfg(feature = "script")] calls: Option<Calls>,
 ) -> Result<(), String> {
     let endpoint = format!("{}/api/me", config.auth.issuer);
     let zero = Instant::now();
@@ -349,6 +396,8 @@ fn run<B: LeasedBackend + 'static>(
     let door = origin::timed(zero, || AccountDoor::open(config, store, opener, wake))??;
     let (send, answers) = mpsc::channel();
     let mut session = Session {
+        #[cfg(feature = "script")]
+        calls,
         door,
         born: None,
         view: Default::default(),

@@ -956,6 +956,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::present::<SELECT>(
+            core,
             sides,
             [width, height],
             node,

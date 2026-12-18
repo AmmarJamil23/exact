@@ -25,10 +25,10 @@ pub use layout::layout_link;
 mod native;
 use exact_core_plan::AdmissionHost;
 pub use native::{
-    admit_ios, android_style_refusals, app_clipboard_writer, clipboard_writer, emit_appkit,
-    emit_appkit_development, emit_module_development, emit_native, emit_native_with_colours,
-    emit_uikit, emit_uikit_development, emit_uikit_with_sites, AndroidStyleRefusal,
-    UIKIT_PAINT_REPAIR,
+    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
+    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
+    AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
@@ -463,22 +463,13 @@ fn emit_for_with_sites(
 ) -> Result<(String, bool), String> {
     let host = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     // Admission and product emission must ask the same metric reader.
-    let style_links = if terminal_surface {
-        terminal()
-    } else if literal_colours && host == AdmissionHost::AppKit {
-        APPKIT_LITERAL_COLOURS
-    } else if literal_colours {
-        DYNAMIC_LITERAL_COLOURS
-    } else {
-        DYNAMIC
+    let (style_links, column) = match (terminal_surface, literal_colours, host) {
+        (true, _, _) => (terminal(), StyleColumn::Terminal),
+        (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
+        (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
+        _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };
-    let mut base_links = if terminal_surface {
-        style_links
-    } else if literal_colours {
-        style_links.in_column(StyleColumn::Web)
-    } else {
-        style_links.in_column(exact_kernel_style::style::metrics::column())
-    };
+    let mut base_links = style_links.in_column(column);
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }

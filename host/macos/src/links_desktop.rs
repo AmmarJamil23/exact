@@ -291,10 +291,8 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }
-      let nb = Array(surface.utf8)
-      let jb = Array(json.utf8)
-      let ok = nb.withUnsafeBufferPointer { np in
-        jb.withUnsafeBufferPointer { jp in
+      let ok = Array(surface.utf8).withUnsafeBufferPointer { np in
+        Array(json.utf8).withUnsafeBufferPointer { jp in
           exact_session_set_surface_record(s, np.baseAddress, np.count, jp.baseAddress, jp.count)
         }
       }
@@ -316,63 +314,31 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     if !exact_session_take_surface_message(s, &tPtr, &tLen, &mPtr, &mLen) { break }
     let target = tPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: tLen), as: UTF8.self) } ?? "world"
     let msg = mPtr.map { String(decoding: UnsafeBufferPointer(start: $0, count: mLen), as: UTF8.self) } ?? ""
-    for v in host.views.values {
-      if let wv = v as? MacWorldView, wv.surfaceName == target {
-        wv.sendCommand(msg)
-      }
+    for case let wv as MacWorldView in host.views.values where wv.surfaceName == target {
+      wv.sendCommand(msg)
     }
   }
 }
 @MainActor func closeMacWorldViews(_ host: SessionView) {
-  for v in host.views.values {
-    (v as? MacWorldView)?.closeHandle()
-  }
+  for case let wv as MacWorldView in host.views.values { wv.closeHandle() }
 }
 @MainActor func forwardMacWorldKey(_ host: SessionView, event: NSEvent, down: Bool) -> Bool {
-  for v in host.views.values {
-    if let wv = v as? MacWorldView, !wv.isHiddenOrHasHiddenAncestor, wv.sendKeyEvent(event, down: down) {
-      return true
-    }
+  host.views.values.contains {
+    ($0 as? MacWorldView).map { !$0.isHiddenOrHasHiddenAncestor && $0.sendKeyEvent(event, down: down) } == true
   }
-  return false
 }
 @MainActor func macWorldsMounted(_ host: SessionView) -> Bool {
   host.views.values.contains { $0 is MacWorldView }
 }
 "#,
         );
-        swift.push_str(if selected.archive_plan.development {
-            r#"@MainActor func enableMacWorldSnapshot(_ handle: OpaquePointer, offscreenProbe: Bool) {
-  exact_world_enable_snapshot(handle, offscreenProbe)
-}
-@MainActor func readMacWorldSnapshot(_ handle: OpaquePointer, _ outW: UnsafeMutablePointer<UInt32>, _ outH: UnsafeMutablePointer<UInt32>, _ outGen: UnsafeMutablePointer<UInt64>, _ buf: UnsafeMutablePointer<UInt8>?, _ cap: Int) -> Int {
-  exact_world_take_snapshot(handle, outW, outH, outGen, buf, cap)
-}
-@MainActor func macWorldsPendingSnapshot(_ host: SessionView) -> Bool {
-  for v in host.views.values {
-    if let wv = v as? MacWorldView, !wv.isHiddenOrHasHiddenAncestor, wv.snapshotGeneration() == 0 {
-      return true
-    }
-  }
-  return false
-}
-@MainActor func prepareMacWorldSnapshot(_ view: NSView) -> Bool {
-  (view as? MacWorldView)?.installSnapshotStillLayer() ?? false
-}
-@MainActor func cleanupMacWorldSnapshot(_ view: NSView) {
-  (view as? MacWorldView)?.removeSnapshotStillLayer()
-}
-@inline(__always) func macWorldSnapshotSupported() -> Bool { true }
-"#
-        } else {
-            r#"@inline(__always) func enableMacWorldSnapshot(_ handle: OpaquePointer, offscreenProbe: Bool) {}
+        if !selected.archive_plan.development {
+            swift.push_str(
+                r#"@inline(__always) func enableMacWorldSnapshot(_ handle: OpaquePointer, offscreenProbe: Bool) {}
 @inline(__always) func readMacWorldSnapshot(_ handle: OpaquePointer, _ outW: UnsafeMutablePointer<UInt32>, _ outH: UnsafeMutablePointer<UInt32>, _ outGen: UnsafeMutablePointer<UInt64>, _ buf: UnsafeMutablePointer<UInt8>?, _ cap: Int) -> Int { 0 }
-@inline(__always) func macWorldsPendingSnapshot(_ host: SessionView) -> Bool { false }
-@inline(__always) func prepareMacWorldSnapshot(_ view: NSView) -> Bool { false }
-@inline(__always) func cleanupMacWorldSnapshot(_ view: NSView) {}
-@inline(__always) func macWorldSnapshotSupported() -> Bool { false }
-"#
-        });
+"#,
+            );
+        }
     } else {
         swift.push_str(
             r#"@inline(__always) func isWorldSceneKind(_ kind: UInt32) -> Bool { false }
@@ -383,13 +349,36 @@ func prepareMacVideoSnapshot(_ view: NSView) {
 @inline(__always) func closeMacWorldViews(_ host: SessionView) {}
 @inline(__always) func forwardMacWorldKey(_ host: SessionView, event: NSEvent, down: Bool) -> Bool { false }
 @inline(__always) func macWorldsMounted(_ host: SessionView) -> Bool { false }
-@inline(__always) func macWorldsPendingSnapshot(_ host: SessionView) -> Bool { false }
-@inline(__always) func prepareMacWorldSnapshot(_ view: NSView) -> Bool { false }
-@inline(__always) func cleanupMacWorldSnapshot(_ view: NSView) {}
-@inline(__always) func macWorldSnapshotSupported() -> Bool { false }
 "#,
         );
     }
+    swift.push_str(if selected.worlds && selected.archive_plan.development {
+        r#"@MainActor func enableMacWorldSnapshot(_ handle: OpaquePointer, offscreenProbe: Bool) {
+  exact_world_enable_snapshot(handle, offscreenProbe)
+}
+@MainActor func readMacWorldSnapshot(_ handle: OpaquePointer, _ outW: UnsafeMutablePointer<UInt32>, _ outH: UnsafeMutablePointer<UInt32>, _ outGen: UnsafeMutablePointer<UInt64>, _ buf: UnsafeMutablePointer<UInt8>?, _ cap: Int) -> Int {
+  exact_world_take_snapshot(handle, outW, outH, outGen, buf, cap)
+}
+@MainActor func macWorldsPendingSnapshot(_ host: SessionView) -> Bool {
+  host.views.values.contains {
+    ($0 as? MacWorldView).map { !$0.isHiddenOrHasHiddenAncestor && $0.snapshotGeneration() == 0 } == true
+  }
+}
+@MainActor func prepareMacWorldSnapshot(_ view: NSView) -> Bool {
+  (view as? MacWorldView)?.installSnapshotStillLayer() ?? false
+}
+@MainActor func cleanupMacWorldSnapshot(_ view: NSView) {
+  (view as? MacWorldView)?.removeSnapshotStillLayer()
+}
+@inline(__always) func macWorldSnapshotSupported() -> Bool { true }
+"#
+    } else {
+        r#"@inline(__always) func macWorldsPendingSnapshot(_ host: SessionView) -> Bool { false }
+@inline(__always) func prepareMacWorldSnapshot(_ view: NSView) -> Bool { false }
+@inline(__always) func cleanupMacWorldSnapshot(_ view: NSView) {}
+@inline(__always) func macWorldSnapshotSupported() -> Bool { false }
+"#
+    });
 }
 
 fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
@@ -554,12 +543,10 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
   }
   if let rg = view as? SceneRangeView {
     rg.host = host
-    let hasBounds = ((fc?.flags ?? 0) & (1 << 2)) != 0
-    let minVal = hasBounds ? Double(fc?.min ?? 0) : 0.0
-    let maxVal = hasBounds ? Double(fc?.max ?? 100) : 100.0
+    let hasBounds = (flags & (1 << 2)) != 0
+    let (minVal, maxVal) = hasBounds ? (Double(fc?.min ?? 0), Double(fc?.max ?? 100)) : (0.0, 100.0)
     let val = hasBounds ? Double(fc?.value ?? 50) : ((minVal + maxVal) * 0.5)
-    rg.configure(
-      value: val, min: minVal, max: maxVal, disabled: off, label: label, testId: testId)
+    rg.configure(value: val, min: minVal, max: maxVal, disabled: off, label: label, testId: testId)
     return true
   }
   return false
@@ -590,8 +577,7 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
 fn emit_box_shadow_links(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str(if selected.box_shadow && selected.native_hints {
         r#"@MainActor private func macBoxShadowHost(_ host: SessionView) -> MacBoxShadowHost {
-  if let existing = host.boxShadowHostStorage as? MacBoxShadowHost { return existing }
-  let created = MacBoxShadowHost()
+  let created = (host.boxShadowHostStorage as? MacBoxShadowHost) ?? MacBoxShadowHost()
   host.boxShadowHostStorage = created
   return created
 }
@@ -785,8 +771,7 @@ func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {
 }
 func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64 {
   guard let app else { return 0 }
-  let bytes = Array(targetId.utf8)
-  return bytes.withUnsafeBufferPointer {
+  return Array(targetId.utf8).withUnsafeBufferPointer {
     exact_app_find_window_by_target(app, $0.baseAddress, $0.count)
   }
 }
@@ -857,8 +842,7 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
     guard let ctx else { return }
     Unmanaged<MacWindowWakeBox>.fromOpaque(ctx).release()
   }
-  let bytes = macWindowOpensAtCreation ? Array(url.utf8) : []
-  return bytes.withUnsafeBufferPointer { buf in
+  return (macWindowOpensAtCreation ? Array(url.utf8) : []).withUnsafeBufferPointer { buf in
     exact_session_create_styled_in_app(
       app, id, primary, rooted, w, h, font, measureStyledTextMac, appLinks(macWindowOpensAtCreation),
       buf.baseAddress, buf.count, wakeBox, wakeFn, wakeDrop)
