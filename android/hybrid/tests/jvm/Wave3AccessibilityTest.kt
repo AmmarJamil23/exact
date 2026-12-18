@@ -409,7 +409,9 @@ internal object Wave3AccessibilityTest {
         requireHybridEquals(AccessibilityNodeInfo.ACTION_EXPAND, CanvasAccessibility.expandCollapseActionOf(comboboxClosed), "closed combobox -> ACTION_EXPAND")
         requireHybridEquals(0, CanvasAccessibility.expandCollapseActionOf(plainBtn), "plain button has no expand/collapse action")
         requireHybridEquals(0, CanvasAccessibility.expandCollapseActionOf(disabledExpanded), "disabled button has no expand/collapse action")
-        requireHybridEquals("android.widget.ListView", CanvasAccessibility.classNameOf(menuBox), "ROLE_MENU maps to ListView")
+        requireHybridEquals("android.widget.ListView", accessibilityClassNameOf(menuBox), "ROLE_MENU maps to ListView")
+        val link = SceneNode(39).apply { role = ROLE_LINK; flags = FLAG_PRESSABLE }
+        requireHybridEquals("android.widget.TextView", accessibilityClassNameOf(link), "ROLE_LINK maps to TextView")
         requireHybridTrue(CanvasAccessibility.isExposableNode(menuBox)) { "ROLE_MENU container is exposable" }
         requireHybridTrue(CanvasAccessibility.isExposableNode(unlabelledLiveBox)) { "unlabelled polite live box is exposable" }
         requireHybridTrue(!CanvasAccessibility.isExposableNode(unlabelledMutedBox)) { "unlabelled aria-live=off box is not exposable" }

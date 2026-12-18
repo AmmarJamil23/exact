@@ -79,7 +79,6 @@ internal fun isCheckableAccessibilityRole(role: Int): Boolean = when (role) {
 
 internal fun applyAccessibilityNodeRoleAndRange(info: AccessibilityNodeInfo, node: SceneNode) {
     info.className = accessibilityClassNameOf(node)
-    if (node.role == ROLE_LINK) info.extras.putString("AccessibilityNodeInfo.roleDescription", "link")
     info.isHeading = node.role == ROLE_HEADING
     info.isSelected = node.isAxSelected || node.isAxPressed
     val checkable = isCheckableAccessibilityRole(node.role) || node.isAxChecked

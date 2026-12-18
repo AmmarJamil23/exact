@@ -533,9 +533,10 @@ internal object NativeViewOcclusionAndLifecycleTest {
             scene.revision++
             val info = checkNotNull(ax.createAccessibilityNodeInfo(target.id))
             val isLink = role == ROLE_LINK
-            val description = info.extras.getString("AccessibilityNodeInfo.roleDescription")
+            val description = info.extras.getCharSequence("AccessibilityNodeInfo.roleDescription")
             requireEquals(if (isLink) "android.widget.TextView" else "android.widget.Button", info.className, "class")
-            requireEquals(if (isLink) "link" else null, description, "role description")
+            val roleLabel = view.resources.linkLabel ?: "link"
+            requireEquals(if (isLink) roleLabel else null, description, "role description")
             requireEquals("Open details", info.contentDescription, "label")
             requireEquals((flags and FLAG_DISABLED) == 0, info.isEnabled, "enabled")
             requireEquals(clickable, info.isClickable, "clickable")
@@ -546,6 +547,9 @@ internal object NativeViewOcclusionAndLifecycleTest {
             requireEquals(expected, presses, "owner presses")
         }
 
+        verify(ROLE_LINK, FLAG_PRESSABLE, true)
+        // A language change can replace the text without replacing the virtual provider.
+        view.resources.linkLabel = "lien"
         verify(ROLE_LINK, FLAG_PRESSABLE, true)
         verify(ROLE_LINK, FLAG_PRESSABLE or FLAG_DISABLED, false)
         verify(ROLE_LINK, FLAG_PRESSABLE, false, pointerNone = true)
