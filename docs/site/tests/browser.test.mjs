@@ -1061,9 +1061,173 @@ for (const [from, label, path, title] of [
   }));
 }
 
-test('landing page links have no underline at rest or hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
+test('the landing-only bloom reveals its core first, keeps moving and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
+  const errors = [], artRequests = [];
+  const cdp = await page.context().newCDPSession(page);
+  const setMedia = (gamut, motion) => cdp.send('Emulation.setEmulatedMedia', { features: [
+    { name: 'color-gamut', value: gamut },
+    { name: 'prefers-reduced-motion', value: motion },
+    { name: 'prefers-color-scheme', value: 'light' },
+  ] });
+  await setMedia('srgb', 'no-preference');
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/assets\/landing-art\.[^.]+\.js$/.test(path)) artRequests.push(path);
+  });
+  await visit(page, '/docs');
+  expect(artRequests).toEqual([]);
+  await page.clock.install({ time: 0 });
+  await page.clock.pauseAt(1000);
   await visit(page, '/');
-  const links = await page.locator('#landing-header a[href], #landing-actions a[href]').all();
+  const stage = page.locator('#landing-icon-stage');
+  const ready = async (expectedColorSpace = 'srgb') => {
+    const canvas = page.locator('#landing-art canvas');
+    await canvas.waitFor({ state: 'visible' });
+    const colorSpace = await canvas.evaluate(element => element.getContext('webgl2').drawingBufferColorSpace ?? 'srgb');
+    expect(colorSpace).toBe(expectedColorSpace);
+    await stage.scrollIntoViewIfNeeded();
+    await stage.locator('img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
+  };
+  await ready();
+  expect(artRequests.length).toBeGreaterThan(0);
+  const gridOnly = '#landing-art canvas { visibility: hidden !important; }';
+  let background = await stage.screenshot({ style: gridOnly });
+  const pixels = async style => {
+    const png = await stage.screenshot({ style });
+    const coverage = await page.evaluate(async ({ imageBytes, backgroundBytes }) => {
+      const image = new Image(), grid = new Image();
+      image.src = `data:image/png;base64,${imageBytes}`;
+      grid.src = `data:image/png;base64,${backgroundBytes}`;
+      await Promise.all([image.decode(), grid.decode()]);
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(grid, 0, 0);
+      const base = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const coreRadius = Math.min(canvas.width, canvas.height) * 0.2;
+      const outerRadius = Math.min(canvas.width, canvas.height) * 0.3;
+      let painted = 0, core = 0, outer = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.max(Math.abs(data[i] - base[i]), Math.abs(data[i + 1] - base[i + 1]), Math.abs(data[i + 2] - base[i + 2])) <= 12) continue;
+        const x = i / 4 % canvas.width - canvas.width / 2;
+        const y = Math.floor(i / 4 / canvas.width) - canvas.height / 2;
+        const distance = x * x + y * y;
+        painted++;
+        if (distance <= coreRadius * coreRadius) core++;
+        if (distance >= outerRadius * outerRadius) outer++;
+      }
+      return { painted, core, outer };
+    }, { imageBytes: png.toString('base64'), backgroundBytes: background.toString('base64') });
+    return { hash: createHash('sha256').update(png).digest('hex'), ...coverage };
+  };
+  await page.clock.runFor(640);
+  const early = await pixels();
+  expect(early.painted).toBeGreaterThan(100);
+  expect(early.core).toBeGreaterThan(early.painted * 0.85);
+  expect(early.outer).toBeLessThan(early.painted * 0.02);
+  await page.clock.runFor(3000);
+  const complete = await pixels();
+  expect(complete.painted).toBeGreaterThan(Math.max(100, early.painted * 1.5));
+  expect(complete.outer).toBeGreaterThan(early.outer + 100);
+  await page.clock.runFor(600);
+  expect((await pixels()).hash).not.toBe(complete.hash);
+
+  await setMedia('srgb', 'reduce');
+  await visit(page, '/');
+  await ready();
+  const still = await pixels();
+  expect(still.painted).toBeGreaterThan(complete.painted * 0.8);
+  await page.clock.runFor(600);
+  expect(await pixels()).toEqual(still);
+  expect((await pixels(gridOnly)).hash).not.toBe(still.hash);
+
+  await page.getByRole('switch', { name: 'Dark mode' }).click();
+  await page.clock.runFor(32);
+  background = await stage.screenshot({ style: gridOnly });
+  const dark = await pixels();
+  expect(dark.hash).not.toBe(still.hash);
+  expect((await pixels(gridOnly)).hash).not.toBe(dark.hash);
+  await page.clock.runFor(600);
+  expect(await pixels()).toEqual(dark);
+
+  const control = page.locator('#landing-art');
+  const box = await control.boundingBox();
+  const nextPointer = () => control.evaluateHandle(element => ({
+    event: new Promise(resolve => element.addEventListener('pointerdown', event => resolve(event.pointerId), { once: true })),
+  }));
+  const pointer = await nextPointer();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  const pointerId = await pointer.evaluate(value => value.event);
+  await pointer.dispose();
+  expect(await control.evaluate((element, id) => element.hasPointerCapture(id), pointerId)).toBe(true);
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.6, { steps: 4 });
+  await page.mouse.up();
+  expect(await control.evaluate((element, id) => element.hasPointerCapture(id), pointerId)).toBe(false);
+  const dragged = await pixels();
+  expect(dragged.hash).not.toBe(dark.hash);
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  await page.clock.runFor(600);
+  expect(await pixels()).toEqual(dragged);
+  await control.press('ArrowRight');
+  expect((await pixels()).hash).not.toBe(dragged.hash);
+
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  try {
+    const beforeTouch = await pixels();
+    const touchPointer = await nextPointer();
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2, id: 0 }] });
+    const touchId = await touchPointer.evaluate(value => value.event);
+    await touchPointer.dispose();
+    expect(await control.evaluate((element, id) => element.hasPointerCapture(id), touchId)).toBe(true);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * 0.35, y: box.y + box.height * 0.4, id: 0 }] });
+    const touched = await pixels();
+    expect(touched.hash).not.toBe(beforeTouch.hash);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+    expect(await control.evaluate((element, id) => element.hasPointerCapture(id), touchId)).toBe(false);
+    await page.clock.runFor(600);
+    expect(await pixels()).toEqual(touched);
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+
+  const supportsP3 = await page.evaluate(() => {
+    const context = document.createElement('canvas').getContext('webgl2');
+    if (!context) return false;
+    try {
+      if (!('drawingBufferColorSpace' in context)) return false;
+      context.drawingBufferColorSpace = 'display-p3';
+      return context.drawingBufferColorSpace === 'display-p3';
+    } catch {
+      return false;
+    } finally {
+      context.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  });
+  try {
+    await setMedia('p3', 'reduce');
+    await visit(page, '/');
+    expect(await page.evaluate(() => matchMedia('(color-gamut: p3)').matches)).toBe(true);
+    await ready(supportsP3 ? 'display-p3' : 'srgb');
+    const wide = await pixels();
+    expect(wide.painted).toBeGreaterThan(100);
+    await page.clock.runFor(600);
+    expect(await pixels()).toEqual(wide);
+  } finally {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    await cdp.detach();
+  }
+  expect(errors).toEqual([]);
+}));
+
+test('landing page links and copy control have no underline at rest or hover and show a keyboard focus ring', () => withPage({ reducedMotion: 'reduce' }, async page => {
+  await visit(page, '/');
+  const links = await page.locator('#landing-header a[href], #landing-actions a[href], #landing-actions button').all();
   expect(links.length).toBeGreaterThan(0);
   for (const link of links) {
     const label = await link.innerText();

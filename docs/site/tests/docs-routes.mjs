@@ -70,12 +70,9 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await headingInView(page);
   }));
 
-  test('the landing page respects reduced motion and remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
+  test('the landing page remembers its theme', () => withPage({ reducedMotion: 'reduce', colorScheme: 'light' }, async page => {
     await visit(page, '/');
-    expect(await page.locator('#landing > :last-child').getAttribute('data-testid')).toBe('agent-prompt');
-    expect(await page.locator('#landing-wordmark svg, #landing-copy').evaluateAll(elements =>
-      elements.map(el => getComputedStyle(el).animationName)
-    )).toEqual(['none', 'none']);
+    expect(await page.locator('#landing > :last-child').getAttribute('id')).toBe('landing-footer');
     const toggle = page.getByRole('switch', { name: 'Dark mode' });
     expect(await toggle.getAttribute('aria-checked')).toBe('false');
     await toggle.click();
@@ -84,7 +81,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     expect(await page.locator('html').getAttribute('data-theme')).toBe('dark');
   }));
 
-  test('the Exact landing page copies the app prompt and Start here opens the docs homepage', () => withPage({}, async page => {
+  test('the Exact landing page scales its artwork, copies the app prompt and Get started opens the docs homepage', () => withPage({}, async page => {
     const readHead = () => page.evaluate(() => {
       const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null;
       const markdown = document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') ?? null;
@@ -125,21 +122,44 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       breadcrumbs: [],
     });
 
+    expect(await page.locator('#landing-header, #landing-platforms, #landing-footer').evaluateAll(elements =>
+      elements.map(element => getComputedStyle(element).fontSize)
+    )).toEqual(['12px', '12px', '12px']);
+    const viewport = page.viewportSize();
+    for (const width of [viewport.width, 320]) {
+      await page.setViewportSize({ width, height: viewport.height });
+      const layout = await page.evaluate(() => {
+        const stage = document.getElementById('landing-icon-stage').getBoundingClientRect();
+        const intro = document.getElementById('landing-intro').getBoundingClientRect();
+        return { width: stage.width, height: stage.height, introWidth: intro.width, belowIntro: stage.top >= intro.bottom, overflows: document.documentElement.scrollWidth > innerWidth };
+      });
+      expect(layout.width).toBeGreaterThan(0);
+      expect(Math.abs(layout.width / layout.height - 1)).toBeLessThan(0.01);
+      expect(Math.abs(layout.width - layout.introWidth)).toBeLessThan(1);
+      expect(layout.belowIntro).toBe(true);
+      expect(layout.overflows).toBe(false);
+    }
+    await page.setViewportSize(viewport);
+    const icons = await page.locator('#landing-platforms img, #landing-footer img').evaluateAll(async images => {
+      await Promise.all(images.map(image => image.decode()));
+      return images.map(image => ({ name: image.alt, loaded: image.naturalWidth > 0, local: new URL(image.currentSrc).origin === location.origin }));
+    });
+    expect(icons).toEqual(['iOS', 'macOS', 'Android', 'Windows', 'Linux', 'Expo'].map(name => ({ name, loaded: true, local: true })));
+
     const markdown = await Bun.file(new URL('../pages/root.md', import.meta.url)).text();
     const prompt = markdown.match(/^```prompt [^\n]*\n([\s\S]*?)\n```$/m)[1];
-    const card = page.getByTestId('agent-prompt');
-    expect(await card.getByRole('heading', { name: 'Try it', exact: true }).count()).toBe(1);
+    const source = page.getByTestId('agent-prompt').getByTestId('agent-prompt-text');
     expect(prompt).not.toContain('\n');
-    expect(await card.evaluate(el => el.getBoundingClientRect().width)).toBe(await page.locator('#landing-intro').evaluate(el => el.getBoundingClientRect().width));
-    expect(await card.getByTestId('agent-prompt-text').textContent()).toBe(prompt);
+    expect(await source.textContent()).toBe(prompt);
+    expect(await source.isVisible()).toBe(false);
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedPrompt = text; } } });
     });
-    await page.getByRole('button', { name: 'Copy prompt' }).click();
+    await page.getByRole('button', { name: 'Copy trial prompt', exact: true }).click();
     await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
     expect(await page.evaluate(() => window.copiedPrompt)).toBe(prompt);
 
-    await page.getByRole('link', { name: 'Start here' }).click();
+    await page.getByRole('link', { name: 'Get started', exact: true }).click();
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     await page.getByTestId('home-page').waitFor();
     await page.waitForFunction(expected => document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') === expected, `${site.origin}/docs.md`);
@@ -187,6 +207,21 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       articleUrl: null,
       breadcrumbs: [],
     });
+  }));
+
+  test('the landing prompt stays available for manual copying when clipboard access fails', () => withPage({}, async page => {
+    await visit(page, '/');
+    const source = page.getByTestId('agent-prompt-text');
+    const prompt = await source.textContent();
+    expect(prompt.length).toBeGreaterThan(0);
+    expect(await source.isVisible()).toBe(false);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Clipboard denied'); } } });
+      document.execCommand = () => false;
+    });
+    await page.getByRole('button', { name: 'Copy trial prompt', exact: true }).click();
+    await source.waitFor({ state: 'visible' });
+    expect(await page.evaluate(() => getSelection().toString())).toBe(prompt);
   }));
 
   test('navigating between / and /docs matches direct-load head tags', () => withPage({}, async page => {
