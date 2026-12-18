@@ -155,7 +155,7 @@ pub(crate) fn wire_cold_patch(
         out = events::replace_once(
             &out,
             text_graph,
-            "if(row.text!==undefined){const value=String(row.text);if(fresh){node.textContent=value;node._text=node.firstChild;}else{node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}}",
+            "if(row.text!==undefined){const value=String(row.text);if(fresh)node.textContent=value;else{node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}}",
         )?;
     }
 

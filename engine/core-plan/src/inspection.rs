@@ -563,7 +563,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             continue;
         }
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
-            c.check_press_target = crate::active_press_cue(p, &b);
+            c.check_press_target = code::selected_press_cue::<SELECT>(p, &b, links.property_mask);
         } else if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {
@@ -661,7 +661,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         });
                     // The entry's own selection reads the guard, whatever binder its links name.
                     let unchecked_environment = style.zip(styles).filter(|(prop, unit)| {
-                        unit.insets.is_none() || (prop.font_math() && unit.font_math.is_none())
+                        unit.insets.is_none()
+                            || (prop.font_math() && unit.font_math.is_none())
+                            || (*prop == P::LINE_HEIGHT && unit.named.is_none())
                     });
                     let mut environment_gap = None;
                     // Explicit lines and spans can leave holes in an automatic row.
@@ -1417,9 +1419,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     {
         if SELECT & STATEFUL == 0 {
             a.count_str("evaluator.unlinked", 1, false);
-        } else if links.product.is_some() && a.missing.is_empty() {
+        } else if let Some(admits) = links.body.admits.filter(|_| a.missing.is_empty()) {
             for (offset, len, count) in code_counts.iter_pairs() {
-                if len != 0 && (links.body)(p.code(exact_plan::Code { offset, len })).is_err() {
+                if len != 0 && !admits(p.code(exact_plan::Code { offset, len })) {
                     a.count_str("evaluator.body-unlinked", count, false);
                 }
             }

@@ -391,7 +391,7 @@ component App:
 
 ### Keep a setting across launches
 
-`persist` after a state keeps its value when the app quits and starts again. Only the root component's state can persist (`type-persist-child`), and only a number, a string, a bool, or an option or list of these (`type-persist-type`). Keep records and other app data in a source instead (see [Resources and mutations](#resources-and-mutations)).
+Add `persist` to a state to keep its value across launches on [hosts that save settings](data.md#save-a-small-value). Only the root component's state can persist (`type-persist-child`). Use a number, a string, a bool, or an option or list of these (`type-persist-type`). For records, see [Resources and mutations](#resources-and-mutations).
 
 ```contract
 component App:
@@ -457,6 +457,8 @@ On iOS, `exact check ios` refuses a plain checkbox (`input(type="checkbox", ...)
 ### Events
 
 An event attribute names the action to call: `press=save` on a button, `input=edit` on a field. The values you write in the call come first, and the event's own value comes after them. In the example above, `change=toggle(t.id)` calls `toggle` with the task's ID and then the checkbox's new `checked` value, so `toggle` takes `(id: string, done: bool)`. A text field gives a `string`, a checkbox or a switch a `bool`, a range input a `number`, and `press` and `submit` give nothing. When the parameters do not match, the compiler says which ones the event passes (`analyze-handler-arity`).
+
+[Interactions across hosts](interactions.md) lists the controls each host draws and the events it sends.
 
 ### Styles
 
@@ -676,7 +678,7 @@ component App:
 
 ## Resources and mutations
 
-An app reads data with a `resource` and writes data with a `mutation`. Both call a source. A source can be declared in Contract, as here, or be a function that the app's `app.ts` exports (see [data on the web](../../@main/web/DATA.md)).
+An app reads data with a `resource` and writes data with a `mutation`. Both call a source. You can declare a source in Contract, as here, or [export a function from `app.ts`](typescript.md). For browser requests, see [Data on the web](../../@main/web/DATA.md).
 
 ### Declare HTTP sources
 
@@ -800,7 +802,7 @@ component ArticlePage(slug: string):
 - In an action, change records with `write notes.add(...)`, `write notes.put(...)`, `write notes.set(key, ...)` or `write notes.remove(key)`. Use `write result = notes.add(...)` to inspect `pending(result)`, `failed(result)` and `failure(result)`.
 - Read the rows in one `list virtualized=true` with literal `height` and `estimated-item-height`. Write `for row in notes:` without `key=` because the collection already declares its key (`type-collection-window`).
 
-To keep each account's notes separate, add `partition account keep-sealed` to the collection, declare `resource account = exactAccount()` in the root component and configure `auth` in `app.json` as in the [Notes example](../../@main/apps/notes/README.md).
+To [keep each account's notes separate](sign-in.md#keep-records-per-account), add `partition account keep-sealed` to the collection, declare `resource account = exactAccount()` in the root component and configure `auth` in `app.json` as in the [Notes example](../../@main/apps/notes/README.md).
 
 Both forms pass `exact check` without a host. The host checks differ.
 

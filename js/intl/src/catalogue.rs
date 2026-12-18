@@ -5,6 +5,7 @@
 //! identical keys trigger 0 rebuilds (W10 counted cost law).
 
 use crate::blob::PostcardBlobProvider;
+use crate::number_parts::{tagged, NumberFormatPart, NumberParts};
 use chrono::{Datelike, Offset, TimeZone as ChronoTzTrait, Timelike};
 use chrono_tz::Tz;
 use fixed_decimal::{Decimal, FloatPrecision, Sign, SignedRoundingMode, UnsignedRoundingMode};
@@ -34,6 +35,7 @@ use icu_time::zone::{IanaParser, UtcOffset};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hash;
+use writeable::adapters::CoreWriteAsPartsWrite;
 use writeable::{Part, PartsWrite, Writeable};
 
 /// Per-category upper bound on cached `icu4x` formatters inside [`IntlCatalogue`] so
@@ -157,6 +159,13 @@ impl RoundingMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TrailingZeroDisplay {
+    #[default]
+    Auto,
+    StripIfInteger,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NumberOptions {
     pub style: NumberStyle,
@@ -165,6 +174,7 @@ pub struct NumberOptions {
     pub min_fraction_digits: Option<u8>,
     pub max_fraction_digits: Option<u8>,
     pub rounding_mode: RoundingMode,
+    pub trailing_zero_display: TrailingZeroDisplay,
 }
 
 impl Default for NumberOptions {
@@ -176,6 +186,7 @@ impl Default for NumberOptions {
             min_fraction_digits: None,
             max_fraction_digits: None,
             rounding_mode: RoundingMode::default(),
+            trailing_zero_display: TrailingZeroDisplay::default(),
         }
     }
 }
@@ -391,11 +402,35 @@ impl IntlCatalogue {
         options: &NumberOptions,
         value: f64,
     ) -> Result<String, String> {
+        let mut text = CoreWriteAsPartsWrite(String::new());
+        self.write_number(locale_tag, options, value, &mut text)?;
+        Ok(text.0)
+    }
+
+    /// Joining the ECMA-402 parts reproduces [`Self::format_number`] for the same arguments.
+    pub fn format_number_parts(
+        &mut self,
+        locale_tag: &str,
+        options: &NumberOptions,
+        value: f64,
+    ) -> Result<Vec<NumberFormatPart>, String> {
+        let mut out = NumberParts::new(&options.style);
+        self.write_number(locale_tag, options, value, &mut out)?;
+        Ok(out.parts)
+    }
+
+    fn write_number(
+        &mut self,
+        locale_tag: &str,
+        options: &NumberOptions,
+        value: f64,
+        sink: &mut impl PartsWrite,
+    ) -> Result<(), String> {
         let key = self.ensure_number_formatter(locale_tag, options)?;
         self.numbers
             .get(&key)
             .expect("just inserted")
-            .format(value, options)
+            .write(value, options, sink)
     }
 
     fn ensure_number_formatter(
@@ -778,23 +813,44 @@ fn canonicalize_number_options(options: &NumberOptions) -> NumberOptions {
         style,
         notation,
         use_grouping: options.use_grouping,
-        // Precision and rounding are applied per value, so they share a formatter.
+        // Precision, rounding and padding apply per value and share a formatter.
         ..Default::default()
     }
 }
 
 impl CachedNumberFmt {
-    fn format(&self, value: f64, options: &NumberOptions) -> Result<String, String> {
+    fn write(
+        &self,
+        value: f64,
+        options: &NumberOptions,
+        sink: &mut impl PartsWrite,
+    ) -> Result<(), String> {
         let negative = !value.is_nan() && value.is_sign_negative();
         if !value.is_finite() {
             let token = if value.is_nan() {
-                "NaN"
-            } else if negative && matches!(self.affixes, NumberAffixes::Decimal) {
-                "-∞"
+                tagged("nan", "NaN")
             } else {
-                "∞"
+                tagged("infinity", "∞")
             };
-            return Ok(self.affixes.apply(token, negative));
+            if negative && matches!(self.affixes, NumberAffixes::Decimal) {
+                // Decimal signs belong to the digit formatter. Signed zero supplies
+                // the localized sign and direction marks without a compact label.
+                let zero = Decimal::from(0).with_sign(Sign::Negative);
+                let pattern = match &self.digits {
+                    NumberDigits::Standard(f) => NumberPattern::capture(f.format(&zero))?,
+                    NumberDigits::Compact(f) => NumberPattern::capture(
+                        f.format_with_exponent(&zero, 0)
+                            .map_err(|e| e.to_string())?,
+                    )?,
+                };
+                return sink
+                    .with_part(parts::MINUS_SIGN, |w| pattern.write(&token, w))
+                    .map_err(|e| e.to_string());
+            }
+            return self
+                .affixes
+                .write(token, negative, sink)
+                .map_err(|e| e.to_string());
         }
         let compact = match &self.digits {
             NumberDigits::Standard(_) => None,
@@ -809,33 +865,38 @@ impl CachedNumberFmt {
             dec.set_sign(Sign::None);
         }
         match &self.digits {
-            NumberDigits::Standard(f) => Ok(self.affixes.apply(f.format(&dec), negative)),
+            NumberDigits::Standard(f) => self.affixes.write(f.format(&dec), negative, sink),
             NumberDigits::Compact(f) => {
                 let formatted = f
                     .format_with_exponent(&dec, exponent)
                     .map_err(|e| e.to_string())?;
-                Ok(self.affixes.apply(formatted, negative))
+                self.affixes
+                    .write(tagged("compact", formatted), negative, sink)
             }
         }
+        .map_err(|e| e.to_string())
     }
 }
 
 impl NumberAffixes {
-    fn apply(&self, number: impl Writeable, negative: bool) -> String {
+    fn write(
+        &self,
+        number: impl Writeable,
+        negative: bool,
+        sink: &mut impl PartsWrite,
+    ) -> fmt::Result {
         match self {
-            Self::Decimal => number.write_to_string().into_owned(),
+            Self::Decimal => number.write_to_parts(sink),
             Self::Percent(payload) => {
                 let ess = payload.get();
                 if negative {
                     ess.signed_pattern
-                        .interpolate((number, &ess.minus_sign))
-                        .write_to_string()
-                        .into_owned()
+                        .interpolate((number, tagged("minusSign", &ess.minus_sign)))
+                        .write_to_parts(sink)
                 } else {
                     ess.unsigned_pattern
                         .interpolate([number])
-                        .write_to_string()
-                        .into_owned()
+                        .write_to_parts(sink)
                 }
             }
             Self::Currency {
@@ -843,11 +904,7 @@ impl NumberAffixes {
                 negative: minus,
             } => {
                 let pattern = if negative { minus } else { positive };
-                let mut result = String::with_capacity(pattern.text.len());
-                result.push_str(&pattern.text[..pattern.number.start]);
-                number.write_to(&mut result).expect("writing to a String");
-                result.push_str(&pattern.text[pattern.number.end..]);
-                result
+                pattern.write(number, sink)
             }
         }
     }
@@ -862,6 +919,12 @@ struct NumberPattern {
 }
 
 impl NumberPattern {
+    fn write(&self, number: impl Writeable, sink: &mut (impl PartsWrite + ?Sized)) -> fmt::Result {
+        sink.write_str(&self.text[..self.number.start])?;
+        number.write_to_parts(sink)?;
+        sink.write_str(&self.text[self.number.end..])
+    }
+
     fn capture(formatted: impl Writeable) -> Result<Self, String> {
         let mut pattern = Self::default();
         formatted
@@ -972,6 +1035,10 @@ fn rounded_decimal(
         }
     }
     dec.pad_end(-i16::from(min));
+    if options.trailing_zero_display == TrailingZeroDisplay::StripIfInteger {
+        // ECMA-402 tests the rounded significand, including any change in compact exponent.
+        dec.trim_end_if_integer();
+    }
     Ok((dec, exponent))
 }
 

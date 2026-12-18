@@ -10,13 +10,15 @@
 
 pub mod blob;
 pub mod catalogue;
+mod number_parts;
 
 pub use blob::{BlobBuilder, PostcardBlobProvider};
 pub use catalogue::{
     CurrencyDisplay, DateTimeOptions, IntlCatalogue, ListKind, ListWidth, NumberNotation,
     NumberOptions, NumberStyle, PluralKind, RelativeNumeric, RelativeUnit, RelativeWidth,
-    RoundingMode, StyleLength, MAX_FORMATTER_CACHE_ENTRIES,
+    RoundingMode, StyleLength, TrailingZeroDisplay, MAX_FORMATTER_CACHE_ENTRIES,
 };
+pub use number_parts::NumberFormatPart;
 
 #[cfg(test)]
 mod tests {

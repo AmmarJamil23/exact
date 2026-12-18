@@ -990,6 +990,7 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
+                select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1024,12 +1025,6 @@ fn build_at(
                 },
             );
         }
-        if field_keys {
-            sources.push(root().join("apple/swift/FieldKeys.swift"));
-        }
-        if hover {
-            sources.push(root().join("apple/swift/Hover.swift"));
-        }
         captured_inputs::emit_installers(
             &mut header,
             &mut registry,
@@ -1037,17 +1032,18 @@ fn build_at(
             resident_submit,
             [field_policy, field_submit, keys, hover, gesture_commits],
         );
-        if development && app == "apple-fields" {
-            sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
-        }
-        if scroll_touch {
-            sources.push(root().join("apple/swift/ScrollTouch.swift"));
-        }
-        if appearance {
-            sources.push(root().join("apple/swift/Style.swift"));
-        }
-        if heading {
-            sources.push(root().join("apple/swift/Heading.swift"));
+        let check_fields = development && app == "apple-fields";
+        for (selected, path) in [
+            (field_keys, "apple/swift/FieldKeys.swift"),
+            (hover, "apple/swift/Hover.swift"),
+            (check_fields, "apple/tool/tests/fields/Checks.swift"),
+            (scroll_touch, "apple/swift/ScrollTouch.swift"),
+            (appearance, "apple/swift/Style.swift"),
+            (heading, "apple/swift/Heading.swift"),
+        ] {
+            if selected {
+                sources.push(root().join(path));
+            }
         }
         if accessibility {
             fs::write(
@@ -1174,7 +1170,7 @@ fn build_at(
             navigation_acceptance,
             appearance_acceptance,
             alerts_acceptance: (development || simulator) && app == "apple-alerts",
-            fields_acceptance: development && app == "apple-fields",
+            fields_acceptance: check_fields,
             image_acceptance: images && development && app == "apple-images",
             list_acceptance: list_checks,
             image_accessibility_acceptance,

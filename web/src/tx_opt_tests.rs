@@ -672,6 +672,7 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
             "if(row.key.includes('['))node.setAttribute('data-k',row.key);",
             "node._k=row.key;node.setAttribute('data-k',row.key);",
             "node._door=pressDoor.bind(node);",
+            "if(fresh)node.textContent=value;else{node._text??=node.firstChild;",
             "function pressDoor(e){return r.contains(this)&&this._press?this._press(e):'Dropped'}",
             "key:'n5'+k,attrs:j",
         ] {
