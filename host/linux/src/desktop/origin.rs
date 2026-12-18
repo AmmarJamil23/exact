@@ -16,6 +16,9 @@ use exact_store_file_host::{collection_partition, NativeDirectory};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "commands")]
+pub(super) mod links;
+
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
     let Some((bundle, dev, entry)) = package(provider)? else {
@@ -216,6 +219,8 @@ pub(super) struct Display {
     identity: Option<ShownIdentity>,
     #[cfg(feature = "commands")]
     modal_serial: u64,
+    #[cfg(feature = "commands")]
+    launches: links::Launches,
     focus_serial: u64,
     editor: Option<Edit>,
     scene: Snapshot,
@@ -340,7 +345,7 @@ impl Display {
     pub(super) fn surface<'a>(&'a self, engine: &'a Collecting, size: (u32, u32)) -> Surface<'a> {
         Surface {
             #[cfg(feature = "commands")]
-            modal_serial: self.modal_serial,
+            collection_modal: Some(self.modal_serial),
             view: View {
                 snapshot: &self.scene,
                 companion: &self.companion,
@@ -374,6 +379,7 @@ impl Display {
         if !self.held && self.revision.is_none() {
             #[cfg(feature = "commands")]
             if engine.take_terminal_dialog_change() {
+                self.launches = links::Launches::default();
                 self.modal_serial += 1;
                 self.dirty = true;
             }
@@ -385,6 +391,10 @@ impl Display {
                         || api::origin::field_actions(engine.engine().plan()))
                 {
                     self.identity = Some(engine.shown_identity());
+                }
+                #[cfg(feature = "commands")]
+                {
+                    self.launches = links::Launches::default();
                 }
                 self.scene.apply(&delta)?;
                 if let Some(media) = self.media.as_deref_mut() {
@@ -602,7 +612,23 @@ impl Display {
                 }
                 Event::Back
             }
+            #[cfg(feature = "commands")]
+            Action::Link(t, request) => return self.follow(engine, t, request),
             Action::Press(t) => {
+                #[cfg(feature = "commands")]
+                if let Some(meta) = self
+                    .companion
+                    .nodes
+                    .get(&t.node)
+                    .filter(|m| m.href.is_some())
+                {
+                    // A shortcut can run its declared press handler, never the default link action.
+                    return if meta.has_press {
+                        self.shown(engine, t.generation, Event::Press { node: t.node })
+                    } else {
+                        Ok(())
+                    };
+                }
                 #[cfg(feature = "commands")]
                 if let Some((cmd, id)) = self
                     .companion

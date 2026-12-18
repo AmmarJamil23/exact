@@ -460,3 +460,34 @@ fn seeded_collection_dialogs_back_reaches_the_account_guard_and_retires_on_lock(
         assert!(target(&next, "Sign in").is_some());
     });
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_links_retire_pending_browser_approval_on_lock() {
+    use origin::tests::{approval, click};
+    let source = fixture::NOTES.replace(
+        "          if !pending(saved):",
+        r#"          link href="https://example.com/help" aria-label="Help":
+            text "Help"
+          if !pending(saved):"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let send = |a| input.send(a).unwrap();
+        let editor = open_first(input, pages, &list);
+        send(Action::Presented(editor.receipt.id));
+        let grant = approval(input, &editor);
+        let (queued, mut reply) = click(&editor, "Help");
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        assert!(matches!(page(pages).screen, Screen::Waiting));
+        let locked = page(pages);
+        assert!(editor.screen.expired());
+        grant.submit(|_| panic!("Retired account opened a browser"));
+        send(Action::Presented(locked.receipt.id));
+        send(queued);
+        send(Action::Size(510, 460));
+        let next = wait_for(input, pages, |f| f.size == (510, 460));
+        assert!(target(&next, "Sign in").is_some());
+        assert!(reply.try_recv().is_err());
+    });
+}

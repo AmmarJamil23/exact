@@ -27,7 +27,7 @@ component App:
       for c in page.crumbs key=c.title:
         text c.href testId=`crumb-${c.title}`
 
-test "the root is the placeholder":
+test "the root selects the landing page":
   at "/home"
   expect state isPlaceholder == true
   expect state isHome == false

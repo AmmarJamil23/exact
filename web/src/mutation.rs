@@ -268,11 +268,15 @@ pub(crate) fn script(
     if let Some(cold) = &plan.facts.cold_region {
         js.push_str(&cold.prelude);
     }
+    // A tab panel can contain a stack of visits without its own Back action.
+    let tabpanel = crate::output::plan_has_tabpanel(plan);
+    let panes =
+        crate::routes::joined(plan) && (tabpanel || crate::resource::outlet_key(plan).is_some());
     if routed {
         let split_active = crate::routes::split::active(plan, census);
         let cover = crate::output::covering_script_if(
-            crate::routes::joined(plan) && !page.covered && census.embed.is_none() && !split_active,
-            crate::output::plan_has_tabpanel(plan),
+            panes && !page.covered && census.embed.is_none() && !split_active,
+            tabpanel,
         );
         if census.split_regions && !cover.is_empty() {
             page.region_edits.push(Edit::covering(js.len(), &cover));
@@ -897,9 +901,10 @@ pub(crate) fn script(
             }
         }
     }
-    let inert = crate::output::inert_patch_js(plan, controls.change, split);
-    let split_inert;
-    let inert = if split {
+    let (guard, mut inert) = panes
+        .then(|| crate::output::inert_patch(plan, controls.change, split))
+        .unwrap_or_default();
+    if split {
         row_hooks.record.push_str("routeSplitRemember(node,row);");
         row_hooks.after_patch = crate::media::after_patch(
             !row_hooks.after_patch.is_empty(),
@@ -924,17 +929,12 @@ pub(crate) fn script(
         } else {
             js.push_str(&runtime);
         }
-        split_inert = format!("if(!row.split){{{inert}}}");
-        &split_inert
-    } else {
-        &inert
-    };
+        inert = format!("if(!row.split){{{inert}}}");
+    }
     row_hooks
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
-    row_hooks
-        .attrs
-        .insert_str(0, crate::output::inert_attr_guard(plan, split));
+    row_hooks.attrs.insert_str(0, guard);
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
@@ -955,7 +955,7 @@ pub(crate) fn script(
         multi,
         row_hooks.row_input && (!cold || census.input),
         &row_hooks,
-        inert,
+        &inert,
         routed,
     )?;
     let dom = if development && crate::window_mode::bare(plan).is_some() {

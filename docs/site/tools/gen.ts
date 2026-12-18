@@ -744,7 +744,7 @@ for (const built of builtVersions) {
       t3Url: `https://t3.chat/new?q=${promptQuery(markdownUrl)}`,
       grokUrl: `https://grok.com/?q=${promptQuery(markdownUrl)}`,
       metaUrl: `https://www.meta.ai/?q=${promptQuery(markdownUrl)}`,
-      blocks: page.route === 'docs' ? blocks.filter(b => b.lang === 'prompt') : [],
+      blocks: page.path === '/' || page.route === 'docs' ? blocks.filter(b => b.lang === 'prompt') : [],
       toc,
     };
     allPageData.push(data);
