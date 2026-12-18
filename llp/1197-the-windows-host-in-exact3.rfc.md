@@ -1492,7 +1492,7 @@ Greek, Cyrillic, Han and kana letters of class L, Right enters from
 the leading edge. For Hebrew and Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
 and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
-opposite directions in a field with implicit direction changes.
+opposite directions in a paragraph with implicit direction changes.
 Preserve the new edge and the selection anchor. Keep screen geometry
 unavailable until paint.
 
@@ -1586,8 +1586,8 @@ collapse. Keep geometry unavailable until paint. A break outside the
 selection gives no information about which endpoint is farther right.
 
 On one hard line the leading hit of the first selected scalar and
-the trailing hit of the last can lie on the same row. In a field with
-implicit directions, a visible left-to-right letter at either endpoint
+the trailing hit of the last can lie on the same row. In a paragraph
+with implicit directions, a visible left-to-right letter at either endpoint
 separates the hits in logical order. The letter stays at level zero
 under [UAX #9 I1](https://www.unicode.org/reports/tr9/#I1), so [L2](https://www.unicode.org/reports/tr9/#L2)
 cannot reverse a run across it. Wrapping can move the second hit to a
@@ -1638,13 +1638,40 @@ layout reply. With two right-to-left endpoints or an explicit
 override, all 40 waited. Their median went from 181.3 to 181.0 ms.
 Every final caret matched. The 16 ms echo target remains open.
 
-For an arrow moving by one grapheme before layout, exclude U+2028,
-U+2029 and explicit embeddings, overrides and isolates.
-Remember a successful check only for that text revision. Wait on a
-step into an unknown run or row, uncertain selection order,
-open composition or uncertain cluster. Withhold geometry until paint.
-[Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
-with a painted reference.
+DirectWrite lays out each hard paragraph separately. For a step
+before layout or a collapse within one paragraph, check that
+paragraph for U+2028, U+2029 and explicit embeddings, overrides
+and isolates. Any of these requires layout. When moving across
+a break into a missing row, check the destination paragraph.
+Remember a successful check only for that paragraph number and
+text revision. Wait on a step into an unknown run or row, uncertain
+selection order, open composition or uncertain cluster. Withhold
+geometry until paint.
+
+[Compare the middle paragraph](../host/windows/tests/multiline/bidi.rs)
+with painted text between an override and an isolate. Move to each
+neighbor without editing, then insert an override in the middle
+paragraph. Require layout in all three cases. [Move Down from
+column zero](../host/windows/tests/multiline/reflow.rs) into a paragraph
+that starts with `(W`. A control in the destination must delay the
+move. A control in an earlier paragraph must leave it available.
+[Replace a letter and undo](../host/windows/form/tests/desktop/reflow.rs)
+in English and Hebrew after a separate paragraph with a control.
+
+On Windows 11 x64 repeat the Ctrl+Left replacement above with
+4,096 copies of the mixed text before the word. Put an override
+in the preceding paragraph for `draft` or an isolate there for
+`עברית`. Use four pairs of optimized builds, reversing the middle
+two. Discard two of seven cycles per case and build.
+
+All 40 edits reached the form before layout, up from zero. Median
+time from paste through GDI flush fell from 174.2 to 88.3 ms. With
+an isolate in the same paragraph, all 20 edits still waited. Their
+median went from 174.5 to 173.9 ms. With 16,384 plain 64-byte lines
+and 256 copies before `draft`, median dispatch for the two arrows and
+X fell from 0.630 to 0.085 ms. All 80 caret rectangles matched.
+These timings exclude physical input and display refresh. The long
+paragraph still exceeds the 16 ms target.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include
@@ -2411,13 +2438,23 @@ dismissal against the picker window itself.
   - Use [Unicode clipboard text](https://learn.microsoft.com/en-us/windows/win32/dataxchg/standard-clipboard-formats)
     with a terminator and CRLF on export, LF in multiline fields and no
     hard breaks in single-line fields on paste. Bound each transfer to
-    16 MiB including the terminator in this trial. Refuse malformed text.
-    Prepare the allocation before clearing the clipboard. Apply a cut
-    only after a successful copy. Delayed clipboard rendering can dispatch
+    16 MiB including the terminator in this trial. Count the extra units
+    for lone line breaks in the selection. Write the shared text chunks
+    directly to the [Windows allocation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata)
+    before clearing the clipboard. Apply a cut only after a successful copy.
+    On paste, look for the terminator within the limit. The [allocation size](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globalsize)
+    can include padding. Validate UTF-16 while decoding into the result,
+    before discarding line breaks. Delayed clipboard rendering can dispatch
     messages, so recheck focus, mount, revision and selection before
     replacing text. Check secure input associations around a private paste.
   - Run the [Unicode transfer test](../host/windows/form/tests/clipboard.rs)
-    on its own noninteractive window station. On the interactive desktop,
+    on its own noninteractive window station. Check the exact limit and a
+    cut one unit over. A refusal must preserve the selection, document
+    and clipboard sequence. Test a 1 MiB selection of Han characters
+    and a 16 MiB selection of ASCII, each with two newlines and an emoji.
+    For these cases, keep Rust allocation requests below 64 KiB for Copy
+    and below the UTF-8 result length plus 64 KiB for Paste. Exclude
+    the Windows block from these counts. On the interactive desktop,
     verify that copy, cut and undo on a selected code leave the mask and
     clipboard sequence unchanged. Test delayed rendering by moving
     the caret and changing focus before returning synthetic paste data.

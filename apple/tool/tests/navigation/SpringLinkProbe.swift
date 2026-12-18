@@ -21,7 +21,7 @@ struct ExactSceneDropTarget {
   let node: UInt32
   let type_end: UInt32 = 12
   let drag_enter = 0
-  let drag_leave = 0
+  var drag_leave = 0
   var drag_over = 0
 }
 struct ExactSceneEffect { let interactive = 1 }
@@ -67,7 +67,9 @@ final class Snapshot {
   var observeDrops = false
   let kind = Data("x-exact/test".utf8) as NSData
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneDropTarget? {
-    id == 9 ? ExactSceneDropTarget(node: id, drag_over: observeDrops ? 1 : 0) : nil
+    id == 9
+      ? ExactSceneDropTarget(
+        node: id, drag_leave: observeDrops ? 1 : 0, drag_over: observeDrops ? 1 : 0) : nil
   }
   func row(_ id: UInt32, _ table: Effect) -> ExactSceneEffect? { nil }
   var link = ExactSceneHref()
@@ -172,6 +174,31 @@ enum Probe {
     place(CGRect(x: 100, y: 0, width: 230, height: 500), CGPoint(x: 17, y: 29))
     drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
     preview(CGPoint(x: 152, y: 47))
+    // A sheet can take the hit before the previous interaction sends exit.
+    let sheet = UIViewController()
+    let cover = sheet.view!
+    cover.frame = content.frame
+    let blank = UIDropInteraction(delegate: host)
+    cover.addInteraction(blank)
+    let field = UITextField(frame: cover.bounds)
+    cover.addSubview(field)
+    defer { cover.removeFromSuperview() }
+    for hidden in [true, false] {
+      field.isHidden = hidden
+      window.addSubview(cover)
+      let hit = window.hitTest(drop.point, with: nil)
+      precondition(hidden ? hit === cover : hit?.isDescendant(of: field) == true)
+      host.actions.removeAll()
+      for _ in 0..<2 {
+        precondition(host.dropInteraction(blank, sessionDidUpdate: drop).operation == .forbidden)
+      }
+      precondition(host.actions == [.localleave], "sheet must close the page preview once")
+      window.sendSubviewToBack(cover)
+      preview(CGPoint(x: 152, y: 47))
+      host.dropInteraction(blank, sessionDidExit: drop)
+      precondition(host.dropInteraction(blank, sessionDidUpdate: drop).operation == .forbidden)
+      precondition(host.actions == [.localleave, .localover], "stale sheet lost the page preview")
+    }
     host.dropInteraction(destination, performDrop: drop)
     check(CGPoint(x: 152, y: 47), .localdroppreviewed)
 

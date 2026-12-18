@@ -215,7 +215,7 @@ final class Revision {
   var dialogs: [ExactSceneDialog] = []
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var presented: [UInt32] = []
-  var raising: [UInt32] = []
+  var raising: [UInt32] { transforms.map(\.node) }
 }
 
 final class Snapshot {
@@ -1284,7 +1284,6 @@ private func checkRouteVisibility() {
       }
       if let scale {
         rev.transforms = [ExactSceneTransform(node: 1, scale: scale)]
-        rev.presented.append(1)
       }
       if whole {
         add(1, .box, 0, 0, 0, 240, 120, [])

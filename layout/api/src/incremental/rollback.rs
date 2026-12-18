@@ -5,6 +5,15 @@ use super::{finished, TxnEnd, TxnUndo};
 use crate::no_std_prelude::*;
 use crate::{style::AncestorUndo, *};
 
+impl TxnUndo {
+    fn edited_node(&self) -> Option<NodeKey> {
+        match self {
+            Self::Fields { key, .. } | Self::Epoch { key, .. } => Some(*key),
+            _ => None,
+        }
+    }
+}
+
 impl LayoutJob {
     /// Each unit discards up to 32 records. Poll until the committed turn is closed.
     #[must_use]
@@ -36,6 +45,7 @@ impl LayoutJob {
                     }
                     self.forget_patched(key);
                 } else if let Some(item) = self.state.txn.undo.pop() {
+                    self.evict_stale(item.edited_node(), core::cmp::Ordering::Less);
                     item.release(&self.state.arena);
                 } else if self.state.txn.dirty.pop().is_some() {
                     // A box of an edit no layout was asked for.
@@ -112,7 +122,9 @@ impl LayoutJob {
                         break;
                     }
                     let item = self.state.txn.undo.pop().unwrap();
+                    let edited = item.edited_node();
                     self.undo_record(item, walk);
+                    self.evict_stale(edited, core::cmp::Ordering::Greater);
                     if wide {
                         break;
                     }
@@ -316,6 +328,14 @@ impl LayoutJob {
                     self.state.arena.release(cur);
                 }
                 self.state.accepted = old;
+            }
+        }
+    }
+
+    fn evict_stale(&mut self, edited: Option<NodeKey>, order: core::cmp::Ordering) {
+        if let Some(key) = edited {
+            if let Some(cache) = self.state.caches.get_mut(&key) {
+                cache.evict_epochs(self.tree.epoch(key), order);
             }
         }
     }
