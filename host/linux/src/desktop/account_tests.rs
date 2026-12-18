@@ -1,28 +1,8 @@
 //! Queued input belongs to the visit and account that displayed its controls.
 use super::*;
 use exact_secrets::OAuthMemoryStore;
-use futures_channel::mpsc::UnboundedReceiver;
+use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
-
-type Pages = UnboundedReceiver<Result<Frame, String>>;
-
-fn page(frames: &mut Pages) -> Frame {
-    glib::MainContext::new().block_on(async {
-        let limit = glib::timeout_future(Duration::from_secs(8));
-        match select(frames.next(), limit).await {
-            Either::Left((Some(frame), _)) => frame.unwrap(),
-            _ => panic!("account worker did not present a frame"),
-        }
-    })
-}
-
-fn target(frame: &Frame, name: &str) -> Option<Target> {
-    frame
-        .controls
-        .iter()
-        .find(|c| c.name == name)
-        .map(|c| c.target)
-}
 
 fn signed_in(
     source: &str,
@@ -139,16 +119,6 @@ fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
             assert!(target(&locked, "Profile north").is_none());
         },
     );
-}
-
-fn wait_for(input: &Sender<Action>, pages: &mut Pages, ready: fn(&Frame) -> bool) -> Frame {
-    loop {
-        let frame = page(pages);
-        if ready(&frame) {
-            return frame;
-        }
-        input.send(Action::Presented(frame.receipt.id)).unwrap();
-    }
 }
 
 fn note_ids(frame: &Frame) -> Vec<&str> {

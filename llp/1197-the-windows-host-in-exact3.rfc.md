@@ -617,6 +617,41 @@ to 1.5 ms. Median private memory after reversal rose from 13.6 to
 18.2 MiB. Emoji fell from 40.3 to 21.3 ms, still above the 16 ms
 target. These times exclude physical input and presentation.
 
+When returning to a long paragraph with color glyphs, reuse its
+pixels if there is no selection. Drawing emoji can take longer than
+measuring them. Use the two spare bitmaps from the selection budget,
+each at most 1 MiB. Copy the current view before overwriting it.
+When the saved pixels match, swap the bitmaps. Hold the layout
+weakly so history can evict it. Give priority to the starting width
+or the undo view.
+
+Require equal field dimensions, scale and positioned DirectWrite
+layouts. Keep the caret and screen geometry live. Discard saved
+pixels on selection, composition, a palette change or a change of
+drawing target. A failed copy leaves the editor free to paint again.
+
+[Restore a field](../host/windows/tests/multiline/reflow/jumps.rs)
+with 400 repetitions of `👍👍🏾👍🏻❤️🎶🤝` through the widths above,
+then type, undo and redo. Compare every pixel, the caret, text
+service hit and visible range. Change contrast, move to the other
+end of the paragraph and try a 400 × 656 surface. Reject stale or
+oversized bitmaps. [Replace the hardware target](../host/windows/form/tests/desktop/device.rs)
+between two visits. Require a repaint without a new layout.
+
+Repeat the paired comparison above. After returning to 234 pixels,
+insert Z at UTF-16 offset two and time Undo and Redo separately.
+Use four color paragraphs. Repeat the sequence above 400 times,
+`👩‍🚒👨‍👩‍👧‍👦🚒` 320 times, `😀` 3,250 times and
+`불🔥떡🍡호랑이🐯콩🌱` 450 times. Prefix the second and fourth
+with `abc ` to put the edit on a character boundary.
+
+All 320 returns to these paragraphs finished sooner. The 95th
+percentile through flush was 0.20 ms. In the first paragraph the median reversal fell
+from 22.74 to 0.11 ms and Undo from 9.36 to 0.12 ms. Median process
+private memory after reversal rose from 28.58 to 29.00 MiB. A new
+width still requires painting. The first step to 328 pixels rose
+from 40.37 to 43.01 ms and typing from 32.13 to 32.43 ms.
+
 At a fixed width and scale, use the free slots for up to two recent
 views of long paragraphs. Keep them through moves within a paragraph
 and through short rows. A jump to an identical copy can keep the same

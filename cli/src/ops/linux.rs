@@ -223,9 +223,11 @@ fn can_prelaunch(provider: api::Provider) -> bool {
         || matches!(base, World(_) | Regions | Script | Queries | TimedQueries)
 }
 
-fn needs_verification(provider: api::Provider) -> bool {
+fn needs_verification(provider: api::Provider, routed: bool) -> bool {
     use api::Provider::*;
-    can_prelaunch(provider) || matches!(provider.base(), Account | Providers | Documents)
+    can_prelaunch(provider)
+        || matches!(provider.base(), Account | Providers | Documents)
+        || (provider == Origin && routed)
 }
 
 fn stamp(
@@ -302,14 +304,14 @@ fn stamp(
         Ok(dir)
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
-    if signed || needs_verification(provider) {
+    if signed || needs_verification(provider, plan.router.is_some()) {
         let result = Command::new(dir.path().join("app"))
             .arg("--verify")
             .output()
             .map_err(|e| e.to_string())?;
         if !result.status.success() {
             return Err(format!(
-                "presenter verification failed. {}",
+                "presenter verification failed. Check that the Linux presenter matches the CLI. {}",
                 String::from_utf8_lossy(&result.stderr).trim()
             ));
         }

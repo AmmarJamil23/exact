@@ -923,6 +923,15 @@ back to the starting width. The field can remember both sizes when
 they fit and Undo and Redo leave both slots free. Then type, resize,
 restore and undo.
 
+For [color text](tests/multiline/reflow/jumps.rs), check the whole
+field after resize, Undo and Redo. A return can reuse pixels until
+a selection needs the same memory. A palette change, a new scroll
+position or a replacement hardware target requires fresh pixels.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_color_views -- --ignored
+```
+
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits
 after 20 warmups in each of two documents. Each sample includes

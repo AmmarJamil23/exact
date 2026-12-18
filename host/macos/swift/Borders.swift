@@ -99,27 +99,20 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     let x1 = x + w
     let y1 = y + h
     let p = CGMutablePath()
-    p.move(to: CGPoint(x: x + r[0].0, y: y))
-    p.addLine(to: CGPoint(x: x1 - r[1].0, y: y))
+    func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    p.move(to: pt(x + r[0].0, y))
+    p.addLine(to: pt(x1 - r[1].0, y))
     p.addCurve(
-      to: CGPoint(x: x1, y: y + r[1].1),
-      control1: CGPoint(x: x1 - r[1].0 * m, y: y),
-      control2: CGPoint(x: x1, y: y + r[1].1 * m))
-    p.addLine(to: CGPoint(x: x1, y: y1 - r[2].1))
+      to: pt(x1, y + r[1].1), control1: pt(x1 - r[1].0 * m, y), control2: pt(x1, y + r[1].1 * m))
+    p.addLine(to: pt(x1, y1 - r[2].1))
     p.addCurve(
-      to: CGPoint(x: x1 - r[2].0, y: y1),
-      control1: CGPoint(x: x1, y: y1 - r[2].1 * m),
-      control2: CGPoint(x: x1 - r[2].0 * m, y: y1))
-    p.addLine(to: CGPoint(x: x + r[3].0, y: y1))
+      to: pt(x1 - r[2].0, y1), control1: pt(x1, y1 - r[2].1 * m), control2: pt(x1 - r[2].0 * m, y1))
+    p.addLine(to: pt(x + r[3].0, y1))
     p.addCurve(
-      to: CGPoint(x: x, y: y1 - r[3].1),
-      control1: CGPoint(x: x + r[3].0 * m, y: y1),
-      control2: CGPoint(x: x, y: y1 - r[3].1 * m))
-    p.addLine(to: CGPoint(x: x, y: y + r[0].1))
+      to: pt(x, y1 - r[3].1), control1: pt(x + r[3].0 * m, y1), control2: pt(x, y1 - r[3].1 * m))
+    p.addLine(to: pt(x, y + r[0].1))
     p.addCurve(
-      to: CGPoint(x: x + r[0].0, y: y),
-      control1: CGPoint(x: x, y: y + r[0].1 * m),
-      control2: CGPoint(x: x + r[0].0 * m, y: y))
+      to: pt(x + r[0].0, y), control1: pt(x, y + r[0].1 * m), control2: pt(x + r[0].0 * m, y))
     p.closeSubpath()
     return p
   }
@@ -220,8 +213,6 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       l + rt == 0 ? fullRect : [br, bl, CGPoint(x: l * w / across, y: h - b * w / across)],
       t + b == 0 ? fullRect : [bl, tl, CGPoint(x: l * h / down, y: t * h / down)],
     ]
-    // A wedge reaches past the box's middle when it is wider than tall; clip each side layer to
-    // its own opposite-band region matching iOS `apple/swift/Style.swift` (`Wave 4b B2`).
     let own: [CGRect] = [
       CGRect(x: 0, y: 0, width: w, height: max(0, h - b)),
       CGRect(x: min(l, w), y: 0, width: max(0, w - l), height: h),

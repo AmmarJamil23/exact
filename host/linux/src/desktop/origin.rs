@@ -87,6 +87,7 @@ pub(super) fn clock(engine: &mut Collecting, start: Instant) -> Result<(), Strin
 }
 
 pub(super) fn run(
+    directory: std::path::PathBuf,
     app: api::App,
     envelope: exact_plan::collection::CollectionPlan,
     catalogue: vector::Catalogue,
@@ -98,7 +99,7 @@ pub(super) fn run(
     };
     let mut size = worker::dimensions(w, h)?;
     let symbol = font.row;
-    let path = data_dir(&app)?.join("Origin");
+    let path = directory.join("Origin");
     let partition = collection_partition(&app.id, &envelope.declaration().name);
     let collection = CollectionLinks::for_admitted_plan(&envelope);
     let writer = if collection.has_projected_order() {
@@ -413,3 +414,7 @@ impl Display {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "origin_tests.rs"]
+pub(super) mod tests;

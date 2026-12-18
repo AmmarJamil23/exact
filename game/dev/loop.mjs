@@ -2,14 +2,16 @@
 // superseding, immutable generation directories, live O8/O14 whole-instance transactions,
 // post-commit O9 witness diffing, `restart`/`back`/`quit`, and loopback web+tune server
 // (LLP 1183.009 O6–O17, LLP 1229 D4 Slice 4).
+import { existsSync, mkdirSync, readFileSync, rmdirSync, watch as fsWatch, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, watch as fsWatch, writeFileSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { scanPaths } from '../scripts/determinism.mjs';
 import {
+  DEFAULT_BUILD_JOBS,
   buildCacheKey,
   compileNativeCandidate,
+  compileSchemaCandidate,
   compileWasmCandidate,
   devCacheRoot,
   generateSchemaSource,
@@ -155,6 +157,7 @@ export function spawnNativeInstance(binaryPath, { env = process.env, cwd } = {})
 export function createLoopController({
   game,
   cacheRoot,
+  snapshotDir = join(cacheRoot, 'snapshot'),
   build,
   spawnInstance,
   onRecord = () => {},
@@ -162,11 +165,10 @@ export function createLoopController({
   holdBudgetMs = 2_000,
   surface = false,
   determinismCheck = true,
+  env = process.env,
   engineCommit,
 }) {
-  const snapshotDir = join(cacheRoot, 'snapshot');
   const gensRoot = join(cacheRoot, 'gen');
-  mkdirSync(gensRoot, { recursive: true });
 
   let nextGen = 0;
   let active = null; // { gen, genDir, artifact, instance }
@@ -253,11 +255,10 @@ export function createLoopController({
     return enqueueOp(async () => {
       if (closed) return null;
       const t0 = performance.now();
-      const snap = captureSnapshot(game, snapshotDir, { engineCommit });
+      const snap = captureSnapshot(game, snapshotDir, { engineCommit, env });
       snapshotsTaken += 1;
-      const gen = ++nextGen;
-      const genDir = join(gensRoot, String(gen));
-      mkdirSync(genDir, { recursive: true });
+      const { id: gen, dir: genDir } = reserve(gensRoot, '', nextGen + 1);
+      nextGen = gen;
       buildsStarted += 1;
       const built = await build({ snapshotDir, gen, genDir, snap });
       if (closed) return null;
@@ -317,7 +318,7 @@ export function createLoopController({
     if (closed || !active) return null;
     const t0 = performance.now();
     const tx = ++txNumber;
-    const snap = captureSnapshot(game, snapshotDir, { engineCommit });
+    const snap = captureSnapshot(game, snapshotDir, { engineCommit, env });
     snapshotsTaken += 1;
 
     if (determinismCheck) {
@@ -340,9 +341,8 @@ export function createLoopController({
       }
     }
 
-    const gen = ++nextGen;
-    const genDir = join(gensRoot, String(gen));
-    mkdirSync(genDir, { recursive: true });
+    const { id: gen, dir: genDir } = reserve(gensRoot, '', nextGen + 1);
+    nextGen = gen;
     buildsStarted += 1;
     const built = await build({ snapshotDir, gen, genDir, snap });
 
@@ -350,30 +350,30 @@ export function createLoopController({
       return null;
     }
 
+    const attempt = {
+      type: 'transaction',
+      tx,
+      gen,
+      snapshotMs: snap.snapshotMs,
+      compileMs: built?.compileMs ?? 0,
+    };
+
     // Law 7: an edit arriving during a build supersedes this candidate before staging.
     if (superseded) {
       return emit({
-        type: 'transaction',
-        tx,
-        gen,
+        ...attempt,
         ok: false,
         outcome: 'superseded',
-        snapshotMs: snap.snapshotMs,
-        compileMs: built?.compileMs ?? 0,
       });
     }
 
     if (!built?.ok) {
       return emit({
-        type: 'transaction',
-        tx,
-        gen,
+        ...attempt,
         ok: false,
         outcome: 'abandoned',
         stage: 'build',
         message: built?.message ?? built?.stderr ?? 'candidate build failed',
-        snapshotMs: snap.snapshotMs,
-        compileMs: built?.compileMs ?? 0,
       });
     }
 
@@ -391,15 +391,11 @@ export function createLoopController({
       cand?.kill?.();
       if (closed || !active) return null;
       return emit({
-        type: 'transaction',
-        tx,
-        gen,
+        ...attempt,
         ok: false,
         outcome: 'abandoned',
         stage: 'warm',
         message: err?.message ?? String(err),
-        snapshotMs: snap.snapshotMs,
-        compileMs: built.compileMs ?? 0,
         warmMs: Math.round((performance.now() - tWarm) * 100) / 100,
       });
     }
@@ -448,9 +444,7 @@ export function createLoopController({
       active = { gen, genDir, artifact: built.artifact, instance: cand };
 
       const rec = emit({
-        type: 'transaction',
-        tx,
-        gen,
+        ...attempt,
         ok: true,
         outcome: adopted.outcome,
         refusal: adopted.refusal ?? null,
@@ -458,8 +452,6 @@ export function createLoopController({
         tick: adopted.tick,
         hash: adopted.hash,
         forkHash: adopted.fork_hash,
-        snapshotMs: snap.snapshotMs,
-        compileMs: built.compileMs ?? 0,
         warmMs,
         holdMs,
         totalMs: Math.round((performance.now() - t0) * 100) / 100,
@@ -483,15 +475,11 @@ export function createLoopController({
       }
       if (closed) return null;
       return emit({
-        type: 'transaction',
-        tx,
-        gen,
+        ...attempt,
         ok: false,
         outcome: 'abandoned',
         stage: 'hold',
         message: err?.message ?? String(err),
-        snapshotMs: snap.snapshotMs,
-        compileMs: built.compileMs ?? 0,
         warmMs,
         holdMs: Math.round((performance.now() - tHold) * 100) / 100,
       });
@@ -876,21 +864,23 @@ export async function loadPageShellOptions(gameDir) {
 
 /**
  * Serialized, coalescing web build + generation broadcaster used by default `game dev`.
- * Ensures only one build touches `snapshotDir` at a time, writes both `fixture.wasm` and
+ * Ensures only one generation uses `snapshotDir` at a time, writes both `fixture.wasm` and
  * `schema.mjs` into each immutable `/gen/<id>/`, and broadcasts generations strictly in order.
  */
 export function createWebBuildLoop({
   game,
   cacheRoot,
+  snapshotDir = join(cacheRoot, 'snapshot'),
   engineCommit,
   webServer,
   compileWasm,
+  compileSchema,
   generateSchema,
+  signal,
   singleBuild = false,
   env = process.env,
 }) {
-  const snapshotDir = join(cacheRoot, 'snapshot');
-  const inputs = { game, snapshotDir, env };
+  const jobs = Number(env.CARGO_BUILD_JOBS ?? DEFAULT_BUILD_JOBS);
   let currentRun = null;
   let pending = false;
   let published = null;
@@ -898,19 +888,23 @@ export function createWebBuildLoop({
   async function runOnce() {
     let stage = 'snapshot';
     const timings = {};
-    async function timed(run, key) {
+    async function timed(run, key, limit) {
       const started = performance.now();
       let result;
       try {
-        result = await run(inputs);
-        if (!result?.ok) throw new Error(result?.stderr || result?.message || `no output from ${stage}`);
+        const budget = limit ? { ...env, CARGO_BUILD_JOBS: String(limit) } : env;
+        result = await run({ game, snapshotDir, env: budget });
+        if (!result?.ok) {
+          const part = key === 'compileMs' ? 'build' : 'schema';
+          throw new Error(result?.stderr || result?.message || `no output from ${part}`);
+        }
         return result;
       } finally {
-        timings[key] = result?.[key] ?? Math.round(performance.now() - started);
+        timings[key] = (timings[key] ?? 0) + (result?.[key] ?? Math.round(performance.now() - started));
       }
     }
     try {
-      const { digest, snapshotMs } = captureSnapshot(game, snapshotDir, { engineCommit });
+      const { digest, snapshotMs } = captureSnapshot(game, snapshotDir, { engineCommit, env });
       if (digest === published?.digest) {
         webServer.broadcast('retry');
         if (published.failedEdit) webServer.broadcast('diagnostic', { message: null });
@@ -919,15 +913,30 @@ export function createWebBuildLoop({
       }
 
       stage = 'build';
-      const built = await timed(compileWasm, 'compileMs');
-      if (pending) return;
+      let built;
+      if (published && compileSchema && Number.isSafeInteger(jobs) && jobs > 1 && existsSync(join(snapshotDir, 'Cargo.lock'))) {
+        // Each target has its own directory. Even a failed edit must release both
+        // readers before the next snapshot overwrites their source files.
+        const [wasm, shape] = await Promise.allSettled([
+          timed(compileWasm, 'compileMs', Math.ceil(jobs / 2)),
+          timed(compileSchema, 'schemaMs', Math.floor(jobs / 2)),
+        ]);
+        if (wasm.status === 'rejected') throw wasm.reason;
+        if (shape.status === 'rejected') {
+          stage = 'schema';
+          throw shape.reason;
+        }
+        built = wasm.value;
+      } else {
+        built = await timed(compileWasm, 'compileMs');
+      }
+      if (pending || signal?.aborted) return;
+      // The schema runs game code. Only run it for a current, successful build.
       stage = 'schema';
       const schema = await timed(generateSchema, 'schemaMs');
-      if (pending) return;
+      if (pending || signal?.aborted) return;
       stage = 'publish';
-      let id = (published?.result.gen ?? 0) + 1;
-      while (existsSync(join(cacheRoot, 'gen', String(id)))) id++;
-      const genDir = join(cacheRoot, 'gen', String(id));
+      const { id, dir: genDir } = reserve(join(cacheRoot, 'gen'), '', (published?.result.gen ?? 0) + 1);
       copyGenerationArtifacts([{ from: built.artifactPath, to: 'fixture.wasm' }], genDir);
       writeFileSync(join(genDir, 'schema.mjs'), schema.schemaSource);
       const info = {
@@ -943,7 +952,7 @@ export function createWebBuildLoop({
       console.log(`game dev: gen ${id} ready (snapshot ${snapshotMs} ms, compile ${timings.compileMs} ms, schema ${timings.schemaMs} ms)`);
       return published.result;
     } catch (error) {
-      if (pending) return;
+      if (pending || signal?.aborted) return;
       if (published) published.failedEdit = true;
       const detail = String(error?.message ?? error).trim().replaceAll(snapshotDir, game.dir);
       const ms = stage === 'build' ? timings.compileMs : stage === 'schema' ? timings.schemaMs : undefined;
@@ -962,7 +971,7 @@ export function createWebBuildLoop({
       do {
         pending = false;
         latest = await runOnce();
-      } while (pending);
+      } while (pending && !signal?.aborted);
       return latest;
     } finally {
       currentRun = null;
@@ -970,6 +979,7 @@ export function createWebBuildLoop({
   }
 
   function trigger() {
+    if (signal?.aborted) return;
     pending = true;
     currentRun ??= Promise.resolve().then(drain);
     return currentRun;
@@ -978,73 +988,104 @@ export function createWebBuildLoop({
   return { trigger, idle: () => currentRun };
 }
 
-/** CLI entry for `game dev [--window] [--port N] [--once]`. */
+// Creating a directory reserves its number across processes. Published
+// generations keep theirs permanently, even after an editor restarts.
+function reserve(root, prefix, first) {
+  mkdirSync(root, { recursive: true });
+  for (let id = first; ; id++) {
+    const dir = join(root, prefix + id);
+    try {
+      mkdirSync(dir);
+      return { id, dir };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 export async function dev(game, args = [], seams = {}) {
   const opts = parseDevArgs(args);
   const env = seams.env ?? process.env;
-  const cacheRoot = devCacheRoot(game.dir, env);
+  const root = devCacheRoot(game.dir, env);
+  const { id, dir } = reserve(root, 'active-', 0);
+  const stop = new AbortController();
+  const interrupt = () => stop.abort();
+  process.once('SIGINT', interrupt);
+  try {
+    const buildRoot = id ? join(root, `slot-${id}`) : root;
+    const result = await runDev(game, opts, seams, env, root, buildRoot, stop.signal);
+    if (opts.once && stop.signal.aborted) throw new Refusal('build interrupted', 'retry the command');
+    return result;
+  } finally {
+    process.off('SIGINT', interrupt);
+    rmdirSync(dir);
+  }
+}
+
+async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
   const commit =
     game.line ??
     Bun.spawnSync(['git', '-C', game.engine, 'rev-parse', 'HEAD'], { stdout: 'pipe' })
       .stdout.toString()
       .trim();
 
+  const shared = { game, cacheRoot, snapshotDir: join(buildRoot, 'snapshot'), engineCommit: commit, env };
+  const forTarget = (target, compile) => {
+    const key = buildCacheKey({ engineCommit: commit, target });
+    const targetDir = join(buildRoot, 'target', key);
+    return inputs => compile({ ...inputs, targetDir });
+  };
+
   if (opts.window) {
-    const key = buildCacheKey({ engineCommit: commit, profile: 'dev', target: 'host' });
-    const targetDir = join(cacheRoot, 'target', key);
+    const compile = forTarget('host', compileNativeCandidate);
     const loop = createLoopController({
-      game,
-      cacheRoot,
-      engineCommit: commit,
-      surface: false,
+      ...shared,
       build: async ({ snapshotDir, genDir }) => {
-        const res = await compileNativeCandidate({ game, snapshotDir, targetDir, env });
+        const res = await compile({ game, snapshotDir, env });
         if (!res.ok) return res;
-        const binName = process.platform === 'win32' ? `${game.name}.exe` : game.name;
-        const copied = copyGenerationArtifacts([{ from: res.artifactPath, to: binName }], genDir);
+        const copied = copyGenerationArtifacts([{ from: res.artifactPath, to: basename(res.artifactPath) }], genDir);
         return { ok: true, compileMs: res.compileMs, artifact: copied.files[0] };
       },
       spawnInstance: ({ artifact }) => spawnNativeInstance(artifact, { env }),
       onRecord: rec => console.log(JSON.stringify(rec)),
     });
-    const first = await loop.start();
-    if (!first.ok) throw new Refusal(first.message ?? 'game dev failed to start', 'fix the build error above');
-    if (opts.once) {
-      await loop.close();
-      return first;
-    }
-    loop.startWatching();
-    console.log('game dev: watching (commands: restart | back | quit)');
-    const decoder = new TextDecoder();
-    for await (const chunk of Bun.stdin.stream()) {
-      for (const word of decoder.decode(chunk).split('\n').map(s => s.trim()).filter(Boolean)) {
-        if (word === 'quit') {
-          await loop.close();
-          return;
+    let input;
+    signal.addEventListener('abort', () => loop.close());
+    try {
+      const first = await loop.start();
+      if (signal.aborted) return;
+      if (!first.ok) throw new Refusal(first.message ?? 'game dev failed to start', 'fix the build error above');
+      if (opts.once) return first;
+      loop.startWatching();
+      console.log('game dev: watching (commands: restart | back | quit)');
+      const decoder = new TextDecoder();
+      input = Bun.stdin.stream().getReader();
+      signal.addEventListener('abort', () => input.cancel());
+      while (!signal.aborted) {
+        const { value, done } = await input.read();
+        if (done) return;
+        for (const word of decoder.decode(value).split('\n').map(s => s.trim())) {
+          if (word === 'quit' || signal.aborted) return;
+          if (word === 'restart') await loop.restart();
+          else if (word === 'back') await loop.back();
         }
-        if (word === 'restart') await loop.restart();
-        else if (word === 'back') await loop.back();
       }
+    } finally {
+      await loop.close();
+      input?.releaseLock();
     }
-    await loop.close();
     return;
   }
 
-  const forTarget = (target, compile) => {
-    const key = buildCacheKey({ engineCommit: commit, target });
-    const targetDir = join(cacheRoot, 'target', key);
-    return inputs => compile({ ...inputs, targetDir });
-  };
   const page = await loadPageShellOptions(game.dir);
   const webServer = startWebReloadServer({ game, cacheRoot, port: opts.port, ...page });
   const buildLoop = createWebBuildLoop({
-    game,
-    cacheRoot,
-    engineCommit: commit,
+    ...shared,
+    signal,
     webServer,
-    env,
     singleBuild: opts.once,
     compileWasm: seams.compileWasm ?? forTarget('wasm32', compileWasmCandidate),
+    compileSchema: seams.compileSchema ?? forTarget('host', compileSchemaCandidate),
     generateSchema: seams.generateSchema ?? forTarget('host', generateSchemaSource),
   });
 
@@ -1056,7 +1097,7 @@ export async function dev(game, args = [], seams = {}) {
     });
     console.log(`game dev: serving ${webServer.url}`);
     await buildLoop.trigger();
-    await (seams.stopped ?? once(process, 'SIGINT'));
+    if (!signal.aborted) await (seams.stopped ?? once(signal, 'abort'));
   } finally {
     watcher?.close();
     webServer.stop();

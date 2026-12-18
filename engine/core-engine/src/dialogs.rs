@@ -161,15 +161,17 @@ where
     }
 
     pub(super) fn bind_dialog_revision(&mut self, revision: Option<&Revision>) {
-        if !self.view.dialogs.selected {
-            return;
-        }
-        if let Some(rev) = revision {
+        if let Some(rev) = revision.filter(|_| self.view.dialogs.selected) {
             let h = rev.header;
             let ack = Acknowledgement::new(h.session, h.revision, h.generation);
             let commands = core::mem::take(&mut self.view.dialogs.pending);
             self.view.dialogs.in_flight = Some((ack, commands));
         }
+    }
+
+    /// Does the host need to acknowledge this revision to receive a dialog command?
+    pub fn has_in_flight_dialog_commands(&self) -> bool {
+        matches!(&self.view.dialogs.in_flight, Some((_, commands)) if !commands.is_empty())
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.

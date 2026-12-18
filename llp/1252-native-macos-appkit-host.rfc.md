@@ -118,10 +118,29 @@ still arrive later. A zero scale retains the hidden placement rule.
 The module fixture checks the first window size of fixed panels, including
 a 120 by 60 point child displayed at half scale.
 
+A virtualized row can reuse a native leaf's container (LLP 1251.000).
+Before adoption, tear down the outgoing module and invalidate its
+callbacks. Create a new instance even when both rows have the same tag
+and props. The container can stay attached when its parent, frame and
+bounds still match and the new node has no transform. Otherwise detach
+the empty container so placement establishes the new viewport before
+the child enters the window. The module fixture checks teardown before
+rebinding, stale events and the first size a child observes. The mail
+fixture checks the container and adjacent text pair independently.
+
 The host checks the mounted instance and node generation again when it delivers a
 queued event. A removal invalidates the instance before calling its destructor.
 If `setProps` throws, AppKit refuses the revision. Queued callbacks from that revision
-expire before a whole scene can restore the views.
+expire before a whole scene can restore the views. An instance created during
+a refused update may be destroyed before it enters a window. The restored
+instance must still observe its logical size on attachment.
+
+Before a probe advances or captures its final scene, wait for queued native
+view callbacks as well as the local worker. Count deferred mounts, size
+reports and input deliveries per session until each main queue turn returns.
+An acknowledged event can enqueue another delivery. Keep both turns covered
+by the same five second limit. The module fixture checks the label sent by
+a factory and refuses events from removed views without adding a delay.
 
 Launch parts belong to the application delegate. They start once on the main actor
 before any window, session or store opens. A thrown error unwinds earlier parts in reverse
@@ -515,6 +534,9 @@ position its overlay in the same content view. Wait for its native
 dismissal before closing or replacing the presenter, even if the same
 revision removed both from the scene. On return, restore the
 previous responder only if its window is exposed and still owns it.
+
+When a live inspector changes windows, keep its active editor with the
+page under LLP 1263.001 D1. An ordinary sheet keeps its return target.
 
 A sheet has its own responder chain. Let the focused control handle
 the key first. Pass remaining keys from the foreground sheet to the
@@ -1060,6 +1082,8 @@ Use the route’s published `navigationScroll` target as the primary scroll view
 In `mail::inspector_on_main` and `mail::inspector_on_worker`, extend the pane through the bottom safe area while the list keeps its normal edges. Change the bottom inset from 34 to 15 to zero in the sheet and in the column. The native clip gains exactly the inset in travel, the scroller needs no extra offset and the last row stops at the pane’s safe edge. Keep the reader fixed during each change.
 
 Repeat with bottom padding capped at 20 points of the local safe area. At 34 points the clip supplies 14 and the scroller clears the other 20. Start 320 points down the sheet and open a column with less travel. Change the column’s bottom inset to 34, 15, zero and 34. Keep the last row at the safe edge while clamped. Returning to the sheet restores 320 even as the column’s clearance disappears. Appending a row in the column cancels that restoration (LLP 1263.001 D1).
+
+Start with 480 points of rows in a 494-point column. Set the bottom inset to 34, 15, zero and 34. The clip permits 20, 1, zero and 20 points of travel. A fresh list stays at the top. From 69 points down the sheet, follow each limit and return to 69. From 7 points, expect 7, 1, zero and 7. Scroll to 20 in the column before returning and require 20 in the sheet. Check automatic adjustment and a document that supplies up to 20 points of padding.
 
 Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust the clip before the engine reports how much of the new safe area the document supplies. With 96 points of minimum top padding, changing the local top from 0 to 18, 46, 12 and back to 0 must leave a reader at y = 160 throughout. Check the row during native layout, on a repeated prior measurement and after the new credit arrives. At rest the scroller clears the entire top band.
 

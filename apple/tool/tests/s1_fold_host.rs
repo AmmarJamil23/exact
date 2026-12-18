@@ -451,6 +451,8 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
 typealias ViewportScrollBase = UIScrollView
 struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
+  weak var pendingPushOwner: UIViewController?
+  func isPushing(_: UIViewController) -> Bool { false }
   var observed: CGRect?
   var scrollInsets = ViewportScrollInsets()
   var policy: ViewportScrollInsets.Policy?

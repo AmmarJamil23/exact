@@ -244,7 +244,16 @@ pub fn compile_applier_probe(
     let probe_path = root.join("apple/tool/tests/navigation/FoldApplierProbe.swift");
     let links_path = tmp.join("FoldLinks.swift");
     fs::write(&applier_path, &applier_src).unwrap();
-    fs::write(&links_path, exact_apple_tool::build::emit_fold_hooks(true)).unwrap();
+    let applier = include_str!("../../../swift/Applier.swift");
+    let start = applier.find("  func childPositions<").unwrap();
+    let end = applier[start..].find("  func placeLayer(").unwrap();
+    let ordering = &applier[start..start + end];
+    let hooks = exact_apple_tool::build::emit_fold_hooks(true);
+    fs::write(
+        &links_path,
+        format!("{hooks}\nextension SessionView {{\n{ordering}}}\n"),
+    )
+    .unwrap();
 
     let compile = |files: &[&Path], out: &Path| {
         let mut args = vec![
