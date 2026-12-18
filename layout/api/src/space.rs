@@ -125,8 +125,7 @@ pub struct ConstraintSpace {
 impl ConstraintSpace {
     #[inline(always)]
     fn has_rare(&self) -> bool {
-        self.margin_strut.positive.raw() != 0
-            || self.margin_strut.negative.raw() != 0
+        (self.margin_strut.positive.raw() | self.margin_strut.negative.raw()) != 0
             || self.bfc_offset.is_some()
             || self.clearance_floor.is_some()
             || self.exclusions.is_some()
@@ -197,16 +196,19 @@ impl ConstraintSpace {
 }
 
 impl PartialEq for ConstraintSpace {
-    #[inline]
+    #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
-        if self.available != other.available
-            || self.fixed != other.fixed
-            || self.percent_basis != other.percent_basis
+        if self.available[0] != other.available[0]
+            || self.fixed[0] != other.fixed[0]
+            || self.fixed[1] != other.fixed[1]
+            || self.available[1] != other.available[1]
+            || self.percent_basis[0] != other.percent_basis[0]
+            || self.percent_basis[1] != other.percent_basis[1]
             || self.env != other.env
+            || self.new_formatting_context != other.new_formatting_context
             || self.ignore_own_size != other.ignore_own_size
             || self.ignore_own_bounds != other.ignore_own_bounds
             || self.layout_root != other.layout_root
-            || self.new_formatting_context != other.new_formatting_context
             || self.writing != other.writing
         {
             return false;
@@ -443,7 +445,7 @@ impl PartialEq for KeyedSpace {
 impl Eq for KeyedSpace {}
 
 const EMPTY_SPACE_SLOT: SpaceId = SpaceId(u32::MAX);
-const RECENT_SPACES: usize = 64;
+const RECENT_SPACES: usize = 256;
 const RECENT_SPACES_MASK: usize = RECENT_SPACES - 1;
 
 pub struct SpaceInterner {
@@ -463,6 +465,14 @@ impl Default for SpaceInterner {
     }
 }
 impl SpaceInterner {
+    #[cfg(test)]
+    pub(crate) fn starting_at(next: u32) -> Self {
+        Self {
+            next,
+            ..Self::default()
+        }
+    }
+
     #[inline]
     pub fn lookup_hashed(&self, value: &ConstraintSpace, hash: u64) -> Option<SpaceId> {
         let (h, id) = self.recent[(hash as usize) & RECENT_SPACES_MASK];

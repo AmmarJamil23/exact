@@ -312,11 +312,17 @@ impl CoreLayoutDriver {
                     interior: None,
                 }
             };
-            if meta.last_delta != Some(delta) {
+            if !meta
+                .last_delta
+                .as_ref()
+                .is_some_and(|last| last.matches(&delta))
+            {
+                let interior = meta.interior.clone();
                 if !saved.contains(&i) {
                     self.save_meta(slot);
                 }
-                self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta = Some(delta);
+                self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta =
+                    Some(PublishedDelta::from_delta(&delta, interior));
                 emit(delta)?;
             }
         }

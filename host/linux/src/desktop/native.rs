@@ -10,6 +10,18 @@ use std::fmt::Write;
 #[cfg(feature = "glass-trial")]
 mod glass;
 
+// GtkFixed measures wrapped labels at their minimum width. The worker
+// already sized the dialog using the line breaks at the displayed width.
+pub(super) fn dialog_content(popup: &Fixed) -> gtk4::Overlay {
+    let content = gtk4::Overlay::new();
+    content.add_overlay(popup);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -621,6 +633,7 @@ pub(super) fn replace_text(field: &TextView, source: &str) {
 
 struct FieldEdit {
     target: Target,
+    focus_serial: Cell<u64>,
     sent: Cell<u64>,
     marked: Cell<bool>,
     settling: Cell<bool>,
@@ -631,6 +644,7 @@ impl FieldEdit {
     fn new(target: Target) -> Rc<Self> {
         Rc::new(Self {
             target,
+            focus_serial: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
@@ -722,7 +736,8 @@ impl Editors {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
-            let next = editors.focused(window).map(|edit| edit.target);
+            let focused = editors.focused(window);
+            let next = focused.as_ref().map(|edit| edit.target);
             if next.is_none() && window.gets_focus_visible() {
                 scroll::reveal_keyboard_focus(window);
             }
@@ -732,8 +747,10 @@ impl Editors {
             if let Some((target, n)) = editors.active.take() {
                 let _ = input.send(Action::Editor(target, n, false));
             }
-            if let Some(target) = next {
+            if let Some(field) = focused {
+                let target = field.target;
                 let n = editors.serial.get() + 1;
+                field.focus_serial.set(n);
                 editors.serial.set(n);
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
@@ -909,16 +926,16 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
-                let observe =
-                    edit.as_ref()
-                        .unwrap()
-                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
+                let editor = edit.as_ref().unwrap();
+                let observe = editor.observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
                 let should_advance = advance.clone();
+                let weak = Rc::downgrade(editor);
                 field.connect_activate(move |entry| {
-                    let _ = submit.send(Action::Submit(target));
+                    let Some(editor) = weak.upgrade() else { return };
+                    let _ = submit.send(Action::Submit(target, editor.focus_serial.get()));
                     if should_advance.get() {
                         if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {
                             root.child_focus(gtk4::DirectionType::TabForward);

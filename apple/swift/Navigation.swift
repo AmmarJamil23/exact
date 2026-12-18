@@ -1073,7 +1073,6 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       var frame = bounds
       if let (parent, rect) = placed {
         frame = parent.convert(rect, to: self)
-        frame.size.width = min(frame.width, max(0, bounds.maxX - frame.minX))
         #if DEVELOPMENT && OBSERVATION
           if countCoverWork { operationWork["placed-outlets", default: 0] += 1 }
         #endif
@@ -1083,6 +1082,14 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           #else
             let cover = viewportCover
           #endif
+          // The root placement still describes the previous viewport during
+          // rotation. Clamping it against the new bounds would report a
+          // page with the smaller dimension of each orientation.
+          if parent === self, frame.origin == .zero, frame.size == rotatingFrom,
+            frame.size != bounds.size
+          {
+            frame = bounds
+          }
           // The owner viewport already spans the controller. A hidden bar's
           // frame can end above zero during layout.
           let chrome =
@@ -1094,6 +1101,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
             frame.height + nav.navigationBar.frame.maxY + nav.view.safeAreaInsets.bottom,
             max(0, bounds.maxY - frame.minY))
         #endif
+        frame.size.width = min(frame.width, max(0, bounds.maxX - frame.minX))
       }
       frame = searchSidebar(self, outlet, frame)
       #if ROUTED_PAINT
@@ -1231,6 +1239,15 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       return snapshot.parent(id)
     }
   #endif
+  func isPushing(_ owner: UIViewController?) -> Bool {
+    guard let owner, let nav = owner.navigationController, let change = nav.transitionCoordinator,
+      !change.initiallyInteractive, change.viewController(forKey: .to) === owner,
+      let from = change.viewController(forKey: .from)
+    else { return false }
+    // A pop has already removed its source from the stack.
+    return nav.viewControllers.contains { $0 === from }
+  }
+
   // A detached sidebar can keep its last presentation layer until it returns.
   func barsMoving() -> Bool {
     func moving(_ l: CALayer) -> Bool {
