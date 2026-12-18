@@ -608,12 +608,15 @@ extension SessionView {
         {
           deferredRoots.append((targetParent, view, id))
         } else {
+          // Attach earlier siblings before a field joins a live window in document order.
+          if freshOrder && !deferredRoots.isEmpty && targetParent.window != nil {
+            flushDeferred()
+          }
           // Keep existing responders in the window before moving them into a new container.
           if view.superview != nil && targetParent.window == nil && !deferredRoots.isEmpty {
             flushDeferred()
           }
           targetParent.addSubview(view)
-          if !deferredRoots.isEmpty && targetParent.window != nil { freshOrder = false }
         }
         if targetParent.window != nil || targetParent.superview != nil || targetParent === self
           || (view.layer?.zPosition ?? 0) != 0

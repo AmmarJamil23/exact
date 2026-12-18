@@ -27,6 +27,10 @@ impl StyledPlatform for WrappingMeasure {
 }
 
 fn boot(src: &str) -> (CoreEngine, Snapshot) {
+    boot_with(src, exact_core_link::dynamic(StyleColumn::Ios))
+}
+
+fn boot_with(src: &str, links: exact_core_plan::Links) -> (CoreEngine, Snapshot) {
     let plan = contract::compile(src).unwrap_or_else(|e| panic!("compile failed: {e}\n{src}"));
     let host = HostInputs {
         viewport: Viewport {
@@ -37,7 +41,7 @@ fn boot(src: &str) -> (CoreEngine, Snapshot) {
         platform: Box::new(WrappingMeasure),
         column: StyleColumn::Ios,
     };
-    let mut engine = CoreEngine::new(plan, 1, host).expect("core engine");
+    let mut engine = CoreEngine::selected(plan, 1, host, links).expect("core engine");
     let mut snap = Snapshot::default();
     assert_eq!(engine.open("/").expect("open"), "/");
     let rev = engine.take_revision().expect("take").expect("initial");
@@ -177,9 +181,7 @@ fn display_flex_none_with_direct_child_z_index_restacks_accurately() {
     press_label(&mut engine, &mut snap, "Toggle").expect("open rev");
     assert_tables_eq(snap.tables(), fresh_open.tables(), "z-index child reopened");
 
-    // Case 2: start with raised=false (z-index=0, no child reads item), collapse via fast path,
-    // enable z-index=5 while hidden, then reopen -> must restack because stacking_inputs recorded
-    // `display: none` during the fast-path collapse!
+    // Zero still establishes a stacking context. Change it while the child is hidden.
     let (mut dyn_eng, mut dyn_snap) = boot(&contract_for(true, false));
     press_label(&mut dyn_eng, &mut dyn_snap, "Toggle").expect("collapse rev");
     let _ = press_label(&mut dyn_eng, &mut dyn_snap, "Raise");
@@ -193,5 +195,75 @@ fn display_flex_none_with_direct_child_z_index_restacks_accurately() {
         dyn_snap.tables(),
         fresh_open.tables(),
         "reopened after raising while hidden",
+    );
+}
+
+#[test]
+fn flex_item_regains_its_rank_after_z_index_changes_in_block_flow() {
+    use exact_core::style_ir::{Display, StyleValue};
+    use exact_core_plan::{Declaration, StyleUnit};
+    // Admission only allows block to alternate with none. Supply block at the
+    // style boundary so the flex item keeps its frame throughout the test.
+    const LINKS: exact_core_plan::Links = exact_core_link::dynamic(StyleColumn::Ios);
+    const STYLES: StyleUnit = StyleUnit {
+        parse: |plan, binding, value| match (LINKS.styles.unwrap().parse)(plan, binding, value)? {
+            Declaration::Set(StyleValue::Display(Display::None)) => {
+                Some(Declaration::Set(StyleValue::Display(Display::Block)))
+            }
+            declaration => Some(declaration),
+        },
+        ..*LINKS.styles.unwrap()
+    };
+    let links = exact_core_plan::Links {
+        styles: Some(&STYLES),
+        ..LINKS
+    };
+    let source = |raised: bool| {
+        format!(
+            r#"component App:
+  state flex = true
+  state raised = {raised}
+  action toggle:
+    flex = !flex
+  action raise:
+    raised = true
+  view:
+    column:
+      view width=160 height=40 display=(flex ? "flex" : "none"):
+        view width=160 height=40 z-index=(raised ? 5 : "auto") background-color=(raised ? "red" : "blue")
+      button "Toggle" press=toggle
+      button "Raise" press=raise
+"#
+        )
+    };
+    let (mut engine, mut snap) = boot_with(&source(false), links);
+    let initial = snap.tables();
+    // The display change alone leaves the scene identical and skips installation.
+    assert!(press_label(&mut engine, &mut snap, "Toggle").is_none());
+    // Raising a child in block flow must not copy the projection to repair stale inputs.
+    #[cfg(all(exact_native, debug_assertions))]
+    let copied = engine.table_work().unwrap().bytes_copied;
+    let revision = press_label(&mut engine, &mut snap, "Raise").expect("paint update");
+    #[cfg(all(exact_native, debug_assertions))]
+    assert_eq!(engine.table_work().unwrap().bytes_copied, copied);
+    assert_eq!(revision.header.whole, 0);
+    assert_eq!(snap.tables().items, initial.items);
+    assert_eq!(snap.tables().sides.stacking, initial.sides.stacking);
+    press_label(&mut engine, &mut snap, "Toggle").expect("restack");
+    let (_, fresh) = boot(&source(true));
+    let child = initial.items[1].children[0];
+    let rank = |tables: &Tables| {
+        tables
+            .sides
+            .stacking
+            .get(&u64::from(child))
+            .map(|(row, _)| row.rank)
+    };
+    assert_eq!(rank(&initial), None);
+    assert_eq!(rank(&snap.tables()), Some(10));
+    assert_tables_eq(
+        snap.tables(),
+        fresh.tables(),
+        "flex after raising in block flow",
     );
 }

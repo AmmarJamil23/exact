@@ -778,7 +778,6 @@ private func checkBoxLayerPixelParity() {
   let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
   root.wantsLayer = true
   win.contentView = root
-  win.orderBack(nil)
 
   func assertMatchesFresh(
     _ box: SceneBoxView, paint: ExactScenePaint?, clip: ExactSceneClipRect?,
@@ -936,7 +935,6 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   win.contentView = host
   var dummySession = 1
   host.session = withUnsafeMutablePointer(to: &dummySession) { UnsafeMutableRawPointer($0) }
-  win.orderBack(nil)
 
   var revNum: UInt64 = 0
   let cardPaint = ExactScenePaint(background_light: 0xF1F5_F9FF, background_dark: 0x1E29_3BFF)

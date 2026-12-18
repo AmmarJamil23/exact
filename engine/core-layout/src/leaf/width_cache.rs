@@ -1,5 +1,4 @@
-//! Width-invariant measurement lookup for `CoreLeaf` (`white-space: nowrap|pre` and
-//! already-known intrinsic metrics).
+//! Width-invariant measurement lookup for plain text leaves.
 use super::CoreLeaf;
 use exact_core::{
     layout_seam::{LayoutKind, Measurement, OwnedTextRun},
@@ -12,15 +11,23 @@ impl CoreLeaf {
         &self,
         typo: Option<&TypographyRows>,
     ) -> Option<LayoutUnit> {
+        let measurer = self.measurer.borrow();
         let plain = matches!(self.kind, LayoutKind::Text | LayoutKind::AbsentText)
             && !self.font.field()
             && !self.font.is_markdown()
             && self.reservation().is_none()
-            && !self.measurer.borrow().uses_custom_measurer();
+            && !measurer.uses_custom_measurer();
         if !plain {
             return None;
         }
-        if self.font.is_no_wrap(typo) {
+        // Android wraps pre at a finite offer. Only the grid and AppKit
+        // guarantee unwrapped pre here, even below the intrinsic width.
+        let invariant = if measurer.uses_default_grid() {
+            typo.is_some_and(|t| matches!(t.whitespace, 2 | 4))
+        } else {
+            self.font.is_no_wrap(typo) && (self.font.white_space() == 1 || cfg!(exact_host_appkit))
+        };
+        if invariant {
             return Some(LayoutUnit::ZERO);
         }
         (!(typo.is_some_and(|t| t.clamp == 1) && !self.text.is_ascii()))
