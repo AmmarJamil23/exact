@@ -1,5 +1,8 @@
 use exact_plan::{ActionsId, Plan, SlotsId, Value};
 
+#[path = "state/design.rs"]
+mod design;
+
 fn compile(source: &str) -> Plan {
     Plan::decode(&contract::compile(source).unwrap().encode()).unwrap()
 }

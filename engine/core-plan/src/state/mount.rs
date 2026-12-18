@@ -4,6 +4,25 @@ use super::*;
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 
+pub(super) fn prepare_style(
+    links: crate::Links,
+    p: &Plan,
+    binding: &exact_plan::BindingsRow,
+    field: Field,
+) -> Result<Box<dyn crate::BoundStyle>, String> {
+    let paint = matches!(field, Field::HostStyle(_));
+    links
+        .styles
+        .ok_or("link the computed style")?
+        .prepare(p, binding, paint, links.style_column)
+        .ok_or_else(|| {
+            format!(
+                "unrepresented style alternative for {}",
+                crate::binding_name(binding)
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     admitted: &Admitted<DATA, SELECT>,
@@ -757,18 +776,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     .literal(p.code(b.expr))
                     .is_err()
             {
-                Some(
-                    links
-                        .styles
-                        .ok_or("link the computed style")?
-                        .prepare(p, &b, paint, links.style_column)
-                        .ok_or_else(|| {
-                            format!(
-                                "unrepresented style alternative for {}",
-                                crate::binding_name(&b)
-                            )
-                        })?,
-                )
+                Some(prepare_style(links, p, &b, field)?)
             } else {
                 None
             };
