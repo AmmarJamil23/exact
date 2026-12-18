@@ -3,7 +3,7 @@
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
-use exact_plan::{BindingKind, NodesId, NodesRow, Plan};
+use exact_plan::{NodesId, NodesRow, Plan};
 use exact_schema::{ControlKind, NodeType, PropId};
 use std::collections::BTreeSet;
 use std::path::Path;
