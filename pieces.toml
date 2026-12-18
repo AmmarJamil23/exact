@@ -1376,7 +1376,6 @@ grow = [
   [651, "Animate same-display FoldHost posture and separating transitions in one UIKit spring transaction with transaction-delegate frame capture, verified per-key animation identity, pre-mutation paint-layer springs, policy- and recognizer-aware zero-cost fold-gated height/drag/recycle handoffs, active target reconciliation, visibility chain checks, and Links.swift wiring."],
   [38, "Restore the reading position clipped by an attached UIKit inspector (LLP 1245.000 S3)."],
   [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
-  [31, "Pass device language and regional preferences to localized AppKit sessions (LLP 1060)."],
 ]
 
 [[piece]]
@@ -2152,7 +2151,6 @@ grow = [
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
-  [312, "Settle catalog and format slots with exactTime and evaluate bounded text substitutions in Core (LLP 1060)."],
 ]
 
 [[piece]]
@@ -4318,7 +4316,6 @@ grow = [
   [7, "Read the AppKit clip range on the listener axis through reconfiguration and reuse (LLP 1172.002 E7)."],
   [7, "Preserve AppKit clip positions when a resized pane reaches a covered edge at unchanged padding (LLP 1252 D3)."],
   [70, "Keep AppKit field materials behind their editors through appearance, size and order changes (LLP 1252 D3)."],
-  [7, "Emit the AppKit language and hour cycle reader only for localized plans (LLP 1060)."],
 ]
 
 [[piece]]

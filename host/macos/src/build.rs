@@ -1128,6 +1128,7 @@ pub fn build_dev_generation_observing(
     let has_worlds = app_has_worlds(&app_dir)?;
     // These capabilities need a per-app archive or generated bindings (LLP 1258.002 D2).
     if needs_tier2
+        || plan.locale.is_some()
         || exact_core_plan::clipboard_writer_required(plan)
         || crate::reader::selected(plan)
         || compiled.packages.selected()

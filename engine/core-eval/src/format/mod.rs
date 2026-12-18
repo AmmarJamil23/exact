@@ -22,6 +22,7 @@ use exact_stdlib::time::{iso_day, wall_ms};
 /// don't fit it (a style the compiler would have refused). A localized
 /// entry's last argument is the format locale: `""` (or none) is `en-US`,
 /// else a table of `plan` whose format data it reads.
+#[inline(always)]
 pub fn formatting(f: Stdlib, args: &[Value], plan: &Plan) -> Option<Value> {
     if f.localized() {
         let locale = match args.get(f.arity() - 1) {
@@ -29,6 +30,10 @@ pub fn formatting(f: Stdlib, args: &[Value], plan: &Plan) -> Option<Value> {
             None => "",
         };
         if !locale.is_empty() {
+            // A plain clock must not pull the catalog reader into its product.
+            if cfg!(all(exact_core_product, not(exact_localized))) {
+                return None;
+            }
             let (data, cycle) = plan.format_data(locale)?;
             return locale::formatting(f, args, data, cycle);
         }

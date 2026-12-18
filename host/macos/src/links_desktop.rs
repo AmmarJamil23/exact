@@ -34,12 +34,8 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     });
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
-    if let Some(captured) = selected.captured.filter(|_| selected.route_inspectors) {
-        let source = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            captured.prefix()
-        };
+    if selected.captured.is_some() && selected.route_inspectors {
+        let source = selected.link_prefix();
         header.push_str(&format!(
             "ExactColumnRect {source}inspector_column(void *);\n"
         ));
@@ -1390,21 +1386,15 @@ struct MacPointerInput {
     }
 
     if selected.host_commands && !selected.worker_engine && !selected.origin && !selected.no_std {
-        let (take_sym, ack_sym) = if let Some(captured) = selected.captured {
-            let prefix = captured.prefix();
-            let t = format!("{prefix}take_host_commands");
-            let a = format!("{prefix}acknowledge_host_commands");
+        let prefix = selected.link_prefix();
+        let take_sym = format!("{prefix}take_host_commands");
+        let ack_sym = format!("{prefix}acknowledge_host_commands");
+        if selected.captured.is_some() {
             header.push_str(&format!(
-                "uint32_t {t}(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
-                 uint32_t {a}(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
+                "uint32_t {take_sym}(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
+                 uint32_t {ack_sym}(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
             ));
-            (t, a)
-        } else {
-            (
-                "exact_session_take_host_commands".to_owned(),
-                "exact_session_acknowledge_host_commands".to_owned(),
-            )
-        };
+        }
         swift.push_str(&format!(
             r#"func drainAppHostCommands(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
   var cmds: [(UInt32, UInt32)] = []

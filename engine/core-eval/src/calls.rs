@@ -293,6 +293,7 @@ impl Args<'_> {
     fn format_decimal(&self) -> Result<Value, Trap> {
         self.formatted(format::decimal(self.values))
     }
+    #[inline(always)]
     fn localized_format(&self, function: Stdlib) -> Result<Value, Trap> {
         self.formatted(format::formatting(function, self.values, self.plan))
     }
