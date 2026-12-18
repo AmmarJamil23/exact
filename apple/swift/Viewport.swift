@@ -685,8 +685,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // leaves the reader in place unless a list requests a new position.
         let width = position.size.width + shift.x + (padding.right - old.padding.right)
         let height = position.size.height + shift.y + (padding.bottom - old.padding.bottom)
-        position.right = position.right && scroll.contentSize.width <= width
-        position.bottom = position.bottom && scroll.contentSize.height <= height
+        if position.right && scroll.contentSize.width > width { position.right = false }
+        if position.bottom && scroll.contentSize.height > height { position.bottom = false }
         // During a move the owner can briefly replace UIKit's share of a bar.
         // Follow UIKit's offset unless padding or a bar credit pays for that edge.
         func followsNative(_ prior: CGFloat, _ next: CGFloat, _ paid: CGFloat) -> Bool {
