@@ -3,8 +3,38 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 11] {
+) -> [(PathBuf, &'static str, bool); 16] {
     [
+        (
+            "clipped_title",
+            "bar.setNeedsLayout()",
+            "_ = bar",
+            "contained list clipped the large title without a bar layout",
+        ),
+        (
+            "title_on_resize",
+            "previousTop != newValue.minY",
+            "true",
+            "bottom clearance invalidated the large title",
+        ),
+        (
+            "title_on_sibling",
+            "controller.contentScrollView(for: .top) === self",
+            "true",
+            "unselected list invalidated the large title",
+        ),
+        (
+            "display_change",
+            "old.width == size.height && old.height == size.width",
+            "true",
+            "a display change became a rotation",
+        ),
+        (
+            "plain_resize",
+            "!transform.isIdentity && ",
+            "",
+            "a plain resize became a rotation",
+        ),
         (
             "double_exchange",
             "let before = beforeExchange ?? after",
@@ -237,6 +267,18 @@ pub fn compile_seeds(
     }
     for (name, old, new, expected) in [
         (
+            "resize_without_rotation",
+            "host.rotatingFrom != nil && ",
+            "",
+            "nonrotating resize forced an owner report",
+        ),
+        (
+            "late_owner",
+            "OwnerReport.forContent(content).deliver(content)",
+            "host.scheduleOwnerReport(content)",
+            "rotation waited for the next turn",
+        ),
+        (
             "window_regions",
             "FoldHost.sampleRegions(of: content)",
             "FoldHost.sampleRegions(of: self)",
@@ -337,6 +379,18 @@ pub fn compile_applier_probe(
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
+        (
+            "snap_owner",
+            "let animateFrames = inheritResize",
+            "let animateFrames = false",
+            "rotation snapped to final width",
+        ),
+        (
+            "animate_ordinary_placement",
+            "let animateFrames = inheritResize",
+            "let animateFrames = true",
+            "an ordinary placement inherited a rotation",
+        ),
         (
             "fold_applier_seed_instant_frame",
             "let instantFrame = foldInstantFrame(self, id, object, target)",

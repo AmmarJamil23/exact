@@ -152,10 +152,10 @@ pub(super) unsafe fn retain(
     old: &Paragraph,
     new: &Paragraph,
     field: RECT,
-) -> Result<RECT> {
+) -> Result<[RECT; 2]> {
     let rise = old.y - new.y;
     if rise.abs() >= field.bottom as f32 || rise.fract() != 0. {
-        return Ok(field);
+        return Ok([field, RECT::default()]);
     }
     let up = rise as i32;
     let overlap = RECT {
@@ -169,11 +169,11 @@ pub(super) unsafe fn retain(
             _ => Err(windows_core::Error::from(E_UNEXPECTED)),
         }
     };
-    let area = bounds::first_change(&sample(old, rise)?, &sample(new, 0.)?, field, up);
-    if up != 0 && area != field {
+    let areas = bounds::first_change(&sample(old, rise)?, &sample(new, 0.)?, field, up);
+    if up != 0 && areas[0] != field {
         ScrollDC(dc, 0, -up, Some(&field), Some(&field), None, None)?;
     }
-    Ok(area)
+    Ok(areas)
 }
 
 // Both software surfaces use physical pixels and the identity transform.

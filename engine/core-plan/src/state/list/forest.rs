@@ -1113,6 +1113,15 @@ impl Windows {
             .find_map(|(at, _)| self.registry.find(&address[..at]))
     }
 
+    // Even a previously unread local can be read for the first time while
+    // another write opens a panel or refreshes a window in this turn.
+    pub(in crate::state) fn reads_changed(&self, changed: &BTreeSet<usize>) -> bool {
+        !self.selection_cells.is_disjoint(changed)
+            || changed
+                .iter()
+                .any(|&cell| self.readers.get(cell).is_some_and(|r| !r.is_empty()))
+    }
+
     fn affected(
         &self,
         changed: &BTreeSet<usize>,

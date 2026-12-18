@@ -363,7 +363,8 @@ impl Display {
                 engine.take_revision_with_terminal(Some(&self.companion))?
             {
                 if self.scene.header.revision == 0
-                    && api::origin::field_actions(engine.engine().plan())
+                    && (cfg!(feature = "commands")
+                        || api::origin::field_actions(engine.engine().plan()))
                 {
                     self.identity = Some(engine.shown_identity());
                 }
@@ -447,12 +448,16 @@ impl Display {
         if !engine.engine().terminal_handles_field(node, &action) {
             return Ok(());
         }
+        self.shown(engine, target, Event::Field { node, action })
+    }
+
+    fn shown(&self, engine: &mut Collecting, target: Target, event: Event) -> Result<(), String> {
         let identity = self.identity.ok_or("Missing collection presentation")?;
         match engine.post_shown(
             identity,
             self.scene.header.revision,
             target.generation,
-            Event::Field { node, action },
+            event,
         ) {
             Verdict::Queued => Ok(()),
             why => Err(format!("Collection field action refused: {why:?}")),
@@ -490,6 +495,32 @@ impl Display {
                 Event::Back
             }
             Action::Press(t) => Event::Press { node: t.node },
+            #[cfg(feature = "commands")]
+            Action::Control(t, edit) => {
+                return self.shown(
+                    engine,
+                    t,
+                    Event::Field {
+                        node: t.node,
+                        action: FieldAction::Control(edit),
+                    },
+                );
+            }
+            #[cfg(feature = "commands")]
+            Action::Choose(t, _, choice) => {
+                return self.shown(
+                    engine,
+                    t,
+                    Event::Field {
+                        node: t.node,
+                        action: FieldAction::Choose(choice),
+                    },
+                );
+            }
+            #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                return self.shown(engine, t, Event::Text { node: t.node, text });
+            }
             Action::Editor(t, n, true) if self.identity.is_some() && n > self.focus_serial => {
                 self.focus_serial = n;
                 let initial = engine.engine().terminal_needs_commit(t.node).then(|| {

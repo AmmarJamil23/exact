@@ -303,3 +303,63 @@ fn seeded_collection_commands_expire_with_the_account() {
         assert!(target(&locked, "Pine").is_none());
     });
 }
+
+/// A stale frame, an altered option and a retired account must each fail independently.
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_choices_and_pickers_stay_with_the_account() {
+    let source = fixture::NOTES
+        .replace(
+            "  action add:",
+            r#"  action remember(v: string):
+    write notes.add(Note(title=v, updatedAt=(wall.epochAtZero + performanceNow())))
+  action add:"#,
+        )
+        .replace(
+            r#"button "Add note" press=add"#,
+            r#"select value=draft change=remember aria-label="Species":
+            option "Tree" value="Ash"
+            option "Tree" value="Elm"
+          input type="date" value="2028-02-01" min="2028-02-01" change=remember aria-label="Due"
+          button "Add note" press=add"#,
+        );
+    signed_in(&source, |input, pages, list, retired, store| {
+        let send = |action| input.send(action).unwrap();
+        let select = list.controls.iter().find(|c| c.choices.is_some()).unwrap();
+        let t = select.target;
+        let frame = list.receipt.id;
+        let choice = &select.choices.as_ref().unwrap().options[1];
+        let choose = |target, id, option| send(Action::Choose(target, id, Box::new(option)));
+        let mut forged = choice.clone();
+        forged.value = "Ash".into();
+        choose(t, frame, forged);
+        choose(t, frame - 1, choice.clone());
+        choose(
+            Target {
+                visit: retired,
+                ..t
+            },
+            frame,
+            choice.clone(),
+        );
+        send(Action::Size(535, 470));
+        let fresh = wait_for(input, pages, |f| f.size == (535, 470));
+        assert!(note_ids(&fresh).is_empty());
+        send(Action::Presented(fresh.receipt.id));
+        choose(t, fresh.receipt.id, choice.clone());
+        let saved = wait_for(input, pages, |f| target(f, "Elm").is_some());
+        assert_eq!(note_ids(&saved).len(), 1);
+        let day = saved.controls.iter().find(|c| c.picker.is_some()).unwrap();
+        let picker = day.picker.as_ref().unwrap();
+        let pick = |target, value: &str| send(Action::Pick(target, picker.clone(), value.into()));
+        store.backend().set_locked(true);
+        send(Action::Wake);
+        let blank = page(pages);
+        assert!(saved.screen.expired());
+        assert!(matches!(blank.screen, Screen::Waiting));
+        pick(day.target, "2028-02-29");
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(note_ids(&locked).is_empty());
+    });
+}

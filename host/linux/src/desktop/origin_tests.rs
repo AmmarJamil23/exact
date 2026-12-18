@@ -365,3 +365,126 @@ fn seeded_collection_commands_recheck_the_winner_and_save_before_close() {
         },
     );
 }
+
+#[cfg(feature = "commands")]
+fn saved_by_controls(
+    declarations: &str,
+    controls: &str,
+    edit: impl FnOnce(&Frame, &Sender<Action>),
+) -> Vec<String> {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace("  action add:", &format!("{declarations}\n  action add:"))
+        .replace(r#"button "Add note" press=add testId="add""#, controls);
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "New note").is_some());
+            input.send(Action::Presented(list.receipt.id)).unwrap();
+            edit(&list, input);
+        },
+    );
+    let mut saved = vec![];
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "New note").is_some());
+            saved = list
+                .controls
+                .iter()
+                .filter_map(|c| c.meta.test_id.as_deref()?.strip_prefix("open-"))
+                .map(str::to_owned)
+                .collect();
+        },
+    );
+    saved.sort();
+    saved
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_range_saves_one_normalized_commit_before_close() {
+    use exact_core_engine::forms::ControlEdit::Adjust;
+    let saved = saved_by_controls(
+        r#"  state level = 0
+  state inputs = 0
+  action preview(v: number):
+    level = v
+    inputs = inputs + 1
+  action commit(v: number):
+    write notes.add(Note(title=`${level}/${v}/${inputs}`, updatedAt=1))"#,
+        r#"input type="range" value=level min=0 max=10 step=2 input=preview change=commit aria-label="Level""#,
+        |list, input| {
+            let t = target(list, "Level").unwrap();
+            for (value, commit) in [(3.8, false), (7.8, false), (7.8, true)] {
+                input
+                    .send(Action::Control(t, Adjust { value, commit }))
+                    .unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["8/8/3"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_toggle_keeps_only_accepted_writes() {
+    use exact_core_engine::forms::ControlEdit::Toggle;
+    // Eight more writes exceed the public turn's limit only if input already wrote.
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let saved = saved_by_controls(
+        &format!(
+            r#"  state locked = false
+  action lock(v: bool):
+    locked = v
+  action skip(v: bool):
+    write notes.add(Note(title="Disabled", updatedAt=1))
+  action accept(v: bool):
+    write notes.add(Note(title="Input", updatedAt=1))
+  action overflow(v: bool):
+{extra}"#
+        ),
+        r#"input type="checkbox" checked=locked input=lock change=skip disabled=locked aria-label="Lock"
+        input type="checkbox" switch input=accept change=overflow aria-label="Confirm""#,
+        |list, input| {
+            for label in ["Lock", "Confirm"] {
+                input
+                    .send(Action::Control(target(list, label).unwrap(), Toggle))
+                    .unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["Input"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_pickers_validate_ranges_and_consume_each_selection_once() {
+    let saved = saved_by_controls(
+        r#"  action remember(v: string):
+    write notes.add(Note(title=v, updatedAt=1))"#,
+        r#"input type="date" value="2028-02-01" min="2028-02-01" change=remember aria-label="Date"
+        input type="time" value="22:00" min="21:00" max="02:00" change=remember aria-label="Time"
+        input type="date" min="2028-02-01" change=remember aria-label="Later""#,
+        |list, input| {
+            for (name, value) in [
+                ("Date", "2028-02-29"),
+                ("Time", "01:30"),
+                ("Later", "2028-01-31"),
+            ] {
+                let control = list.controls.iter().find(|c| c.name == name).unwrap();
+                let picker = control.picker.as_ref().unwrap();
+                for _ in 0..2 {
+                    input
+                        .send(Action::Pick(control.target, picker.clone(), value.into()))
+                        .unwrap();
+                }
+            }
+        },
+    );
+    assert_eq!(saved, ["01:30", "2028-02-29"]);
+}
