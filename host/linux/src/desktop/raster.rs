@@ -198,7 +198,9 @@ impl Cache {
         if self.current.contains_key(url) {
             return;
         }
-        let state = if let Some(data) = self.inputs.files.get(url) {
+        let state = if let Some(image) = self.inputs.take_initial(url) {
+            self.decoded(Some(Decoded::new(image)))
+        } else if let Some(data) = self.inputs.files.get(url) {
             if url.ends_with(".svg") {
                 match api::illustration(data) {
                     Ok((size, record)) => State::Ready(Asset::Illustration(
@@ -315,6 +317,7 @@ impl Cache {
                 height,
             });
         }
+        self.inputs.finish_initial();
         self.displayed = displayed;
         (photos, sizes)
     }

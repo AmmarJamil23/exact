@@ -47,6 +47,10 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   func resetForRecycle(keeping wire: String? = nil) {
     selectedRange = nil
     selectionAnchor = nil
+    if wire == nil {
+      host = nil
+      ink = nil
+    }
     // The wire includes font, positions and run paint. Only the selection belongs to the old row.
     if wire != wireString {
       wireString = ""

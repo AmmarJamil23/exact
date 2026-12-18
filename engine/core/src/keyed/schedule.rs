@@ -31,13 +31,35 @@ impl<I: Copy + Eq> Interval<I> {
     {
         let (mut node, mut order) = sites.next()?;
         let mut chain = Vec::new();
-        let mut spans = BTreeMap::new();
         while let Some(id) = node {
-            chain.push(id);
-            spans.insert(id, (1usize, order, order));
+            chain.push((id, 1usize, order, order));
             (node, order) = parent(id);
         }
-        let mut count = 1;
+        let mut count = 1usize;
+        if chain.len() <= 16 {
+            for (mut node, mut order) in sites {
+                count += 1;
+                while let Some(id) = node {
+                    if let Some((_, hits, first, last)) = chain.iter_mut().find(|e| e.0 == id) {
+                        *hits += 1;
+                        *first = (*first).min(order);
+                        *last = (*last).max(order);
+                    }
+                    (node, order) = parent(id);
+                }
+            }
+            return chain.into_iter().find_map(|(parent, hits, first, last)| {
+                (hits == count).then_some(Self {
+                    parent,
+                    first,
+                    last,
+                })
+            });
+        }
+        let mut spans = BTreeMap::new();
+        for &(id, hits, first, last) in &chain {
+            spans.insert(id, (hits, first, last));
+        }
         for (mut node, mut order) in sites {
             count += 1;
             while let Some(id) = node {
@@ -49,7 +71,7 @@ impl<I: Copy + Eq> Interval<I> {
                 (node, order) = parent(id);
             }
         }
-        chain.into_iter().find_map(|parent| {
+        chain.into_iter().find_map(|(parent, _, _, _)| {
             let (hits, first, last) = spans[&parent];
             (hits == count).then_some(Self {
                 parent,
@@ -130,7 +152,8 @@ impl Place {
     }
 }
 pub struct Topology {
-    groups: Vec<(Group, usize)>,
+    node_offsets: Vec<u32>,
+    arm_offsets: Vec<u32>,
     sites: Vec<(u32, Site)>,
     pub root: Group,
 }
@@ -171,14 +194,23 @@ impl Topology {
         skip_regions: &[bool],
     ) -> Result<Self, &'static str> {
         let mut rows = Vec::with_capacity(nodes.len() + regions.len() + uses.len() + slots.len());
+        let mut max_node = 0usize;
+        let mut max_arm = 0usize;
         let outside = |p: Place| {
             p.arm.is_none() && p.parent == Some(span.parent) && !span.contains(p.parent, p.order)
+        };
+        let mut push_row = |group: Group, order: u32, site: Site| {
+            match group {
+                Group::Node(id) => max_node = max_node.max(id as usize + 1),
+                Group::Arm(id) => max_arm = max_arm.max(id as usize + 1),
+            }
+            rows.push((group, order, site));
         };
         let mut add = |p: Place, site| {
             if p.parent.is_some_and(|n| node_arm(n) != p.arm) {
                 return Err("regions.container");
             }
-            rows.push((p.group().ok_or("regions.container")?, p.order, site));
+            push_row(p.group().ok_or("regions.container")?, p.order, site);
             Ok(())
         };
         for (i, p) in regions.enumerate() {
@@ -197,34 +229,78 @@ impl Topology {
         for (i, p) in nodes.enumerate() {
             if !outside(p) {
                 if let Some(group) = p.group() {
-                    rows.push((group, p.order, Site::Node(i as u32)));
+                    push_row(group, p.order, Site::Node(i as u32));
                 }
             }
         }
-        rows.sort_unstable();
-        let mut groups = Vec::new();
-        let mut sites = Vec::with_capacity(rows.len());
-        for (group, order, site) in rows {
-            if groups.last().map(|&(g, _)| g) != Some(group) {
-                groups.push((group, sites.len()));
+        let mut node_offsets = vec![0u32; max_node + 1];
+        let mut arm_offsets = vec![0u32; max_arm + 1];
+        for &(group, _, _) in &rows {
+            match group {
+                Group::Node(id) => node_offsets[id as usize] += 1,
+                Group::Arm(id) => arm_offsets[id as usize] += 1,
             }
-            sites.push((order, site));
+        }
+        let mut cur = 0u32;
+        for c in &mut node_offsets[..max_node] {
+            let n = *c;
+            *c = cur;
+            cur += n;
+        }
+        node_offsets[max_node] = cur;
+        let arm_base = cur;
+        for c in &mut arm_offsets[..max_arm] {
+            let n = *c;
+            *c = cur;
+            cur += n;
+        }
+        arm_offsets[max_arm] = cur;
+        let mut sites = vec![(0u32, Site::Node(0)); rows.len()];
+        for (group, order, site) in rows {
+            let slot = match group {
+                Group::Node(id) => &mut node_offsets[id as usize],
+                Group::Arm(id) => &mut arm_offsets[id as usize],
+            };
+            sites[*slot as usize] = (order, site);
+            *slot += 1;
+        }
+        if max_node > 0 {
+            node_offsets.copy_within(0..max_node, 1);
+            node_offsets[0] = 0;
+        }
+        if max_arm > 0 {
+            arm_offsets.copy_within(0..max_arm, 1);
+            arm_offsets[0] = arm_base;
+        }
+        for offsets in [&node_offsets, &arm_offsets] {
+            for w in offsets.windows(2) {
+                let (s, e) = (w[0] as usize, w[1] as usize);
+                if e - s > 1 {
+                    let slice = &mut sites[s..e];
+                    if !slice.windows(2).all(|p| p[0].0 <= p[1].0) {
+                        slice.sort_by_key(|item| item.0);
+                    }
+                }
+            }
         }
         Ok(Self {
             root: Group::Node(span.parent),
-            groups,
+            node_offsets,
+            arm_offsets,
             sites,
         })
     }
+    #[inline]
     pub fn children(&self, group: Group) -> &[(u32, Site)] {
-        let Ok(i) = self.groups.binary_search_by_key(&group, |&(g, _)| g) else {
-            return &[];
+        let (offsets, id) = match group {
+            Group::Node(id) => (&self.node_offsets, id as usize),
+            Group::Arm(id) => (&self.arm_offsets, id as usize),
         };
-        let end = self
-            .groups
-            .get(i + 1)
-            .map_or(self.sites.len(), |&(_, end)| end);
-        &self.sites[self.groups[i].1..end]
+        if id + 1 < offsets.len() {
+            &self.sites[offsets[id] as usize..offsets[id + 1] as usize]
+        } else {
+            &[]
+        }
     }
     pub fn descendants(
         &self,
@@ -237,9 +313,9 @@ impl Topology {
         arms: impl Fn(u32) -> core::ops::Range<u32>,
         use_arms: impl Fn(u32) -> (Option<u32>, Option<u32>),
     ) -> Result<Vec<u32>, &'static str> {
-        let mut stack = vec![(self.root, 0)];
-        let mut nodes = Vec::new();
-        let mut visited_arms = BTreeMap::<u32, ()>::new();
+        let mut stack = vec![(self.root, 0u16)];
+        let mut nodes = Vec::with_capacity(self.node_offsets.len().saturating_sub(1));
+        let mut visited_arms: Vec<bool> = Vec::new();
         while let Some((group, depth)) = stack.pop() {
             if depth > 128 {
                 return Err("regions.depth");
@@ -255,13 +331,13 @@ impl Topology {
                     }
                     Site::Use(id) => {
                         let (def_arm, slot_arm) = use_arms(id);
-                        if let Some(arm) = def_arm {
-                            if visited_arms.insert(arm, ()).is_none() {
-                                stack.push((Group::Arm(arm), depth + 1));
+                        for arm in [def_arm, slot_arm].into_iter().flatten() {
+                            let idx = arm as usize;
+                            if idx >= visited_arms.len() {
+                                visited_arms.resize(idx + 1, false);
                             }
-                        }
-                        if let Some(arm) = slot_arm {
-                            if visited_arms.insert(arm, ()).is_none() {
+                            if !visited_arms[idx] {
+                                visited_arms[idx] = true;
                                 stack.push((Group::Arm(arm), depth + 1));
                             }
                         }

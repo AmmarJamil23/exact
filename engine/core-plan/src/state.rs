@@ -46,16 +46,17 @@ enum Alias {
     Slot,
     Projection,
 }
+struct StyleTarget(
+    SlotId,
+    Field,
+    Box<dyn crate::BoundStyle>,
+    u32,
+    exact_plan::BindingsId,
+);
 enum Destination {
     Resource(usize),
     Property(SlotId, Field, exact_plan::BindingsId),
-    Style(
-        SlotId,
-        Field,
-        Box<dyn crate::BoundStyle>,
-        u32,
-        exact_plan::BindingsId,
-    ),
+    Style(Box<StyleTarget>),
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
@@ -72,6 +73,7 @@ struct MountedRegion {
 }
 /// A turn's change to the mounted region, installed when the turn commits.
 enum RegionChange {
+    Unread(LocalWrites<Value>),
     Whole {
         reads: Subscriptions,
         live: Instances<Value>,
@@ -104,12 +106,13 @@ struct State {
     now_ms: f64,
     settled_ms: f64,
     change_key: Option<f64>,
-    graph: Bindings<Value, Vec<Step>, Destination>,
+    plan: Option<crate::PlanRef>,
+    graph: Bindings<Value, (), Destination>,
     derives: Vec<Option<Derived>>,
     #[cfg(test)]
     alias_cells: Vec<exact_core::demand::CellId>,
-    executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
-    actions: Bodies,
+    bodies: Bodies,
+    patched_bodies: BTreeMap<usize, alloc::rc::Rc<[Step]>>,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,
@@ -977,6 +980,7 @@ impl MountedRegion {
 
     fn install_region(&mut self, change: RegionChange) {
         match change {
+            RegionChange::Unread(writes) => self.live.install_unread(writes),
             RegionChange::Whole { reads, live, rows } => {
                 self.reads = reads;
                 self.live = live;
@@ -1305,6 +1309,8 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         let graph = &self.state.graph;
         let index = id.0 as usize;
         if graph.slots.get(index).is_some_and(|s| s.cell.is_none()) {
+            // The image holds a context for actions and their arguments.
+            // Render scopes record their local reads before delegating here.
             return self
                 .context
                 .owner_slot(id.0)
@@ -1347,7 +1353,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             .ok_or(Trap::BadScope { pc, depth })
     }
     fn executable(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        self.state.executable.get(&id).cloned()
+        let plan = self.state.plan.as_deref()?;
+        let row = plan.unsettled_body(id)?;
+        self.state.bodies.resolve(plan, row.body).ok()
     }
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         self.context.cut(region)
@@ -1447,18 +1455,6 @@ mod data_work_tests;
 #[path = "state/door_tests.rs"]
 mod door_tests;
 
-/// Whether the route link admits the router among a turn's folded writes, when there is
-/// one: the router the turn commits, its last assignment. It is one call outside the
-/// staging loop, so a product without a router pays for no check in that loop.
-#[inline(never)]
-fn admits(state: &State, plan: &Plan, writes: &BTreeMap<SlotsId, Value>) -> bool {
-    let Some(value) = plan.router.and_then(|router| writes.get(&router)) else {
-        return true;
-    };
-    (state.routes.as_ref().zip(state.router))
-        .is_some_and(|(routes, link)| link.admits(plan, routes, value))
-}
-
 pub(crate) mod delivered;
 pub use delivered::{
     delivered_interval, delivered_regions, delivered_rows, delivered_tabs, delivering, delivers,
@@ -1470,6 +1466,8 @@ mod budget_tests;
 mod component_work_tests;
 #[cfg(test)]
 mod landed_tests;
+#[cfg(test)]
+mod local_write_tests;
 #[cfg(test)]
 mod remount_tests;
 #[cfg(test)]

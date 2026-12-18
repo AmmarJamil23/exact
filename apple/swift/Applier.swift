@@ -126,6 +126,7 @@ final class SessionView: UIView {
       canvasWork = CanvasView.Work()
   #endif
   #if NAVIGATION
+    weak var pendingPushOwner: UIViewController?
     var navigation: [UInt32: UINavigationController] = [:],
       controllers: [UInt64: UIViewController] = [:]
     let modals = ModalChain()
@@ -239,6 +240,7 @@ final class SessionView: UIView {
     @inline(__always) func clearDepartingLayers() {}
   #endif
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 
     func applyViewportFit(cover: Bool, revision: Revision) {
