@@ -150,7 +150,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     let focus = &host[host.find("  func acceptsMacEditor(").unwrap()
         ..host.find("  func deliverMacNodeFocus(").unwrap()];
     let text = include_str!("../swift/Text.swift");
-    let appearance = &text[text.find("/// Resolves the drawing appearance").unwrap()..];
+    let appearance = &text[text.find("func macViewAppearance(").unwrap()..];
     let links = include_str!("../src/links_optional.rs");
     let keys = &links[links.find("typealias MacKeyListeners =").unwrap()..];
     let (key_sync, _) = keys.split_once("\n\"#,").unwrap();
@@ -167,6 +167,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/NoInspectorReader.swift"),
             include_str!("../swift/SectionHeaders.swift"),
             include_str!("../swift/GroupedLines.swift"),
+            include_str!("../swift/DocumentMotion.swift"),
             include_str!("../swift/Applier.swift"),
             appearance,
             key_sync,
