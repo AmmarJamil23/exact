@@ -1049,8 +1049,10 @@ fn style_entries(
             }
             Some(())
         };
-        let forms = || exact_core_plan::guarded_forms::<STYLE_CHOICES>(p, &b, parse_fn);
-        let height = id == StyleId::LineHeight && literal.is_none() && forms().is_none();
+        let mut forms = core::cell::LazyCell::new(|| {
+            exact_core_plan::guarded_forms::<STYLE_CHOICES>(p, &b, parse_fn)
+        });
+        let height = id == StyleId::LineHeight && literal.is_none() && forms.is_none();
         // A restored slot can name both authored calculations and new scalar lengths.
         // Base lengths need their own declaration in every supported host column.
         let (known, closed) = if height {
@@ -1118,7 +1120,7 @@ fn style_entries(
         }
         let edge = style_operand(id)
             .is_some_and(|p| p.border_width_side().is_some() || p.border_style_side().is_some());
-        let Some(forms) = forms() else {
+        let Some(forms) = forms.take() else {
             if literal.is_none() {
                 if let Some(field) = field.filter(|f| f.supports_open_scalar()) {
                     paints = true;
