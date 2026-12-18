@@ -135,7 +135,7 @@ pub(crate) fn mount_operands(
                 // The last binding wins. A literal removes the earlier dynamic entry.
                 let slot = (index as u32, prop, b.written);
                 if crate::computed::open_style_supported(prop)
-                    && crate::code::Scan::scalar(p.code(b.expr)).is_none()
+                    && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
                     && (links.product.is_none()
                         || unit.prepare(p, &b, false, links.style_column).is_some())
                 {
@@ -353,7 +353,7 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                     }
                 }
                 store(&raw)?;
-            } else if forest && crate::code::Scan::scalar(p.code(b.expr)).is_none() {
+            } else if forest && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none() {
                 let unit = links.styles?;
                 // A closed set of scalar numbers needs no mounted declarations.
                 if crate::code::guarded_values::<SELECT>(p, &b, |v| match v {

@@ -660,7 +660,7 @@ pub struct Turn<'a> {
     session: &'a mut CoreSession,
     baked: Option<&'a dyn style_ir::literal::Baked>,
     fault: Option<CoreFault>,
-    style_run: Option<(SlotId, layout_seam::InlineChanges)>,
+    style_run: Option<(SlotId, layout_seam::InlineChanges, u8)>,
 }
 impl Turn<'_> {
     /// Use the mounting plan's parsed constants while publishing this turn's fields.

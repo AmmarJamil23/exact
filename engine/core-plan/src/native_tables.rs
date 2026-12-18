@@ -41,7 +41,7 @@ pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a st
     if b.kind != BindingKind::Prop || b.id != crate::vocab::PropId::Type as u16 {
         return None;
     }
-    let word = p.str(StrId(crate::direct(p.code(b.expr), Opcode::Str)?));
+    let word = p.str(StrId(crate::direct(&p.code_at(b.expr), Opcode::Str)?));
     (!word.eq_ignore_ascii_case("password")
         && !crate::catalog::KEYBOARDS
             .iter()
@@ -533,7 +533,7 @@ mod rows {
                     .filter(|b| b.kind == super::BindingKind::Prop && b.id == PropId::Id as u16)
                     .last();
                 let Some(binding) = binding else { continue };
-                if let Some(id) = crate::direct(plan.code(binding.expr), exact_plan::Opcode::Str) {
+                if let Some(id) = crate::direct(&plan.code_at(binding.expr), super::Opcode::Str) {
                     targets
                         .literal
                         .record(plan.str(exact_plan::StrId(id)).to_owned(), index as u32);
@@ -966,7 +966,7 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
     let b = p.binding(id);
     b.kind == BindingKind::Prop
         && b.id == crate::vocab::PropId::Refreshing as u16
-        && p.code(b.expr)
+        && p.code_at(b.expr)
             != [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,

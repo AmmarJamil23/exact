@@ -259,6 +259,7 @@ final class SessionView: NSView {
 
   func bootIfNeeded() {
     guard !retired, session == nil else { return }
+    if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     if macosUsesOrigin {
       if originStartupStorage == nil { startAppOriginSession(self) }
       return
@@ -659,6 +660,7 @@ final class SessionView: NSView {
         return presentRefusal("provide distinct --exact-probe and --exact-snapshot-png paths")
       }
     }
+    if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let script = probeArgument("--exact-script")
     if script != nil || routeSheets.front != nil || routeSheets.transitioning
       || nativeViewWorkPending
@@ -685,6 +687,7 @@ final class SessionView: NSView {
       }
       return
     }
+    if let error = macProbeSettingsError(self) { return presentRefusal(error) }
     let start = exact_process_start()
     let now = firstFrameTime ?? (CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970)
     let launchMs = start > 0 ? max(0, (now - start) * 1000.0) : -1

@@ -30,7 +30,7 @@ pub(super) fn root_reads<'a>(
 pub(super) fn failure_readers(plan: &Plan) -> Vec<usize> {
     let mut readers = BTreeSet::new();
     plan.each_code(&mut |row| {
-        crate::code::Scan::default().walk(plan.code(row), |step| {
+        crate::code::Scan::default().walk(&plan.code_at(row), |step| {
             if step.op == Opcode::FailureResource {
                 readers.insert(step.operand as usize);
             }
@@ -265,57 +265,38 @@ pub(super) fn stage_question<const SELECT: u32>(
         question.failed(),
         data.question_current(resource, question),
     )?;
-    if let Some(flags) = tail_flags::<SELECT>(question) {
-        let start = data.cell(resource, ResourcePart::HasMore);
-        for (offset, value) in flags.into_iter().enumerate() {
-            candidate.stage(
-                &state.graph,
-                turn,
-                start + offset,
-                value,
-                affected,
-                exact_core_eval::equivalent,
-            )?;
-        }
-    }
-    if let Some(index) = state.failure_cell(resource) {
+    let mut stage = |index, value| {
         candidate.stage(
             &state.graph,
             turn,
             index,
-            exact_core_data::Failure::option(data.cause(resource, question)),
+            value,
             affected,
             exact_core_eval::equivalent,
-        )?;
-    }
-    if let Question::Sample(value) | Question::Baked { value, .. } | Question::Unmount(value) =
-        question
-    {
-        candidate.stage(
-            &state.graph,
-            turn,
-            cell(plan, resource, ResourcePart::Value),
-            value.clone(),
-            affected,
-            exact_core_eval::equivalent,
-        )?;
-    } else if let Question::Ask { args, .. } = question {
-        if !data.is_current(resource) {
-            if let Some(val) = state
-                .kept_seed
-                .as_deref()
-                .and_then(|kept| kept.match_resource(plan, resource, args))
-            {
-                candidate.stage(
-                    &state.graph,
-                    turn,
-                    cell(plan, resource, ResourcePart::Value),
-                    val,
-                    affected,
-                    exact_core_eval::equivalent,
-                )?;
-            }
+        )
+    };
+    if let Some(flags) = tail_flags::<SELECT>(question) {
+        let start = data.cell(resource, ResourcePart::HasMore);
+        for (offset, value) in flags.into_iter().enumerate() {
+            stage(start + offset, value)?;
         }
+    }
+    if let Some(index) = state.failure_cell(resource) {
+        let cause = data.cause(resource, question);
+        stage(index, exact_core_data::Failure::option(cause))?;
+    }
+    let value = match question {
+        Question::Sample(value) | Question::Baked { value, .. } | Question::Unmount(value) => {
+            Some(value.clone())
+        }
+        Question::Ask { args, .. } if !data.is_current(resource) => state
+            .kept_seed
+            .as_deref()
+            .and_then(|kept| kept.match_resource(plan, resource, args)),
+        _ => None,
+    };
+    if let Some(value) = value {
+        stage(cell(plan, resource, ResourcePart::Value), value)?;
     }
     if question.list_changed() {
         let index = cell(plan, resource, ResourcePart::Value);
@@ -334,14 +315,7 @@ pub(super) fn stage_question<const SELECT: u32>(
             }
         }
         let turn_value = Value::Bool(state.graph.slots[index].value != Value::Bool(true));
-        candidate.stage(
-            &state.graph,
-            turn,
-            index,
-            turn_value,
-            affected,
-            exact_core_eval::equivalent,
-        )?;
+        stage(index, turn_value)?;
     }
     Ok(())
 }
@@ -581,6 +555,24 @@ impl<const SELECT: u32> Session<true, SELECT> {
         receipt.refused.map_or(Ok(receipt.writes), |(_, e)| Err(e))
     }
 
+    /// Recompute readers of app-source overlays without spending a work capability.
+    #[cfg(not(exact_core_no_std))]
+    pub fn overlay_resources(
+        &mut self,
+        values: Vec<(usize, Value)>,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        self.settle_with_reply(
+            &Context::default(),
+            |_, _| Ok(ActionIntents::default()),
+            |_, _| Ok(()),
+            None,
+            false,
+            values,
+            #[cfg(feature = "app-modules")]
+            None,
+        )
+    }
+
     /// Commit one subscription value without spending the resource's end token.
     /// The book still owns cancellation when its gate closes or arguments change.
     #[cfg(feature = "app-modules")]
@@ -608,6 +600,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
             |_, _| Ok(()),
             None,
             false,
+            [],
             Some((index, value)),
         )
     }
@@ -625,6 +618,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
             before_settlement,
             Some((cap, value)),
             landed,
+            [],
             #[cfg(feature = "app-modules")]
             None,
         );

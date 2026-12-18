@@ -332,7 +332,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
         } else {
-            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+            evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
@@ -382,7 +382,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         if row.unsettled {
             return Ok(());
         }
-        let derived = if let Some(slot) = direct(p.code(row.body), Opcode::LoadSlot)
+        let derived = if let Some(slot) = direct(&p.code_at(row.body), Opcode::LoadSlot)
             .map(SlotsId)
             .or_else(|| {
                 if SELECT & crate::PAGINATED != 0 {
@@ -391,7 +391,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     None
                 }
             }) {
-            lower(p.code(row.body))?;
+            lower(&p.code_at(row.body))?;
             let cell = core
                 .derive(Expr::Read(
                     state.graph.slots[slot.0 as usize]
@@ -412,14 +412,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         } else {
             let name = p.str(row.name);
-            let mut body = lower(p.code(row.body))?;
+            let mut body = lower(&p.code_at(row.body))?;
             let mut image = Image::<DATA>::new(state, &changes);
             image.questions = Some(questions);
             if state.order_members {
                 image.deriving = index as u32;
             }
             let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
-                && append::lengths(p, p.code(row.body), &mut body, image.deriving);
+                && append::lengths(p, &p.code_at(row.body), &mut body, image.deriving);
             let value =
                 evaluator(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
             if !value.conforms(p, row.ty) {
@@ -512,7 +512,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 continue;
             }
             let row = &p.derives[index];
-            let mut reader = exact_plan::bytes::Reader::new(p.code(row.body));
+            let bytes = p.code_at(row.body);
+            let mut reader = exact_plan::bytes::Reader::new(&bytes);
             let mut depends_post_guard = false;
             while !reader.is_empty() {
                 let Ok((op, args)) = exact_core_eval::instruction(&mut reader) else {
@@ -578,7 +579,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let value = if let Some(value) = restored_setting(p, &state, i) {
             value
         } else {
-            evaluator(&lower(p.code(row.init))?, p, &mut scope)
+            evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
         };
         journal.append(&mut scope.journal);
@@ -733,10 +734,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             if paint && crate::literal_value(p, &b).is_some() {
                 continue;
             }
-            let mut body = lower(p.code(b.expr))?;
+            let mut body = lower(&p.code_at(b.expr))?;
             let mut image = Image::<DATA>::new(&state, &changes);
             let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
-                && append::lengths(p, p.code(b.expr), &mut body, image.deriving);
+                && append::lengths(p, &p.code_at(b.expr), &mut body, image.deriving);
             image.questions = Some(&questions);
             let value = match evaluator(&body, p, &mut image) {
                 Err(e) if e.refused() && field.unsets_on_refusal() => None,
@@ -746,9 +747,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             journal.append(&mut image.journal);
             let forms = if SELECT & crate::BOUND_STYLE != 0
                 && (paint || matches!(field, Field::Style(..)))
-                && crate::code::Scan::default()
-                    .literal(p.code(b.expr))
-                    .is_err()
+                && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
             {
                 Some(prepare_style(links, p, &b, field)?)
             } else {

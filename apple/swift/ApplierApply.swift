@@ -774,7 +774,7 @@ extension SessionView {
         for scroll in shortened { revealResizedEditor(scroll, in: self) }
       #endif
     #endif
-    writes.apply(to: views)
+    writes.apply(to: self)
     #if VIEWPORT
       applyViewportFit(cover: cover, revision: revision)
     #endif

@@ -370,6 +370,12 @@ needs no cascade. A bad operand refuses the
 turn, including the earlier declarations. The pending block belongs
 only to the turn and the slot being published.
 
+On the first insertion into an empty inline style, reserve room for
+the block, up to 16 entries. Repeated properties and clears can leave
+room unused. A longer block grows as needed. Four properties and a
+second write to the first take one allocation. Refusing that request
+must refuse the turn (`a_new_keyed_style_run_reserves_its_declarations_once`).
+
 When a layout change gives the driver a new computed style, the row
 may share the immutable value the driver keeps. Compare every field,
 including paint. If the driver returns no value or any field differs,

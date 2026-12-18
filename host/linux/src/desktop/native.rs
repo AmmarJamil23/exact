@@ -345,8 +345,9 @@ pub(super) struct Native {
     tint: Option<gtk4::CssProvider>,
 }
 
-fn label() -> Label {
+fn label(halign: gtk4::Align) -> Label {
     Label::builder()
+        .halign(halign)
         .ellipsize(pango::EllipsizeMode::End)
         .build()
 }
@@ -370,8 +371,7 @@ fn captioned_symbol(button: &Button, c: &Control) {
             icon.set_halign(gtk4::Align::Center);
             icon.set_valign(gtk4::Align::Center);
             row.append(&icon);
-            let text = label();
-            text.set_halign(gtk4::Align::Center);
+            let text = label(gtk4::Align::Center);
             row.append(&text);
             row.set_can_target(false);
             row.set_halign(gtk4::Align::Center);
@@ -643,10 +643,41 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
 
 pub(super) fn restack<'a>(
     siblings: HashMap<Fixed, Vec<Widget>>,
-    retired: impl IntoIterator<Item = &'a Widget>,
+    retired: impl IntoIterator<Item = &'a Widget, IntoIter: Clone>,
     root: &gtk4::Overlay,
     editors: &Editors,
 ) {
+    use gtk4::StateFlags as Flags;
+    // GTK picks the next pointer target at unmap. A button can leave before
+    // its row, so find the surviving container while the tree is intact.
+    let retired = retired.into_iter();
+    let mut pending = HashMap::new();
+    for gone in retired.clone() {
+        let flags = gone.state_flags() & (Flags::PRELIGHT | Flags::ACTIVE);
+        if flags.is_empty() {
+            continue;
+        }
+        let mut ancestor = gone.parent();
+        while let Some(widget) = ancestor {
+            if let Some(parent) = widget.downcast_ref::<Fixed>() {
+                if siblings.contains_key(parent) {
+                    *pending.entry(parent.clone()).or_insert(Flags::empty()) |= flags;
+                    break;
+                }
+            }
+            ancestor = widget.parent();
+        }
+    }
+    for (parent, flags) in pending {
+        if flags == Flags::PRELIGHT {
+            parent.layout_manager().unwrap().allocate(
+                &parent,
+                parent.width(),
+                parent.height(),
+                parent.baseline(),
+            );
+        }
+    }
     for gone in retired {
         editors.fields.borrow_mut().remove(gone);
         let parent = gone.parent();
@@ -655,20 +686,6 @@ pub(super) fn restack<'a>(
             continue;
         }
         if let Some(parent) = parent.and_downcast::<Fixed>() {
-            // GTK picks a new pointer target when the old widget unmaps. Give the
-            // replacement its bounds first, unless a press is already in progress.
-            let flags = gone.state_flags();
-            if flags.contains(gtk4::StateFlags::PRELIGHT)
-                && !flags.contains(gtk4::StateFlags::ACTIVE)
-                && siblings.contains_key(&parent)
-            {
-                parent.layout_manager().unwrap().allocate(
-                    &parent,
-                    parent.width(),
-                    parent.height(),
-                    parent.baseline(),
-                );
-            }
             parent.remove(gone);
         }
     }
@@ -1034,7 +1051,7 @@ impl Native {
                 field.upcast()
             }
             Kind::Text => {
-                let text = label();
+                let text = label(gtk4::Align::Fill);
                 text.set_xalign(0.);
                 text.upcast()
             }
@@ -1451,7 +1468,7 @@ impl Native {
                     .child()
                     .and_then(|child| child.downcast::<Label>().ok())
                     .unwrap_or_else(|| {
-                        let text = label();
+                        let text = label(gtk4::Align::Center);
                         button.set_child(Some(&text));
                         text
                     });
