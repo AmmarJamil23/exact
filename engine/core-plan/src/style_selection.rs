@@ -75,7 +75,7 @@ fn local_display<const OPTIONAL: bool>(
     column: Option<crate::StyleColumn>,
 ) -> bool {
     use exact_plan::{Opcode, SlotsId, Value};
-    let Some(slot) = crate::direct(p.code(b.expr), Opcode::LoadSlot).map(SlotsId) else {
+    let Some(slot) = crate::direct(&p.code_at(b.expr), Opcode::LoadSlot).map(SlotsId) else {
         return crate::code::local_display_guard::<OPTIONAL>(p, b);
     };
     // Terminal reload can carry a keyword outside the new plan's choices.
@@ -172,7 +172,7 @@ fn passive(p: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::UserSelect as u16
-        && crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
+        && crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
             .is_some_and(|id| p.str(exact_plan::StrId(id)) == "text")
 }
 
@@ -233,7 +233,7 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> 
 }
 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
+    crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
 }
 
@@ -296,7 +296,7 @@ pub fn grid_guard_in_scope<const COMPONENTS: bool>(
 pub fn grid_style_links(p: &Plan) -> (bool, bool) {
     let (mut choices, mut mounted) = (false, false);
     for b in p.bindings.iter().filter(grid_binding) {
-        let literal = crate::direct(p.code(b.expr), exact_plan::Opcode::Str).is_some();
+        let literal = crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str).is_some();
         choices |= !literal;
         mounted |= literal;
     }
@@ -320,7 +320,7 @@ pub fn grid_templates<'a, const CHOICES: bool>(
     if !grid_binding(b) {
         return templates.into_iter().flatten();
     }
-    if let Some(id) = crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+    if let Some(id) = crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str) {
         let word = p.str(exact_plan::StrId(id));
         templates[0] = b.expr.offset.checked_add(1).map(|offset| (offset, word));
     } else if CHOICES {
@@ -674,7 +674,7 @@ fn is_terminal_dialog(p: &Plan, links: crate::Links, declaration: exact_plan::No
             b.kind == BindingKind::Prop
                 && b.id == crate::vocab::PropId::SemanticTag as u16
                 && matches!(
-                    crate::code::Scan::default().literal(p.code(b.expr)).ok(),
+                    crate::code::Scan::default().literal(&p.code_at(b.expr)).ok(),
                     Some(crate::code::Value::Str(s)) if p.str(s) == "dialog"
                 )
         })

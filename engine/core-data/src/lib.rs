@@ -206,6 +206,7 @@ pub enum Target {
 #[derive(Clone)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Call {
+    pub forced: bool,
     pub target: String,
     pub source: String,
     pub args: Vec<u8>,
@@ -401,6 +402,7 @@ impl Resource {
             })
         } else {
             Work::Call(Call {
+                forced,
                 target: self.name.clone(),
                 source: self.source.clone(),
                 args: Value::list(args.clone()).to_bytes(),
@@ -1189,7 +1191,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
         } else {
             None
         };
-        let body = |i| lower(plan.code(plan.arg(i).expr));
+        let body = |i| lower(&plan.code_at(plan.arg(i).expr));
         resources.push(Resource {
             name: name.into(),
             source: source.into(),
@@ -1209,8 +1211,8 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINA
                 each.map(|(list, key)| {
                     Ok::<Box<dyn core::any::Any>, String>(Box::new(members::Family {
                         dependent_join: dependent_joins.binary_search(&index).is_ok(),
-                        list: lower(plan.code(list))?,
-                        key: lower(plan.code(key))?,
+                        list: lower(&plan.code_at(list))?,
+                        key: lower(&plan.code_at(key))?,
                         initial: zero(plan, ty).ok_or("bound the member stand-in")?,
                         live: Default::default(),
                     }))
