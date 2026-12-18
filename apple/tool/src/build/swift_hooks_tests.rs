@@ -502,6 +502,36 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
 }
 
 #[test]
+fn nearby_photos_require_the_image_session_and_list_reports() {
+    for (images, row_recycle, image_companion, expected) in [
+        (true, true, false, false),
+        (true, true, true, true),
+        (true, false, true, false),
+        (false, true, true, false),
+    ] {
+        let mut out = String::new();
+        SwiftHooks {
+            images,
+            row_recycle,
+            image_companion,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        for name in [
+            "startNearbyImagesHook(",
+            "renewNearbyImagesHook(",
+            "exact_images_ahead(",
+        ] {
+            assert_eq!(
+                out.contains(name),
+                expected,
+                "{name} for {image_companion:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn scroll_image_rebalance_hook_emits_for_images_and_appearance_only() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);

@@ -1113,6 +1113,7 @@ fn build_at(
             drag_links: resident.is_some() || crate::selection::drag_links(&plan),
             local_drops: resident.is_some() || crate::selection::local_drops(&plan),
             images,
+            image_companion: companion,
             image_edges: images && (reloadable || images::uses_edges(&plan)),
             symbol_paint: images && (reloadable || images::uses_symbol_paint(&plan)),
             image_events,

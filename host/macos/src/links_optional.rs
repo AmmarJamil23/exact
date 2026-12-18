@@ -681,13 +681,7 @@ fn emit_router_and_href_links(selected: &SelectedPlan, swift: &mut String) {
         );
     }
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
-        swift.push_str(if selected.native_chain {
-            include_str!("../swift/SheetChain.swift")
-        } else {
-            include_str!("../swift/PlainSheet.swift")
-        });
-        swift.push_str(include_str!("../swift/RouteOwners.swift"));
-        swift.push_str(include_str!("../swift/RoutePlacement.swift"));
+        crate::links::emit_route_owners(selected, swift);
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
         if selected.field || selected.local_drops {
             swift.push_str(include_str!("../swift/SheetDrops.swift"));

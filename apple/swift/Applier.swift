@@ -825,6 +825,33 @@ final class SessionView: UIView {
     let base = bodyTextFont(self, body, size)
     return resolveFontFamilyHook(self, id, styledFont(id, base))
   }
+  func childPositions<T: AnyObject>(_ children: [T]) -> [ObjectIdentifier: Int] {
+    var index = [ObjectIdentifier: Int]()
+    for (i, child) in children.enumerated() { index[ObjectIdentifier(child)] = i }
+    return index
+  }
+  func behind(
+    _ item: AnyObject, _ previous: AnyObject?, in container: AnyObject,
+    _ children: @autoclosure () -> [AnyObject]
+  ) -> Bool {
+    let key = ObjectIdentifier(container)
+    if orderIndex != nil && orderIndex?[key] == nil {
+      orderIndex?[key] = childPositions(children())
+    }
+    let positions = orderIndex?[key]
+    func position(_ child: AnyObject) -> Int? {
+      if let positions { return positions[ObjectIdentifier(child)] }
+      return children().firstIndex { $0 === child }
+    }
+    guard let i = position(item) else { return true }
+    guard let previous else { return i != 0 }
+    guard let p = position(previous) else { return true }
+    return i <= p
+  }
+  func reordered(_ view: UIView) {
+    orderIndex?[ObjectIdentifier(view)] = nil
+    orderIndex?[ObjectIdentifier(view.layer)] = nil
+  }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
     guard
       layer.superlayer !== parent

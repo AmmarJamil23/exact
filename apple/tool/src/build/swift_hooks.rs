@@ -204,6 +204,7 @@ pub(super) struct SwiftHooks {
     pub drag_links: bool,
     pub local_drops: bool,
     pub images: bool,
+    pub image_companion: bool,
     pub image_events: super::images::ImageEvents,
     pub image_edges: bool,
     pub symbol_paint: bool,
@@ -1124,13 +1125,8 @@ impl SwiftHooks {
                 "func rebalanceImagePriorities(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n",
             );
         }
-        if self.images && self.row_recycle && !self.canvas {
-            out.push_str(
-                "@MainActor func renewNearbyImagesHook(_ view: SessionView) { view.renewNearbyImages() }\n",
-            );
-            out.push_str(
-                "@MainActor func startNearbyImagesHook(_ view: SessionView, _ scroll: UIScrollView, _ delta: Double) { view.startNearbyImages(scroll, delta) }\n",
-            );
+        if self.images && self.row_recycle && self.image_companion {
+            out.push_str(include_str!("../../../swift/ImageLookahead.swift"));
         }
         if self.images && self.appearance {
             out.push_str(

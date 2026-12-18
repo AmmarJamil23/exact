@@ -11,6 +11,29 @@ pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
     emit_with_updates(selected, false, selected.archive_plan.ibex_carrier)
 }
 
+pub(crate) fn emit_route_owners(selected: &SelectedPlan, swift: &mut String) {
+    let inspector = selected.route_inspectors && !selected.worker_engine;
+    if selected.native_chain {
+        swift.push_str(include_str!("../swift/SheetChain.swift"));
+        if inspector {
+            swift.push_str(include_str!("../swift/InspectorChain.swift"));
+        } else {
+            swift.push_str(
+                "private func reportColumn(_ sample: SheetSource.Sample, _ handle: UnsafeMutableRawPointer, _ id: ExactContentOwnerId, _ report: UnsafePointer<ExactOwnerSample>) -> Int32 { -1 }\n",
+            );
+        }
+    } else {
+        swift.push_str(include_str!("../swift/PlainSheet.swift"));
+    }
+    swift.push_str(include_str!("../swift/RouteOwners.swift"));
+    swift.push_str(include_str!("../swift/RoutePlacement.swift"));
+    swift.push_str(if inspector {
+        include_str!("../swift/Inspector.swift")
+    } else {
+        include_str!("../swift/NoInspector.swift")
+    });
+}
+
 pub(crate) fn emit_with_updates(
     selected: &SelectedPlan,
     delivery: bool,

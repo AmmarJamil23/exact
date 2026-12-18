@@ -128,6 +128,26 @@ component App:
 }
 
 #[test]
+fn only_a_direct_inspector_plan_links_the_native_split() {
+    let config = MacosAppConfig::defaults_for("Window");
+    let source = include_str!("mail/inspector.contract");
+    let plain = source.replace(" navigationInspector=true", "");
+    for (source, inspector) in [(source, true), (plain.as_str(), false)] {
+        let plan = contract::compile(source).unwrap();
+        let mut selected = select_for_plan(&plan, &config, false);
+        for worker in [false, true] {
+            selected.worker_engine = worker;
+            let (_, links) = emit_links(&selected);
+            assert!(links.contains("final class MacRouteSheet"));
+            assert_eq!(
+                links.contains("NSSplitViewController"),
+                inspector && !worker
+            );
+        }
+    }
+}
+
+#[test]
 fn sheet_drag_registration_requires_a_destination_and_a_sheet() {
     let config = MacosAppConfig::defaults_for("Inbox");
     let plain = include_str!("mail/fullscreen.contract").replace(" fullscreen", " modal");

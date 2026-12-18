@@ -16,9 +16,15 @@ struct Options {
     direction: DWRITE_READING_DIRECTION,
     collection: Option<IDWriteFontCollection>,
     family: Option<Box<[u16]>>,
-    weight: DWRITE_FONT_WEIGHT,
-    style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
+}
+
+// A Markdown span can change either value before the next font lookup.
+#[derive(Eq, Hash, PartialEq)]
+struct Lookup {
+    text: Box<[u16]>,
+    weight: i32,
+    style: i32,
 }
 
 #[derive(Clone)]
@@ -34,7 +40,7 @@ struct Table {
     reuse: bool,
     dense: bool,
     options: OnceLock<Options>,
-    by_text: Mutex<HashMap<Box<[u16]>, Mapping>>,
+    by_text: Mutex<HashMap<Lookup, Mapping>>,
 }
 
 pub(super) const DENSE_PARAGRAPH: usize = 1024;
@@ -195,7 +201,7 @@ unsafe fn request(
     weight: DWRITE_FONT_WEIGHT,
     style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
-) -> Option<(Box<[u16]>, Options)> {
+) -> Option<(Lookup, Options)> {
     if !(1..=16).contains(&count) {
         return None;
     }
@@ -230,15 +236,17 @@ unsafe fn request(
         return None;
     }
     Some((
-        text,
+        Lookup {
+            text,
+            weight: weight.0,
+            style: style.0,
+        },
         Options {
             locale,
             numbers,
             direction: source.GetParagraphReadingDirection(),
             collection: collection.cloned(),
             family,
-            weight,
-            style,
             stretch,
         },
     ))
@@ -299,19 +307,19 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 .as_ref()
                 .filter(|t| t.reuse && start == 0)
                 .and_then(|table| {
-                    let (text, options) =
+                    let (lookup, options) =
                         request(source, count, collection, *family, weight, style, stretch)?;
                     if table.options.get_or_init(|| options.clone()) != &options {
                         return None;
                     }
-                    Some(text)
+                    Some(lookup)
                 });
-            if let (Some(table), Some(text)) = (&table, &key) {
+            if let (Some(table), Some(key)) = (&table, &key) {
                 let hit = table
                     .by_text
                     .try_lock()
                     .ok()
-                    .and_then(|t| t.get(text).cloned());
+                    .and_then(|t| t.get(key).cloned());
                 if let Some(hit) = hit {
                     *length = hit.length;
                     *scale = hit.scale;
@@ -348,10 +356,10 @@ impl IDWriteFontFallback_Impl for Local_Impl {
                 Some(reply) => reply,
                 None => map(count)?,
             };
-            if let (Some(table), Some(text)) = (table, key) {
+            if let (Some(table), Some(key)) = (table, key) {
                 if let Ok(mut entries) = table.by_text.try_lock() {
                     if entries.len() < 1024 {
-                        entries.insert(text, reply.clone());
+                        entries.insert(key, reply.clone());
                     }
                 }
             }

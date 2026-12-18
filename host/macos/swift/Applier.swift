@@ -480,7 +480,14 @@ extension SessionView {
     if wantedType == AppSceneControl.self {
       return install(AppSceneControl(nodeId: id, frame: .zero))
     }
-    return install(SceneBoxView(nodeId: id, frame: .zero))
+    let box = SceneBoxView(nodeId: id)
+    // The applier owns the frame unless a sheet or popover takes it over.
+    if let snapshot,
+      !isClosedAppDialog(self, id, snapshot) && !isExternallyHostedAppDialog(self, id)
+    {
+      box.translatesAutoresizingMaskIntoConstraints = false
+    }
+    return install(box)
   }
 
   private struct ButtonCaption {
@@ -554,46 +561,27 @@ extension SessionView {
     }
     if view.alphaValue != opacity { view.alphaValue = opacity }
 
-    // Apply z-index (`PaintOrder.rank`) onto every materialized view layer (`apps/apple-appearance`).
-    if MacHeaderFace.pins(node) {
-      view.layer?.zPosition = CGFloat(UInt32.max) + 1
-    } else if let po: ExactScenePaintOrder = snapshot.row(id, .paintorder) {
-      let z = CGFloat(po.rank)
-      if view.layer?.zPosition != z { view.layer?.zPosition = z }
-    } else if view.layer?.zPosition != 0 {
-      view.layer?.zPosition = 0
-    }
+    let order: ExactScenePaintOrder? = snapshot.row(id, .paintorder)
+    let z = MacHeaderFace.pins(node) ? CGFloat(UInt32.max) + 1 : CGFloat(order?.rank ?? 0)
+    if let layer = view.layer, layer.zPosition != z { layer.zPosition = z }
 
-    if configureMacGlyphTextView(view, id, snapshot, self, testIds[id]) {
+    let identifier = testIds[id]
+    if configureMacGlyphTextView(view, id, snapshot, self, identifier)
+      || configureMacImageView(view, id, node, snapshot, self, identifier)
+      || configureMacVectorView(view, id, snapshot, self, identifier)
+    {
+      return
+    }
+    if try configureMacNativeView(view, self, node, disabled || inert || pointerNone)
+      || configureMacReader(view, id, node, snapshot, self, identifier)
+      || configureMacVideoView(view, id, snapshot, identifier)
+      || configureMacWorldView(view, id, snapshot, self, identifier)
+    {
       return
     }
 
-    if configureMacImageView(view, id, node, snapshot, self, testIds[id]) {
-      return
-    }
-
-    if configureMacVectorView(view, id, snapshot, self, testIds[id]) {
-      return
-    }
-
-    if try configureMacNativeView(view, self, node, disabled || inert || pointerNone) {
-      return
-    }
-
-    if configureMacReader(view, id, node, snapshot, self, testIds[id]) {
-      return
-    }
-
-    if configureMacVideoView(view, id, snapshot, testIds[id]) {
-      return
-    }
-
-    if configureMacWorldView(view, id, snapshot, self, testIds[id]) {
-      return
-    }
-
-    if configureMacFieldView(view, id, node, snapshot, self, disabled, inert, testIds[id], &fonts)
-      || configureMacFormControlView(view, id, node, snapshot, self, disabled, inert, testIds[id])
+    if configureMacFieldView(view, id, node, snapshot, self, disabled, inert, identifier, &fonts)
+      || configureMacFormControlView(view, id, node, snapshot, self, disabled, inert, identifier)
     {
       // AppKit exposes the cell of a field or button, but the view of a switch or text area.
       let target = macFocusTargetView(view)
@@ -654,7 +642,7 @@ extension SessionView {
       let role = mapAppKitRole(snapshot.role(id), pressable: true).0
       let name = snapshot.name(id)
       linkText.syncAccessibility(
-        role: role, label: name.isEmpty ? snapshot.text(id) : name, identifier: testIds[id] ?? "",
+        role: role, label: name.isEmpty ? snapshot.text(id) : name, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
       linkText.onPress = { [weak self] mouse in
         _ = self?.performAccessiblePress(id, mouse: mouse)
@@ -697,16 +685,17 @@ extension SessionView {
         alignment: alignment, decoration: clampInfo.decoration, spacing: clampInfo.spacing,
         lineHeight: lh, clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1,
         whitespace: clampInfo.whitespace, paint: paint, runs: runs)
-      textView.syncMacIdentifier(testIds[id] ?? "")
+      textView.syncMacIdentifier(identifier ?? "")
       MacParagraph.configure(textView, snapshot, id, !inert && !disabled, pointerNone)
       return
     }
 
-    if configureMacScrollView(view, id, snapshot, self, testIds[id], axHidden) {
+    if configureMacScrollView(view, id, snapshot, self, identifier, axHidden) {
       return
     }
 
     if let box = view as? SceneBoxView {
+      let previous = box.reusablePaint
       NativeGradient.configure(box, snapshot, id)
       box.backgroundTransition.configure(snapshot, node)
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
@@ -732,7 +721,8 @@ extension SessionView {
         box.hitSlop = NSEdgeInsets()
       }
       box.applyClip(snapshot.row(id, .cliprect))
-      box.needsDisplay = true
+      // Layout and appearance changes invalidate the layer independently.
+      if !macPaintMatches(previous, box.reusablePaint) { box.needsDisplay = true }
 
       // Hide closed `<dialog>` subtrees until opened by `MacDialogHost`.
       let closed = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
@@ -763,7 +753,7 @@ extension SessionView {
         label = snapshot.name(id)
       }
       box.syncAccessibility(
-        role: role, subrole: subrole, label: label, identifier: testIds[id] ?? "",
+        role: role, subrole: subrole, label: label, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
 
       if let control = box as? SceneControlView {

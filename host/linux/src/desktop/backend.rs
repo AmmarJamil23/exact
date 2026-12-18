@@ -253,6 +253,13 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
+            Action::Pick(t, _, text) => {
+                use exact_engine_api::Engine;
+                self.engine
+                    .post(exact_engine_api::Event::Text { node: t.node, text });
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
             Action::Choose(t, _, choice) => {
                 self.engine.choose(t.node, &choice)?;
                 self.settle()

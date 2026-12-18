@@ -58,6 +58,7 @@ pub struct SelectedPlan {
     pub test_identifiers: bool,
     pub router: bool,
     pub route_sheets: bool,
+    pub route_inspectors: bool,
     pub menus: bool,
     pub dock: bool,
     pub status_items: bool,
@@ -469,6 +470,7 @@ pub(crate) fn select_with_modules(
         .any(|&key| plan_uses_prop(plan, key));
     let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = native_views
+        || !plan.route_inspectors.is_empty()
         || scroll_geometry
         || scroll_policy
         || image_events.any()
@@ -696,6 +698,7 @@ pub(crate) fn select_with_modules(
         heading,
         test_identifiers,
         router,
+        route_inspectors: !plan.route_inspectors.is_empty(),
         route_sheets: router
             && plan.routes.iter().any(|row| {
                 matches!(
@@ -853,6 +856,7 @@ pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
         heading: true,
         test_identifiers: true,
         router: true,
+        route_inspectors: false,
         route_sheets: true,
         menus: true,
         dock: true,

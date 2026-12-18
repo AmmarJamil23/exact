@@ -342,14 +342,12 @@ impl Decoded {
 
     fn thumbnail(
         &self,
-        source: &Rc<Pattern>,
+        source: &Pattern,
         cr: &cairo::Context,
         (w, h): (i32, i32),
         bounds: [f64; 4],
     ) -> bool {
-        // The window owns one reference. Two more mean the work can be shared.
-        if Rc::strong_count(source) < 3
-            || w <= 0
+        if w <= 0
             || h <= 0
             || w as u32 > self.width / 4
             || h as u32 > self.height / 4

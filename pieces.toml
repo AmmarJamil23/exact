@@ -1361,6 +1361,8 @@ grow = [
   [181, "Mount passive header status readouts as custom UIKit bar items via plan-selected ChromeReadout hooks, preserve their accessibility, announcements, and lifecycle across updates, uncover, controller pruning, and removals, and invalidate the bar when a node leaves."],
   [223, "Keep realized UIKit tab stacks attached, populate bar items before push, nominate a lone native root scroll view, and skip full route placement on fixed-bounds cover inset updates."],
   [651, "Animate same-display FoldHost posture and separating transitions in one UIKit spring transaction with transaction-delegate frame capture, verified per-key animation identity, pre-mutation paint-layer springs, policy- and recognizer-aware zero-cost fold-gated height/drag/recycle handoffs, active target reconciliation, visibility chain checks, and Links.swift wiring."],
+  [38, "Restore the reading position clipped by an attached UIKit inspector (LLP 1245.000 S3)."],
+  [9, "Select nearby photo reads only for the image session with list reports (LLP 1240.005 D2.3)."],
 ]
 
 [[piece]]
@@ -1435,6 +1437,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [66, "Share civil date and wall time validation with the desktop form reader (LLP 1231.000 D22)."],
   [10, "Publish window fit only for the document root while keeping local inset rows on each view (LLP 1245.000 S3)."],
   [-5, "Resolve the bound navigation bar for pages and sheets in the same pass (LLP 1245.000 S3)."],
   [53, "Distinguish an unconditional router pop from a press that must run before UIKit can leave a visit (LLP 1172.023.000 R10)."],
@@ -3628,6 +3631,7 @@ grow = [
   [43, "Keep Windows Markdown list items and their continuations local and recheck changed item boundaries (LLP 1197 D2)."],
   [65, "Reuse Windows wrap offsets with their layout and move text ranges across a paragraph in one lookup (LLP 1197 D2)."],
   [29, "Share indexed paragraph jumps between Windows keyboard selection and UI Automation while counting measured wraps (LLP 1197 D2)."],
+  [49, "Keep visible Windows glyphs and strikethroughs in draw order and distinguish styled font requests and brushes during edits (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3668,6 +3672,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [423, "Keep date and time drafts local to GTK and check each confirmation on the session worker (LLP 1231.000 D22)."],
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
   [24, "Launch Linux transfer windows with the selected data service (LLP 1231.000 D21)."],
   [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
@@ -3857,6 +3862,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [9, "Select a compatible Linux command presenter for date and time inputs (LLP 1231.000 D22)."],
   [17, "Check lift shape pairs and background roles on draggable Linux links (LLP 1231.000 D21)."],
   [40, "Match Linux transfer packages to their window service and runner before launch (LLP 1231.000 D21)."],
   [8, "Select the Linux transfer presenter for routed spring links and check local receiver plans (LLP 1231.000 D21)."],
@@ -3919,6 +3925,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [237, "Mount a native inspector beside the detail and report each pane’s local safe area and hierarchy (LLP 1263.001 D1)."],
   [10, "Keep the AppKit reading row through appends that replace header padding during a gesture (LLP 1252 D3)."],
   [21, "Distinguish content growth from each axis’s padding and credit during AppKit layout (LLP 1252 D3)."],
   [-11, "Use Core’s opening fit check for both AppKit session modes (LLP 1252 D3)."],
