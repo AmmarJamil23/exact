@@ -706,3 +706,32 @@ fn isolated_rows_reuse_question_storage_after_rollback() {
         rolled_back(&mut page.job, units);
     }
 }
+
+#[test]
+fn equal_measured_leaves_finish_before_the_receipt_walk() {
+    let mut page = Page::new();
+    let count = page.tall.len();
+    for units in [1, u32::MAX] {
+        for height in [16, 19, 16] {
+            page.job.begin_txn();
+            for &node in &page.tall {
+                page.job
+                    .txn_set_leaf(node, Some(worlds::leaf_of(12, height)));
+            }
+            if height == 16 {
+                // Two polls per leaf plus three for the batch. A separate
+                // receipt walk would cost another poll for every leaf.
+                let result = page
+                    .flush(units, 2 * count + 3)
+                    .expect("unchanged leaves started receipt walks")
+                    .unwrap();
+                assert!(result.receipts.is_empty());
+                assert_eq!(result.short_circuits, count as u32);
+            } else {
+                let result = page.flush(units, usize::MAX).unwrap().unwrap();
+                assert!(result.receipts.iter().any(|(_, _, r)| !r.ops.is_empty()));
+            }
+            rolled_back(&mut page.job, units);
+        }
+    }
+}

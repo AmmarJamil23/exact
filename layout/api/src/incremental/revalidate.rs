@@ -257,15 +257,20 @@ impl LayoutJob {
                             ObservedAnswer::Layout {
                                 space,
                                 fragment: old_frag,
+                            }
+                            | ObservedAnswer::Measure {
+                                space,
+                                fragment: old_frag,
                             },
                             FrameAnswer::Layout(new_frag),
                         ) => {
+                            let layout = matches!(ans, ObservedAnswer::Layout { .. });
                             let equal = self.state.arena.with_pair(*old_frag, new_frag, |a, b| {
                                 parent_summary_eq(style, a, b)
                             });
+                            let serial = self.state.last_root_run_serial;
                             if !equal {
-                                let serial = self.state.last_root_run_serial;
-                                if serial != 0 && !self.tree.children(node).is_empty() {
+                                if layout && serial != 0 && !self.tree.children(node).is_empty() {
                                     self.state.txn.isolated.insert(node, (new_frag, serial));
                                 }
                                 self.state.arena.release(new_frag);
@@ -273,39 +278,20 @@ impl LayoutJob {
                                 break;
                             }
                             self.state.arena.retain_space(*space);
-                            updated.answers.push((
-                                solver,
+                            let next = if layout {
+                                layout_diff = Some((*old_frag, new_frag));
+                                layout_run_serial = serial;
                                 ObservedAnswer::Layout {
                                     space: *space,
                                     fragment: new_frag,
-                                },
-                            ));
-                            layout_diff = Some((*old_frag, new_frag));
-                            layout_run_serial = self.state.last_root_run_serial;
-                        }
-                        (
-                            ObservedAnswer::Measure {
-                                space,
-                                fragment: old_frag,
-                            },
-                            FrameAnswer::Layout(new_frag),
-                        ) => {
-                            let equal = self.state.arena.with_pair(*old_frag, new_frag, |a, b| {
-                                parent_summary_eq(style, a, b)
-                            });
-                            if !equal {
-                                self.state.arena.release(new_frag);
-                                all_equal = false;
-                                break;
-                            }
-                            self.state.arena.retain_space(*space);
-                            updated.answers.push((
-                                solver,
+                                }
+                            } else {
                                 ObservedAnswer::Measure {
                                     space: *space,
                                     fragment: new_frag,
-                                },
-                            ));
+                                }
+                            };
+                            updated.answers.push((solver, next));
                         }
                         (ObservedAnswer::Intrinsic(old), FrameAnswer::Intrinsic(new_sizes)) => {
                             if new_sizes != old.sizes {
@@ -339,7 +325,22 @@ impl LayoutJob {
                     out.short_circuits += 1;
                     let has_patched_inside = self.state.patched_above.contains_key(&node);
                     if let Some((old_frag, new_frag)) = layout_diff {
-                        if old_frag != new_frag || has_patched_inside {
+                        // A measured leaf can change its text without changing
+                        // any geometry. It still accepts its new fragment below.
+                        let unchanged = !has_patched_inside
+                            && (old_frag == new_frag
+                                || self.tree.has_measured_leaf(node)
+                                    && !self.state.patched_live.contains_key(&node)
+                                    && self.state.arena.with_pair(old_frag, new_frag, |a, b| {
+                                        a.node == b.node
+                                            && a.index == b.index
+                                            && a.scroll.is_none()
+                                            && b.scroll.is_none()
+                                            && a.children.is_empty()
+                                            && b.children.is_empty()
+                                            && Geometry::from(a) == Geometry::from(b)
+                                    }));
+                        if !unchanged {
                             let (receipt, consumed) = ReceiptDiffJob::diff_with_patches(
                                 &self.state.arena,
                                 Some(old_frag),

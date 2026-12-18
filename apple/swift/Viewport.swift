@@ -330,6 +330,35 @@ import UIKit
         if let route, let bar = chrome(route) { return bar.bar != 2 }
         return false
       }
+
+      // A sheet can reflow through a wide split before UIKit attaches its
+      // inspector. The shorter list clamps interior readers and the end alike.
+      private func inspectorPosition(
+        _ id: UInt32, _ scroll: UIScrollView, _ route: UInt32?,
+        _ prior: ViewportScrollInsets.Position
+      ) -> ViewportScrollInsets.Position? {
+        let held = scrollInsets.inspectorReader
+        if held?.id == id { scrollInsets.inspectorReader = nil }
+        guard prior.size.width != scroll.contentSize.width, let route,
+          let entry = entryByNode[route], chrome(route)?.scroll == id,
+          !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating
+        else { return nil }
+        if entry.column == 3 {
+          let live = ViewportScrollInsets.Position(scroll)
+          let y = prior.offset.y + prior.leading.y
+          if live.bottom && y > live.offset.y + live.leading.y + 0.5 {
+            scrollInsets.inspectorReader = (id, entry.visit, y)
+          }
+          return nil
+        }
+        guard entry.modal_group != 0, let held, held.id == id, held.visit == entry.visit,
+          prior.bottom
+        else { return nil }
+        var target = prior
+        target.offset.y = held.y - prior.leading.y
+        target.bottom = false
+        return target
+      }
     #else
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? { nil }
       private func hasScrollInsetBar(_ route: UInt32?) -> Bool { false }
@@ -368,37 +397,6 @@ import UIKit
       }
       return .zero
     }
-
-    #if NAV_CHROME
-      // A sheet can reflow through a wide split before UIKit attaches its
-      // inspector. The shorter list clamps interior readers and the end alike.
-      private func inspectorPosition(
-        _ id: UInt32, _ scroll: UIScrollView, _ route: UInt32?,
-        _ prior: ViewportScrollInsets.Position
-      ) -> ViewportScrollInsets.Position? {
-        let held = scrollInsets.inspectorReader
-        if held?.id == id { scrollInsets.inspectorReader = nil }
-        guard prior.size.width != scroll.contentSize.width, let route,
-          let entry = entryByNode[route], chrome(route)?.scroll == id,
-          !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating
-        else { return nil }
-        if entry.column == 3 {
-          let live = ViewportScrollInsets.Position(scroll)
-          let y = prior.offset.y + prior.leading.y
-          if live.bottom && y > live.offset.y + live.leading.y + 0.5 {
-            scrollInsets.inspectorReader = (id, entry.visit, y)
-          }
-          return nil
-        }
-        guard entry.modal_group != 0, let held, held.id == id, held.visit == entry.visit,
-          prior.bottom
-        else { return nil }
-        var target = prior
-        target.offset.y = held.y - prior.leading.y
-        target.bottom = false
-        return target
-      }
-    #endif
 
     // Apply the change in our contribution, retaining the scroll view's own
     // content and indicator insets. Keep a scrolled reader on the same row.

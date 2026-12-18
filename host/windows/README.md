@@ -871,7 +871,10 @@ alone, run this command in a signed-in Windows session. The test
 uses a separate desktop for its own window. It sends a second
 letter both before and after the first goes to the layout worker.
 It compares pixels, caret position, selection and text service hits
-with fresh layout at four scales. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
+with fresh layout at four scales. It includes repeated Syriac and
+Thaana words next to Arabic. The [font checks](editor/tests/shaping/reference.rs)
+compare both caret positions at every UTF-16 offset, including after
+a middle insertion. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
 when running over SSH.
 
 ```powershell
@@ -954,6 +957,10 @@ with [system fallback](editor/tests/shaping/reference.rs) over the
 entire remaining text. Check each UTF-16 range, face and scale.
 Repeating the same first character can still require a different font.
 Compare identical short sources within one analysis and across edits.
+For formatted paragraphs, [check glyphs and both sides of each caret](editor/tests/shaping/worker.rs)
+against full system lookup. The [Markdown field test](form/tests/desktop/device.rs)
+compares a fresh paint after changing a code fence, typing at the end
+and scrolling a strikethrough as text wraps.
 The [edit test](editor/tests/shaping/spans.rs) inserts and removes a
 letter in the middle of a paragraph. It checks every range after the
 shift and forces fresh requests when the language or font generation

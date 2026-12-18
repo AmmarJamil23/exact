@@ -420,9 +420,15 @@ impl Line {
                     if row.y + row.height <= 0. || row.y >= height as f32 {
                         continue;
                     }
+                    // DirectWrite gives each span's brush precedence over the
+                    // default ink. Restore its authored color on a normal pass.
+                    for (span, brush) in row.effects() {
+                        if span.rgba as u8 != 0 {
+                            brush.SetColor(&tint.unwrap_or_else(|| rgba(span.rgba)));
+                        }
+                    }
                     // Ink can cross a narrow edit from either side or the row above.
                     if visible_only
-                        && row.effects().is_empty()
                         && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
                         match visible::draw(target, ink, row, local) {
@@ -435,13 +441,6 @@ impl Line {
                             }
                         }
                     } else {
-                        // DirectWrite gives each span's brush precedence over the
-                        // default ink. Restore its authored color on a normal pass.
-                        for (span, brush) in row.effects() {
-                            if span.rgba as u8 != 0 {
-                                brush.SetColor(&tint.unwrap_or_else(|| rgba(span.rgba)));
-                            }
-                        }
                         // Only the run visitor can rule out color glyphs.
                         colored = true;
                         target.DrawTextLayout(

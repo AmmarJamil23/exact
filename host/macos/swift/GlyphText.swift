@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 
 /// AppKit gestures, ink and accessibility for Tier-2 glyphs (LLP 1186.003 D4).
-final class MacGlyphTextView: NSView {
+final class MacGlyphTextView: NSView, MacAccessibilityLeaf {
   weak var host: SessionView?
   private var wireString: String = ""
   private var lightInk: UInt32 = 0

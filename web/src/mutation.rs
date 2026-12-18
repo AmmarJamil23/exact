@@ -255,11 +255,6 @@ pub(crate) fn script(
     } else {
         Vec::new()
     };
-    let visit_bounds = if visit && !plan.list_maxima.is_empty() {
-        crate::list_maximum::visit(plan, reached, &excluded)
-    } else {
-        String::new()
-    };
     if visit {
         plan.facts.visit_restored_slots.replace(
             reached
@@ -388,14 +383,6 @@ pub(crate) fn script(
     let write_start = js.len();
     js.push_str(crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
-    if visit {
-        js.push_str(&crate::routes::visit_runtime(
-            &excluded,
-            reached.len(),
-            development,
-            &visit_bounds,
-        ));
-    }
     reply_source |=
         crate::tx_opt::emit_source_tables(plan, development, &reached, page, census, &mut js)?;
     if crate::routes::joined(plan) {

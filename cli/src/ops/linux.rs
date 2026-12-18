@@ -465,6 +465,7 @@ fn refilter_png(data: &[u8]) -> Option<Vec<u8>> {
     let mut packed = Vec::new();
     let mut output = png::Encoder::new(&mut packed, frame.width, frame.height);
     output.set_color(frame.color_type);
+    output.set_compression(png::Compression::High);
     output.set_filter(png::Filter::Sub);
     let mut writer = output.write_header().ok()?;
     writer.write_image_data(&pixels).ok()?;
@@ -479,13 +480,21 @@ fn compact_pngs(images: &mut api::Images) {
         .filter(|(path, _)| path.ends_with(".png"))
         .collect();
     files.sort_unstable_by(|(_, a), (_, b)| (a.len(), a).cmp(&(b.len(), b)));
-    for group in files.chunk_by_mut(|a, b| a.1 == b.1) {
-        if let Some(packed) = refilter_png(group[0].1) {
-            for (_, bytes) in group {
-                bytes.clone_from(&packed);
-            }
+    let mut groups: Vec<_> = files.chunk_by_mut(|a, b| a.1 == b.1).collect();
+    let batch = groups.len().div_ceil(4).max(1);
+    std::thread::scope(|scope| {
+        for groups in groups.chunks_mut(batch) {
+            scope.spawn(move || {
+                for group in groups {
+                    if let Some(packed) = refilter_png(group[0].1) {
+                        for (_, bytes) in group.iter_mut() {
+                            bytes.clone_from(&packed);
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
 }
 
 fn build_inner(r: &Request) -> Result<Outcome, String> {
@@ -597,10 +606,8 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             },
         ));
     }
-    let dir = r
-        .string("out")
-        .map(|v| r.cwd.join(v))
-        .unwrap_or_else(|| r.cwd.join("target/exact-linux/build"));
+    let output = r.string("out").unwrap_or("target/exact-linux/build");
+    let dir = r.cwd.join(output);
     if provider == api::Provider::DrawingActivities {
         if let Some((package, bytes)) = updates
             .as_ref()

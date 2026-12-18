@@ -1,4 +1,4 @@
-//! The installed package is the only source of local image bytes.
+//! Package images and network origins. Picked images stay in the live session.
 use super::*;
 use image::{ImageDecoder, ImageFormat};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +48,24 @@ fn row_images(
     }
     let region = p.region(p.arm(node.arm?).region);
     if region.kind != exact_plan::RegionKind::Each {
+        return None;
+    }
+    // Picked.path can name an import without authorizing any network or package source.
+    #[cfg(feature = "commands")]
+    if let Some(slot) =
+        exact_core_plan::direct(p.code(region.subject), exact_plan::Opcode::LoadSlot)
+    {
+        let list = p.type_(p.slots.get(slot as usize)?.ty);
+        let record = p.type_(list.elem?);
+        if list.kind == exact_plan::TypeKind::List
+            && record.kind == exact_plan::TypeKind::Record
+            && p.str(record.name) == "Picked"
+            && field.args[0] == 0
+            && p.str(p.field(record.fields.iter().next()?).name) == "path"
+            && exact_core_plan::file_inputs(p).next().is_some()
+        {
+            return Some(BTreeSet::new());
+        }
         return None;
     }
     let id = exact_core_plan::direct(p.code(region.subject), LoadDerive)?;

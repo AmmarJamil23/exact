@@ -193,7 +193,9 @@ final class SceneScrollView: NSScrollView {
   var snapAxis: UInt32 = 0
   var isLiveScrolling = false {
     didSet {
-      if !isLiveScrolling {
+      if isLiveScrolling {
+        inspectorReader = MacInspectorReader()
+      } else {
         discardDeferredPlacement()
         flippedDoc.finishOrder()
       }
@@ -434,6 +436,7 @@ final class SceneScrollView: NSScrollView {
     return (listInsets(top), reading)
   }
 
+  private var inspectorReader = MacInspectorReader()
   private var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
@@ -913,12 +916,16 @@ final class SceneScrollView: NSScrollView {
 
   private func shiftReadingRow(_ position: CGPoint, by shift: Double) {
     guard position.y > 0 else { return }
+    moveReadingRow(x: position.x, y: position.y + shift)
+  }
+
+  private func moveReadingRow(x: CGFloat, y: CGFloat) {
     let adjusting = adjustingGeometry
     adjustingGeometry = true
     defer { adjustingGeometry = adjusting }
-    let y = max(0, min(contentView.scrollRange.height, position.y + shift))
+    let y = max(0, min(contentView.scrollRange.height, y))
     guard y != contentView.scrollPosition.y else { return }
-    contentView.scrollToPosition(CGPoint(x: position.x, y: y))
+    contentView.scrollToPosition(CGPoint(x: x, y: y))
     reflectScrolledClipView(contentView)
   }
 
@@ -931,6 +938,7 @@ final class SceneScrollView: NSScrollView {
     let target = CGSize(
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
+    let restore = inspectorReader.beforeResize(self, document: target, pane: paneSize)
     let prev = flippedDoc.frame.size
     // A replacement can have the same estimated height with a different row count.
     var shift = 0.0
@@ -1042,6 +1050,8 @@ final class SceneScrollView: NSScrollView {
       }
       place()
     }
+    if let restore { moveReadingRow(x: contentView.scrollPosition.x, y: restore) }
+    inspectorReader.afterResize(contentView)
     if prev != target || (previous == nil) != (listAnchor == nil) {
       refreshReportedRange()
     }
@@ -1118,6 +1128,7 @@ final class SceneScrollView: NSScrollView {
     lastReportedOffset = 0
     measuredPort = .zero
     listRowCount = 0
+    inspectorReader = MacInspectorReader()
     listAnchor = nil
     nodeId = newId
     incarnation &+= 1
