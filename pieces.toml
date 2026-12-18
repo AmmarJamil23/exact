@@ -637,6 +637,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [19, "Keep the UIKit inspector reader through padding changes and recover partial travel during a fold (LLP 1245.000 S3)."],
   [176, "Publish the displayed detail column, queue inspector and geometry reports, and acknowledge released allocations even on an idle turn (LLP 1250.001 D2)."],
   [4, "Distinguish horizontal document growth from safe-area padding when preserving a reader (LLP 1245.000 S3)."],
   [9, "Refresh mounted controllers on a viewport fit revision even on pages without scroll views (LLP 1245.000 S3)."],
@@ -1440,6 +1441,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
   [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
   [5, "Close a collection dialog on hosts without dialog event handlers (LLP 1231.000 D23)."],
   [35, "Deliver ordered file selections through the live form control in Core (LLP 1231.000 D22)."],

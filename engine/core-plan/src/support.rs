@@ -160,9 +160,7 @@ pub(crate) fn binding(kind: exact_plan::BindingKind, id: u16) -> Option<Lower> {
         exact_plan::BindingKind::Prop => PROP_RULES,
         exact_plan::BindingKind::Style => STYLE_RULES,
     };
-    SUPPORT
-        .get(*rows.get(id as usize)? as usize)
-        .map(|row| row.1)
+    SUPPORT.get(*rows.get(id as usize)? as usize).map(|r| r.1)
 }
 
 /// The table's row of a key. An opcode has no row: admission asks the links' names for it

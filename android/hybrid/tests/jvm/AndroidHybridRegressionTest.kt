@@ -1025,14 +1025,19 @@ object AndroidHybridRegressionTest {
 
     private fun testScrollReportAxis() {
         val scene = SceneState()
-        fun publish(revision: Long, geometry: Int): SceneNode {
+        fun publish(
+            revision: Long, geometry: Int, left: Float? = null, top: Float? = null,
+            whole: Boolean = revision == 1L, generation: Int = 1,
+        ): SceneNode {
             val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
-            buf.putLong(revision).putInt(1).put(if (revision == 1L) 1.toByte() else 0.toByte())
+            buf.putLong(revision).putInt(1).put(if (whole) 1.toByte() else 0.toByte())
             buf.putInt(1).putInt(1).putInt(0).putInt(0).putInt(1)
             buf.putInt(1).put((MASK_GEOM or MASK_SCROLL).toByte())
-            buf.putInt(1).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
+            buf.putInt(generation).put(KIND_SCROLL.toByte()).put(ROLE_NONE.toByte())
             buf.putInt(FLAG_SCROLLS).putInt(0)
             buf.putFloat(0f).putFloat(0f).putFloat(240f).putFloat(120f).put(geometry.toByte())
+            if (left != null) buf.putFloat(left)
+            if (top != null) buf.putFloat(top)
             // Both axes have travel, but the action receives just the authored axis.
             buf.putFloat(720f).putFloat(600f).putFloat(Float.POSITIVE_INFINITY).putFloat(Float.NEGATIVE_INFINITY)
             repeat(4) { buf.putInt(0) }
@@ -1051,7 +1056,29 @@ object AndroidHybridRegressionTest {
         check(!column.moveScroll(50f, column.scrollY))
         check(column.moveScroll(50f, 64f))
         requireHybridEquals(64f, column.reportOffset, "vertical scroll ignores horizontal travel")
-        val inert = publish(3, 3)
+        val viewport = publish(3, 8, top = 160f)
+        check(viewport.scrollY == 160f && viewport.scrollX == 50f)
+        viewport.moveScroll(30f, 0f)
+        val restored = publish(4, 8, top = 160f, whole = true)
+        check(restored.scrollX == 30f && restored.scrollY == 0f)
+        restored.moveScroll(40f, 80f)
+        val both = publish(5, 12, left = 999f, top = 160f)
+        check(both.scrollX == 480f && both.scrollY == 80f)
+        check(scene.wroteScroll(1, true) && !scene.wroteScroll(1, false))
+        check(publish(6, 0).scrollY == 80f)
+        check(publish(7, 8, top = 160f).scrollY == 160f)
+        check(publish(8, 8, top = 0f).scrollY == 0f)
+        check(publish(9, 8, top = 999f).scrollY == 480f)
+        scene.nodes[1]!!.moveScroll(40f, 30f)
+        check(publish(10, 8, top = 999f, generation = 2).scrollY == 480f)
+        val horizontal = publish(11, 6, left = 12.5f, generation = 2)
+        check(horizontal.scrollY == 480f && horizontal.reportOffset == 12.5f)
+        horizontal.moveScroll(100f, 50f)
+        check(publish(12, 6, left = 12.5f, generation = 2).scrollX == 100f)
+        check(!scene.wroteScroll(1, true))
+        scene.resetOnDecodeFailure()
+        check(publish(13, 6, left = 12.5f, generation = 2, whole = true).scrollX == 12.5f)
+        val inert = publish(14, 3)
         check(inert.inert && inert.reportsScrollX)
         inert.reset(2)
         check(!inert.inert && !inert.reportsScrollX)

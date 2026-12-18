@@ -211,27 +211,6 @@ pub(crate) enum ExpressionError {
     Shape,
 }
 
-/// A release product checks membership after the census. Keep each range
-/// and its multiplicity for that check. Dynamic readers need no index.
-pub(crate) fn census(
-    plan: &exact_plan::Plan,
-    indexed: bool,
-    mut count: impl FnMut(exact_plan::Code, usize),
-) -> alloc::collections::BTreeMap<(u32, u32), usize> {
-    let mut counts = alloc::collections::BTreeMap::new();
-    plan.each_code(&mut |c| {
-        if !indexed {
-            count(c, 1);
-        } else if c.len != 0 {
-            *counts.entry((c.offset, c.len)).or_default() += 1;
-        }
-    });
-    for (&(offset, len), &n) in &counts {
-        count(exact_plan::Code { offset, len }, n);
-    }
-    counts
-}
-
 impl Scan {
     // A scalar push and Return have fixed wire layouts. Match them directly
     // instead of stepping through `Reader` and `Opcode::operands`.

@@ -2320,7 +2320,10 @@ The first movement can outrun the initial window. In a 758-point
 viewport with 36-point rows, the usual 43 rows end at 1,548 points.
 A first step of 805.25 points needs coverage through 1,563.25.
 At an opening edge the extra eighth of a viewport in LLP 1190 C10
-brings the count to 45. This costs two rows before the first scroll.
+brings the count to 45 on a list without a scroll handler. This costs
+two rows before the first scroll. A list with a scroll handler can
+spend more of the clipped buffer on two movements in the same turn
+(LLP 1270.005).
 Exclude this reserve from the quiet interval at the edge. With 50-point
 steps the projected position at 250 is 300, so AppKit reports 250 before
 the clip accelerates to 400. The host still posts the actual position

@@ -1,6 +1,50 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn inspector_seeds(
+    compile: &dyn Fn(&str, &str, &str) -> PathBuf,
+) -> [(PathBuf, &'static str, bool); 6] {
+    [
+        (
+            "lost_inspector",
+            "target.offset.y = held.y - prior.leading.y",
+            "target.offset.y = prior.offset.y",
+            "the returning list lost",
+        ),
+        (
+            "fitting_inspector",
+            "prior.atBottom ? held : nil",
+            "prior.bottom ? held : nil",
+            "a fitting inspector lost the reader",
+        ),
+        (
+            "staged_inspector",
+            "guard let held = saved, resized || prior.top else",
+            "guard let held = saved, entry.column != 3 else",
+            "the narrower inspector lost its recovered travel",
+        ),
+        (
+            "padded_inspector",
+            "scrollInsets.inspectorReader = saved",
+            "scrollInsets.inspectorReader = nil",
+            "inspector padding lost the reader",
+        ),
+        (
+            "changed_inspector",
+            "scroll.contentSize.height == prior.size.height + growth",
+            "growth.isFinite",
+            "an append kept the old inspector clamp",
+        ),
+        (
+            "short_inspector",
+            "resized || prior.top",
+            "resized",
+            "an inset did not recover travel from a fitting list",
+        ),
+    ]
+    .map(|(name, old, new, expected)| (compile(name, old, new), expected, false))
+}
+
 /// Compile each W1 seeded mutation of `FoldHost.swift` and `ContentOwners.swift`.
 pub fn compile_seeds(
     tmp: &Path,
