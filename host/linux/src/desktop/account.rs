@@ -7,11 +7,12 @@ use backend::{Backend, Surface};
 use browser::Browser;
 #[path = "account_product.rs"]
 mod product;
+use api::account::Transport;
 use exact_auth_door::{
     AccountDoor, DoorCapability, DoorConfig, Exchanged, Phase, RefreshTicket, Refreshing,
     SharedStore, SignInStep, SignInTicket,
 };
-use exact_auth_oauth::{AuthError, LoopbackHttpTransport};
+use exact_auth_oauth::AuthError;
 use exact_engine_api::{Engine, Reply};
 use exact_engine_origin::{Collecting, Origin};
 use exact_origin_state::Draws;
@@ -42,6 +43,21 @@ enum Answer {
     Profile(DoorCapability, Reply),
 }
 
+fn profile(reply: Reply, subject: &str) -> Reply {
+    // A 401 belongs to the account door, which can refresh and resend once.
+    if let Reply::Response {
+        status: 200..=299,
+        body,
+        ..
+    } = &reply
+    {
+        if !api::account::profile_matches(body, subject) {
+            return reads::refused("Profile does not match the signed-in account");
+        }
+    }
+    reply
+}
+
 #[cfg(feature = "script")]
 type Calls = script::AccountCalls<DoorCapability>;
 
@@ -59,6 +75,7 @@ struct Session<'a, B: LeasedBackend + 'static> {
     send: Sender<Answer>,
     input: Sender<Action>,
     authorize: Authorize,
+    transport: Transport,
     endpoint: String,
     agent: ureq::Agent,
 }
@@ -111,25 +128,22 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             });
         }
         let outbound = self.door.take_outbound();
+        let transport = self.transport;
         for step in outbound.sign_in {
             let authorize = self.authorize.clone();
             self.task(move || {
                 let ticket = step.ticket().clone();
                 match step.step() {
                     SignInStep::Authorize { url } => Answer::Callback(ticket, authorize(url)),
-                    SignInStep::Exchange { .. } => Answer::Exchange(
-                        ticket,
-                        step.exchange_with(&LoopbackHttpTransport).unwrap(),
-                    ),
+                    SignInStep::Exchange { .. } => {
+                        Answer::Exchange(ticket, step.exchange_with(&transport).unwrap())
+                    }
                 }
             });
         }
         for work in outbound.refresh {
             self.task(move || {
-                Answer::Refresh(
-                    work.ticket().clone(),
-                    work.refresh_with(&LoopbackHttpTransport),
-                )
+                Answer::Refresh(work.ticket().clone(), work.refresh_with(&transport))
             });
         }
         let mut again = false;
@@ -137,6 +151,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             if work.method() != "GET" || work.url() != self.endpoint || !work.body().is_empty() {
                 return Err("Unsupported account request".into());
             }
+            let subject = self.door.snapshot().subject.clone();
             let agent = self.agent.clone();
             let sent = self.door.dispatch(&work, |out| {
                 let mut request = agent.get(out.url);
@@ -153,7 +168,7 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
                         .call()
                         .and_then(reads::response)
                         .unwrap_or_else(reads::failure);
-                    Answer::Profile(work.capability().clone(), result)
+                    Answer::Profile(work.capability().clone(), profile(result, &subject))
                 }),
             }
         }
@@ -371,6 +386,7 @@ fn run<B: LeasedBackend + 'static>(
     size: (u32, u32),
     #[cfg(feature = "script")] calls: Option<Calls>,
 ) -> Result<(), String> {
+    let transport = Transport::for_issuer(&config.auth.issuer)?;
     let endpoint = format!("{}/api/me", config.auth.issuer);
     let zero = Instant::now();
     let row = font.row;
@@ -407,6 +423,7 @@ fn run<B: LeasedBackend + 'static>(
         send,
         input: channels.input.clone(),
         authorize,
+        transport,
         endpoint,
         agent: reads::agent(),
     };

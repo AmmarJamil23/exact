@@ -5,6 +5,36 @@ use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
 
 #[test]
+fn seeded_https_account_rejects_another_profile_without_swallowing_a_refresh() {
+    let reply = |status, body: &str| {
+        profile(
+            Reply::Response {
+                status,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            },
+            "first",
+        )
+    };
+    assert!(matches!(
+        reply(401, ""),
+        Reply::Response { status: 401, .. }
+    ));
+    assert!(matches!(
+        reply(200, r#"{"subject":"first"}"#),
+        Reply::Response { status: 200, .. }
+    ));
+    for body in [
+        r#"{"subject":"other"}"#,
+        r#"{"subject":"first","subject":"other"}"#,
+        "{}",
+        "",
+    ] {
+        assert!(matches!(reply(200, body), Reply::Failed { .. }));
+    }
+}
+
+#[test]
 fn seeded_account_open_observes_close_and_latest_size() {
     let (send, events) = mpsc::channel();
     send.send(Action::End).unwrap();

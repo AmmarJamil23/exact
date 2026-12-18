@@ -64,6 +64,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             before_settlement,
             None,
             false,
+            [],
             #[cfg(feature = "app-modules")]
             None,
         )
@@ -75,6 +76,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
         reply: Option<(exact_core_data::Capability, exact_core_data::Answer)>,
         landed: bool,
+        overlays: impl IntoIterator<Item = (usize, Value)>,
         #[cfg(feature = "app-modules")] sample: Option<(usize, Value)>,
     ) -> Result<Vec<SlotsId>, ActionError> {
         if SELECT & crate::STATEFUL == 0 {
@@ -342,6 +344,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     exact_core_eval::equivalent,
                 )
             };
+            // An optimistic value changes readers without settling the outstanding load.
+            for (index, value) in overlays {
+                let row = self
+                    .plan
+                    .resources
+                    .get(index)
+                    .ok_or(CoreFault::InvalidPlan)?;
+                if !value.conforms(&self.plan, row.ty) {
+                    return Err(CoreFault::TypeMismatch);
+                }
+                let slot = cell(&self.plan, index, ResourcePart::Value);
+                stage(&mut candidate, turn, &mut affected, slot, value)?;
+            }
             for (id, value) in final_writes {
                 if self.plan.slot(id).owner.is_none() {
                     stage(&mut candidate, turn, &mut affected, id.0 as usize, value)?;

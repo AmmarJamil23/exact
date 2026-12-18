@@ -316,10 +316,8 @@ func prepareMacVideoSnapshot(_ view: NSView) {
     wv.surfaceName = surface
     wv.onRecord = { [weak host] json in
       guard let host, let s = host.session else { return }
-      let nb = Array(surface.utf8)
-      let jb = Array(json.utf8)
-      let ok = nb.withUnsafeBufferPointer { np in
-        jb.withUnsafeBufferPointer { jp in
+      let ok = Array(surface.utf8).withUnsafeBufferPointer { np in
+        Array(json.utf8).withUnsafeBufferPointer { jp in
           exact_session_set_surface_record(s, np.baseAddress, np.count, jp.baseAddress, jp.count)
         }
       }
@@ -838,8 +836,7 @@ func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {
 }
 func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) -> UInt64 {
   guard let app else { return 0 }
-  let bytes = Array(targetId.utf8)
-  return bytes.withUnsafeBufferPointer {
+  return Array(targetId.utf8).withUnsafeBufferPointer {
     exact_app_find_window_by_target(app, $0.baseAddress, $0.count)
   }
 }

@@ -35,7 +35,7 @@ impl Bodies {
         if let Some(steps) = self.cache.borrow().0.get(&key) {
             return Ok(steps.clone());
         }
-        let bytes = plan.code(code);
+        let bytes = plan.code_at(code);
         let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
@@ -45,12 +45,14 @@ impl Bodies {
                 .1
                 .get(&hash)
                 .copied()
-                .filter(|&(o, l)| l == code.len && plan.code(Code { offset: o, len: l }) == bytes)
+                .filter(|&(o, l)| {
+                    l == code.len && plan.code_at(Code { offset: o, len: l }) == bytes
+                })
                 .and_then(|span| cache.0.get(&span).cloned())
         };
         let steps = match shared {
             Some(steps) => steps,
-            None => Rc::from((self.lower.ok_or("missing body lowerer")?)(bytes)?),
+            None => Rc::from((self.lower.ok_or("missing body lowerer")?)(&bytes)?),
         };
         let mut cache = self.cache.borrow_mut();
         if let Some(existing) = cache.0.get(&key) {
