@@ -61,6 +61,13 @@ impl PlanInput {
         Ok(Self(PlanRef::new(plan), Some(TABLES)))
     }
 
+    /// Decode and validate under exactly the selected format tables, packing large
+    /// compressible owned string pools into lazily materialized LZ4 pages.
+    pub fn decode_paged_strings<const TABLES: u128>(bytes: &[u8]) -> Result<Self, PlanError> {
+        let plan = Plan::decode_admitted_paged_strings::<TABLES>(bytes)?;
+        Ok(Self(PlanRef::new(plan), Some(TABLES)))
+    }
+
     /// Validate a permanent mapping, borrowing node rows, strings, bytecode and data.
     pub fn decode_mapped<const TABLES: u128>(bytes: &'static [u8]) -> Result<Self, PlanError> {
         let plan = Plan::decode_admitted_mapped::<TABLES>(bytes)?;

@@ -292,7 +292,7 @@ pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {
         .any(|row| exact_core_plan::clipboard_module(plan, row))
     {
         "Some(exact_core_plan::admit_clipboard::<true>)"
-    } else if plan.strings.iter().any(|name| name == "copyText")
+    } else if plan.strings.contains("copyText")
         && plan.module_named("copyText").is_none()
         && exact_core_plan::any_command(plan, |name, argc| name == "copyText" && argc == 1)
     {
