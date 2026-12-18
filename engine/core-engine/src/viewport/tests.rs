@@ -1,5 +1,5 @@
 use super::measure_points;
-use exact_core::layout_seam::{OwnedTextRun, TextRequest, TextRunSpan};
+use exact_core::layout_seam::{TextRequest, TextRunSpan};
 use exact_core::style_ir::{TextFace, TypographyRows};
 use exact_scene::text::{Measurement, StyledPlatform};
 use exact_scene::Metrics;
@@ -40,9 +40,8 @@ impl StyledPlatform for SpyPlatform {
 #[test]
 fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     let log = Rc::new(RefCell::new(Recorded::default()));
-    let f = measure_points(Box::new(SpyPlatform(Rc::clone(&log))));
+    let f = measure_points::<{ exact_core_plan::CARRIED }>(Box::new(SpyPlatform(Rc::clone(&log))));
 
-    // Single-run request uses zero-alloc single run path.
     let single = TextRequest {
         text: "Hello",
         runs: &[],
@@ -65,10 +64,20 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     assert_eq!(w_single, 40.0);
     assert_eq!(log.borrow().runs, vec![("Hello".into(), 16.0, 400, 0.0)]);
 
-    // Multi-run request projects each distinct styled run to StyledPlatform.
-    let owned = [
-        OwnedTextRun {
-            text: "Bold ".into(),
+    let markup = TextRequest {
+        text: "**Hello**",
+        markdown: true,
+        ..single
+    };
+    f(&markup);
+    assert_eq!(log.borrow().runs[0].0, "Hello");
+    let plain = measure_points::<0>(Box::new(SpyPlatform(Rc::clone(&log))));
+    plain(&markup);
+    assert_eq!(log.borrow().runs[0].0, markup.text);
+
+    let spans = [
+        TextRunSpan {
+            text: "Bold ",
             size: 24.0,
             weight: 700,
             face: TextFace::default(),
@@ -76,8 +85,8 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
             letter_spacing: 1.5,
             ..Default::default()
         },
-        OwnedTextRun {
-            text: "plain".into(),
+        TextRunSpan {
+            text: "plain",
             size: 12.0,
             weight: 400,
             face: TextFace::default(),
@@ -86,19 +95,6 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
             ..Default::default()
         },
     ];
-    let spans: Vec<TextRunSpan<'_>> = owned
-        .iter()
-        .map(|r| TextRunSpan {
-            text: r.text.as_str(),
-            size: r.size,
-            weight: r.weight,
-            face: r.face,
-            leading: r.leading,
-            letter_spacing: r.letter_spacing,
-            color_rgba: r.color_rgba,
-            decorations: r.decorations,
-        })
-        .collect();
     let multi = TextRequest {
         runs: &spans,
         ..single
