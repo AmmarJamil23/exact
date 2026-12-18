@@ -207,6 +207,37 @@ Recompute UTF-16 offsets after each splice. Retain the visual side
 of a soft wrap for the caret and preserve the preferred column through
 short lines. Clip text extents to the field.
 
+For [line movement](../host/windows/editor/src/tsf/span.rs), use
+the same paragraph layout for UI Automation and the keyboard. On the
+first line query, read its
+[DirectWrite line lengths](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-getlinemetrics).
+Keep one 32-bit UTF-16 offset per internal row boundary. Measure from
+the start of the paragraph so an edit above it can move all its rows
+without invalidating its breaks. Read the final boundary from the
+current document, including any LF or CRLF. Count a terminal separator
+only once even when DirectWrite reports an empty row after it.
+
+At a shared edge, move into the next row going forward and the previous
+row going back. Look up the requested row by index before crossing to
+another paragraph. Preserve a nonempty final range on a forward move.
+Outside the painted view, and while a newer revision awaits paint, only
+the document's hard breaks are available.
+
+[Compare the range endpoints](../host/windows/tests/multiline.rs)
+with text service rectangles after moving a paragraph, shortening its
+line ending and resizing the field. In an optimized build, wrap 4,096
+copies of `Latin עברית كتب ` at 144 DIPs and 96 DPI. Walk all rows
+forward and back. After one warmup take the median of five round trips
+per method. Require single steps to cost less than eight
+times as much as the same number of paragraph steps, and two bulk
+requests to take less than a quarter of the time for single steps.
+
+On Windows 11 x64 build 26300, visiting all 4,096 rows in both directions
+took 32.93 ms with repeated line queries, 2.81 ms with saved offsets
+and 1.2 µs for two bulk requests. The offsets occupied 16,380 bytes
+before allocation overhead. These are text store times. They exclude
+the first query, calls across processes, layout and presentation.
+
 For a wrapped range of at least 1,024 UTF-16 units in one paragraph,
 [limit the rectangle query](../host/windows/editor/src/tsf/viewport/runs.rs)
 on the full layout. Probe two line heights above and below the field
@@ -252,6 +283,31 @@ Ctrl+Up moves to the start of the current paragraph or, from there, to
 the previous start. Ctrl+Down moves to the next start or document end.
 Use the [rope line index](../host/windows/editor/tests/words.rs) even
 during layout. Include empty paragraphs and treat CRLF as one break.
+
+Share the [paragraph index](../host/windows/editor/src/tsf/span.rs)
+with UI Automation. For a paragraph request, convert the starting
+position to a hard line number and look up the destination directly.
+For a line request, stop at the first laid-out paragraph in the
+direction of travel. Count its visual rows before continuing. This
+keeps jumps across distant paragraphs independent of the number of
+unpainted lines. No request starts layout.
+
+Return the actual signed distance for a
+[range endpoint](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-moveendpointbyunit).
+A final newline and the end of the document are one stop. Leave room
+for the last unit when [moving a nonempty range](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-move).
+[Compare with Ctrl+Up and Ctrl+Down](../host/windows/editor/tests/words.rs)
+from inside CRLF, at an empty paragraph and at both document edges.
+
+[Put a two-row paragraph](../host/windows/tests/multiline.rs) between
+8,192 short paragraphs on each side. End with a newline. Before paint,
+count 16,385 steps. After paint, count 16,386 and reach the wrap on
+step 8,193 from either end. Time five warm round trips in the editor
+at 96 DPI. Require the median for two bulk requests to be less than
+a quarter of a forward walk in individual steps. In an optimized
+Windows 11 x64 build, the round trip fell from 8.72 ms to 4.4 µs and
+the individual forward walk from 7.68 to 5.66 ms. The times exclude
+layout, painting and calls across processes.
 
 Page Up and Page Down move by the number of complete visual rows less
 one, with a minimum step of one row. Keep the preferred column and the
@@ -631,13 +687,16 @@ Compare incremental and fresh paint in mixed-direction paragraphs of
 2,048, 16,384 and 65,536 UTF-16 units. Time initial layout, five unchanged
 redraws and one edit separately. Keep full context until D3 proves safe cuts.
 
-While measuring a plain interactive paragraph, preserve the full source,
+While measuring an interactive paragraph, preserve the full source,
 offsets and [variable axis requests](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nn-dwrite_3-idwritefontfallback1).
 Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
 
 - From 512 UTF-16 units, reuse up to 1,024 whole sources of 1–16 units
   at offset zero. Match text, locale, direction, number substitution,
-  collection, family, weight, style and stretch. Try reuse with at least
+  collection, family, weight, style and stretch. Keep separate entries
+  for weight and style under the same 1,024-entry limit. A bold word
+  at the start of a Markdown paragraph must leave later regular text
+  eligible for reuse. Try reuse with at least
   floor(length / 8) transitions into or out of kana or Khmer blocks.
   Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
   separated by other scripts or tabs. Distinct names can change scripts
@@ -655,7 +714,8 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   just the two Han ranges as labels. Keep the counts separate.
   Also count halfwidth katakana and Hangul (U+FF66–FFDC) and the
   [Unicode scripts](../text/tables/src/lib.rs) Bopomofo, Braille,
-  Canadian Aboriginal, Cherokee, Ethiopic, Han, Vai and Yi. This
+  Canadian Aboriginal, Cherokee, Ethiopic, Han, Mandaic, Nko,
+  Samaritan, Syriac, Thaana, Vai and Yi. This
   includes compatibility ideographs. For Han outside the Basic
   Multilingual Plane, sample runs of surrogate pairs separately.
   Count a run if its first scalar is Han. Keep both units of every
@@ -690,12 +750,17 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
 [Compare](../host/windows/editor/tests/shaping/reference.rs) face, length, scale and carets
 with full requests. Check pixels at four scales and after font changes.
 
-For plain paragraphs taller than the field or scrolled sideways
+For interactive paragraphs taller than the field or scrolled sideways
 by more than its width, [draw runs](../host/windows/editor/src/tsf/line/visible.rs)
 from the full layout with [color](https://learn.microsoft.com/en-us/windows/win32/api/d2d1_3/nf-d2d1_3-id2d1devicecontext7-drawglyphrunwithcolorsupport) on both layers.
 Expand the [font box](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_1/ns-dwrite_1-dwrite_font_metrics1) by glyph offsets and two pixels.
 Sum leftward and rightward advances separately using the [run direction](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_glyph_run).
-Skip runs wholly outside the clip. On error clear and retry with `DrawTextLayout`.
+Skip runs wholly outside the clip. Apply each [brush](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-setdrawingeffect)
+after setting its normal or selected color. Draw a
+[strikethrough](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextrenderer-drawstrikethrough)
+from the left edge DirectWrite supplies in either reading direction.
+Use the baseline plus the offset, width and thickness from the callback.
+On error clear and retry with `DrawTextLayout`.
 
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
@@ -708,7 +773,11 @@ suffix. This keeps a repeated run from matching twice.
 the exposed strip and every remaining run in both samples. Round the
 expanded font bounds outward on all sides. Repaint all ink that reaches
 the rectangle in the original draw order, including runs that matched.
-Sample at most 256 runs and 2,048 glyphs per layout. Drop samples
+Include brush identity and strikethrough rectangles in the comparison.
+A new decoration gets its own brush. Equal letters can have different
+colors after opening a Markdown code fence. Compare the brushes by
+identity because a selection can temporarily change their colors.
+Sample at most 256 runs including strikes and 2,048 glyphs per layout. Drop samples
 immediately. Repaint on error, incomplete samples, selection,
 composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
@@ -795,6 +864,11 @@ different font at every character. Schedule distinct and repeating
 labels alike. Keep font reuse and shorter searches independent of
 scheduling. A digit alone cannot enable either.
 
+Use the worker from 256 units in the Nko and Mandaic blocks combined
+(U+07C0–07FF and U+0840–085F). Count these units even in a shorter
+paragraph. A single run can take longer to measure than a frame.
+This count changes only where the paragraph is measured.
+
 [Check the threshold](../host/windows/tests/multiline/reflow/dense.rs)
 with 4,093 letters and a supplementary character. Type X, undo before
 the new text appears, then redo. Require the original text and caret on
@@ -808,6 +882,19 @@ two pairs. Across the 176 comparisons, moving the cutoff from 8,192
 to 4,096 cut median dispatch time from 23.79 to 0.05 ms and time
 through `GdiFlush` from 23.79 to 11.36 ms. The worker can measure
 both edits together.
+
+For Nko and Mandaic on Windows 11 x64 build 26300, compare four pairs
+of optimized builds at 96 and 192 DPI. Reverse order in pairs two and
+three. At the end of each paragraph, type W alone, then W and X
+together. Ask for paint after each key. Discard one warmup and keep
+three trials of each edit per scale. All 192 paired two-key edits in
+eight affected paragraphs finished sooner through `GdiFlush`.
+
+With 128 copies of `ߞߊ߲ `, the median for two keys fell from 17.12
+to 7.56 ms through flush. With 370 copies of `City ࡌࡀࡍࡃࡀ `, median
+time on the window thread fell from 80.42 to 0.13 ms. Time through
+flush fell from 80.42 to 36.20 ms, still above the 16 ms goal.
+These times exclude keyboard hardware and display refresh.
 
 The handoff can cost time for a single edit. At 96 DPI in a paragraph
 of 4,097 English units, median time through flush rose from 0.89 to
@@ -888,12 +975,34 @@ to 6.01 ms. The 213th sorted time fell from 16.17 to 9.51 ms. With
 by U+200B, median time fell from 15.88 to 9.49 ms. These times
 exclude keyboard hardware and display refresh.
 
+For five more scripts, repeat each phrase below with a trailing
+space. In the same field, append W and X with a paint request after
+each letter. Send both before submitting the new text to the worker.
+Use four optimized pairs on Windows 11 x64 at 96 and 192 DPI with
+reuse first in the middle pairs. Discard one warmup and keep three
+edits per phrase, scale and process. Times are medians in milliseconds
+from W through the local graphics flush, excluding input delivery
+and display refresh.
+
+| Repeated text | Copies | System lookup | With reuse | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| `City ܫܠܡܐ` | 1,000 | 14.02 | 9.74 | 24/24 |
+| `שלום ދިވެހި` | 850 | 13.95 | 9.94 | 24/24 |
+| `Name ࠀࠁࠂࠃ` | 1,000 | 13.56 | 9.22 | 24/24 |
+| `City ߞߊ߲` | 1,100 | 61.84 | 56.35 | 24/24 |
+| `City ࡌࡀࡍࡃࡀ` | 900 | 91.43 | 86.78 | 22/24 |
+
+Keep the 512-unit cutoff and the existing limit on whole requests.
+Check the caret on both sides of every offset after a middle edit.
+A number alone between labels still cannot enable reuse. Nko and
+Mandaic remain above the 16 ms goal.
+
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
-per field. Pass only text and DirectWrite formatting. [Invalidate the
+per field. Pass text, DirectWrite formatting and any Markdown brushes. [Invalidate the
 field](https://learn.microsoft.com/en-us/windows/win32/gdi/invalidating-and-validating-the-update-region)
 on completion. Before scheduling more work, accept a completed layout
-across revisions only for identical text, wrap width, DPI and font
-generation. An unwrapped input has no wrap width. Recompute offsets
+across revisions only for identical text, decorations, wrap width,
+DPI and font generation. An unwrapped input has no wrap width. Recompute offsets
 and placement from the live document and selection.
 
 For deferred text, share an immutable rope slice of the paragraph
@@ -2060,6 +2169,79 @@ dismissal against the picker window itself.
   code and links with DirectWrite on the software target. Links stay inert.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
+  - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
+    and length thresholds as plain fields. Parse styles on the window
+    thread. For each decorated range create a brush on the software
+    target. In a Markdown build, interactive fields use a
+    [multithreaded factory](https://learn.microsoft.com/en-us/windows/win32/direct2d/multi-threaded-direct2d-apps)
+    for this target. The worker can then attach the brushes and font
+    styles before measuring. Only the window draws or changes colors.
+    Attaching the brushes after measurement made DirectWrite measure
+    the same paragraph again on the window thread.
+  - Match both text and every decoration before accepting a layout.
+    An edit above the paragraph can turn emphasis into code without
+    changing a single letter in it. [Open a fence](../host/windows/form/tests/desktop/device.rs)
+    after submitting the paragraph. Compare the first accepted
+    paint, caret, selection and visible ranges with fresh layout at
+    96, 120, 144 and 192 DPI. Repeat after Undo and Redo.
+  - In the [mounted editor](../host/windows/form/tests/desktop/services.rs)
+    paste a paragraph and immediately type W and X. Read the new
+    source through UI Automation while geometry is unavailable.
+    Check the final caret through Undo and Redo.
+  - For timing, let the paste finish before typing W and X.
+    Measure from delivery of W through the return from X and through
+    the local GDI flush. Run four pairs of optimized builds on
+    Windows 11 x64. Reverse order for the middle two pairs.
+    Start each paragraph with a digit and a space, and end it with
+    bold, italic and struck text followed by an emoji. Discard one
+    warmup and keep eight trials per sample and build in each pair.
+
+    | Repeated text | Copies | Dispatch on window, ms | Dispatch with worker, ms | Flush on window, ms | Flush with worker, ms |
+    |---|---:|---:|---:|---:|---:|
+    | `Latin עברית كتب ` | 4,096 | 183.81 | 1.62 | 183.83 | 95.69 |
+    | `Walking through the park with friends. ` | 1,680 | 19.20 | 1.24 | 19.21 | 11.52 |
+    | `**Bold** and *italic*, ~~gone~~. ` | 240 | 21.81 | 1.11 | 21.82 | 12.66 |
+
+    These are medians over 32 trials on build 26300. Both intervals
+    improved in every pair. The mixed paragraph still took 98.63 ms
+    at p95 through flush. Keyboard hardware and presentation are
+    outside both intervals.
+
+  - In [formatted paragraphs](../host/windows/editor/tests/shaping/worker.rs)
+    compare the worker with fresh DirectWrite layout. Check visual
+    draw order, glyphs, faces, advances, offsets and both caret sides
+    at each UTF-16 position. Start in bold, switch to italic, return
+    to regular and end in bold. Include Japanese text, joined emoji
+    and mixed Hebrew, Arabic and Latin letters.
+  - On the [desktop](../host/windows/form/tests/desktop/device.rs)
+    open and undo a code fence while layout is pending. Compare the
+    first accepted pixels and selection at four scales. Append WX,
+    wrap the last words onto another row and remove the inserted text.
+    Ignoring brush identity left the wrong colors at 96 DPI.
+  - Repeat the two-letter measurement above with and without the
+    interactive font lookup and visible-run painter for styled text.
+    Keep the same four build pairs and discard one warmup per sample
+    and process. Take the median of the next four trials pooled
+    across processes, 16 per build and sample. For the delayed edit,
+    submit W for layout, request an 8 ms delay and type X. Include
+    the delay in both times. All times end at the local GDI flush.
+
+    | Repeated text | Copies | Full paint, ms | Visible runs, ms |
+    |---|---:|---:|---:|
+    | `👍👍🏾👍🏻❤️🎶🤝` | 352 | 879.18 | 23.61 |
+    | `東京🦊大阪👩‍💻` | 448 | 766.89 | 28.40 |
+    | `東京の電車と駅 ` | 640 | 42.09 | 15.80 |
+    | Same, with `**駅** ` before the digit | 640 | 41.86 | 16.04 |
+    | `A 東京駅 B 新宿駅 C 品川駅 ` | 320 | 20.85 | 11.97 |
+    | `Latin עברית كتب ` | 4,096 | 97.05 | 93.98 |
+    | Same, delayed | 4,096 | 181.81 | 128.27 |
+    | `Walking through the park with friends. ` | 1,680 | 14.82 | 13.44 |
+    | `**Bold** and *italic*, ~~gone~~. ` | 240 | 16.59 | 16.13 |
+
+    Every paired emoji and Japanese trial improved. The last row
+    improved in ten of sixteen trials. Long mixed paragraphs remain
+    above the 16 ms target even before display refresh.
+
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
     after each empty line outside fenced code. Record the shared
     parser's fence lines and the code lines between them, including
@@ -2078,6 +2260,19 @@ dismissal against the picker window itself.
     Each square bracket must belong to a complete link or image. A line
     ending stops a bare URL. Keep embeds with their surrounding text
     because a URL on its own can include different punctuation.
+  - When a long block fails that check, try breaks before list items.
+    Use the [shared list marker rules](../markdown/src/block.rs) for
+    bullets, tasks and ordered items, including indentation, quotes
+    and the distinction between a bullet and a horizontal rule.
+    Keep continuation lines with the item. Skip this split if a pipe
+    or possible fence could put a marker inside a table or code.
+    On a first-line edit include the previous item in the check.
+    A deletion can remove the marker or join several items. Check
+    through the last affected group and keep the next break.
+    [Compare styles](../host/windows/editor/tests/markdown.rs) with
+    a full parse after changing a task, removing and restoring its
+    marker, splitting and joining items and introducing fences and
+    tables. Use the same 64-line limit for this local check.
   - Recheck a single edited group and shift the remaining breaks if its
     boundaries still hold and it has at most 64 lines. Otherwise start at
     the preceding empty-line restart and continue until the new breaks
@@ -2093,9 +2288,11 @@ dismissal against the picker window itself.
   - On the same desktop, [replace one letter](../host/windows/form/tests/desktop/device.rs)
     in the middle of 1 MiB of emphasized lines with no blank separators.
     Repeat with a link on the first line, then with inline code there.
-    Enclose the text in a fenced code block for a fourth run. Check
-    the style of the edited line. Its context covers at most 64 lines
-    in ordinary text and one in code. DirectWrite rebuilds one line.
+    Enclose the text in a fenced code block for a fourth run.
+    In a fifth run start each line with `- [ ] ` and edit the first
+    emphasized letter. Check the style of the edited line. Its context
+    covers at most 64 lines in ordinary text and one in this checklist
+    and in code. DirectWrite rebuilds one line.
     Compare restored pixels with a fresh layout. Time 200 edits through
     the GDI flush after 20 warmups. This excludes display latency.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
@@ -2842,6 +3039,121 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      window and marks reaching it from outside. Paint, selection,
      text services and UI Automation must use one revision and the
      same geometry. Keep native layout in the app during this trial.
+
+   - **Native layout after a last-row edit.** In the
+     [DirectWrite trial](../host/windows/editor/tests/shaping/suffix.rs)
+     preserve the text before the last visual row. Require spaces or
+     single-unit Latin, Hebrew and Arabic letters in both versions.
+     Exclude marks, brackets, direction controls and tabs. Look back
+     nine to sixteen rows for a row starting with a letter after a
+     space. Require another space before the edited row. Starting at
+     the last row alone can miss a word moving to the previous row.
+
+     Lay out the suffix with the original format and width. Shift its
+     offsets and vertical origin into paragraph coordinates. Compare
+     the combined rows with a fresh layout, including line metrics,
+     visual run order, faces, positions, glyphs, clusters and bidi
+     levels. Check both caret sides, pointer hits and selection
+     rectangles across the boundary. At four widths from 144 to 572
+     DIPs and four scales from 1 to 2, all 240 edits matched on
+     Windows 11 x64 build 26300.
+
+     In a separate sweep, compare the last seven rows of software
+     pixels as well. Use twelve paragraphs, six edits, thirteen
+     widths from 6 to 572 DIPs and the same scales. All 3,672
+     accepted cases matched. The other 72 lacked a restart.
+
+     At 406 DIPs and 96 DPI, append 44 letters and spaces by cycling
+     through `Windows בית كتب ` after `draft`. Carry the combined row
+     metrics into the next edit. Alternate order within four runs
+     and reverse the order in runs two and three. Drop four warmups
+     per run and report the median p95 in ms. Time the eligibility
+     scan, layout, final caret and software drawing through GDI flush.
+     Exclude input delivery, pixel readback and display refresh.
+
+     | Text before the final word | Copies | Full | Suffix |
+     | --- | ---: | ---: | ---: |
+     | `Latin עברית كتب ` | 4,096 | 89.95 | 3.81 |
+     | `L` and a cycling ASCII capital followed by ` עברית كتب ` | 4,096 | 87.83 | 3.54 |
+     | `A paragraph with words and spaces ` | 1,928 | 8.17 | 2.32 |
+
+     Across all 528 edits, the combined geometry and sampled pixels
+     matched fresh layout.
+
+   - **Sustained typing and undo.** Retain one original paragraph
+     and only its current replacement suffix. The next restart can
+     move earlier. Moving it later can expose stale draws in the
+     original. In a field 144 DIPs wide, one such edit produced 364 runs
+     where fresh layout produced 366. Rebuild on a change of width
+     or format, a failed restart, or a suffix over 4,096 UTF-16
+     units or 16 rows.
+
+     In the native text store insert ` Windows`, ` בית` and ` كتب`
+     sixteen times after 80 copies of the mixed phrase and `draft`.
+     Undo all 48 insertions. On Windows 11 x64, 78 of the 96 edits
+     reused rows. All matched fresh layout. Compare visible selection
+     rectangles at the top, across the restart and at the bottom. In a
+     separate software drawing run, vary the initial text across four
+     paragraphs and the scale from 1 to 2. All 6,240 comparisons
+     across five scroll offsets matched pixel for pixel.
+
+     At 406 DIPs and 96 DPI start with 4,096 copies and `draft`.
+     Append 512 units cycling through `Windows בית كتب `, then delete
+     them one at a time. In 24 cycles a full rebuild on the 333rd
+     insertion took 90.71 to 95.08 ms each time. The replacement
+     suffix never exceeded 805 units. Private committed bytes at the
+     end of each of the last six cycles ranged from 12.5 to 12.8 MB.
+
+     In a separate trial start a background layout when an append
+     grows the suffix to 13 rows. Allow one outstanding layout. Use it
+     only if its text remains a prefix of the current text and its
+     width and format still match. Rebuild its suffix for the current
+     revision before using it. Reject a late result if the new suffix
+     fails any restart or size check.
+
+     Run four pairs, preparing ahead first in pairs two and three.
+     Time eligibility, layout, the caret and software drawing
+     through GDI flush.
+     Include starting the worker and taking its result. Exclude input
+     delivery, the comparison with fresh layout and display refresh.
+     Report the median p95, the worst edit and the highest process
+     memory sample after an edit.
+
+     | Full layout | Median p95, ms | Worst, ms | Private MB |
+     | --- | ---: | ---: | ---: |
+     | On demand | 3.74 | 92.49 | 14.9 |
+     | In advance | 3.83 | 5.07 | 18.4 |
+
+     All eight background results matched fresh geometry and pixels.
+     Preparing ahead removed the four stalls in this sample at the
+     cost of two full layouts per cycle instead of one.
+
+   - **Font context at a restart.** Resolve the requested family,
+     weight, stretch and style in the format's collection. Keep the
+     whole layout when the family is absent or the matching
+     [font](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nn-dwrite-idwritefont)
+     reports `IsSymbolFont`. A restart at a space can change the
+     first draw even when all row lengths agree.
+
+     On Windows 11 x64 build 26300, use 138 installed families at
+     16 DIPs. For each family start with 15 paragraphs containing
+     Latin, Hebrew and Arabic text, including uncommon letters and
+     repeated spaces. Use widths of 42, 83.5, 144 and 190 DIPs.
+     Append X or a space and `بيت`. Nine of 8,280 starting layouts
+     had no restart. Without the font check, 74 accepted edits
+     differed from fresh layout. All involved one of six symbol
+     families. In 38 cases the number of draws differed. In 36 the
+     counts matched but individual draws differed.
+
+     With the [font check](../host/windows/editor/tests/shaping/suffix.rs),
+     15,840 edits kept earlier rows and 702 used a full layout.
+     All 16,542 matched fresh row metrics and draws, including
+     visual order, face, clusters, glyphs, offsets and advances.
+
+     Keep partial layout offscreen. A space alone gives no general
+     guarantee about a font's shaping context. Before use in a field,
+     establish that earlier rows stay valid and check scrolling, text
+     services and UI Automation against the same revision.
    - **Retained memory.** At 572 DIPs and 96 DPI use 1,024 copies of
      the mixed phrase between `東京` and `W`. Change L to Z every
      24 phrases, moving forward 40 times. Read process

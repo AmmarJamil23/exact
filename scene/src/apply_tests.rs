@@ -771,3 +771,40 @@ fn scroll_edge_appends_without_shifting_existing_catalogue_discriminants() {
     assert!(vectors_tier2.contains("case `scrolledge` = 53\n"));
     assert!(vectors_tier2.contains("case `keyframeanim` = 56\n"));
 }
+
+#[cfg(exact_native)]
+#[test]
+fn passive_readout_chrome_item_is_refused_by_accepts_target() {
+    let route = node_item(1, 1, 0., 0, vec![2]);
+    let header = node_item(2, 1, 0., 0, vec![3, 4]);
+    let mut action = node_item(3, 1, 0., flag::PRESSABLE, vec![]);
+    action.node.kind = Kind::Button as u32;
+    let mut readout = node_item(4, 1, 0., flag::PRESSABLE, vec![]);
+    readout.node.kind = Kind::Button as u32;
+    let mut sides = Sides::default();
+    sides
+        .chrome
+        .insert(1, (Chrome { node: 1, bar: 1, header: 2, ..Chrome::default() }, String::new()));
+    sides.covered.insert(2, (Covered::new(2, 1), String::new()));
+    sides.chrome_items.insert(3, (ChromeItem::new(3, 1, 2, 0, 1, 0), String::new()));
+    sides.chrome_items.insert(4, (ChromeItem::new(4, 1, 2, 1, 1 | (1 << 5), 0), String::new()));
+    let h = Header {
+        schema: SCHEMA,
+        session: 1,
+        generation: 1,
+        revision: 1,
+        whole: 1,
+        ..Header::default()
+    };
+    let rev = encode(h, &[1], &[&route, &header, &action, &readout], &sides, vec![]).unwrap();
+    let mut snap = Snapshot::default();
+    snap.apply(&rev).unwrap();
+    assert!(
+        snap.accepts_target(&Target { revision: 1, node: 3, generation: 1 }),
+        "interactive ChromeItem button must pass accepts_target"
+    );
+    assert!(
+        !snap.accepts_target(&Target { revision: 1, node: 4, generation: 1 }),
+        "bit-3 passive readout must fail accepts_target even on Kind::Button"
+    );
+}

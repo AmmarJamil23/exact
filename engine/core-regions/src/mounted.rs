@@ -1,17 +1,53 @@
-//! Mounted static sites, in publication order, and their format-6 event targets.
+//! Mounted static sites and their event targets.
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-use exact_core::SlotId;
+use alloc::collections::btree_map::Entry;
+use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
+
+/// Instruction positions are relative to each body. Identical bytecode
+/// can share its lowered steps even when the plan stores it twice.
+#[derive(Default)]
+pub struct Bodies {
+    steps: Box<[Step]>,
+    ranges: Box<[core::ops::Range<usize>]>,
+}
+impl Bodies {
+    pub fn lower<'a>(
+        bodies: impl ExactSizeIterator<Item = &'a [u8]>,
+        lower: fn(&[u8]) -> Result<Vec<Step>, String>,
+    ) -> Result<Self, String> {
+        let mut ranges = Vec::with_capacity(bodies.len());
+        let mut steps = Vec::new();
+        let mut seen = alloc::collections::BTreeMap::new();
+        for bytes in bodies {
+            let range = match seen.entry(bytes) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let start = steps.len();
+                    steps.extend(lower(bytes)?);
+                    e.insert(start..steps.len())
+                }
+            };
+            ranges.push(range.clone());
+        }
+        Ok(Self {
+            steps: steps.into_boxed_slice(),
+            ranges: ranges.into_boxed_slice(),
+        })
+    }
+    pub fn get(&self, id: u32) -> &[Step] {
+        &self.steps[self.ranges[id as usize].clone()]
+    }
+}
 
 #[derive(Default)]
 pub struct Sites {
     pub names: exact_core::scene_names::Names,
-    nodes: BTreeMap<SlotId, (NodesId, Option<StrId>)>,
-    arguments: Vec<Vec<Step>>,
+    nodes: PagedColumn<(NodesId, Option<StrId>)>,
+    arguments: Bodies,
 }
 
 #[derive(Debug, PartialEq)]
@@ -25,11 +61,7 @@ pub enum EventError {
 impl Sites {
     pub fn new(p: &Plan, lower: fn(&[u8]) -> Result<Vec<Step>, String>) -> Result<Self, String> {
         Ok(Self {
-            arguments: p
-                .args
-                .iter()
-                .map(|a| lower(p.code(a.expr)))
-                .collect::<Result<_, _>>()?,
+            arguments: Bodies::lower(p.args.iter().map(|a| p.code(a.expr)), lower)?,
             ..Self::default()
         })
     }
@@ -46,12 +78,11 @@ impl Sites {
                 .split_ascii_whitespace()
                 .any(|t| plan.str(*id).eq_ignore_ascii_case(t))
         });
-        self.nodes.insert(id, (row, control));
-        Ok(())
+        self.nodes.insert(id, (row, control))
     }
 
     pub fn node(&self, id: SlotId) -> Option<NodesId> {
-        self.nodes.get(&id).map(|(row, _)| *row)
+        self.nodes.get(id).map(|(row, _)| *row)
     }
     pub fn handler(
         &self,
@@ -61,7 +92,7 @@ impl Sites {
         kind: EventKind,
     ) -> Result<exact_plan::HandlersRow, EventError> {
         let row = occurrence
-            .or_else(|| self.nodes.get(&target).map(|n| n.0))
+            .or_else(|| self.node(target))
             .ok_or(EventError::UnknownTarget(target))?;
         // A virtual list inserts layout wrappers between a link and its
         // navigation handler. These slots have no declaration in the plan.
@@ -88,7 +119,7 @@ impl Sites {
         let handler = self.handler(p, target, occurrence, kind)?;
         if let Some(control) = self
             .nodes
-            .get(&target)
+            .get(target)
             .and_then(|n| n.1)
             .filter(|_| payload.is_some())
         {
@@ -109,7 +140,7 @@ impl Sites {
         let mut params = handler
             .args
             .iter()
-            .map(|id| run(&self.arguments[id.0 as usize], p, scope))
+            .map(|id| run(self.arguments.get(id.0), p, scope))
             .collect::<Result<Vec<_>, _>>()
             .map_err(EventError::Argument)?;
         // Only append optional host records when the action takes another argument.
@@ -163,4 +194,18 @@ fn named_event(p: &Plan, site: NodesId, text: &str) -> Result<(ActionsId, Vec<Va
         })
         .collect::<Result<_, _>>()?;
     Ok((h.action, values))
+}
+
+#[test]
+fn repeated_bodies_share_steps_without_merging_distinct_programs() {
+    use exact_plan::Opcode::{Bool, Return};
+    let yes = [Bool as u8, 1, Return as u8];
+    let no = [Bool as u8, 0, Return as u8];
+    let bodies = Bodies::lower(
+        [&yes[..], &no[..], &yes[..]].into_iter(),
+        exact_core_eval::lower,
+    )
+    .unwrap();
+    assert!(!core::ptr::eq(bodies.get(0), bodies.get(1)));
+    assert!(core::ptr::eq(bodies.get(0), bodies.get(2)));
 }

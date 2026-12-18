@@ -28,6 +28,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
     assert!(!input.contains("SceneScrollView"));
     run_appkit(&[
         &scroll,
+        include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
         include_str!("ScrollInsets.swift"),
@@ -212,4 +213,86 @@ fn root_order_stops_at_mounted_views() {
         "}",
         include_str!("RootOrder.swift"),
     ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_toolbar_chrome_skips_passive_readouts() {
+    let cfg = MacosAppConfig::defaults_for("apple-navigation");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-navigation/app.contract");
+    let plan = contract::compile_path(&source).unwrap();
+    let mut selected = select_for_plan(&plan, &cfg, true);
+    selected.nav_chrome = true;
+    selected.route_sheets = false;
+    let (_, links) = emit_links(&selected);
+    let start = links.find("func appToolbarChromeRow(").unwrap();
+    let end = links[start..]
+        .find("func isAppToolbarChromeNode(")
+        .and_then(|i| links[start + i..].find("}\n").map(|j| start + i + j + 2))
+        .unwrap();
+    let helper_fns = &links[start..end];
+    assert!(
+        links.contains("guard let row = appToolbarChromeRow(snapshot, id)"),
+        "syncAppToolbarChrome must filter rows through shared appToolbarChromeRow"
+    );
+    let probe = format!(
+        r#"import Foundation
+enum SceneTable: UInt32 {{ case chromeitem = 1 }}
+struct ExactSceneChromeItem {{ var flags: UInt32 }}
+final class Snapshot {{
+  var items: [UInt32: ExactSceneChromeItem] = [:]
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {{ items[id] as? T }}
+}}
+{helper_fns}
+let snap = Snapshot()
+snap.items[1] = ExactSceneChromeItem(flags: 1)
+snap.items[2] = ExactSceneChromeItem(flags: 1 | (1 << 5))
+snap.items[4] = ExactSceneChromeItem(flags: 1 | (1 << 1))
+precondition(appToolbarChromeRow(snap, 1) != nil && isAppToolbarChromeNode(snap, 1), "interactive chrome item must pass")
+precondition(appToolbarChromeRow(snap, 2) == nil && !isAppToolbarChromeNode(snap, 2), "passive readout must not pass shared filter")
+precondition(appToolbarChromeRow(snap, 3) == nil && !isAppToolbarChromeNode(snap, 3), "missing row must return nil/false")
+precondition(appToolbarChromeRow(snap, 4) != nil && isAppToolbarChromeNode(snap, 4), "disabled action remains a toolbar chrome node")
+"#
+    );
+    run_appkit(&[&probe]);
+}
+
+#[test]
+fn named_scroll_uses_automatic_insets_without_a_viewport_declaration() {
+    let source = r#"
+routes nav
+  home "/"
+component App
+  state rows = range(80)
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` navigationBar="auto" TARGET
+          list id="rows" virtualized=true width=200 height=100 estimated-item-height=40
+            for i in rows key=i
+              row height=40
+                text `Row ${i}`
+"#;
+    for named in [false, true] {
+        let attr = if named {
+            r#"navigationScroll="rows""#
+        } else {
+            ""
+        };
+        let plan = contract::compile(&source.replace("TARGET", attr)).unwrap();
+        for worker in [false, true] {
+            let mut cfg = MacosAppConfig::defaults_for("Rows");
+            cfg.worker_engine = worker;
+            let selected = select_for_plan(&plan, &cfg, true);
+            assert_eq!(selected.worker_engine, worker);
+            assert!(!selected.viewport && !selected.native_chain);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("exact_session_navigation_clearance("), named);
+            assert_eq!(
+                header.contains("exact_worker_navigation_clearance("),
+                worker && named
+            );
+        }
+    }
 }

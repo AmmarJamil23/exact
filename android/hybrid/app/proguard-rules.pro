@@ -10,6 +10,7 @@
 -keep class exact.android.ExactFoldBridge {
     public *;
 }
+-keep class exact.android.ExactPickerHost
 -keep class exact.android.ExactActivity {
     public *;
 }
@@ -18,6 +19,9 @@
     public java.lang.String setting(java.lang.String, java.lang.String, int);
 }
 -keep class exact.android.power.WakeNative {
+    public static native <methods>;
+}
+-keep class exact.android.WallClockNative {
     public static native <methods>;
 }
 -keep class exact.android.ClipboardNative {

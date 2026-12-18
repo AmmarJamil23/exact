@@ -49,6 +49,8 @@ pub(super) fn deliver(
 
 pub(super) struct Cache {
     notified: HashMap<u32, Outcome>,
+    #[cfg(feature = "commands")]
+    imports: forms::files::Store,
     inputs: api::Images,
     aliases: HashMap<String, String>,
     current: HashMap<String, State>,
@@ -88,6 +90,8 @@ impl Cache {
             }
         }
         Self {
+            #[cfg(feature = "commands")]
+            imports: Default::default(),
             aliases,
             inputs,
             notified: HashMap::new(),
@@ -100,7 +104,18 @@ impl Cache {
     }
 
     #[cfg(feature = "commands")]
+    pub fn import(
+        &mut self,
+        job: forms::files::Request,
+        port: Option<&windows::Port>,
+        host: &mut impl backend::Backend,
+    ) -> Result<bool, String> {
+        self.imports.handle(job, &self.events, port, host)
+    }
+
+    #[cfg(feature = "commands")]
     pub fn revoke(&mut self) {
+        self.imports = Default::default();
         // Keep serials and the in-flight count until old callbacks retire.
         self.current.clear();
         self.notified.clear();
@@ -152,26 +167,30 @@ impl Cache {
     pub fn finish(&mut self, url: String, serial: u64, image: Option<api::Raster>) {
         self.pending -= 1;
         if matches!(self.current.get(&url),Some(State::Pending(s)) if *s==serial) {
-            let state = self.decoded(image);
+            let state = self.decoded(image.map(Decoded::new));
             self.current.insert(url, state);
         }
     }
 
-    fn decoded(&self, image: Option<api::Raster>) -> State {
-        let held = self
-            .current
-            .values()
-            .map(|v| match v {
-                State::Ready(Asset::Pixels(p)) => p.bytes,
-                _ => 0,
-            })
-            .sum::<usize>();
-        match image {
-            Some(p) if held + p.rgba.len() <= 64 * 1024 * 1024 => {
-                State::Ready(Asset::Pixels(Decoded::new(p)))
+    fn decoded(&self, image: Option<Arc<Decoded>>) -> State {
+        let mut held = 0;
+        for state in self.current.values() {
+            if let State::Ready(Asset::Pixels(p)) = state {
+                held += p.bytes;
             }
+        }
+        match image {
+            Some(p) if held + p.bytes <= 64 * 1024 * 1024 => State::Ready(Asset::Pixels(p)),
             _ => State::Failed,
         }
+    }
+
+    fn permits(&self, url: &str) -> bool {
+        #[cfg(feature = "commands")]
+        if url.starts_with("app:/") {
+            return self.imports.previews.contains_key(url);
+        }
+        self.inputs.permits(url)
     }
 
     fn start(&mut self, http: &impl Http, url: &str) {
@@ -189,9 +208,10 @@ impl Cache {
                     Err(_) => State::Failed,
                 }
             } else {
-                self.decoded(api::png(data).ok())
+                let pixels = api::png_pixels(data, opaque, prepare);
+                self.decoded(pixels.ok().map(Decoded::native))
             }
-        } else if self.inputs.permits(url) {
+        } else if self.permits(url) {
             if self.pending >= 4 {
                 return;
             }
@@ -199,12 +219,22 @@ impl Cache {
             let serial = self.serial;
             let tx = self.events.clone();
             let name = url.to_owned();
-            if http.image(
-                url.to_owned(),
-                Box::new(move |image| {
-                    let _ = tx.send(Action::Image(name, serial, image));
-                }),
-            ) {
+            let receive = move |image| {
+                let _ = tx.send(Action::Image(name, serial, image));
+            };
+            #[cfg(feature = "commands")]
+            let picked = self.imports.previews.get(url);
+            #[cfg(feature = "commands")]
+            let started = if let Some(preview) = picked.cloned() {
+                thread::Builder::new()
+                    .spawn(move || receive(preview.decode()))
+                    .is_ok()
+            } else {
+                http.image(url.to_owned(), Box::new(receive))
+            };
+            #[cfg(not(feature = "commands"))]
+            let started = http.image(url.to_owned(), Box::new(receive));
+            if started {
                 self.pending += 1;
                 State::Pending(serial)
             } else {
@@ -290,13 +320,18 @@ impl Cache {
     }
 }
 
-fn prepare(pixels: &mut [[u8; 4]]) {
+fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
+    u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
+}
+
+fn prepare(mut data: Vec<u8>) -> Vec<u8> {
+    let pixels = data.as_chunks_mut::<4>().0;
     // One transparent pixel should only slow down the nearby pixels.
     for block in pixels.chunks_mut(256) {
         if block.iter().all(|p| p[3] == 255) {
             for pixel in block {
-                let [r, g, b, a] = *pixel;
-                *pixel = u32::from_be_bytes([a, r, g, b]).to_ne_bytes();
+                let [r, g, b, _] = *pixel;
+                *pixel = opaque([r, g, b]);
             }
         } else {
             for pixel in block {
@@ -310,13 +345,14 @@ fn prepare(pixels: &mut [[u8; 4]]) {
             }
         }
     }
+    data
 }
 
 struct Decoded {
     width: u32,
     height: u32,
     bytes: usize,
-    rgba: Mutex<Option<Vec<u8>>>,
+    pixels: Mutex<Option<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -327,24 +363,26 @@ struct Pattern {
 
 impl Decoded {
     fn new(p: api::Raster) -> Arc<Self> {
+        Self::native((p.width, p.height, prepare(p.rgba)))
+    }
+
+    fn native((width, height, data): (u32, u32, Vec<u8>)) -> Arc<Self> {
         Arc::new(Self {
-            width: p.width,
-            height: p.height,
-            bytes: p.rgba.len(),
-            rgba: Mutex::new(Some(p.rgba)),
+            width,
+            height,
+            bytes: data.len(),
+            pixels: Mutex::new(Some(data)),
         })
     }
 
     fn thumbnail(
         &self,
-        source: &Rc<Pattern>,
+        source: &Pattern,
         cr: &cairo::Context,
         (w, h): (i32, i32),
         bounds: [f64; 4],
     ) -> bool {
-        // The window owns one reference. Two more mean the work can be shared.
-        if Rc::strong_count(source) < 3
-            || w <= 0
+        if w <= 0
             || h <= 0
             || w as u32 > self.width / 4
             || h as u32 > self.height / 4
@@ -377,11 +415,8 @@ impl Decoded {
 
     fn paint(&self, cr: &cairo::Context, source: &Pattern) -> Result<(), cairo::Error> {
         paint_pixels(cr, source, self.width, self.height, || {
-            self.rgba
-                .lock()
-                .unwrap()
-                .take()
-                .expect("one source per decoded image")
+            let mut pixels = self.pixels.lock().unwrap();
+            pixels.take().expect("one source per decoded image")
         })
     }
 }
@@ -413,8 +448,7 @@ fn paint_pixels(
     take: impl FnOnce() -> Vec<u8>,
 ) -> Result<(), cairo::Error> {
     let pattern = source.original.get_or_init(|| {
-        let mut data = take();
-        prepare(data.as_chunks_mut::<4>().0);
+        let data = take();
         let surface = cairo::ImageSurface::create_for_data(
             data,
             cairo::Format::ARgb32,
@@ -487,7 +521,7 @@ impl Photo {
                 #[cfg(feature = "canvas-trial")]
                 Asset::Canvas(p) => {
                     let _ = paint_pixels(cr, source.as_ref().unwrap(), p.width, p.height, || {
-                        p.rgba.clone()
+                        prepare(p.rgba.clone())
                     });
                 }
                 Asset::Illustration(_, graphic) => {
