@@ -23,8 +23,10 @@ use crate::ast::{
 use crate::parser::SyntaxError;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod defaults;
 mod outcome;
 mod view;
+use defaults::fill_shape_field_defaults;
 use outcome::rewrite_component_outcomes;
 use view::normalize_view_nodes;
 
@@ -128,6 +130,7 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         )?;
     }
 
+    fill_shape_field_defaults(file);
     crate::inline::routes::normalize_stack_splits(file);
     Ok(())
 }

@@ -81,6 +81,7 @@ fn plan_value_to_js(
             detail: "argument nests deeper than 64".into(),
         });
     }
+    let shape = shape.map(Shape::without_default);
     match (val, shape) {
         (PlanValue::Number(n), None | Some(Shape::Number)) => {
             if !n.is_finite() {
@@ -460,6 +461,7 @@ impl<'a> PlanBytesReader<'a> {
         depth: usize,
     ) -> Result<JsValue, RuntimeFault> {
         let tag = self.read_value_tag(depth)?;
+        let shape = shape.map(Shape::without_default);
         match (tag, shape) {
             (0, None | Some(Shape::Number)) => Ok(JsValue::from_f64(self.read_number()?)),
             (1, None | Some(Shape::Bool)) => Ok(JsValue::from_bool(self.read_u8()? != 0)),
@@ -622,11 +624,12 @@ fn encode_reply(
 }
 
 fn min_elem_bytes(shape: Option<&Shape>) -> usize {
-    match shape {
+    match shape.map(Shape::without_default) {
         Some(Shape::Number) => 9,
         Some(Shape::Bool) => 2,
         Some(Shape::String | Shape::List(_) | Shape::Record(_)) => 5,
         Some(Shape::Unit | Shape::Option(_)) | None => 1,
+        Some(Shape::Default(..)) => unreachable!("without_default unwraps Shape::Default"),
     }
 }
 
@@ -814,7 +817,7 @@ fn write_js_value(
     }
     out.charge(vm, 1)?;
 
-    match shape {
+    match shape.map(Shape::without_default) {
         Some(Shape::Unit) => {
             if val.is_undefined() || val.is_null() {
                 out.push(3)
@@ -943,6 +946,15 @@ fn write_js_value(
                         return Err(e);
                     }
                 };
+                if prop.is_undefined() {
+                    if let Some(default_bytes) = field_shape.default_bytes() {
+                        if let Err(e) = out.extend(default_bytes) {
+                            vm.pop_roots(r_obj);
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                }
                 if let Err(e) = write_js_value(
                     vm,
                     prop,
@@ -1053,6 +1065,7 @@ fn write_js_value(
                 ))
             }
         }
+        Some(Shape::Default(..)) => unreachable!("without_default unwraps Shape::Default"),
     }
 }
 

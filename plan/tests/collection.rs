@@ -895,7 +895,11 @@ fn push_record(plan: &mut Plan, name: &str, fields: &[&str]) -> TypesId {
     for field in fields {
         plan.strings.push(*field);
         let name = StrId(plan.strings.len() as u32 - 1);
-        plan.fields.push(FieldsRow { name, ty: string });
+        plan.fields.push(FieldsRow {
+            name,
+            ty: string,
+            default: exact_plan::Bytes::default(),
+        });
     }
     plan.strings.push(name);
     plan.types.push(TypesRow {

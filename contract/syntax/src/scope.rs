@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod defaults;
 mod motion;
 mod summary;
 use motion::{literal_roles, split_top, Part};
@@ -663,6 +664,7 @@ impl Rewriter<'_> {
             self.expr(&mut expr)?;
             vn.prop_defaults.insert((comp, prop), expr);
         }
+        self.rescope_field_defaults(vn)?;
         let frags = std::mem::take(&mut vn.fragments);
         for ((mut comp, fname), frag) in frags {
             self.scope.rename(Kind::Component, &mut comp, frag.span)?;

@@ -437,6 +437,7 @@ fn carrier_and_signatures_share_reused_nested_record_dag_before_first_call() {
                     }
                 }
                 Shape::Option(inner) | Shape::List(inner) => walk(inner, seen),
+                Shape::Default(inner, _) => walk(inner, seen),
                 _ => {}
             }
         }

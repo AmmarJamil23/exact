@@ -1262,10 +1262,13 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
 /// Format 7 uses a core ABI digest, a conditional header and per-table feature
 /// negotiation (LLP 1248 D4). Adding the cancellation event changes the core
 /// digest for all plan readers and writers (LLP 1215.003 D1).
+/// Record field defaults (`fields.default`; expo/exact#3712) store optional
+/// encoded literal defaults in the plan data pool: every plan-reading host
+/// rebuilds for it.
 #[test]
 fn the_format_digest_is_pinned() {
     assert_eq!(
-        FORMAT_DIGEST, 0x9b9df4f7f2bff7fe,
+        FORMAT_DIGEST, 0xcbe0954dd9ed59a9,
         "the plan format digest moved: if intended, name the break and the hosts that move"
     );
 }
