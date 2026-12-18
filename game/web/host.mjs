@@ -41,11 +41,10 @@ export async function open(canvas, options = {}) {
     if (EMBED && (mountClose.retired || (mountClose.stop && (data?.type !== 'reply' || data.id !== mountClose.stop)))) return;
     try { data = record(data.type, data); } catch (error) { failure(String(error)); return; }
     if (FRAME_RATE && data.type === 'frameStats') return closing || failed || onFrame?.(data.value);
-    if (BRIDGE && data.type === 'inputTaken') return sends.forEach((_, id) => {
-      if (id <= data.through) releaseSend(id);
-    });
+    if (BRIDGE && data.type === 'inputTaken') return sends.forEach((_, id) => id <= data.through && releaseSend(id));
     if (BRIDGE && data.type === 'published') {
       try {
+        /* PAGE_PUBLICATIONS */
         const packet = []; let complete = false;
         for (const row of decode(Uint8Array.from(data.bytes), bridgeWire)) {
           if (row.kind === 5) { complete = true; continue; }
@@ -56,6 +55,7 @@ export async function open(canvas, options = {}) {
           const value = row.kind === 3 ? null : decode(Uint8Array.from(row.payload), shapes[row.name]);
           if (EMBED && options.onPacket && row.kind !== 1) packet.push([row.name, value, row.kind === 3]); else callback?.(row.name, value);
         }
+        /* PAGE_PUBLICATIONS_END */
         if (EMBED && options.onPacket) return options.onPacket(packet, () => request('publishedAck', { history: data.history }).catch(failure), { history: data.history, complete });
       } catch (error) { return failure(String(error), () => request('publishedAck', { history: data.history }).catch(failure)); }
       return request('publishedAck', { history: data.history }).catch(failure);
@@ -92,23 +92,28 @@ export async function open(canvas, options = {}) {
     options.signal?.addEventListener('abort', cancelled, { once: true });
     if (options.signal?.aborted) { cancelled(); throw Error('mount cancelled'); }
   }
+  /* PAGE_FIELDS */
+  const editing = target => target.isContentEditable || target.closest?.('input, textarea, select');
+  const outside = event => event.defaultPrevented || editing(event.target) || (['Space', 'Enter'].includes(event.code) && event.target.closest?.('button, a[href]'));
+  /* PAGE_FIELDS_END */
   PAGE_KEYS_SETUP
   /* PAGE_KEYS */
   const postInput = (kind, e) => request('input', { kind, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(failure);
   const cancel = (id, e) => { const pointer = contacts.get(id); if (!pointer) return; contacts.delete(id); postInput({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Cancel' } } }, e); };
   const release = e => { for (const id of contacts.keys()) cancel(id, e); for (const action of new Set(BRIDGE ? [...held].map(code => keys[code]).concat([...buttons]) : [...held].map(code => keys[code]))) postInput({ name: 'Released', 0: action }, e); held.clear(); BRIDGE && buttons.clear(); };
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keydown', event => {
-    if (BRIDGE && (event.defaultPrevented || event.target.isContentEditable || event.target.closest?.('input, textarea, select') || (['Space', 'Enter'].includes(event.code) && event.target.closest?.('button, a[href]')))) return;
+    if (BRIDGE && outside(event)) return;
     const action = keys[event.code]; if (!action) return; event.preventDefault();
-    if (!held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
+    if (!event.repeat && !held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
   });
-  listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', event => {
-    const action = keys[event.code]; if (!action || !held.delete(event.code)) return; event.preventDefault();
-    if (![...held].some(code => keys[code] === action) && (!BRIDGE || !buttons.has(action))) postInput({ name: 'Released', 0: action }, event);
-  });
+  const releaseKey = (code, e) => {
+    const action = keys[code];
+    if (held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action))) postInput({ name: 'Released', 0: action }, e);
+  };
+  listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
+  if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
   listen(canvas, 'lostpointercapture', e => cancel(e.pointerId, e));
-  // One contact at a time: while one is held, another pointer's events are not sent, so a second finger neither moves nor ends the first's.
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up'], ['pointercancel', 'Cancel']]) listen(canvas, event, e => {
     if (contacts.size && !contacts.has(e.pointerId)) return;
     if (event === 'pointerdown') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }

@@ -21,7 +21,8 @@ function collectTree(root, mode, output, dir = root, out = new Map()) {
     if ((reserved === 'engine' || reserved === 'target') &&
         (rel === reserved || fs.lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === fs.lstatSync(full).ino)) continue;
     if (entry.isDirectory()) {
-      if (mode === 'preview' && /^(web\/)?dist(-kept)?$/.test(rel)) continue;
+      if (mode === 'preview' && !/^tests\/(target|engine|dist|dist-kept)$/.test(rel) &&
+          ['target', 'dist', 'dist-kept', 'node_modules', '.git', 'engine'].includes(entry.name)) continue;
       if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
       collectTree(root, mode, output, full, out);
       if (mode === 'existing') out.set(rel, 'directory');
@@ -55,7 +56,7 @@ function ensureSymlink(linkPath, target) {
 }
 
 // Preserve mtimes for Cargo. Turn workspace members into standalone games for the same locked build.
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, pageFiles } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
@@ -85,7 +86,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   ensureSymlink(join(dstDir, 'engine'), engineRoot);
 
   const hash = createHash('sha256');
-  const record = (path, data, mode) => hash.update(JSON.stringify([path, mode, data.length])).update(data);
+  const record = (path, data, mode, target = hash) => target.update(JSON.stringify([path, mode, data.length])).update(data);
   let filesChanged = 0;
   let filesDeleted = 0;
 
@@ -124,6 +125,18 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     if (!before?.equals(lock)) filesChanged++;
   }
 
+  let page, pageDigest;
+  if (pageFiles?.size) {
+    page = new Map();
+    const assets = createHash('sha256');
+    for (const name of pageFiles) {
+      const bytes = files.get(name);
+      if (!bytes) throw new Error(`Missing page file ${name}. Check files in page.mjs`);
+      page.set(name, bytes);
+      record(name, bytes, undefined, assets);
+    }
+    pageDigest = assets.digest('hex');
+  }
   const digest = hash.digest('hex');
   if (expected && digest !== expected) throw new Error('game inputs changed during the build; write generated files under OUT_DIR or target');
   return {
@@ -131,6 +144,8 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     engineRoot,
     manifestPath: join(dstDir, 'Cargo.toml'),
     digest,
+    page,
+    pageDigest,
     fileCount: game.own ? files.size : files.size + 1,
     filesChanged,
     filesDeleted,

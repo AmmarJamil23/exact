@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
@@ -351,6 +351,71 @@ window.game = open(document.querySelector('canvas')).then(game => {
     }
   });
 
+  test('reload and delivery serve only declared page files at their import URLs', async () => {
+    const { serve } = await import('../../web/build.mjs');
+    const game = makeFakeGame();
+    const cacheRoot = makeTemp('exact-loop-files-');
+    const dist = join(cacheRoot, 'dist');
+    const files = [
+      ['web/theme.css', 'text/css', 'canvas { background: gold }'],
+      ['web/app.mjs', 'text/javascript', "import './extra.js';"],
+      ['web/extra.js', 'text/javascript', 'window.loaded = 1;'],
+    ];
+    const names = files.map(([name]) => name);
+    writeFileSync(join(game.dir, 'page.mjs'), `export default { html: 'web/index.html', files: ${JSON.stringify(names)} };`);
+    for (const dir of [game.dir, dist]) {
+      mkdirSync(join(dir, 'web'), { recursive: true });
+      for (const [name, , body] of files) writeFileSync(join(dir, name), body);
+    }
+    const entry = join(game.dir, 'web/index.html');
+    writeFileSync(entry, '<title>First</title>');
+    writeFileSync(join(game.dir, 'web/private.js'), 'not declared');
+    const server = startWebReloadServer({ game, cacheRoot, ...await loadPageShellOptions(game.dir) });
+    const page = serve(0, dist);
+    const loop = createWebBuildLoop({
+      game, cacheRoot, webServer: server,
+      compileWasm: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+      generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
+    });
+    try {
+      const first = await loop.trigger();
+      for (const base of [server.url, page.url]) {
+        for (const [name, type, body] of files) {
+          const response = await fetch(new URL(name, base));
+          expect([name, response.status, response.headers.get('content-type'), await response.text()])
+            .toEqual([name, 200, type, body]);
+        }
+        expect((await fetch(new URL('web/private.js', base))).status).toBe(404);
+      }
+      const document = async () => (await fetch(server.url)).text();
+      expect(await document()).toContain('<title>First</title>');
+      expect((await fetch(server.url + '/web/index.html')).status).toBe(404);
+      writeFileSync(entry, '<title>Second</title>');
+      expect(await document()).toContain('<title>First</title>');
+      const second = await loop.trigger();
+      expect(second.gen).toBe(first.gen + 1);
+      expect(second.pageDigest).not.toBe(first.pageDigest);
+      expect(await document()).toContain('<title>Second</title>');
+      const extra = new URL('./extra.js', new URL('web/app.mjs', server.url));
+      rmSync(join(game.dir, 'web/extra.js'));
+      symlinkSync('private.js', join(game.dir, 'web/extra.js'));
+      const failed = await loop.trigger();
+      expect(failed.message).toContain('web/extra.js');
+      expect(await (await fetch(extra)).text()).toBe('window.loaded = 1;');
+      rmSync(join(game.dir, 'web/extra.js'));
+      writeFileSync(join(game.dir, 'web/extra.js'), 'window.loaded = 2;');
+      const edit = await loop.trigger();
+      expect(edit.gen).toBe(second.gen + 1);
+      expect(edit.pageDigest).not.toBe(second.pageDigest);
+      expect(await (await fetch(extra)).text()).toBe('window.loaded = 2;');
+      writeFileSync(join(game.dir, 'src/lib.rs'), 'pub fn tick() {}');
+      expect((await loop.trigger()).pageDigest).toBe(edit.pageDigest);
+    } finally {
+      server.stop();
+      page.stop(true);
+    }
+  });
+
   test('web reload server serves shell, worker, generation wasm, SSE stream, and /tune/ coexistence', async () => {
     const game = makeFakeGame();
     const cacheRoot = makeTemp('exact-loop-web-');
@@ -400,6 +465,8 @@ window.game = open(document.querySelector('canvas')).then(game => {
       server.broadcast('generation', { gen: 1 });
       const [first] = await reconnect();
       expect(first).toContain('event: generation');
+      const session = JSON.parse(first.split('data: ')[1]).session;
+      expect(session).toBeTruthy();
       const id = first.match(/^id: (.+)$/m)?.[1];
       expect(id).toBeTruthy();
       // Receipt can precede a failed Wasm fetch. Only the shell knows whether a swap succeeded.
@@ -412,7 +479,7 @@ window.game = open(document.querySelector('canvas')).then(game => {
       expect(diagnostic).toContain('src/lib.rs:1');
       server.broadcast('generation', { gen: 2 });
       const [next] = await reconnect(id);
-      expect(next).toContain('data: {"gen":2}');
+      expect(JSON.parse(next.split('data: ')[1])).toEqual({ gen: 2, session });
       expect(next).not.toContain(id);
     } finally {
       server.stop();
@@ -921,6 +988,44 @@ for await (const chunk of Bun.stdin.stream()) {
     for (const key of ['wasmUrl', 'schemaUrl']) {
       expect(readFileSync(join(root, first[key]), 'utf8')).toBe('first');
       expect(readFileSync(join(root, restarted[key]), 'utf8')).toBe('second');
+    }
+  });
+
+  test('a failed first web build picks up a repair before any watcher notification', async () => {
+    for (const [edit, missingEngine] of [['fixed', false], ['fixed', true], ['unchanged', false], ['still broken', false]]) {
+      const game = makeFakeGame();
+      const cacheRoot = makeTemp('exact-startup-repair-');
+      const file = join(game.dir, 'src/lib.rs');
+      const artifactPath = join(cacheRoot, 'built.wasm');
+      writeFileSync(file, 'broken');
+      const builds = [], events = [];
+      const loop = createWebBuildLoop({
+        game,
+        cacheRoot,
+        webServer: { broadcast: name => events.push(name) },
+        compileWasm: async ({ snapshotDir }) => {
+          const source = readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8');
+          builds.push(source);
+          if (source === 'fixed') {
+            writeFileSync(artifactPath, source);
+            return { ok: true, artifactPath };
+          }
+          if (edit !== 'unchanged') writeFileSync(file, builds.length === 1 ? edit : 'fixed');
+          return { ok: false, stderr: source };
+        },
+        generateSchema: async () => ({ ok: true, schemaSource: '' }),
+      });
+      if (missingEngine) {
+        game.engine = join(cacheRoot, 'missing');
+        expect(await loop.trigger()).toMatchObject({ ok: false, stage: 'snapshot' });
+        expect(events.splice(0)).toEqual(['diagnostic']);
+        game.engine = ENGINE;
+      }
+      const result = await loop.trigger();
+      expect(builds).toEqual(edit === 'unchanged' ? ['broken'] : ['broken', edit]);
+      expect(result.ok).toBe(edit === 'fixed');
+      expect(events).toEqual(edit === 'fixed' ? ['generation'] : ['diagnostic']);
+      expect(loop.idle()).toBeNull();
     }
   });
 

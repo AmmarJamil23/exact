@@ -422,9 +422,22 @@ describe('the launcher and the engine command', () => {
     const { macSnapshot } = await import('../ship.mjs');
     const { game, at } = fresh();
     const source = join(at, 'source');
-    const { digest } = captureSnapshot(readGame(game), source);
+    const { digest } = captureSnapshot(readGame(game), source, { delivery: true });
+    await macSnapshot(readGame(source), join(at, 'unchanged'), digest);
     writeFileSync(join(source, 'fixture.bin'), 'changed during test');
     await assert.rejects(macSnapshot(readGame(source), join(at, 'player'), digest), /changed/);
+  });
+
+  test('a Mac delivery rechecks the original game at publication', async () => {
+    const { freezeMac, publishMac } = await import('../ship.mjs');
+    const { game, at } = fresh();
+    const work = join(at, 'building'), out = join(work, 'product');
+    mkdirSync(work);
+    const { cache, cwd, digest } = await freezeMac(readGame(game), work);
+    mkdirSync(out);
+    appendFileSync(join(game, 'src/lib.rs'), '// changed after proof');
+    await assert.rejects(publishMac(readGame(game), out, dirname(cwd), cache, digest), /game inputs changed/);
+    assert(existsSync(out));
   });
 
   test('a Mac delivery rechecks the engine at publication', async () => {
@@ -432,10 +445,10 @@ describe('the launcher and the engine command', () => {
     const { game, engine, at } = fresh();
     const work = join(at, 'building'), out = join(work, 'product');
     mkdirSync(work);
-    const { cache, cwd } = await freezeMac(readGame(game), work);
+    const { cache, cwd, digest } = await freezeMac(readGame(game), work);
     mkdirSync(out);
     appendFileSync(join(engine, 'game/GUIDE.md'), 'changed after proof');
-    await assert.rejects(publishMac(readGame(game), out, dirname(cwd), cache), Refusal);
+    await assert.rejects(publishMac(readGame(game), out, dirname(cwd), cache, digest), Refusal);
     assert(existsSync(out));
   });
 
@@ -445,11 +458,11 @@ describe('the launcher and the engine command', () => {
     const work = join(at, 'building');
     const out = join(work, 'product'), output = join(work, 'pin', 'dist');
     mkdirSync(work);
-    const { cache, cwd } = await freezeMac(readGame(game), work);
+    const { cache, cwd, digest } = await freezeMac(readGame(game), work);
     mkdirSync(out);
     mkdirSync(output, { recursive: true });
     writeFileSync(join(output, 'input'), 'changed after checkout');
-    await assert.rejects(publishMac(readGame(game), out, dirname(cwd), cache), /engine inputs changed/);
+    await assert.rejects(publishMac(readGame(game), out, dirname(cwd), cache, digest), /engine inputs changed/);
     assert(!existsSync(cache));
     assert(existsSync(out));
   });
@@ -462,7 +475,7 @@ describe('the launcher and the engine command', () => {
     let previous;
     const freeze = async (expected, output) => {
       mkdirSync(work);
-      const { cache, cwd } = await freezeMac(readGame(game), work);
+      const { cache, cwd, digest } = await freezeMac(readGame(game), work);
       if (expected) assert.equal(cwd, previous, 'generated files may refer to absolute output paths');
       else assert.notEqual(cwd, previous, 'a surviving compiler must not share a directory with its retry');
       previous = cwd;
@@ -478,7 +491,7 @@ describe('the launcher and the engine command', () => {
         writeFileSync(artifact, output);
         const out = join(work, 'product');
         mkdirSync(out);
-        await publishMac(readGame(game), out, build, cache);
+        await publishMac(readGame(game), out, build, cache, digest);
       }
       rmSync(work, { recursive: true });
     };
@@ -508,12 +521,12 @@ describe('the launcher and the engine command', () => {
     writeFileSync(join(game, file), 'placed');
     for (let run = 0; run < 2; run++) {
       mkdirSync(work);
-      const { cache, cwd } = await freezeMac(readGame(game), work);
+      const { cache, cwd, digest } = await freezeMac(readGame(game), work);
       assert(Buffer.byteLength(join(cwd, file)) < 1024);
       assert.equal(read(cwd, file), 'placed');
       const out = join(work, 'product');
       mkdirSync(out);
-      await publishMac(readGame(game), out, dirname(cwd), cache);
+      await publishMac(readGame(game), out, dirname(cwd), cache, digest);
       rmSync(work, { recursive: true });
     }
   });
@@ -528,7 +541,7 @@ describe('the launcher and the engine command', () => {
     writeFileSync(join(game, 'marker'), 'in the game');
     const restore = async (change, reused = false) => {
       mkdirSync(work);
-      const { cache, cwd } = await freezeMac(readGame(game), work);
+      const { cache, cwd, digest } = await freezeMac(readGame(game), work);
       const checked = cwd, build = dirname(cwd);
       assert.equal(existsSync(join(build, 'old')), reused);
       const generated = join(build, 'player/generated');
@@ -539,7 +552,7 @@ describe('the launcher and the engine command', () => {
       assert(!existsSync(join(other, 'engine')));
       writeFileSync(join(build, 'old'), 'discard');
       mkdirSync(out);
-      await publishMac(readGame(game), out, build, cache);
+      await publishMac(readGame(game), out, build, cache, digest);
       rmSync(work, { recursive: true });
       change?.(cache);
     };

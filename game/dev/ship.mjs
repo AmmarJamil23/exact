@@ -198,7 +198,7 @@ export async function shipMac(game, seams = {}) {
     await run(['/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', '--noextattr', app, join(out, zip)], { cwd, env });
     checkMacPin(pin, checked, source);
     holds(checked);
-    const release = await publishMac(game, out, dirname(cwd), cache);
+    const release = await publishMac(game, out, dirname(cwd), cache, digest);
     console.log(`ship: direct Metal, tick 2, hash ${hash}, preview ${join(release, 'first.png')}`);
     console.log(`ship: signed locally without notarization\nship: publish ${join(release, zip)}`);
   } catch (error) {
@@ -209,9 +209,10 @@ export async function shipMac(game, seams = {}) {
   }
 }
 
-export async function publishMac(game, out, build, cache) {
+export async function publishMac(game, out, build, cache, digest) {
   if (!basename(cache).startsWith((await macInputs(dirname(out))).key)) throw new Error('engine inputs changed during Mac delivery');
   holds(game);
+  captureSnapshot(game, join(dirname(out), 'live'), { delivery: true, expected: digest });
   const release = join(mkdtempSync(join(dirname(cache), 'delivery-')), 'Play');
   renameSync(build, cache);
   renameSync(out, release);

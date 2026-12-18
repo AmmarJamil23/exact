@@ -83,7 +83,13 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
       mkdirSync(join(work, 'tests', name), { recursive: true });
       writeFileSync(join(work, 'tests', name, 'main.rs'), '#[test] fn catches() { panic!() }');
     }
+    for (const name of ['web/node_modules', 'web/target', 'web/.git', 'tests/fixture/target']) {
+      mkdirSync(join(work, name), { recursive: true });
+      writeFileSync(join(work, name, 'cached'), 'generated');
+    }
     const s1 = captureSnapshot(fakeGame, snapDir);
+    expect(existsSync(join(snapDir, 'web'))).toBe(false);
+    expect(existsSync(join(snapDir, 'tests/fixture/target'))).toBe(false);
     for (const name of ['engine', 'dist', 'target']) {
       expect(readFileSync(join(snapDir, 'tests', name, 'main.rs'), 'utf8')).toContain('fn catches');
     }
