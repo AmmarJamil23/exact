@@ -35,11 +35,8 @@ extension SessionView {
   #endif
 
   func take() {
-    #if FIELD
-      // A trait change can synchronously resize the keyboard during apply.
-      // The acknowledgement will take that resize after the field value is current.
-      guard !applyingFieldRevision else { return }
-    #endif
+    // A field's acknowledgement takes a keyboard resize after the edit is current.
+    guard !applyingFieldRevision else { return }
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif
@@ -95,6 +92,7 @@ extension SessionView {
         opening?.finish(error.isEmpty ? .presented : .refused(error))
       #endif
       if error.isEmpty {
+        settleFoldDisplay(self)
         syncTestIdentifiers(session)
         // Equal padding can change which safe edge it pays for without moving a row.
         refreshUnpublishedPadding(self)
@@ -203,6 +201,7 @@ extension SessionView {
     observeLaunchCommit(self, revision.header.revision)
     markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
+    renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
     // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
@@ -475,6 +474,7 @@ private func beginRefreshPostedTurnHook<T: UIView>(_: T) -> UInt64 { 0 }
 @MainActor @inline(__always)
 private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
 @inline(__always) private func sampleScrollGeometry<T: UIView>(_: T) {}
+@inline(__always) private func renewNearbyImagesHook<T: UIView>(_: T) {}
 @inline(__always) private func applyListPlacementsHook<T: UIView>(_: T) {}
 
 @inline(__always) private func drainClipboardWrites<T: UIView>(_: T) {}
@@ -484,5 +484,5 @@ private func reconcileRefreshHost<T: UIView>(_: T, _: UInt64) {}
 @inline(__always) private func activateNativeModules<T: UIView>(_: T) {}
 
 @MainActor @inline(__always) private func syncWakelock<T: UIView>(_: T) {}
-
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+@MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}

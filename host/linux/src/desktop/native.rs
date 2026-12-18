@@ -219,6 +219,8 @@ pub(super) struct Native {
     #[cfg(feature = "commands")]
     pub select: Option<forms::Select>,
     #[cfg(feature = "commands")]
+    picker: Option<forms::picker::Field>,
+    #[cfg(feature = "commands")]
     markdown: Option<markdown::Editor>,
     #[cfg(feature = "reader-trial")]
     reader: Option<reader::Mount>,
@@ -636,10 +638,17 @@ impl FieldEdit {
         })
     }
 
-    fn observe(self: &Rc<Self>, input: Sender<Action>) -> impl Fn(&str) + 'static {
+    fn observe(
+        self: &Rc<Self>,
+        input: Sender<Action>,
+        field: &Widget,
+        applying: Rc<Cell<bool>>,
+    ) -> impl Fn(&str) + 'static {
+        let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
+            preedit(!text.is_empty());
             let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
             if !ended || edit.settling.replace(true) {
                 return;
@@ -706,12 +715,17 @@ impl Editors {
 
     pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
         let editors = Rc::new(Self::default());
+        // The first Tab after a click can move focus on press and show
+        // the keyboard indicator only on release.
         let weak = Rc::downgrade(&editors);
-        window.connect_focus_widget_notify(move |window| {
+        let changed = move |window: &Window| {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
             let next = editors.focused(window).map(|edit| edit.target);
+            if next.is_none() && window.gets_focus_visible() {
+                scroll::reveal_keyboard_focus(window);
+            }
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
@@ -724,7 +738,9 @@ impl Editors {
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
             }
-        });
+        };
+        window.connect_focus_widget_notify(changed.clone());
+        window.connect_focus_visible_notify(changed);
         editors
     }
 
@@ -809,6 +825,11 @@ impl Native {
         #[cfg(feature = "reader-trial")]
         let reader = (c.kind == Kind::WebView).then(|| reader::Mount::new(tx.clone()));
         #[cfg(feature = "commands")]
+        let picker = c
+            .picker
+            .as_ref()
+            .map(|_| forms::picker::Field::new(target, tx.clone()));
+        #[cfg(feature = "commands")]
         let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
         #[cfg(feature = "providers")]
         let mut child = None;
@@ -837,6 +858,10 @@ impl Native {
                 widget
             }
             #[cfg(feature = "commands")]
+            Kind::Date | Kind::Time | Kind::File => {
+                picker.as_ref().unwrap().button.clone().upcast()
+            }
+            #[cfg(feature = "commands")]
             Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
             #[cfg(feature = "commands")]
             Kind::Checkbox | Kind::Switch | Kind::Range => {
@@ -858,7 +883,11 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
+                let observe = edit.as_ref().unwrap().observe(
+                    tx.clone(),
+                    field.upcast_ref(),
+                    applying.clone(),
+                );
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -873,7 +902,6 @@ impl Native {
             Kind::Field => {
                 let field = Entry::new();
                 field.set_width_chars(1);
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
                 let text = field
                     .delegate()
                     .and_downcast::<gtk4::Text>()
@@ -881,6 +909,10 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
+                let observe =
+                    edit.as_ref()
+                        .unwrap()
+                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
@@ -979,6 +1011,8 @@ impl Native {
             reader,
             #[cfg(feature = "commands")]
             select,
+            #[cfg(feature = "commands")]
+            picker,
             #[cfg(feature = "commands")]
             markdown: None,
             handle: c
@@ -1206,6 +1240,11 @@ impl Native {
             } else {
                 w.remove_css_class(class)
             }
+        }
+        #[cfg(feature = "commands")]
+        if let (Some(picker), Some(field)) = (&self.picker, &c.picker) {
+            picker.update(c, field);
+            return;
         }
         #[cfg(feature = "commands")]
         if let Some(form) = c.form.as_deref() {

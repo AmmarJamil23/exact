@@ -131,22 +131,28 @@ final class KeyboardHost: NSObject {
     guard minY != laidOutMinY else { return }
     root.setNeedsLayout()
     guard root.window != nil else { return }
-    #if VIEWPORT
-      let info = notification.userInfo
-      if let duration = info?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval,
-        duration.isFinite, duration > 0
-      {
-        let curve = info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
-        UIView.animate(
-          withDuration: duration, delay: 0,
-          options: [.beginFromCurrentState, .allowUserInteraction, .init(rawValue: curve << 16)]
-        ) {
+    let info = notification.userInfo
+    if let duration = info?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval,
+      duration.isFinite, duration > 0
+    {
+      let curve = info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
+      UIView.animate(
+        withDuration: duration, delay: 0,
+        options: [.beginFromCurrentState, .allowUserInteraction, .init(rawValue: curve << 16)]
+      ) {
+        #if VIEWPORT
           root.layoutIfNeeded()
           for view in controller.sessions { view.publishPendingViewport(forKeyboard: true) }
-        }
-        return
+        #else
+          // Without viewport samples, resize takes the new scene during layout itself.
+          let views = controller.sessions.filter { !$0.publishingKeyboardHeight }
+          for view in views { view.publishingKeyboardHeight = true }
+          root.layoutIfNeeded()
+          for view in views { view.publishingKeyboardHeight = false }
+        #endif
       }
-    #endif
+      return
+    }
     root.layoutIfNeeded()
   }
 

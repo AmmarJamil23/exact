@@ -3,6 +3,7 @@ use super::{Budget, Region};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use alloc::borrow::Cow;
 use alloc::rc::Rc;
 use exact_core::keyed::{
     instances::{Context, Instances, LocalWrites},
@@ -400,7 +401,7 @@ pub fn window_inputs<T>(
 /// The frame address of the occurrence keyed `key` of the region at `path`: the path, the
 /// key's length and the key, with a colon after each of the first two.
 pub fn address(path: &str, key: &str) -> String {
-    let mut out = String::with_capacity(path.len() + key.len() + 6);
+    let mut out = String::with_capacity(path.len() + key.len() + 8);
     out.push_str(path);
     out.push(':');
     push_decimal(&mut out, key.len());
@@ -742,7 +743,7 @@ impl Forest {
         let mut budget = Budget(0);
         self.append(
             self.tree.root,
-            "",
+            Cow::Borrowed(""),
             p,
             scope,
             &Context::default(),
@@ -825,7 +826,7 @@ impl Forest {
         });
         self.append(
             Group::Arm(arm.0),
-            &prefix,
+            Cow::Owned(prefix),
             p,
             frame,
             &context,
@@ -991,7 +992,7 @@ impl Forest {
     fn append(
         &self,
         at: Group,
-        prefix: &str,
+        mut prefix: Cow<'_, str>,
         p: &Plan,
         scope: &mut dyn Scope,
         context: &Context<Value>,
@@ -1003,9 +1004,17 @@ impl Forest {
         hook: &mut Hook<'_>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        for (position, (_, site)) in self.tree.children(at).iter().enumerate() {
-            let mut path = String::with_capacity(prefix.len() + 4);
-            path.push_str(prefix);
+        let sites = self.tree.children(at);
+        for (position, (_, site)) in sites.iter().enumerate() {
+            // Only the final sibling can extend the arm address in place.
+            let mut path = match &mut prefix {
+                Cow::Owned(s) if position + 1 == sites.len() => core::mem::take(s),
+                s => {
+                    let mut path = String::with_capacity(s.len() + 4);
+                    path.push_str(s);
+                    path
+                }
+            };
             path.push('/');
             push_decimal(&mut path, position);
             match site {
@@ -1025,47 +1034,41 @@ impl Forest {
                     };
                     let declaration = *id;
                     let mut last_expr: Option<(exact_plan::Code, Option<Value>)> = None;
-                    let mut node =
-                        self.nodes
-                            .evaluate(*id, path.clone(), |field, (id, body)| {
-                                let expr = p.binding(*id).expr;
-                                let value = if !field.unsets_on_refusal()
-                                    && last_expr.as_ref().is_some_and(|(e, _)| *e == expr)
-                                {
-                                    Ok(last_expr.as_ref().unwrap().1.clone())
-                                } else if field.unsets_on_refusal() {
-                                    super::text(body, p, scope, budget)
-                                } else {
-                                    // The row caches the field as it is published: its
-                                    // NaNs are the one NaN (LLP 1190 C10).
-                                    let watch = watch
-                                        .filter(|_| {
-                                            matches!(field, Field::HostStyle(_) | Field::Style(..))
-                                        })
-                                        .and_then(|r| hook.as_deref_mut()?.row_style(r))
-                                        .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
-                                    run(body, p, scope).and_then(|v| {
-                                        budget.charge(v.text_len(), body)?;
-                                        let v = exact_core_eval::one_nan(v);
-                                        if let Some(slot) = watch {
-                                            RowStyle::capture(slot, scope, declaration, *id, &v);
-                                        }
-                                        let v = Some(v);
-                                        last_expr = Some((expr, v.clone()));
-                                        Ok(v)
-                                    })
-                                };
-                                value
-                                    .and_then(|value| {
-                                        if let (Some(keep), Some(value)) =
-                                            (hook.as_deref_mut(), &value)
-                                        {
-                                            keep.charge_outer(p, value.text_len())?;
-                                        }
-                                        Ok(value)
-                                    })
-                                    .map_err(|e| e.at(ReadSite::Binding(*id)))
-                            })?;
+                    let mut node = self.nodes.evaluate(*id, path, |field, (id, body)| {
+                        let expr = p.binding(*id).expr;
+                        let value = if !field.unsets_on_refusal()
+                            && last_expr.as_ref().is_some_and(|(e, _)| *e == expr)
+                        {
+                            Ok(last_expr.as_ref().unwrap().1.clone())
+                        } else if field.unsets_on_refusal() {
+                            super::text(body, p, scope, budget)
+                        } else {
+                            // The row caches the field as it is published: its
+                            // NaNs are the one NaN (LLP 1190 C10).
+                            let watch = watch
+                                .filter(|_| matches!(field, Field::HostStyle(_) | Field::Style(..)))
+                                .and_then(|r| hook.as_deref_mut()?.row_style(r))
+                                .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
+                            run(body, p, scope).and_then(|v| {
+                                budget.charge(v.text_len(), body)?;
+                                let v = exact_core_eval::one_nan(v);
+                                if let Some(slot) = watch {
+                                    RowStyle::capture(slot, scope, declaration, *id, &v);
+                                }
+                                let v = Some(v);
+                                last_expr = Some((expr, v.clone()));
+                                Ok(v)
+                            })
+                        };
+                        value
+                            .and_then(|value| {
+                                if let (Some(keep), Some(value)) = (hook.as_deref_mut(), &value) {
+                                    keep.charge_outer(p, value.text_len())?;
+                                }
+                                Ok(value)
+                            })
+                            .map_err(|e| e.at(ReadSite::Binding(*id)))
+                    })?;
                     let sole = hook.as_deref_mut().and_then(|h| {
                         let region = self.sole(Group::Node(*id))?;
                         h.keeps(p, region, slots.call.is_some())
@@ -1073,7 +1076,7 @@ impl Forest {
                     });
                     match sole {
                         Some((region, sole)) => {
-                            let site = slots.site(region, path, context);
+                            let site = slots.site(region, node.row.key.clone(), context);
                             let (children, bytes) =
                                 sole.render(self, site, p, scope, writes, live)?;
                             budget
@@ -1083,7 +1086,7 @@ impl Forest {
                         }
                         None => self.append(
                             Group::Node(*id),
-                            &path,
+                            Cow::Borrowed(&node.row.key),
                             p,
                             scope,
                             context,
@@ -1135,7 +1138,7 @@ impl Forest {
                     let child = call.frame.context.clone();
                     self.append(
                         call.body,
-                        &call.path,
+                        Cow::Borrowed(&call.path),
                         p,
                         &mut call.frame,
                         &child,
@@ -1161,7 +1164,7 @@ impl Forest {
                         };
                         self.append(
                             Group::Arm(fill_arm),
-                            &slot_path,
+                            Cow::Owned(slot_path),
                             p,
                             &mut caller,
                             context,

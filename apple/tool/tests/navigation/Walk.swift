@@ -1262,7 +1262,7 @@ extension FrameObserver {
         field.text = secret
         field.sendActions(for: .editingChanged)
       }
-      if let name = step["keyboard-return"] { try walkFieldReturn(name, step, h) }
+      try walkFieldKeys(step, h)
     #endif
     #if CLOCK
       if step["wake"] != nil { wakeClock() }

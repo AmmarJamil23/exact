@@ -538,11 +538,22 @@ to restore italics. All the punctuation stays visible and editable.
 Links are text and never open a browser. Markdown uses software drawing
 even with `gpu-fields`.
 
+Paste a long paragraph ending in `**Monday**`. Type two letters
+immediately. Windows can accept the letters while DirectWrite wraps
+the paragraph. The caret returns when the new rows are ready. Undo
+removes the letters together. In a very long paragraph with mixed
+writing directions, expect a visible delay.
+
 Inside a code block, edit a word or split a line. Only the changed
 lines need a style check. Three consecutive backticks or tildes can
 close the block and change the meaning of everything below it. In
 ordinary text, keep blank lines between paragraphs to limit how far
 the editor looks for a missing link bracket or emphasis marker.
+
+In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
+on one line and `the museum*` on the next. The words on both lines
+are italic. Start the second line with `- [ ] ` to make a separate
+task. The stars no longer pair. Undo to restore the continuation.
 
 ## Compare hardware and software field painting
 
@@ -860,7 +871,10 @@ alone, run this command in a signed-in Windows session. The test
 uses a separate desktop for its own window. It sends a second
 letter both before and after the first goes to the layout worker.
 It compares pixels, caret position, selection and text service hits
-with fresh layout at four scales. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
+with fresh layout at four scales. It includes repeated Syriac and
+Thaana words next to Arabic. The [font checks](editor/tests/shaping/reference.rs)
+compare both caret positions at every UTF-16 offset, including after
+a middle insertion. See [remote testing](../../llp/1197.001-reusing-ssh-for-windows-tests.research.md)
 when running over SSH.
 
 ```powershell
@@ -880,6 +894,25 @@ a short selection covering the visible rows. Check the pixels, text ranges
 and bounds at the top, middle and end. The test also times three queries
 together on a warm layout. It reads the visible text ranges, document
 rectangles and selection bounds.
+
+The [line range test](tests/multiline.rs) checks UI Automation
+movement against text service rectangles. It inserts an emoji above
+a wrapped line, changes CRLF to LF and widens the field. It also
+compares moving 4,096 rows one at a time with moving the full distance
+in one request. Run it on an isolated desktop in an optimized build.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_line_ranges -- --ignored --nocapture
+```
+
+In a long document, a UI Automation client can move a range by many
+paragraphs in one call. A line move counts the wraps in the current
+view even when both endpoints are several screens away. Check a jump
+to the middle of a wrapped paragraph from both ends of a note.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_paragraph_ranges -- --ignored --nocapture
+```
 
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
@@ -924,6 +957,10 @@ with [system fallback](editor/tests/shaping/reference.rs) over the
 entire remaining text. Check each UTF-16 range, face and scale.
 Repeating the same first character can still require a different font.
 Compare identical short sources within one analysis and across edits.
+For formatted paragraphs, [check glyphs and both sides of each caret](editor/tests/shaping/worker.rs)
+against full system lookup. The [Markdown field test](form/tests/desktop/device.rs)
+compares a fresh paint after changing a code fence, typing at the end
+and scrolling a strikethrough as text wraps.
 The [edit test](editor/tests/shaping/spans.rs) inserts and removes a
 letter in the middle of a paragraph. It checks every range after the
 shift and forces fresh requests when the language or font generation

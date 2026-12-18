@@ -486,6 +486,12 @@ On a 390 by 844 phone simulator the gallery’s transparent bar gave the page th
 
 On the open Duo, keeping the safe sides restored the 547-point link at x = 320. A screenshot still showed blank bands. The scroll view clipped the photo’s background at the same edges as the link. To reproduce the gallery and detail, give each route `-exact-safe-area-ignore="container left right"` and its vertical scroll view border-box padding from the two local side insets. Keep the badge overlay inside the local right inset. The 951-point scroll view can now paint behind the sidebar and the controls while the link keeps its original frame (LLP 1263.001 D2). In landscape on the phone, check the 750-point link at x = 47 and inspect the image on both sides.
 
+### R72. A gallery row keeps its place through a fold
+
+On the Duo simulator, scroll the 658-point row to its end, fold the display, swipe to the end again, reopen, then fold and reopen once more. The visible width changes between 547 and 382 points. In the port the offset followed the end from 111 to 276 points and back on both cycles. The last card stayed 14 points from the trailing edge. The earlier app kept 111 points on the first fold, hiding 151 points of the last card. After the second swipe it returned to 27 points on reopening and zero on the next fold.
+
+Repeat from 58 points inside the row without another swipe. The port held 58 points throughout. The earlier app returned to 27 on reopening. Check both cases. Always aligning to the last card would break the second one.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

@@ -434,6 +434,28 @@ fn exercise_search(worker: bool) {
 }
 
 #[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_main() {
+    exercise_list_fixture(
+        false,
+        "Inspector",
+        include_str!("inspector.contract"),
+        include_str!("InspectorWindow.swift"),
+    );
+}
+
+#[test]
+#[ignore = "moves an inspector between the detail split and a sheet"]
+fn inspector_on_worker() {
+    exercise_list_fixture(
+        true,
+        "Inspector",
+        include_str!("inspector.contract"),
+        include_str!("InspectorWindow.swift"),
+    );
+}
+
+#[test]
 #[ignore = "compares nested sheets with the immediate presenter and document"]
 fn nested_sheet_chain() {
     for worker in [false, true] {
@@ -461,13 +483,19 @@ component App:
           row height=40:
             text `Message ${i}`
 "#;
+    let nested = source.replace(
+        "testId=\"edges\"",
+        "testId=\"edges\" viewport-fit=\"cover\"",
+    );
     for worker in [false, true] {
-        exercise_list_fixture(
-            worker,
-            "ViewportEdges",
-            source,
-            include_str!("ViewportEdges.swift"),
-        );
+        for document in [source, nested.as_str()] {
+            exercise_list_fixture(
+                worker,
+                "ViewportEdges",
+                document,
+                include_str!("ViewportEdges.swift"),
+            );
+        }
     }
 }
 
