@@ -255,7 +255,10 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        let pool_mask = (!self.strings.is_empty() as u8) | ((!self.code_is_empty() as u8) << 1) | ((!self.data.is_empty() as u8) << 2);");
     let _ = writeln!(w, "        w.u8(pool_mask);");
-    let _ = writeln!(w, "        if !self.strings.is_empty() {{ w.u32(self.strings.len() as u32); for s in &self.strings {{ w.string(s); }} }}");
+    let _ = writeln!(
+        w,
+        "        if !self.strings.is_empty() {{ self.strings.encode_into(&mut w); }}"
+    );
     let _ = writeln!(w, "        if !self.code_is_empty() {{ w.u32(self.code_len() as u32); match &self.code_pages {{ Some(paged) => w.extend_with(|buf| paged.write_all(buf)), None => w.bytes(&self.code) }} }}");
     let _ = writeln!(w, "        if !self.data.is_empty() {{ w.u32(self.data.len() as u32); w.bytes(&self.data); }}");
     let _ = writeln!(w, "        let mut table_count = 0u8;");
@@ -601,7 +604,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    /// Borrow the two byte pools while keeping the same hot row and string
+        r#"    /// Borrow the byte and validated string pools while keeping the same hot
     /// lookups as an owned plan. The mapping must live for the whole process.
     pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
         Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false, false)
@@ -751,7 +754,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(
         w,
-        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, lent)? }} else {{ crate::pool::Strings::default() }};"
+        "        let strings = if (pool_mask & 1) != 0 {{ crate::pool::Strings::decode_nonempty(&mut r, bytes, pools)? }} else {{ crate::pool::Strings::default() }};"
     );
     w.push_str(
         r#"        let mut deferred_code: Option<(usize, usize)> = None;
