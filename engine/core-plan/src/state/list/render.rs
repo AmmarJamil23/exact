@@ -162,7 +162,11 @@ impl List {
         // Only inputs read exclusively by captured checks can bypass the subtree.
         let style = window.style.and_then(|style| {
             let cell = if reads.is_empty() {
-                Some(usize::MAX)
+                match style.reads.len() {
+                    0 => None,
+                    1 => style.reads.iter().next().copied(),
+                    _ => Some(usize::MAX),
+                }
             } else {
                 let cell = style.reads.difference(&reads).next().copied();
                 reads.extend(&style.reads);

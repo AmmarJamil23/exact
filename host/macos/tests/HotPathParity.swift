@@ -1068,6 +1068,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
       let (expectedParent, rawFrame, absOrigin, _) = host.placement(id, in: snap)
       var expectedFrame = PixelGrid(scale: host.textScale).snapRect(rawFrame, origin: absOrigin)
       if let document = expectedParent as? FlippedDocumentView {
+        expectedFrame.origin.x += document.bounds.minX
         expectedFrame.origin.y += document.bounds.minY
       }
       precondition(view.superview === expectedParent, "\(label): wrong superview for \(id)")
