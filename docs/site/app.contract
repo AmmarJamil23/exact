@@ -83,6 +83,16 @@ routes nav:
   elements "/docs/reference/elements" render=build
   controls "/docs/reference/controls" render=build
   webBuild "/docs/reference/web" render=build
+  appManifest "/docs/reference/app-json" render=build
+  docsReferenceAppJsonIdentityAndInstall "/docs/reference/app-json/identity-and-install" render=build
+  docsReferenceAppJsonSystemIntegration "/docs/reference/app-json/system-integration" render=build
+  docsReferenceAppJsonPackagesAndModules "/docs/reference/app-json/packages-and-modules" render=build
+  docsReferenceAppJsonModuleCapabilities "/docs/reference/app-json/module-capabilities" render=build
+  docsReferenceAppJsonGrantLines "/docs/reference/app-json/grant-lines" render=build
+  docsReferenceAppJsonDeviceGrants "/docs/reference/app-json/device-grants" render=build
+  docsReferenceAppJsonDataBuildAndRun "/docs/reference/app-json/data-build-and-run" render=build
+  docsReferenceAppJsonHostsAndRelease "/docs/reference/app-json/hosts-and-release" render=build
+  docsReferenceAppJsonStaticWebBuild "/docs/reference/app-json/static-web-build" render=build
   gameInput "/docs/reference/game-input" render=build
   replay "/docs/reference/replay" render=build
   security "/docs/reference/security" render=build

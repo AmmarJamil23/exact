@@ -52,6 +52,7 @@ A step finds a node by its `testId`. Give each control and each value you check 
 | `clock data`, `clock settle`, `clock +5000` | Lands replies, ends transitions, or moves virtual time forward in milliseconds. |
 | `at "/notes/1"`, `before data` | Launch lines, first in a test: open at a URL, and stop before the first data lands. |
 | `expect text "id" == "…"` | Checks the text the node shows. |
+| `expect name "id" == "…"` | Checks a control’s full accessible name in the hostless scene. Supply its test ID and a nonblank name. |
 | `expect tree has "id"`, `expect tree missing "id"` | Checks that the node is or is not on screen. |
 | `expect state name == value` | Checks a state, derive or resource. `>=` and `<=` also work. |
 | `expect disabled "id"`, `expect enabled "id"` | Checks a control's `disabled`. |

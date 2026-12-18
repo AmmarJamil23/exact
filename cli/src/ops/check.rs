@@ -358,6 +358,12 @@ pub(super) fn check_source(
             }
         }
         let engine_admitted = error_count == 0;
+        if !is_origin {
+            if let Some(diagnostic) = admit::app_grants(&ctx) {
+                findings.push(diagnostic);
+                error_count += 1;
+            }
+        }
         let previous = findings.len();
         let mut refuse = |message: String, key: Option<String>, hint: Option<String>, sites| {
             let ranges = admit::refusal_ranges(&ctx, key.as_deref(), &sites);
@@ -381,6 +387,14 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
+            for issue in exact_core_link::android_style_refusals(&plan) {
+                refuse(
+                    issue.message,
+                    Some(issue.key),
+                    Some(issue.repair),
+                    issue.sites,
+                );
+            }
             if exact_core_plan::any_command(&plan, admit::element_reveal) {
                 refuse(
                     "Android does not support `scrollIntoView(id)` for elements.".into(),

@@ -24,6 +24,7 @@ paths = [
   "toolchain/guides/store.md",
   "cli/REFERENCE.md",
   "diag/REFERENCE.md",
+  "contract/reference/APP-JSON.md",
   "contract/reference/docs/contract-grammar.md",
   "contract/reference/CARD.md",
   "security-philosophy.md",

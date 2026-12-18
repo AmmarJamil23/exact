@@ -161,6 +161,39 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            Seed {
+                edit: Some(("justify-self:stretch;", "justify-self:normal;")),
+                ..same(
+                    "positioned-table-fit",
+                    simple(
+                        r#"<style>.box::before {content:'';display:block;width:10px;height:20px}</style>"#,
+                        r#"<div style="width:40px;height:40px;position:relative"><div id="t" class="box" style="display:table;position:absolute;inset:5px;justify-self:stretch" data-expected-width="30" data-expected-height="20"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("border-spacing:2px 2px;", "border-spacing:0;")),
+                ..same(
+                    "missing-outer-cell-spacing",
+                    simple(
+                        "",
+                        r#"<table id="t" data-expected-width="6"><tr><td data-offset-x="2"></td></tr></table>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("display:table;", "display:block;")),
+                ..same(
+                    "table-fills-parent",
+                    simple(
+                        "",
+                        r#"<div style="width:120px"><div id="t" style="display:table" data-expected-width="51"><div style="width:51px"></div></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "vertical-line-overflow",
                 simple(

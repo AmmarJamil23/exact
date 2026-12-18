@@ -92,6 +92,10 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestPreference {
+        name: String,
+        value: String,
+    },
     /// Read the next deadline without advancing the authored test's clock.
     TestDeadline,
     /// Advance through the next release or the end of the authored interval.
@@ -109,6 +113,7 @@ pub enum Op {
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    TestName(String),
     TestFocus(String),
     DragOffer(String),
     Show(Option<String>),
@@ -126,6 +131,9 @@ pub enum Op {
     TakeCancelled,
     TakeRevision,
     Resize(Viewport),
+    /// Set the authored size and optional top, right, bottom and left insets.
+    /// The host preference supplies the font size.
+    TestViewport(Viewport, Option<[f32; 4]>),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
@@ -291,6 +299,7 @@ pub enum Answer {
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
+    TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),

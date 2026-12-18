@@ -160,6 +160,9 @@ mod field {
         fn replace(&self, [a, z]: [i32; 2], value: &str) {
             match self {
                 Self::Line(text) => {
+                    if history::commit(text, [a, z], value) {
+                        return;
+                    }
                     // Keep PRIMARY on X11 by moving a live selection onto the
                     // inserted text before removing the original characters.
                     let max = text.max_length();
@@ -224,6 +227,7 @@ mod field {
             };
             if !field.focus()
                 || !valid()
+                || field.source() != source
                 || !self
                     .editors
                     .focused(&window)
@@ -231,16 +235,25 @@ mod field {
             {
                 return;
             }
-            if let Some((range, value)) = change.replace {
+            if let Some(replace) = change.replace {
                 self.applying.set(true);
-                field.replace(range, value);
+                field.replace(replace.range, replace.value);
                 self.applying.set(false);
                 let current = field.source();
+                let matched = replace.matches(&source, &current);
                 if current != source {
                     edit.publish(current.into());
                 }
+                // Native filters can change the result. Never retry an edit
+                // or select offsets computed for a different string.
+                if !matched {
+                    return;
+                }
             }
             field.select(change.selection);
+            if let Field::Line(text) = &field {
+                history::selection(text, &edit);
+            }
             scroll::reveal(&self.widget, false);
         }
     }
@@ -259,8 +272,23 @@ mod field {
         Some(count)
     }
 
+    struct Replacement<'a> {
+        range: [i32; 2],
+        bytes: std::ops::Range<usize>,
+        value: &'a str,
+    }
+
+    impl Replacement<'_> {
+        fn matches(&self, source: &str, actual: &str) -> bool {
+            actual
+                .strip_prefix(&source[..self.bytes.start])
+                .and_then(|s| s.strip_suffix(&source[self.bytes.end..]))
+                == Some(self.value)
+        }
+    }
+
     struct Change<'a> {
-        replace: Option<([i32; 2], &'a str)>,
+        replace: Option<Replacement<'a>>,
         selection: [i32; 2],
     }
 
@@ -322,7 +350,11 @@ mod field {
                         }
                     }
                     if source[start..end] != **text {
-                        replace = Some(([a, z], text.as_str()));
+                        replace = Some(Replacement {
+                            range: [a, z],
+                            bytes: start..end,
+                            value: text,
+                        });
                     }
                     match mode {
                         ReplacementSelection::Select => [a, after],

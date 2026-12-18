@@ -922,8 +922,33 @@ Exercise these cases at 900, 912, 914 and 916 in
 `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
 On scrollbar release, resolve a pending end once, without first
 restoring the thumb.
-A bounds jump during mouse-up is part of the release. Dragging away
-before mouse-up cancels the pending end.
+AppKit can deliver the last drag on mouse-up. Accept that movement
+when the scroller still reports its knob and the pointer moved along
+the held axis since the last displayed position. Dragging away cancels
+the pending end. A bounds jump with a stationary pointer, movement
+across the track or movement after the knob was released cannot do so.
+
+Keep the scrollbar that AppKit identifies as held for the drag.
+If neither scroller reports its knob, use the first movement of the
+clip outside layout. Apply the one-point end tolerance only along
+that axis. The listener selects the reported offset and maximum.
+Changing it cannot move the other scrollbar. During layout keep
+the displayed origin and preserve a held end until release.
+
+In the same AppKit check, give a 220 by 40 document 80 points of
+horizontal travel and 20 of vertical travel through safe insets.
+Switch listeners before mouse-up at (80, 6) and (28, 20). Repeat
+one point from the other end. Keep both coordinates and deliver one
+completion on the new axis. Also add the vertical insets during a
+horizontal drag. Extending the right inset by 14 points moves a held
+end from 80 to 94 at release. Dragging back to 45 takes precedence.
+
+Compare the native scrollers of an ordinary AppKit scroll view and
+the scene in a 400 by 300 pane. Use a 396 by 290 document with travel
+only from safe insets. Queue the drag and release together. On each
+axis, drag both ways within the track and past each end. Match the
+native clip position on both axes and deliver one completion at the
+final offset.
 
 For a list with `scrollFollowEnd=true`, carry the index’s end tolerance
 with the count and keyed displacement in the displayed frame. Zero
@@ -1363,6 +1388,16 @@ threads of the split. The timer includes the worker acknowledgement and
 stops only when the label matches and the whole native row is visible.
 The inbox checks for 72 points on either side of that row where the
 document and viewport allow two more rows.
+Count view creation and recycling across each entire burst, including
+worker refills between keys. Each burst must create zero views. Core
+keeps the available row slots during nearest reveals (LLP 1190 C10).
+Keep key deadlines fixed to measure lateness.
+
+The sweep samples coverage before each of 400 clip movements at 60 Hz.
+If a scroll tick is late by a full period, record the delay and resume
+the schedule from that tick. Replaying missed ticks in one run-loop
+turn would measure multiple positions before AppKit can apply a reply.
+Keep every sample and require zero gaps.
 The separate scroll traces move the native clip view by 12 points
 at 120 Hz and by 54 points in bursts of eight. A posted report can include a
 settle. Percent CPU includes the worker and main thread during each paced
