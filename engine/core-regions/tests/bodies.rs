@@ -80,46 +80,42 @@ fn a_body_is_kept_only_after_its_first_use_and_then_reused() {
     let code: Vec<_> = (0..1000).map(|i| body(i, i % 7)).collect();
     let (plan, ranges) = pack(&code);
     let live = counted().1;
-    let bodies = Bodies::new(&plan, lower, ranges.iter().copied()).unwrap();
+    let bodies = Bodies::new(lower);
     assert_eq!(counted().1 - live, 0, "boot keeps no steps");
-    let first = bodies.get(41, &code[41]).unwrap();
+    let first = bodies.resolve(&plan, ranges[41]).unwrap();
     assert!(same(&first, &lower(&code[41]).unwrap()));
     // The table holds the one other reference.
     assert_eq!(Rc::strong_count(&first), 2);
     let live = counted().1;
-    let again = bodies.get(41, &code[41]).unwrap();
+    let again = bodies.resolve(&plan, ranges[41]).unwrap();
     assert!(Rc::ptr_eq(&first, &again));
     assert_eq!(counted().1 - live, 0, "a second run lowers nothing");
 }
 
 #[test]
-fn a_malformed_body_that_never_runs_is_still_refused_at_boot() {
+fn a_malformed_body_is_refused_and_missing_lowerer_fails() {
     let mut code: Vec<_> = (0..100).map(|i| body(i, 1)).collect();
     code[99] = vec![0xff];
     let (plan, ranges) = pack(&code);
-    assert!(Bodies::new(&plan, lower, ranges.iter().copied()).is_err());
+    let bodies = Bodies::new(lower);
+    assert!(bodies.resolve(&plan, ranges[99]).is_err());
     code[99] = vec![Opcode::Jump as u8, 0, 0, 0, 0];
     let (plan, ranges) = pack(&code);
-    assert!(Bodies::new(&plan, lower, ranges.iter().copied()).is_err());
-    assert!(Bodies::default().get(0, &code[0]).is_err());
+    assert!(bodies.resolve(&plan, ranges[99]).is_err());
+    assert!(Bodies::default().resolve(&plan, ranges[0]).is_err());
 }
 
 #[test]
 fn boot_of_fifty_thousand_arguments_and_a_thousand_actions_keeps_no_steps() {
     let args: Vec<_> = (0..50_000).map(|i| body(i, i % 5)).collect();
     let actions: Vec<_> = (0..1000).map(|i| body(i, 40)).collect();
-    let (arg_plan, arg_ranges) = pack(&args);
-    let (act_plan, act_ranges) = pack(&actions);
     let all = || args.iter().chain(&actions).map(Vec::as_slice);
     let ((calls, live), at) = (counted(), Instant::now());
     let eager = all().map(lower).collect::<Result<Vec<_>, _>>().unwrap();
     let eager_cost = (counted().0 - calls, counted().1 - live, at.elapsed());
     drop(eager);
     let ((calls, live), at) = (counted(), Instant::now());
-    let lazy = (
-        Bodies::new(&arg_plan, lower, arg_ranges.iter().copied()).unwrap(),
-        Bodies::new(&act_plan, lower, act_ranges.iter().copied()).unwrap(),
-    );
+    let lazy = (Bodies::new(lower), Bodies::new(lower));
     let lazy_cost = (counted().0 - calls, counted().1 - live, at.elapsed());
     eprintln!("eager (allocations, retained bytes, time): {eager_cost:?}");
     eprintln!("lazy  (allocations, retained bytes, time): {lazy_cost:?}");
@@ -135,11 +131,13 @@ fn counting(bytes: &[u8]) -> Result<Vec<Step>, String> {
 }
 
 #[test]
-fn rows_sharing_one_code_range_check_it_once_and_a_bad_one_is_still_refused() {
+fn rows_sharing_one_code_range_lower_it_once_and_a_bad_one_is_still_refused() {
     let (plan, ranges) = pack(&[body(7, 3), body(8, 1), vec![0xff]]);
     let (shared, other, bad) = (ranges[0], ranges[1], ranges[2]);
-    let rows = (0..1000).map(|_| shared).chain([other]);
-    Bodies::new(&plan, counting, rows.clone()).unwrap();
+    let bodies = Bodies::new(counting);
+    for span in (0..1000).map(|_| shared).chain([other]) {
+        bodies.resolve(&plan, span).unwrap();
+    }
     assert_eq!(LOWERED.load(std::sync::atomic::Ordering::Relaxed), 2);
-    assert!(Bodies::new(&plan, counting, rows.chain((0..1000).map(|_| bad))).is_err());
+    assert!(bodies.resolve(&plan, bad).is_err());
 }

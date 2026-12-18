@@ -194,7 +194,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     // Owned slots live in their instances. A settled derive defines one cell
     // even when it aliases a slot, while an at-read body defines none.
     let roots = p.slots.iter().filter(|s| s.owner.is_none()).count();
-    let settled = p.derives.iter().filter(|d| !d.unsettled).count();
+    let (settled, settled_len) = p
+        .derives
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| !d.unsettled)
+        .fold((0, 0), |(n, _), (i, _)| (n + 1, i + 1));
     core.reserve_cells(roots + settled + resource_slots + mutations * 2)
         .map_err(|e| format!("{e:?}"))?;
     #[cfg(exact_localized)]
@@ -204,6 +209,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         locale: locale::Device::launch(p, &mut host_facts),
         #[cfg(not(exact_core_no_std))]
         settings: admitted.settings.clone(),
+        plan: Some(plan.clone()),
         settled_ms: now_ms,
         now_ms,
         routes,
@@ -212,9 +218,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         run: Some(evaluator),
         theme: links.theme,
         columns: links.selected_columns::<SELECT>(),
-        derives: vec![None; p.derives.len()],
+        derives: vec![None; settled_len],
         mutation_start: p.slots.len() + resource_slots,
-        graph: Bindings::new(p.slots.len() + p.derives.len() + resource_slots + mutations * 2),
+        graph: Bindings::new(p.slots.len() + settled + resource_slots + mutations * 2),
+        bodies: Bodies::new(lower),
         order_members: !dependent_joins.is_empty(),
         schedule: DATA && SELECT & crate::SCHEDULED != 0 && links.data.is_some_and(|d| d.schedule),
         geometry: geometry::Samples::new(p, links.data.and_then(|d| d.geometry))?,
@@ -282,18 +289,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .map_or_else(BTreeMap::new, |device| device.initial(p));
     #[cfg(not(exact_localized))]
     let changes = BTreeMap::new();
-    for (i, row) in p.derives.iter().enumerate().filter(|(_, r)| r.unsettled) {
-        let steps = lower(&p.code_at(row.body))?;
-        if row.owner.is_none() {
-            state.executable.insert(i as u32, steps.into());
-            continue;
-        }
-        state.arm_programs.get_or_insert_with(|| ArmPrograms {
-            plan: plan.clone(),
-            lower,
-            bodies: Default::default(),
-        });
-    }
     for g in &p.route_guards {
         let steps = lower(&p.code_at(g.predicate))?;
         let resources: Vec<usize> = p
@@ -438,15 +433,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         } else {
             let name = p.str(row.name);
-            let mut body = lower(&p.code_at(row.body))?;
+            let code_bytes = p.code_at(row.body);
+            let mut body = lower(&code_bytes)?;
             let mut image = Image::<DATA>::new(state, &changes);
             image.questions = Some(questions);
             if state.order_members {
                 image.deriving = index as u32;
             }
-            if const { DATA && SELECT & crate::PAGINATED != 0 } {
-                append::lengths(p, &p.code_at(row.body), &mut body, image.deriving);
-            }
+            let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
+                && append::lengths(p, &code_bytes, &mut body, image.deriving);
             let value =
                 evaluator(&body, p, &mut image).map_err(|e| format!("derive {name}: {e:?}"))?;
             if !value.conforms(p, row.ty) {
@@ -463,11 +458,18 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     .source(core, value)
                     .map_err(|e| format!("{e:?}"))?,
             );
-            state.graph.subscribe(Binding {
-                target: Destination::Derive(slot, row.ty, DerivesId(index as u32)),
-                body,
-                reads,
-            });
+            if !reads.is_empty() {
+                if patched {
+                    state
+                        .patched_bodies
+                        .insert(state.graph.bindings.len(), body.into());
+                }
+                state.graph.subscribe(Binding {
+                    target: Destination::Derive(slot, row.ty, DerivesId(index as u32)),
+                    body: (),
+                    reads,
+                });
+            }
             Derived { slot, alias: None }
         };
         state.derives[index] = Some(derived);
@@ -566,7 +568,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
         state.graph.slots[i].value = value;
     }
-    state.actions = Bodies::new(p, lower, p.actions.iter().map(|row| row.body))?;
     if const { SELECT & crate::TIMERS != 0 } {
         timers::init::<DATA>(p, lower, &mut state, &questions)?;
     }
@@ -739,22 +740,21 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             if paint && crate::literal_value(p, &b).is_some() {
                 continue;
             }
-            let mut body = lower(&p.code_at(b.expr))?;
+            let code_bytes = p.code_at(b.expr);
+            let mut body = lower(&code_bytes)?;
             let mut image = Image::<DATA>::new(&state, &changes);
-            if const { DATA && SELECT & crate::PAGINATED != 0 } {
-                append::lengths(p, &p.code_at(b.expr), &mut body, image.deriving);
-            }
+            let patched = const { DATA && SELECT & crate::PAGINATED != 0 }
+                && append::lengths(p, &code_bytes, &mut body, image.deriving);
             image.questions = Some(&questions);
             let value = match evaluator(&body, p, &mut image) {
                 Err(e) if e.refused() && field.unsets_on_refusal() => None,
                 v => Some(v.map_err(|e| format!("binding {}: {e:?}", index.0))?),
             };
+            let patched_body = patched.then(|| alloc::rc::Rc::<[Step]>::from(body));
             journal.append(&mut image.journal);
             let forms = if SELECT & crate::BOUND_STYLE != 0
                 && (paint || matches!(field, Field::Style(..)))
-                && crate::code::Scan::default()
-                    .literal(&p.code_at(b.expr))
-                    .is_err()
+                && crate::code::Scan::default().literal(&code_bytes).is_err()
             {
                 Some(
                     links
@@ -773,7 +773,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             };
             field.push_binding(
                 &mut bindings,
-                (field, value, body, image.reads, forms, index),
+                (field, value, patched_body, image.reads, forms, index),
             );
         }
         fields.push(bindings);
@@ -791,7 +791,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 .then(|| crate::sites::literal_prop(p, &node, crate::vocab::PropId::Type))
                 .flatten();
             mounted.mount(p, site, id, control)?;
-            for (field, value, body, reads, forms, binding) in bindings.drain(..) {
+            for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
                     let view = index as u32 + 1;
                     forms.publish(
@@ -804,7 +804,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                         &mut journal,
                         view,
                     )?;
-                    Destination::Style(site, field, forms, view, binding)
+                    Destination::Style(Box::new(StyleTarget(site, field, forms, view, binding)))
                 } else {
                     let value = match links.theme {
                         Some(t) => value.map(|v| (t.themed)(p, field, v)),
@@ -829,9 +829,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     Destination::Property(site, field, binding)
                 };
                 if !reads.is_empty() {
+                    if let Some(body) = patched_body {
+                        state
+                            .patched_bodies
+                            .insert(state.graph.bindings.len(), body);
+                    }
                     state.graph.subscribe(Binding {
                         target,
-                        body,
+                        body: (),
                         reads,
                     });
                 }
@@ -1008,29 +1013,4 @@ fn restored_setting(plan: &Plan, state: &State, index: usize) -> Option<Value> {
     #[cfg(exact_core_no_std)]
     let _ = (plan, state, index);
     None
-}
-
-// An arm owns its unsettled derives. Keep their steps only after a frame reads them.
-// A recursive evaluation must be free to consult the cache again.
-pub(super) struct ArmPrograms {
-    plan: crate::PlanRef,
-    lower: crate::BodyLink,
-    bodies: core::cell::RefCell<BTreeMap<u32, alloc::rc::Rc<[Step]>>>,
-}
-impl ArmPrograms {
-    pub(super) fn get(&self, id: u32) -> Option<alloc::rc::Rc<[Step]>> {
-        let mut bodies = self.bodies.borrow_mut();
-        let body = match bodies.entry(id) {
-            alloc::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            alloc::collections::btree_map::Entry::Vacant(e) => {
-                let row = self
-                    .plan
-                    .derives
-                    .get(id as usize)
-                    .filter(|r| r.unsettled && r.owner.is_some())?;
-                e.insert((self.lower)(&self.plan.code_at(row.body)).ok()?.into())
-            }
-        };
-        Some(body.clone())
-    }
 }
