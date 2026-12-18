@@ -51,6 +51,7 @@ object AndroidHybridRegressionTest {
             println("Owner delivery passed")
             return
         }
+        testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
@@ -147,6 +148,27 @@ object AndroidHybridRegressionTest {
         store.setting("value", "null", 4)
         check(applied == 1)
         check(SettingsNative(preferences).setting("value", null, 4) == "null")
+    }
+
+    private fun testOwnerGateCommands() {
+        val owner = OwnerGate("commands")
+        val seen = mutableListOf<Int>()
+        val closed = CountDownLatch(1)
+        val first = Runnable { seen.add(1) }
+        try {
+            check(owner.post(first))
+            owner.execute { seen.add(2) }
+            check(owner.post { seen.add(3) })
+        } finally {
+            owner.close {
+                seen.add(4)
+                closed.countDown()
+            }
+        }
+        check(!owner.post(first))
+        check(owner.submitSync { 5 } == null)
+        check(closed.await(5, TimeUnit.SECONDS))
+        requireHybridEquals(listOf(1, 2, 3, 4), seen, "owner commands before teardown")
     }
 
     private fun testOwnerResultsBeforeDraw() {

@@ -593,6 +593,30 @@ use it to save the start of a resize. Count both views against the
 same limits. Keep the original size through intermediate widths and
 scales. Swap views on return and reuse only matching paragraphs.
 
+When both slots are free, keep the starting size and the most recent
+intermediate size. Reversing a resize by one step can then restore
+a measured paragraph. Keep both views within the same 64 paragraphs
+and 131,072 UTF-16 units. Never replace a saved edit to do this.
+
+[Resize a wrapped field](../host/windows/tests/multiline/reflow.rs)
+containing 4,096 copies of `Latin עברית كتب `. Use widths of 406,
+328 and 296 pixels at 96 DPI and 234 pixels at 144 DPI. Return to
+296, 406 and 234 at their original scales. Require zero new layouts
+and the same caret, text service hit and sampled pixels each time.
+With 65,537 units the previous step no longer fits beside the start.
+Check the same reversal at 120 DPI with a fixed clip and three
+logical widths. Require Home to reach the same offsets on return.
+
+Compare four pairs of optimized builds on Windows 11 x64 build 26300.
+Reverse build order in the middle two pairs. Per paragraph and process
+discard one sequence and keep four. Time each reversal from geometry
+invalidation through `GdiFlush`. All 80 reversals that fit finished
+sooner across English, emoji, English with Nko or Mandaic and the
+mixed paragraph above. For that paragraph the median fell from 91.0
+to 1.5 ms. Median private memory after reversal rose from 13.6 to
+18.2 MiB. Emoji fell from 40.3 to 21.3 ms, still above the 16 ms
+target. These times exclude physical input and presentation.
+
 At a fixed width and scale, use the free slots for up to two recent
 views of long paragraphs. Keep them through moves within a paragraph
 and through short rows. A jump to an identical copy can keep the same
@@ -864,6 +888,11 @@ different font at every character. Schedule distinct and repeating
 labels alike. Keep font reuse and shorter searches independent of
 scheduling. A digit alone cannot enable either.
 
+Use the worker from 256 units in the Nko and Mandaic blocks combined
+(U+07C0–07FF and U+0840–085F). Count these units even in a shorter
+paragraph. A single run can take longer to measure than a frame.
+This count changes only where the paragraph is measured.
+
 [Check the threshold](../host/windows/tests/multiline/reflow/dense.rs)
 with 4,093 letters and a supplementary character. Type X, undo before
 the new text appears, then redo. Require the original text and caret on
@@ -877,6 +906,19 @@ two pairs. Across the 176 comparisons, moving the cutoff from 8,192
 to 4,096 cut median dispatch time from 23.79 to 0.05 ms and time
 through `GdiFlush` from 23.79 to 11.36 ms. The worker can measure
 both edits together.
+
+For Nko and Mandaic on Windows 11 x64 build 26300, compare four pairs
+of optimized builds at 96 and 192 DPI. Reverse order in pairs two and
+three. At the end of each paragraph, type W alone, then W and X
+together. Ask for paint after each key. Discard one warmup and keep
+three trials of each edit per scale. All 192 paired two-key edits in
+eight affected paragraphs finished sooner through `GdiFlush`.
+
+With 128 copies of `ߞߊ߲ `, the median for two keys fell from 17.12
+to 7.56 ms through flush. With 370 copies of `City ࡌࡀࡍࡃࡀ `, median
+time on the window thread fell from 80.42 to 0.13 ms. Time through
+flush fell from 80.42 to 36.20 ms, still above the 16 ms goal.
+These times exclude keyboard hardware and display refresh.
 
 The handoff can cost time for a single edit. At 96 DPI in a paragraph
 of 4,097 English units, median time through flush rose from 0.89 to

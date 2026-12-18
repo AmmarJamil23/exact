@@ -3,13 +3,7 @@
 struct MacInspectorReader {
   private var held: (visit: UInt64, generation: UInt32, distance: CGFloat)?
 
-  @MainActor mutating func beforeResize(
-    _ scroll: SceneScrollView, document: CGSize, pane: CGSize?
-  ) -> CGFloat? {
-    guard let pane, pane.width != scroll.bounds.width else {
-      if held != nil && document != scroll.flippedDoc.frame.size { held = nil }
-      return nil
-    }
+  @MainActor mutating func beforeResize(_ scroll: SceneScrollView) -> CGFloat? {
     let prior = held
     held = nil
     let clip = scroll.contentView
