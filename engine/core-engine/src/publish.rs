@@ -322,16 +322,11 @@ where
             let sides = &projection.tables.sides;
             // The projection has already resolved each scroll selector within its visit.
             let bars = sides.entries.values().filter_map(|(entry, _)| {
-                if entry.modal_group == 0
-                    || entry.presentation == exact_scene::Presentation::FullScreen as u32
-                {
-                    return None;
-                }
                 let slot = numbers.resolve(&reader, entry.node)?;
                 let bar = sides
                     .chrome
                     .get(&u64::from(entry.node))
-                    .and_then(|(bar, _)| crate::native::sheet_scroll_bar(bar));
+                    .and_then(|(bar, _)| crate::native::content_scroll_bar(bar));
                 Some((slot, bar))
             });
             let next_covered: alloc::collections::BTreeSet<exact_core::SlotId> = sides

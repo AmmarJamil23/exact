@@ -172,6 +172,7 @@ fn advance(
     match kind {
         SpanUnit::Character => return store.span_characters(point, count, expand),
         SpanUnit::Word => return store.span_words(point, count, expand),
+        SpanUnit::Line => return store.span_lines(point, count, expand),
         _ => {}
     }
     let mut moved = 0;

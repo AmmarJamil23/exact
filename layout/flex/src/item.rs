@@ -58,11 +58,17 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    // Horizontal line baselines progress downwards, even when the
-    // container's inline direction runs from bottom to top.
-    pub fn baseline_at_end(&self, c: &Container) -> bool {
+    /// `None` excludes the item from sharing. `Some(true)` measures from the cross end.
+    pub fn baseline_group(&self, c: &Container) -> Option<bool> {
+        if !matches!(self.align, AlignItems::Baseline | AlignItems::LastBaseline)
+            || c.sides(1 - c.main).into_iter().any(|side| self.auto[side])
+        {
+            return None;
+        }
+        // Horizontal line baselines progress downwards, even when the
+        // container's inline direction runs from bottom to top.
         let reversed = c.main == 1 && vertical(c.writing) && c.writing.direction == Direction::Rtl;
-        (self.align == AlignItems::LastBaseline) ^ reversed
+        Some((self.align == AlignItems::LastBaseline) ^ reversed)
     }
 
     pub fn cross_baseline(&self, c: &Container, writing: Writing, lines: Baselines) -> U {

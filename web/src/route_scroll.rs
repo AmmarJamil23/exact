@@ -16,12 +16,9 @@ fn item_key(plan: &Plan, code: Code) -> bool {
 }
 
 fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
-    projection(plan, code, op, arg).is_some_and(|load| {
-        load.op == Opcode::LoadSlot
-            && plan
-                .router
-                .is_some_and(|id| load.args[0] == u64::from(id.0))
-    })
+    let router = plan.router.map(|id| u64::from(id.0));
+    projection(plan, code, op, arg)
+        .is_some_and(|load| load.op == Opcode::LoadSlot && Some(load.args[0]) == router)
 }
 
 fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
@@ -263,6 +260,7 @@ pub(crate) fn scroll_session(
     private: bool,
     (keep_rows, document_window): (bool, bool),
 ) -> Result<String, String> {
+    use crate::projection::nodes::{disposition, Disposition::Element, SVG};
     use crate::routes::select_template;
     const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:/*frame-record{*/routeOwner(node)/*}else{*/null/*}frame-record*/}";
     let split = crate::routes::split::selected(plan);
@@ -321,15 +319,8 @@ pub(crate) fn scroll_session(
     let runtime = select_template(&runtime, "scroll-task", task);
     let svg = plan.nodes.iter().enumerate().any(|(site, node)| {
         crate::routes::split::pane(plan, site)
-            && exact_kernel_style::NodeType::from_wire(node.node_type).is_some_and(|kind| {
-                matches!(
-                    crate::projection::nodes::disposition(kind),
-                    crate::projection::nodes::Disposition::Element(
-                        _,
-                        crate::projection::nodes::SVG
-                    )
-                )
-            })
+            && exact_kernel_style::NodeType::from_wire(node.node_type)
+                .is_some_and(|kind| matches!(disposition(kind), Element(_, SVG)))
     });
     let runtime = select_template(&runtime, "split-decl", columns);
     let runtime = select_template(&runtime, "split-top", split);
@@ -388,6 +379,8 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
     let source = select_template(&source, "private-rows", paths.is_some());
     let source = select_template(&source, "shell-travel", shell_travel);
     let source = select_template(&source, "route-scroll", !kinds.is_empty());
+    let repeats = plan.regions.iter().any(|row| row.kind == RegionKind::Each);
+    let source = select_template(&source, "wide-lookup", single && repeats);
     let source = select_template(&source, "stack-hash", plan.facts.route_options.stack_hash);
     let source = select_template(&source, "split-decl", columns);
     let source = select_template(&source, "split-scroll-reader", split && !kinds.is_empty());
