@@ -36,21 +36,26 @@ pub(super) fn href(s: &str) -> bool {
         })
 }
 
+/// First role the selected product recognizes. Its image catalogue can differ
+/// from the one compiled into the tool inspecting the plan.
+pub fn role_token(word: &str, images: bool) -> Option<&str> {
+    word.split_ascii_whitespace().find(|token| {
+        if token.eq_ignore_ascii_case("img") || token.eq_ignore_ascii_case("image") {
+            images
+        } else {
+            catalog::ROLES
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(token))
+        }
+    })
+}
+
 /// A named value that cannot produce the first revision in this catalogue.
 #[inline(never)]
 pub(super) fn first_word(rule: Lower, word: &str) -> bool {
     use exact_core::scene_delta::StringProperty;
     match rule {
-        Lower::Property(Field::Role) => {
-            word.trim().is_empty()
-                || word.split_ascii_whitespace().any(|token| {
-                    token.eq_ignore_ascii_case("img")
-                        || token.eq_ignore_ascii_case("image")
-                        || catalog::ROLES
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case(token))
-                })
-        }
+        Lower::Property(Field::Role) => word.trim().is_empty() || role_token(word, true).is_some(),
         Lower::Property(Field::String(StringProperty::NavigationBar)) if cfg!(exact_native) => {
             exact_core::scene_delta::Properties::navigation_mode(word).is_ok()
         }

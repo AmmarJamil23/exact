@@ -240,3 +240,90 @@ fn android_link_role_keeps_its_wire_number_with_or_without_vectors() {
     assert_eq!(host.snapshot().role(node), Some(exact_scene::Role::Link));
     assert_eq!(view.nodes[&node].role, 39);
 }
+
+#[test]
+fn role_fallbacks_use_the_product_image_catalogue() {
+    let bitmap = "      image \"symbol:check\" width=24 height=24\n";
+    let svg =
+        "      svg width=24 height=24 viewBox=\"0 0 24 24\"\n        path d=\"M4 12 L20 12\"\n";
+    for (image, vector) in [(false, false), (true, false), (false, true), (true, true)] {
+        let icon = [
+            if image { bitmap } else { "" },
+            if vector { svg } else { "" },
+        ]
+        .concat();
+        for role in ["img link", "IMAGE link", "future img link", "link image"] {
+            let plan = contract::compile(&format!(
+                "component App\n  view\n    column\n{icon}      text \"Details\" role=\"{role}\" testId=\"target\"\n"
+            )).unwrap();
+            assert_eq!(exact_core_link::plan_uses_images(&plan), image);
+            assert_eq!(exact_core_link::plan_uses_vectors(&plan), vector);
+            let link = !image && !vector || role == "link image";
+            assert_eq!(
+                exact_core_link::plan_uses_link_role(&plan),
+                link,
+                "{role} {icon}"
+            );
+            if cfg!(exact_canvas_images) == image && cfg!(exact_vectors) == vector {
+                check_role(&plan.encode(), link);
+            }
+        }
+    }
+}
+
+#[test]
+fn role_overrides_only_its_own_implicit_link() {
+    for (role, link) in [
+        (r#""button""#, false),
+        (r#""button link""#, false),
+        (r#""link""#, true),
+        (r#""""#, true),
+        (r#"(active ? "button" : "")"#, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state active = true
+  view
+    link href="https://example.com" role={role} testId="target"
+      text "Details"
+"#
+        ))
+        .unwrap();
+        assert!(exact_core_link::plan_uses_hrefs(&plan));
+        assert_eq!(exact_core_link::plan_uses_link_role(&plan), link, "{role}");
+        #[cfg(all(exact_native, exact_hrefs))]
+        check_role(&plan.encode(), role == r#""link""# || role == r#""""#);
+    }
+    let mixed = contract::compile(
+        r#"component App
+  view
+    column
+      link href="https://example.com" role="button"
+        text "Button"
+      link href="https://example.org" testId="target"
+        text "Details"
+"#,
+    )
+    .unwrap();
+    assert!(exact_core_link::plan_uses_link_role(&mixed));
+    #[cfg(all(exact_native, exact_hrefs))]
+    check_role(&mixed.encode(), true);
+}
+
+fn check_role(plan: &[u8], link: bool) {
+    use exact_android::{FixedMeasure, Session};
+    use exact_engine_api::{SafeAreaInsets, Viewport};
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut view = wire::Mirror::default();
+    view.apply(&session.take_and_acknowledge_delta().unwrap());
+    let id = view.by_test_id("target").expect("mounted role");
+    let scene = session.snapshot();
+    assert_eq!(scene.role(id) == Some(exact_scene::Role::Link), link);
+    assert_eq!(view.nodes[&id].role == 39, link);
+}

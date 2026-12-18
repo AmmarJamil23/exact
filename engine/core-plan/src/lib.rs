@@ -512,7 +512,7 @@ pub use style_selection::{
     unread_style, unsupported_blocks, uses_selection_group, uses_text_selection, OffsetLink,
     OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
-pub use translate::{linked_declaration, linked_literal, names_text_style};
+pub use translate::{linked_declaration, linked_literal, names_text_style, role_token};
 mod style_selection;
 use style_selection::{binding_name, ordinal};
 pub(crate) use terminal::style as terminal_style;

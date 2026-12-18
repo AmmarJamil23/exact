@@ -594,23 +594,41 @@ pub fn plan_uses_vectors(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == svg)
 }
 
-/// Internal routes and explicit link roles need the same accessibility label as external URLs.
+/// Whether any node can publish a link role, explicitly or from a nonempty href.
 pub fn plan_uses_link_role(p: &Plan) -> bool {
+    use exact_core_plan::{closed_string_words, role_token};
     use exact_kernel_style::generated::PropId;
-    p.bindings.iter().any(|b| {
-        if b.kind != exact_plan::BindingKind::Prop {
-            return false;
-        }
-        let matches: fn(&str) -> bool = match PropId::from_wire(b.id) {
-            Some(PropId::Href) => |word| !word.is_empty(),
-            Some(PropId::AccessibilityRole) => {
-                |word| exact_scene::Role::authored(word) == Ok(Some(exact_scene::Role::Link))
+    let images = plan_uses_images(p) || plan_uses_vectors(p);
+    p.nodes.iter().any(|n| {
+        let mut href = false;
+        let mut implicit = true;
+        for id in n.bindings.iter() {
+            let b = p.binding(id);
+            if b.kind != exact_plan::BindingKind::Prop {
+                continue;
             }
-            _ => return false,
-        };
-        // A restored role may differ from every literal in the new plan.
-        let mut found = false;
-        !exact_core_plan::closed_string_words(p, &b, |word| found |= matches(word)) || found
+            match PropId::from_wire(b.id) {
+                Some(PropId::Href) => {
+                    if !closed_string_words(p, &b, |s| href |= !s.is_empty()) {
+                        href = true;
+                    }
+                }
+                Some(PropId::AccessibilityRole) => {
+                    implicit = false;
+                    let mut link = false;
+                    let closed = closed_string_words(p, &b, |s| match role_token(s, images) {
+                        Some(t) => link |= t.eq_ignore_ascii_case("link"),
+                        None => implicit = true,
+                    });
+                    // Restored state, fetched data and open expressions can supply other roles.
+                    if !closed || link {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        href && implicit
     })
 }
 
