@@ -200,7 +200,12 @@ fn scroll_coalesce_publishes_each_refill_before_the_next_wheel_pair() {
 fn scroll_coalesce_checks_the_entire_tail_before_publication() {
     let target = Target::new(4, 7, 1);
     let (record, value) = scroll_observation(1, 1, target, 20., 900., true);
+    let mut stale = moved(8, 20);
+    if let Event::Shown { revision, .. } = &mut stale {
+        *revision -= 1;
+    }
     for edge in [
+        stale,
         Event::Press { node: 7 },
         Event::Observed { record, value },
         wheel(target, 4, TICK),

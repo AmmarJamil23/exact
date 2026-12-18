@@ -231,6 +231,23 @@ fn refused(source: &str) {
 }
 
 #[test]
+fn a_release_that_navigates_owns_the_step() {
+    let source = SWIPE
+        .replace("component App:", "  other \"/other\"\ncomponent App:")
+        .replace("count = count + 1", r#"nav = go(nav, "/other")"#);
+    let (mut host, target, visit) = mounted(&source);
+    for phase in ["began", "ended"] {
+        let sample = format!("1,2,0.4,{phase},back");
+        assert_eq!(
+            host.engine
+                .history_swipe(target, visit, &sample, &mut vec![]),
+            Verdict::Accepted
+        );
+    }
+    assert_eq!(host.engine.url(), "/other");
+}
+
+#[test]
 fn refused_swipe_does_not_navigate() {
     refused(&SWIPE.replace("count = count + 1", "nav = go(nav, bad)"));
 }
