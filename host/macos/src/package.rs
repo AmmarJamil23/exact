@@ -38,7 +38,7 @@ pub(super) fn private_stage(dir: &Path, prefix: &str) -> Result<tempfile::TempDi
         .map_err(|e| format!("stage artifacts in {}: {e}", dir.display()))
 }
 
-fn checked(cmd: &mut Command, op: &str) -> Result<Output, String> {
+pub(super) fn checked(cmd: &mut Command, op: &str) -> Result<Output, String> {
     let output = cmd
         .stdin(Stdio::null())
         .output()

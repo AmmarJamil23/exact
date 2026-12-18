@@ -3,6 +3,10 @@ use windows::Win32::{
     Graphics::DirectWrite::{DWRITE_FONT_METRICS1, DWRITE_GLYPH_OFFSET},
 };
 
+pub(super) fn can_sample(runs: usize, glyphs: usize, next: usize) -> bool {
+    runs < 512 && glyphs.saturating_add(next) <= 2048
+}
+
 /// Rows the run can touch, clipped to the field.
 pub(super) fn vertical(
     baseline: f32,

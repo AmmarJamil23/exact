@@ -106,6 +106,14 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+An identical replacement still places the caret at the end of the
+range. End the current undo group and forget the column saved for
+vertical movement. Keep Redo and leave tracked text ranges intact.
+[Set the same value](../host/windows/editor/tests/tsf.rs) between
+two Backspaces at different positions. Undo each separately and
+check the range between them. In a [text service write](../host/windows/tests/multiline/reflow/composition.rs),
+replace 京 with itself. The next Down Arrow must follow the new caret.
+
 A text service can set the final selection after replacing text or
 ending composition. At the end of its write lock, save the range and
 active end for Redo on the last edit committed in that lock. A service
@@ -379,6 +387,11 @@ position of the cluster at the upper left of the field. If wrapping,
 scale or fonts change, put the row containing that position at the
 top when space permits. Keep the original position through successive
 resizes to avoid drifting backward by part of a row each time.
+[Move the window](../host/windows/tests/multiline/reflow.rs) after
+scrolling away from the caret. Narrow the field and change scale.
+Check that the reading position still has a text service hit while
+the caret is clipped. Select the caret again and compare its rectangle
+with a fresh layout at each scale.
 
 Keep wheel turns in order while waiting for new rows, including across
 a font change. Apply each turn once at the new line height. Limit each
@@ -639,6 +652,35 @@ layouts. Keep the caret and screen geometry live. Discard saved
 pixels on selection, composition, a palette change or a change of
 drawing target. A failed copy leaves the editor free to paint again.
 
+A shorter paragraph can also cost more to paint than to measure.
+After an edit, allow one locally measured paragraph that wraps past
+the bottom of the field to use the same history slots if its text
+can contain emoji. Check for possible emoji only to decide what to
+save. Reuse still requires the same text, effects and positioned
+layouts. Keep the bitmap and layout budgets and give Undo priority.
+
+[Type W, press Backspace and repeat with X](../host/windows/tests/multiline/reflow/jumps.rs)
+after 55 copies of `불🔥떡🍡호랑이🐯콩🌱`. At 96 and 144 DPI, require a
+fresh layout for each new letter. Each Backspace must restore the
+pixels, caret, selection, visible text ranges and final hit without
+measuring or painting the paragraph again.
+
+On Windows 11 x64, append a different phrase on each of eight turns
+and remove it with repeated Backspace. Compare four pairs of optimized
+builds in opposite order for the middle pairs. Use both painters at
+96 and 144 DPI and fields of 406 × 110 and 406 × 220 pixels. In three
+paragraphs with emoji, all 768 returns to the saved text finished
+sooner. Median time through the local graphics flush fell from 16.53
+to 0.12 ms. Insertion still took 17.91 ms at the median for Korean
+with emoji. Across the three samples the median paired cost of
+insertion rose by 0.05 ms.
+
+For mixed Latin, Hebrew and Arabic without emoji the median time
+to remove the phrase rose from 1.60 to 1.74 ms. Repeat with just
+that sample and plain English for 32 turns. Across 4,096 edits the
+median paired changes for each sample and direction were below
+0.01 ms. These measurements exclude delivery to the display.
+
 [Restore a field](../host/windows/tests/multiline/reflow/jumps.rs)
 with 400 repetitions of `👍👍🏾👍🏻❤️🎶🤝` through the widths above,
 then type, undo and redo. Compare every pixel, the caret, text
@@ -805,7 +847,13 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
   on system fallback. Check for cancellation at each
   lookup, including a cache hit. The sample determines only when to
   install the callback. DirectWrite still receives the whole paragraph.
-- For dense text avoid repeated scans to the end. Try ending a contiguous
+- From 512 to 1,023 UTF-16 units, shorten searches when pictures
+  and accompanying text cover at least two thirds of the paragraph.
+  Count picture units as for background layout below. Add up to one
+  Han character, kana letter, Hangul syllable or listed punctuation
+  mark per picture unit. From 1,024 units use the same density rule
+  as background layout. Scheduling stays independent of font lookup.
+- For these paragraphs avoid repeated scans to the end. Try ending a contiguous
   [MapCharacters](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_2/nf-dwrite_2-idwritefontfallback-mapcharacters) request between Han characters or before a new [pictograph](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules).
   Try 32–64, 128–160 and 512–544 units in order while the run approaches
   the cut. If a window has no such boundary, look immediately after a
@@ -817,6 +865,23 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
 
 [Compare](../host/windows/editor/tests/shaping/reference.rs) face, length, scale and carets
 with full requests. Check pixels at four scales and after font changes.
+
+In a 406 × 110 or 406 × 220 field at 96 and 144 DPI, type W then X
+after 55 copies of `불🔥떡🍡호랑이🐯콩🌱` or 80 of `さ🍣な🍡か🦊`.
+Start each turn with a fresh field. Measure each key through the local
+graphics flush. After one warm-up, run eight turns with each painter
+in four pairs of optimized builds, reversing order in the middle two.
+Compare the pixels, caret, selection bounds and visible ranges.
+
+On Windows 11 x64 all 512 keys per sample finished sooner with
+shorter searches. The 95th percentile fell from 17.58 to 11.34 ms
+for Korean and from 22.94 to 11.00 ms for Japanese. With the mixed
+600-unit [scroll sample](../host/windows/form/tests/desktop/device.rs)
+the median rose from 4.14 to 4.33 ms. With 40 copies of
+`英🇬🇧日🇯🇵韓🇰🇷米🇺🇸` the 95th percentile fell from 78.01 to
+69.49 ms. With a 256-run limit the taller field at 96 DPI still
+exceeded 16 ms. See the [repaint comparison](../host/windows/form/tests/desktop/device.rs) below.
+These times exclude key delivery and display refresh.
 
 For interactive paragraphs taller than the field or scrolled sideways
 by more than its width, [draw runs](../host/windows/editor/src/tsf/line/visible.rs)
@@ -888,8 +953,9 @@ Include brush identity and strikethrough rectangles in the comparison.
 A new decoration gets its own brush. Equal letters can have different
 colors after opening a Markdown code fence. Compare the brushes by
 identity because a selection can temporarily change their colors.
-Sample at most 256 runs including strikes and 2,048 glyphs per layout. Drop samples
-immediately. Repaint on error, incomplete samples, selection,
+[Sample](../host/windows/editor/src/tsf/line/bounds.rs) at most 512 runs
+including strikes and 2,048 glyphs per layout. Drop samples immediately.
+Repaint on error, incomplete samples, selection,
 composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
 marks, joined emoji and selections. [Scroll two rows and reverse](../host/windows/form/tests/desktop/device.rs).
@@ -899,6 +965,21 @@ words of a wrapped line. Run at 406 × 110 and 406 × 220 pixels
 with software and hardware Direct2D. Omitting either clip or reusing
 the bitmap after only the first clip must fail the taller comparison.
 Time local flush and presentation separately.
+
+Repeat the two-key test with Han and flags, holding the shorter font
+search fixed. Use heights of 198, 220 and 242 pixels. At 96 DPI in
+the 220-pixel field the 256-run limit forced a full redraw. With
+512 slots, typing W drew a 61 × 28 rectangle in 12 calls. The full
+field took 269 calls. All 128 keystrokes at this
+height and scale finished sooner. The median fell from 67.45 to
+7.15 ms and the 95th percentile from 74.39 to 9.12 ms. At 242 pixels
+the 95th percentile fell from 82.35 to 9.53 ms. The 198-pixel field
+at 96 DPI and all three heights at 144 DPI stayed under 10 ms at that
+percentile.
+
+On x64 a run and its rectangle take 80 bytes. The extra slots cost
+up to 40 KiB across the two temporary vectors. Measure glyph storage
+separately. A glyph with its advance and offset takes 16 bytes.
 
 In a 406 × 110 field, scroll one row three times, reverse one row at
 a time, then scroll three rows and reverse. At 96 and 144 DPI warm
@@ -1400,6 +1481,10 @@ while its paragraph is still wrapping. From its leading edge, move
 forward over the letter. From its trailing edge, move backward.
 Both edges belong to the same letter even where its neighbor wraps.
 Moving away from the letter can enter a different row or run.
+[While the next paragraph wraps](../host/windows/tests/multiline/reflow.rs),
+move Right over a Latin letter and require Down to wait for the rows.
+Replace the document before the measurement returns. Its late arrival
+must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
 grapheme boundaries on both sides and require one scalar. For Latin,
@@ -2044,6 +2129,31 @@ dismissal against the picker window itself.
     leaves both endpoints intact. Report the field’s read-only setting.
     Report hidden and italic as false. Return the unsupported value for
     other attributes.
+  - For [FindText](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-findtext),
+    start at the requested end of the range. Use
+    [FindStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-findstringordinal)
+    with the caller’s case preference. Return a live range at the
+    first match in that direction, or null on a miss.
+
+    For a term of length *n* in UTF-16 units, [check](../host/windows/editor/tests/tsf.rs)
+    at most the larger of 4,096 and *n* possible starts per block.
+    Overlap adjacent blocks by *n* − 1 units. This covers each start
+    once and reads each unit at most twice, even for a long phrase.
+    [Split a surrogate pair](../host/windows/form/tests/desktop/actions.rs)
+    at the first block boundary in each direction. Select and replace
+    the first match, then check both ranges after Undo.
+
+    On Windows 11 x64, time the provider in a hidden form. Put
+    `Needle` and two spaces at the start and two spaces and `Needle`
+    at the end. Between them put 32,767 copies of `Latin עברית كتب `,
+    `One only center ` and another 32,767 copies. Compare four pairs
+    of optimized builds, reversing the order for the middle two.
+    After three warmups take the 19th of 20 sorted times per search.
+    The median p95 for `Needle` forward fell from 2,376 to 7.5 µs.
+    For `needle` backward ignoring case it fell from 2,186 to 7.3 µs.
+    For a missing `Nope` it fell from 2.49 to 2.03 ms forward and
+    from 4.79 to 4.16 ms backward. These times exclude client calls
+    across processes, painting and speech.
   - For a character move, [walk the requested distance](../host/windows/editor/src/lib.rs)
     in graphemes and return the signed count reached. An endpoint or
     collapsed range can reach the document end. A nonempty range needs

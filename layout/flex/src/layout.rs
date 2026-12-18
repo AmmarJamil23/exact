@@ -436,7 +436,7 @@ impl Layout {
                     || natural_width_item(ctx.tree, ctx.arena, item.node, style))
                 && natural_height_item(ctx.tree, ctx.arena, item.node, style);
             let single_pass_row = self.c.main == 0
-                && parent.flex_wrap == FlexWrap::Nowrap
+                && matches!(parent.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
                 && self.space.fragmentainer.is_none()
                 && self.space.available[0] != Available::MinContent;
             let natural_row = single_pass_row
@@ -449,7 +449,7 @@ impl Layout {
                 && (style.min_size[0] == LengthValue::Auto || style.min_size[0].is_zero_px())
                 && style.max_size[0] == LengthValue::Auto
                 && (!item.stretch
-                    || self.c.definite[1]
+                    || (parent.flex_wrap == FlexWrap::Nowrap && self.c.definite[1])
                     || natural_height_item(ctx.tree, ctx.arena, item.node, style))
                 && !ctx
                     .tree
@@ -892,7 +892,9 @@ impl Layout {
                         if item.minimum.is_none() {
                             item.deferred = true;
                         }
-                        if item.stretch && !self.c.definite[1] {
+                        if item.stretch
+                            && !(parent.flex_wrap == FlexWrap::Nowrap && self.c.definite[1])
+                        {
                             item.natural_cross = true;
                         }
                         self.add_to_line(parent, s);

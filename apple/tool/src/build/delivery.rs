@@ -4,6 +4,63 @@ use sha2::{Digest, Sha256};
 /// The C declarations of the delivery link unit, kept beside its source.
 pub(super) const C_HEADER: &str = include_str!("../../../delivery/include/exact_delivery.h");
 
+/// AppKit embeds the matching reader in both dedicated and reusable hosts.
+pub const MACOS_PLAN_READER: &str = include_str!("../../../delivery/swift/BundlePlan.swift");
+
+/// Return the stored plan.bin bytes and the digest of the original input.
+/// Origin products ship their envelope instead of plan.bin.
+pub fn macos_plan(plan: &exact_plan::Plan, envelope: Option<&[u8]>) -> (Vec<u8>, String) {
+    if let Some(bytes) = envelope {
+        return (Vec::new(), format!("{:x}", Sha256::digest(bytes)));
+    }
+    let bytes = plan.encode();
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    #[cfg(target_os = "macos")]
+    let bytes = bundle_plan(bytes);
+    (bytes, digest)
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_plan(plan: Vec<u8>) -> Vec<u8> {
+    #[link(name = "compression")]
+    unsafe extern "C" {
+        fn compression_encode_buffer(
+            dst: *mut u8,
+            capacity: usize,
+            src: *const u8,
+            size: usize,
+            scratch: *mut std::ffi::c_void,
+            algorithm: u32,
+        ) -> usize;
+    }
+    const COMPRESSION_LZFSE: u32 = 0x801;
+    const HEADER: usize = 16;
+    if plan.len() <= HEADER + 1 || plan.len() > 512 * 1024 * 1024 {
+        return plan;
+    }
+    // The encoder returns zero if the entire payload cannot fit.
+    let mut frame = vec![0; plan.len() - 1];
+    frame[..8].copy_from_slice(b"EXACTZ1\0");
+    frame[8..HEADER].copy_from_slice(&(plan.len() as u64).to_le_bytes());
+    let payload = &mut frame[HEADER..];
+    // SAFETY: Source and destination are disjoint and valid for the specified lengths.
+    let n = unsafe {
+        compression_encode_buffer(
+            payload.as_mut_ptr(),
+            payload.len(),
+            plan.as_ptr(),
+            plan.len(),
+            std::ptr::null_mut(),
+            COMPRESSION_LZFSE,
+        )
+    };
+    if n == 0 {
+        return plan;
+    }
+    frame.truncate(HEADER + n);
+    frame
+}
+
 /// Validates `app_dir/delivery.json` when present (a build keeps the wall-clock root expiry
 /// check that launch omits), appends the delivery header and Swift host source, and returns
 /// the canonical JSON bytes to embed in the app bundle. An app without it gets nothing.
@@ -210,6 +267,13 @@ mod signed;
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keeps_the_raw_plan_when_framing_would_grow_it() {
+        let tiny: Vec<u8> = (0..32).collect();
+        assert_eq!(bundle_plan(tiny.clone()), tiny);
+    }
 
     #[test]
     fn signed_local_updates_check_the_linked_provider_and_restore_the_last_good_plan() {

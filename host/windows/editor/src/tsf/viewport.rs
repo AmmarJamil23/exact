@@ -1034,10 +1034,14 @@ impl Layout {
                     || next.paragraphs.iter().any(|q| q.layout == p.layout))
         };
         self.fits_with(None)
-            && self
-                .paragraphs
-                .iter()
-                .any(|p| matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+            && self.paragraphs.iter().any(|p| {
+                (matches!(p.text, Text::Deferred(_)) && !still_visible(p))
+                    || (!moving
+                        && self.paragraphs.len() == 1
+                        && self.wrap_width.is_some()
+                        && p.height > (self.bounds.bottom - self.bounds.top) as f32
+                        && p.text.may_have_pictures())
+            })
     }
 
     pub fn fits_with(&self, other: Option<&Self>) -> bool {

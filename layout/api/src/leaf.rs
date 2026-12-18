@@ -559,42 +559,16 @@ pub fn measure_leaf_cached(
     known: [Option<U>; 2],
     leaf_memos: &mut crate::pages::Pages<crate::fragment::LeafMemo>,
 ) -> Option<(U, U, U, Option<U>)> {
-    use crate::fragment::NO_LEAF_UNIT;
     let epoch = tree.epoch(node);
     if let Some(memo) = leaf_memos.get(&node) {
         if memo.epoch == epoch && memo.env == env {
-            match known[0] {
-                None => {
-                    if memo.min_w != NO_LEAF_UNIT
-                        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-                    {
-                        let bl = (memo.nat_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.nat_baseline));
-                        return Some((
-                            U::from_raw(memo.min_w),
-                            U::from_raw(memo.max_w),
-                            U::from_raw(memo.nat_h),
-                            bl,
-                        ));
-                    }
-                }
-                Some(w) => {
-                    if memo.last_w == w.raw()
-                        && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
-                    {
-                        let bl = (memo.last_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.last_baseline));
-                        return Some((w, w, U::from_raw(memo.last_h), bl));
-                    }
-                    if memo.min_w != NO_LEAF_UNIT
-                        && w.raw() >= memo.max_w
-                        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-                    {
-                        let bl = (memo.nat_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.nat_baseline));
-                        return Some((w, w, U::from_raw(memo.nat_h), bl));
-                    }
-                }
+            if let Some(hit) = lookup_memo(memo, known, false) {
+                return Some((
+                    hit.contributions[0].min_content,
+                    hit.contributions[0].max_content,
+                    hit.contributions[1].max_content,
+                    hit.baseline,
+                ));
             }
         }
     }
@@ -611,32 +585,13 @@ pub fn measure_leaf_cached(
     if entry.epoch != epoch || entry.env != env {
         *entry = crate::fragment::LeafMemo::empty(epoch, env);
     }
-    let bl_raw = m.baseline.map_or(NO_LEAF_UNIT, |u| u.raw());
-    let cap_raw = known[1].map_or(NO_LEAF_UNIT, |u| u.raw());
-    match known[0] {
-        None => {
-            if entry.min_w == NO_LEAF_UNIT || cap_raw == NO_LEAF_UNIT {
-                entry.min_w = m.contributions[0].min_content.raw();
-                entry.max_w = m.contributions[0].max_content.raw();
-                entry.nat_h = m.contributions[1].max_content.raw();
-                entry.nat_baseline = bl_raw;
-                entry.nat_block_cap = cap_raw;
-            }
-            Some((
-                m.contributions[0].min_content,
-                m.contributions[0].max_content,
-                m.contributions[1].max_content,
-                m.baseline,
-            ))
-        }
-        Some(w) => {
-            entry.last_w = w.raw();
-            entry.last_h = m.contributions[1].max_content.raw();
-            entry.last_baseline = bl_raw;
-            entry.last_block_cap = cap_raw;
-            Some((w, w, m.contributions[1].max_content, m.baseline))
-        }
-    }
+    record_memo(entry, known, &m);
+    Some((
+        known[0].unwrap_or(m.contributions[0].min_content),
+        known[0].unwrap_or(m.contributions[0].max_content),
+        m.contributions[1].max_content,
+        m.baseline,
+    ))
 }
 
 #[inline(never)]

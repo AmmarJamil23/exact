@@ -1,5 +1,4 @@
 use super::*;
-
 #[test]
 fn module_preview_reuses_styles_without_crossing_release_or_abi() {
     let app = contract::compile("component App:\n  view:\n    text \"Hi\"\n").unwrap();
