@@ -910,6 +910,11 @@ impl Layout {
         Ok((boxes, clipped))
     }
 
+    pub(super) fn paragraph_range(&self) -> Range<usize> {
+        let start = self.paragraphs[0].number;
+        start..start + self.paragraphs.len()
+    }
+
     pub(super) fn line_steps(
         &self,
         number: usize,

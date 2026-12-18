@@ -792,6 +792,17 @@ Hello is built on each engine by one recipe as an arm64 macOS release example (d
 
 A keyed region that is the root's only content is kept one occurrence at a time. Each occurrence keeps its identity and key, the item it rendered, the cells it read, the bytes it charged to the render's budget and the slots of its rows, in order, with each identity's position. A turn renders only the occurrences a change reaches: a changed cell through the occurrences that read it, a local write through the frame address it names, and a changed subject through each item that differs or identity that is new. While the reply's keys repeat the kept order, each key is compared with the kept key and no identity is typed or counted. An unchanged occurrence keeps its rows, evaluated bindings and receipt and is not rendered; only a reply's matching reads it after the body is decoded: not at all where the reply keeps the order and its decoder named the changed places, and otherwise as its fixture's count says below. `keyed::tree::place` takes the rows that change at the parent: the removals, the rows off one longest increasing run of old positions taken to the end, then each inserted or moved row at its index, then the updated rows by slot. A plan whose code reads an index renders whole when the order changes; an occurrence whose node count changes, a rendered row whose key is not the key of the row at its slot (an `if` flipped to an `else` of the same width), or a region beside other content at the root, renders whole. Every whole render keeps the occurrences again. Items and keys are compared by the evaluator's sign-preserving equivalence, so `+0` and `-0` differ. Which occurrences render again, move or go is decided before any nested region turns, and a nested region turns only in an occurrence that stays. The region's charge is its kept total less every superseded charge (an occurrence removed or rendered again, a nested region turned) plus the new charges, checked against the string limit once, so a turn whose final state fits is accepted. The current engine bounds each key alone and sums no charge across a region, so a reply whose keys and paths together pass 64 MiB is refused here and accepted there (`regions.difference.key-budget`): which aggregate limit both engines are to enforce is open. Kept rows are reached through the keyed region link, `KEYED_REGIONS`, which a product's generated links select only for a plan with a keyed region; a plan whose regions are all conditional links `REGIONS`, which carries none of the kept-row code, and its boot runs no scan for an index read.
 
+When every kept occurrence read the same changed cell and the subject
+stands, the ordinary renderer can take the group in place order. Skip
+collecting identities and looking up their positions. Local writes,
+nested changes and window hooks keep their usual selection and release
+order. Without prior frames or input sites, the renderer also skips
+building their removal prefixes. Fields still retire by slot. A group
+of four text rows visits zero reader identities on a shared edit and
+two on an edit read by two occurrences. Both edits build zero removal
+prefixes and give every slot its expected text
+(`stationary_text_visits_identities_only_for_partial_updates`).
+
 When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.
 Reuse literals and expressions over its own item and index proved independent

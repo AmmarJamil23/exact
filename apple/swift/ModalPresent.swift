@@ -1,5 +1,34 @@
 import UIKit
 
+#if BACK_GUARDS && !NAV_CHROME
+  extension UINavigationItem {
+    var routeBackAction: UIAction? {
+      get { backAction }
+      set { backAction = newValue }
+    }
+  }
+#endif
+
+/// Configure a newly presented UIKit sheet's detents in ascending order while keeping the
+/// route's first declared detent selected when no runtime override is active.
+@MainActor func configureSheetDetents(
+  _ sheet: UISheetPresentationController,
+  overrideDetents: [UISheetPresentationController.Detent]?,
+  declared: () -> [UISheetPresentationController.Detent]?,
+  declaredInitial: () -> UISheetPresentationController.Detent.Identifier?
+) {
+  var detents = overrideDetents ?? declared() ?? [.medium(), .large()]
+  var initial = overrideDetents == nil ? declaredInitial() : nil
+  // UIKit requires ascending heights; keep the route's first system detent selected.
+  if detents.map(\.identifier) == [.large, .medium] {
+    detents.reverse()
+    initial = initial ?? .large
+  }
+  sheet.detents = detents
+  if let initial { sheet.selectedDetentIdentifier = initial }
+  sheet.prefersGrabberVisible = detents.count > 1
+}
+
 /// Whether `host` can present a modal now: its view is in a window, it is in no presentation
 /// or dismissal, and it presents nothing. Otherwise UIKit declines the presentation and runs no
 /// completion.

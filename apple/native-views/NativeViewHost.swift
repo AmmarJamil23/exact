@@ -66,6 +66,9 @@ final class SceneNativeViewContainer: ExactNativeView {
   private let mount = NativeMount()
   var nonce: UInt64 { mount.nonce }
   var instance: ExactNativeInstance? { mount.instance }
+  #if !os(macOS)
+    func setAccessoryAdopted(_ adopted: Bool) { mount.setAccessoryAdopted(adopted, on: self) }
+  #endif
   private var measurementNonce: UInt64 = 0
   private var pendingSize: CGSize?
   private var lastIntrinsicSize = CGSize.zero

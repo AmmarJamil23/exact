@@ -922,3 +922,64 @@ fn seeded_line_ranges_follow_the_painted_wraps() -> Result<()> {
     assert!(batches[2] * 4 < times[2]);
     Ok(())
 }
+
+#[test]
+#[ignore = "compare long jumps across painted rows on a Windows desktop"]
+fn seeded_paragraph_ranges_cross_the_view() -> Result<()> {
+    use exact_windows_editor::tsf::SpanUnit;
+
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let prefix = "🦊\r\n\n".repeat(4096);
+    let first = prefix.encode_utf16().count();
+    let source = prefix + "WWWWWWWWWWWWWWWW\r\n" + &"b\n\n".repeat(4096);
+    let end = source.encode_utf16().count();
+    let mut doc = Document::new(FIELD, 1, &source).unwrap();
+    doc.select(first..first).unwrap();
+    let store = Store::multiline(hwnd, doc);
+    let _binding = Binding::focus(&store)?;
+    let jump = |rows: i32| -> Result<()> {
+        assert_eq!(store.span_lines(0, i32::MAX, false)?, (end, rows));
+        assert_eq!(store.span_lines(end, i32::MIN, false)?, (0, -rows));
+        Ok(())
+    };
+    jump(16385)?;
+    let line = Line::new()?;
+    line.paint(
+        &store,
+        RECT {
+            right: 166,
+            ..RECTANGLE
+        },
+        96,
+    )?;
+    let cut = store.span_step(first, SpanUnit::Line, true)?;
+    assert!((first + 1..first + 16).contains(&cut));
+    assert_eq!(store.span_lines(0, 8193, false)?, (cut, 8193));
+    assert_eq!(store.span_lines(end, -8193, false)?, (cut, -8193));
+    assert_eq!(store.span_lines(3, i32::MAX, true)?, (end - 1, 16385));
+    assert_eq!(store.span_lines(end - 1, 1, true)?, (end - 1, 0));
+    jump(16386)?;
+
+    let mut single = Vec::new();
+    let mut bulk = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        jump(16386)?;
+        bulk.push(start.elapsed());
+        let start = Instant::now();
+        let mut at = 0;
+        for _ in 0..16386 {
+            at = store.span_step(at, SpanUnit::Line, true)?;
+        }
+        assert_eq!(at, end);
+        single.push(start.elapsed());
+    }
+    single.sort_unstable();
+    bulk.sort_unstable();
+    println!("16385 paragraphs with one wrap, single forward {single:?}, bulk both ways {bulk:?}");
+    assert!(bulk[2] * 4 < single[2]);
+    Ok(())
+}

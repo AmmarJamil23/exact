@@ -993,6 +993,7 @@ impl SwiftHooks {
         if self.slider {
             out.push_str(super::swift_link::SLIDER_HOOKS);
         }
+        window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
         self.emit_control_hooks(out);
         if self.switch_control {
             out.push_str(&super::swift_link::switch_hooks(self.colour_scopes));
