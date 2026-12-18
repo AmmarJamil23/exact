@@ -1078,3 +1078,140 @@ fn flex_patcher_rejects_container_gap_and_align_items_edits_with_child_edit() {
         "flex container gap + align-items edit paired with child edit must match fresh"
     );
 }
+
+#[test]
+fn zero_gutter_scroll_flex_and_shrink_block_children_match_reference() {
+    struct WrapLeaf(i32, i32, i32);
+    impl MeasureLeaf for WrapLeaf {
+        fn natural_block_is_final(&self) -> bool {
+            true
+        }
+        fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+            let max_w = LayoutUnit::from_raw(self.0 * 64);
+            let min_w = LayoutUnit::from_raw(self.1 * 64);
+            let w = known[0].unwrap_or(max_w);
+            let lines = if w.raw() <= 0 {
+                2
+            } else {
+                (max_w.raw() + w.raw() - 1) / w.raw()
+            }
+            .max(1);
+            let h = known[1].unwrap_or(LayoutUnit::from_raw(lines * self.2 * 64));
+            let c0 = MinMaxSizes {
+                min_content: min_w.min(max_w),
+                max_content: max_w,
+            };
+            let c1 = MinMaxSizes {
+                min_content: h,
+                max_content: h,
+            };
+            Ok(LeafMetrics {
+                size: [w, h],
+                has_natural_size: true,
+                contributions: [c0, c1],
+                ratio: None,
+                baseline: Some(LayoutUnit::from_raw(12 * 64)),
+            })
+        }
+    }
+
+    let solve = |flex: SolverFactory| {
+        let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+        reg.flex = flex;
+        reg.register_measured_leaves();
+        let mut job = LayoutReleases::default().into_job(1, 1, SimpleTree::default(), reg);
+        job.begin_txn();
+        let scroll = job.txn_insert(
+            None,
+            BoxStyle {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Column,
+                box_sizing: BoxSizing::BorderBox,
+                size: [LengthValue::Px(260.), LengthValue::Px(120.)],
+                padding: [LengthValue::Px(8.); 4],
+                gap: [LengthValue::Px(6.); 2],
+                overflow: [Overflow::Hidden, Overflow::Auto],
+                ..Default::default()
+            },
+        );
+        for i in 0..4 {
+            let mut row_s = BoxStyle {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                flex_wrap: if i == 2 {
+                    FlexWrap::Wrap
+                } else {
+                    FlexWrap::Nowrap
+                },
+                align_items: if i == 3 {
+                    AlignItems::Stretch
+                } else {
+                    AlignItems::Center
+                },
+                gap: [LengthValue::Px(8.), LengthValue::Px(4.)],
+                ..Default::default()
+            };
+            if i == 1 {
+                row_s.position = Position::Relative;
+                row_s.inset = [
+                    LengthValue::Px(3.),
+                    LengthValue::Auto,
+                    LengthValue::Auto,
+                    LengthValue::Px(5.),
+                ];
+            }
+            let row = job.txn_insert(Some(scroll), row_s);
+            let chip = job.txn_insert(
+                Some(row),
+                BoxStyle {
+                    display: Display::Block,
+                    box_sizing: BoxSizing::BorderBox,
+                    padding: [
+                        LengthValue::Px(2.),
+                        LengthValue::Px(6.),
+                        LengthValue::Px(2.),
+                        LengthValue::Px(6.),
+                    ],
+                    ..Default::default()
+                },
+            );
+            let leaf = job.txn_insert(
+                Some(chip),
+                BoxStyle {
+                    display: Display::Block,
+                    ..Default::default()
+                },
+            );
+            job.txn_set_leaf(leaf, Some(std::rc::Rc::new(WrapLeaf(44 + i * 10, 24, 16))));
+            let grow = job.txn_insert(
+                Some(row),
+                BoxStyle {
+                    display: Display::Block,
+                    flex_grow: 1.,
+                    min_size: [LengthValue::Px(0.), LengthValue::Auto],
+                    ..Default::default()
+                },
+            );
+            job.txn_set_leaf(grow, Some(std::rc::Rc::new(WrapLeaf(180 + i * 40, 36, 18))));
+        }
+        let sp = ConstraintSpace {
+            available: [Available::Definite(px(260.)), Available::Definite(px(120.))],
+            percent_basis: [Some(px(260.)), Some(px(120.))],
+            ..Default::default()
+        };
+        let slices = LayoutCheckpoints::default();
+        let roots = [(scroll, sp, Solver::Flex)];
+        {
+            let mut task = std::pin::pin!(job.txn_revalidate_roots(&roots, &slices));
+            slices.run_to_completion(task.as_mut(), &mut Budget::new(u32::MAX))
+        }
+        .unwrap();
+        while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+        canonicalize_fragment_tree(job.arena(), job.accepted_fragment(scroll).unwrap())
+    };
+
+    assert_eq!(
+        solve(exact_layout_flex::measured_flex_factory),
+        solve(general_flex_factory)
+    );
+}

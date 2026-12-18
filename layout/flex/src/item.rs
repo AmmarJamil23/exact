@@ -970,7 +970,12 @@ fn compute_natural_width_item(
         return matches!(s.display, Display::Block | Display::Flex);
     }
     let calc = tree.calc_table();
-    if s.display != Display::Flex || s.flex_wrap != FlexWrap::Nowrap || s.gap[0].reads_basis(calc) {
+    let is_block = s.display == Display::Block;
+    if !is_block
+        && (s.display != Display::Flex
+            || s.flex_wrap != FlexWrap::Nowrap
+            || s.gap[0].reads_basis(calc))
+    {
         return false;
     }
     let mut budget = 64u16;
@@ -995,10 +1000,12 @@ fn natural_width_flex(
     }
     *budget -= children.len() as u16;
     let calc = tree.calc_table();
-    let is_row = matches!(
-        s.flex_direction,
-        FlexDirection::Row | FlexDirection::RowReverse
-    );
+    let is_block = s.display == Display::Block;
+    let is_row = !is_block
+        && matches!(
+            s.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
     for &c in children {
         let cs = tree.style(c);
         if cs.display == Display::None {
@@ -1016,17 +1023,21 @@ fn natural_width_flex(
         {
             return false;
         }
+        let block_ok =
+            !is_block || (cs.display == Display::Block && tree.text_style(c).properties.is_none());
         let ok = if tree.has_measured_leaf(c) {
-            !cs.leaf_sizing.is_replaced()
+            block_ok
+                && !cs.leaf_sizing.is_replaced()
                 && !matches!(cs.leaf_sizing, LeafSizing::Block { .. })
                 && tree
                     .leaf_source(c)
                     .flatten()
                     .is_some_and(|src| src.natural_block_is_final())
         } else if tree.children(c).is_empty() && tree.text(c).is_empty() {
-            matches!(cs.display, Display::Block | Display::Flex)
+            block_ok && matches!(cs.display, Display::Block | Display::Flex)
         } else {
-            cs.display == Display::Flex
+            !is_block
+                && cs.display == Display::Flex
                 && cs.flex_wrap == FlexWrap::Nowrap
                 && !cs.gap[0].reads_basis(calc)
                 && tree.text(c).is_empty()

@@ -11,7 +11,7 @@ use exact_layout::*;
 
 pub(super) const MAX_INLINE_ITEMS: usize = 16;
 pub(super) const MAX_VEC_INLINE_ITEMS: usize = 16_384;
-pub(super) const MAX_NESTED_CHECK_ITEMS: usize = 64;
+pub(super) const MAX_NESTED_CHECK_ITEMS: usize = 256;
 pub(super) const MAX_INLINE_DEPTH: u8 = 32;
 pub(super) const SIMPLE_FLEX_SLOT: u8 = 3;
 const MAX_CACHED_FLEX_HEIGHT: u8 = 28;
@@ -81,6 +81,7 @@ const FLAG_HAS_RATIO: u8 = 1 << 6;
 const FLAG_NEEDS_AUTO_MIN: u8 = 1 << 7;
 const OBS_CONTENT_MAIN: u8 = 1 << 0;
 const OBS_REUSED_PREV: u8 = 1 << 1;
+const OBS_HAS_REL_INSET: u8 = 1 << 2;
 
 #[derive(Clone, Copy)]
 pub(super) struct SimpleItem {
@@ -276,6 +277,18 @@ impl SimpleItem {
             self.obs_flags |= OBS_REUSED_PREV;
         } else {
             self.obs_flags &= !OBS_REUSED_PREV;
+        }
+    }
+    #[inline(always)]
+    pub(super) fn has_rel_inset(&self) -> bool {
+        (self.obs_flags & OBS_HAS_REL_INSET) != 0
+    }
+    #[inline(always)]
+    pub(super) fn set_has_rel_inset(&mut self, on: bool) {
+        if on {
+            self.obs_flags |= OBS_HAS_REL_INSET;
+        } else {
+            self.obs_flags &= !OBS_HAS_REL_INSET;
         }
     }
 
@@ -570,18 +583,16 @@ pub(super) fn non_scrolling_overflow(s: &BoxStyle) -> bool {
 }
 
 #[inline]
+pub(super) fn zero_gutter_overflow(s: &BoxStyle) -> bool {
+    s.gutter_extent(0) == ZERO
+        && s.gutter_extent(1) == ZERO
+        && !(s.is_scroll_container() && s.align_items == AlignItems::Baseline)
+}
+
+#[inline]
 pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
-    s.display == Display::Flex
-        && s.writing == Writing::default()
-        && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
-        && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
+    root_container_is_simple(tree, node, s)
         && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
-        && non_scrolling_overflow(s)
-        && s.columns.is_none()
-        && !s.size[0].is_intrinsic_keyword()
-        && !s.min_size[0].is_intrinsic_keyword()
-        && !s.max_size[0].is_intrinsic_keyword()
-        && tree.text(node).is_empty()
 }
 
 #[inline]
@@ -590,7 +601,7 @@ pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: 
         && s.writing == Writing::default()
         && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
         && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
-        && non_scrolling_overflow(s)
+        && zero_gutter_overflow(s)
         && s.columns.is_none()
         && !s.size[0].is_intrinsic_keyword()
         && !s.min_size[0].is_intrinsic_keyword()
@@ -685,7 +696,11 @@ pub(super) fn child_is_simple_inner(
         if nested_child_unsolvable(tree, a, cs, cinfo.children)
             || cinfo.has_leaf
             || (cs.aspect_ratio.is_some() && !abs_ratio_ok)
-            || !non_scrolling_overflow(cs)
+            || !(if cs.display == Display::Flex {
+                zero_gutter_overflow(cs)
+            } else {
+                non_scrolling_overflow(cs)
+            })
             || (cs.flex_basis == LengthValue::Auto
                 && cs.size[a] == LengthValue::Auto
                 && cs.flex_grow == 0.
@@ -727,7 +742,9 @@ pub(super) fn child_is_simple_inner(
                     || cs.flex_basis != LengthValue::Auto
                     || (cs.flex_grow >= 1. && cs.flex_shrink >= 1. && known_min)
                     || (cs.display == Display::Block
-                        && block_has_only_abs_children(tree, cinfo.children))
+                        && ((cs.flex_grow == 0.
+                            && crate::item::natural_width_item(tree, arena, ch, cs))
+                            || block_has_only_abs_children(tree, cinfo.children)))
                 {
                     SubtreeCheck::Yes(1)
                 } else {
@@ -812,7 +829,7 @@ pub(super) fn can_simple_flex_subtree(
             continue;
         }
         if cs.position == Position::Absolute {
-            if s.position == Position::Static {
+            if s.position == Position::Static || s.is_scroll_container() {
                 if let Some(g) = gen {
                     arena.set_natural_flag(node, g, SIMPLE_FLEX_SLOT, false);
                 }
@@ -1001,7 +1018,7 @@ pub(super) fn validate_flex_children(
             continue;
         }
         if cs.position == Position::Absolute {
-            if s.position == Position::Static {
+            if s.position == Position::Static || s.is_scroll_container() {
                 if cache_root {
                     if let Some(g) = nat_gen {
                         arena.set_natural_flag(node, g, SIMPLE_FLEX_SLOT, false);

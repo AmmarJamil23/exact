@@ -359,6 +359,7 @@ fn solve_simple_flex(
         ($n:expr) => {
             solve_simple_flex_buf::<$n>(
                 node,
+                &info,
                 space,
                 key,
                 provisional,
@@ -380,6 +381,7 @@ fn solve_simple_flex(
             let mut ids = vec![None; visible_kids];
             solve_simple_flex_items(
                 node,
+                &info,
                 space,
                 key,
                 provisional,
@@ -403,6 +405,7 @@ fn solve_simple_flex(
 #[allow(clippy::too_many_arguments)]
 fn solve_simple_flex_buf<const N: usize>(
     node: NodeKey,
+    info: &NodeInfo<'_>,
     space: &ConstraintSpace,
     key: Option<(SpaceId, Epoch)>,
     provisional: Option<EstimateRevision>,
@@ -416,6 +419,7 @@ fn solve_simple_flex_buf<const N: usize>(
     let mut ids = [None; N];
     solve_simple_flex_items(
         node,
+        info,
         space,
         key,
         provisional,
@@ -433,6 +437,7 @@ fn solve_simple_flex_buf<const N: usize>(
 #[allow(clippy::too_many_arguments)]
 fn solve_simple_flex_items(
     node: NodeKey,
+    info: &NodeInfo<'_>,
     space: &ConstraintSpace,
     key: Option<(SpaceId, Epoch)>,
     provisional: Option<EstimateRevision>,
@@ -445,7 +450,6 @@ fn solve_simple_flex_items(
     ids: &mut [Option<FragmentId>],
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
-    let info = tree.node_info(node);
     let s = info.style;
     let kids = info.children;
     let calc = tree.calc_table();
@@ -576,6 +580,9 @@ fn solve_simple_flex_items(
         it.set_is_leaf(leaf_src.is_some());
         it.set_is_container(has_kids);
         it.set_has_ratio(pref_ratio.is_some());
+        it.set_has_rel_inset(
+            cs.position == Position::Relative && cs.inset != [LengthValue::Auto; 4],
+        );
         it.grow = cs.flex_grow;
         it.shrink = cs.flex_shrink;
 
@@ -694,7 +701,13 @@ fn solve_simple_flex_items(
                 {
                     return None;
                 }
-                if stretch && !c_definite[b] && (cdeps.percentage[b] != 0 || cdeps.calc[b] != 0) {
+                if stretch
+                    && !(single_line && c_definite[b])
+                    && ((cdeps.percentage[b] != 0 || cdeps.calc[b] != 0)
+                        || (a == 0
+                            && cs.display == Display::Block
+                            && !crate::item::natural_height_item(tree, ctx.arena, ch, cs)))
+                {
                     return None;
                 }
                 let mut probe_space = ConstraintSpace {
@@ -1077,10 +1090,13 @@ fn solve_simple_flex_items(
                 b,
                 unit(i64::from(final_line_cross.raw()) - it.margin_sum(b)),
             );
-            let cdeps = tree.deps(it.node);
-            let became_definite = !it.cross_known.is_some()
-                && (cdeps.percentage[b] != 0 || cdeps.calc[b] != 0)
-                && reads_incoming_percent(tree, it.node, b, 8);
+            let became_definite = if !it.cross_known.is_some() {
+                let cdeps = tree.deps(it.node);
+                (cdeps.percentage[b] != 0 || cdeps.calc[b] != 0)
+                    && reads_incoming_percent(tree, it.node, b, 8)
+            } else {
+                false
+            };
             if final_cross == it.prebuilt_size[b] && !became_definite {
                 continue;
             }
@@ -1215,10 +1231,8 @@ fn solve_simple_flex_items(
                 x: origin[0] + unit(px),
                 y: origin[1] + unit(py),
             };
-            let cs_rel = tree.style(it.node);
-            let offset = if cs_rel.position == Position::Relative
-                && cs_rel.inset != [LengthValue::Auto; 4]
-            {
+            let offset = if it.has_rel_inset() {
+                let cs_rel = tree.style(it.node);
                 let shift = relative_offset(
                     cs_rel.inset,
                     [Some(inner[0]), c_definite[1].then_some(inner[1])],
@@ -1289,6 +1303,7 @@ fn solve_simple_flex_items(
                     first: child_baseline,
                     last: child_baseline,
                 };
+                let cinfo = tree.node_info(it.node);
                 let reused = if cold.has_patched(it.node) {
                     None
                 } else {
@@ -1297,10 +1312,10 @@ fn solve_simple_flex_items(
                             pf,
                             idx,
                             it.node,
-                            tree.epoch(it.node),
+                            cinfo.epoch,
                             &child_space,
-                            tree.deps(it.node),
-                            tree.hints(it.node),
+                            cinfo.deps,
+                            cinfo.hints,
                         )
                     })
                 };
@@ -1317,9 +1332,9 @@ fn solve_simple_flex_items(
                     };
                     ctx.arena.insert_leaf_in_space(
                         &child_space,
-                        tree.deps(it.node),
-                        tree.hints(it.node),
-                        tree.epoch(it.node),
+                        cinfo.deps,
+                        cinfo.hints,
+                        cinfo.epoch,
                         it.node,
                         LayoutSize {
                             width: w,
@@ -1373,7 +1388,7 @@ fn solve_simple_flex_items(
             if let Some(port) = scroll_port {
                 bounds.include_in_flow(child_overflow, offset, port, [false, false]);
                 bounds.include_flow(
-                    offset,
+                    flow_offset,
                     LayoutSize {
                         width: w,
                         height: h,

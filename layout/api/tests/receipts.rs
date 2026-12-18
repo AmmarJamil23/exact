@@ -185,3 +185,42 @@ fn unchanged_subtree_moving_under_a_new_wrapper_is_pruned() {
         .iter()
         .any(|op| matches!(op,ReceiptOp::Replace{key:(k,0),..} if k.index==2)));
 }
+
+#[test]
+fn appended_and_removed_subtrees_match_fresh_walk_across_chunk_and_direct_paths() {
+    let a = FragmentArena::default();
+    let keep_leaf = add(&a, 10, 40, &[]);
+    let keep = add(&a, 1, 100, &[(keep_leaf, 4)]);
+    let base = add(&a, 0, 200, &[(keep, 0)]);
+
+    let mut sub_children = Vec::new();
+    for i in 0..16u32 {
+        let l1 = add(&a, 100 + i * 3 + 1, 20 + i as i32, &[]);
+        let l2 = add(&a, 100 + i * 3 + 2, 12, &[]);
+        let row = add(&a, 100 + i * 3, 80, &[(l1, 0), (l2, 24)]);
+        sub_children.push((row, (i * 10) as i32));
+    }
+    let overlay = add(&a, 50, 180, &sub_children);
+    let with_overlay = add(&a, 0, 200, &[(keep, 0), (overlay, 8)]);
+
+    for budget in [1u32, u32::MAX] {
+        let mut scene = fresh_walk(&a, base);
+        let mut mount_job = ReceiptDiffJob::new(&a, Some(base), with_overlay);
+        let mount = loop {
+            if let Some(r) = mount_job.step(&mut Budget::new(budget)) {
+                break r;
+            }
+        };
+        apply_receipt(&mut scene, &mount).unwrap();
+        assert_eq!(scene, fresh_walk(&a, with_overlay));
+
+        let mut unmount_job = ReceiptDiffJob::new(&a, Some(with_overlay), base);
+        let unmount = loop {
+            if let Some(r) = unmount_job.step(&mut Budget::new(budget)) {
+                break r;
+            }
+        };
+        apply_receipt(&mut scene, &unmount).unwrap();
+        assert_eq!(scene, fresh_walk(&a, base));
+    }
+}
