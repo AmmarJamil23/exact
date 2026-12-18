@@ -80,128 +80,127 @@ pub(crate) fn in_forest(
     }
 }
 
+type CheckedBindings = alloc::collections::BTreeMap<(u8, u16, bool, u32, u32), Option<Field>>;
+
+fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
+    ROWS & crate::UNREAD_ROWS != 0
+        && b.kind == exact_plan::BindingKind::Style
+        && super::support::unread_style::<ROWS>(b.id)
+}
+
+#[inline(always)]
+fn classify_binding<const LISTS: bool, const ROWS: u32>(
+    p: &Plan,
+    b: &exact_plan::BindingsRow,
+    styles: Styles<'_>,
+    columns: Option<&'static crate::ColumnLink>,
+    checked: &core::cell::RefCell<CheckedBindings>,
+) -> Result<Option<Field>, &'static str> {
+    if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
+        return Ok(None);
+    }
+    let scalar = crate::code::Scan::scalar(p.code(b.expr)).is_some();
+    if unread::<ROWS>(b) {
+        return scalar
+            .then_some(None)
+            .ok_or("regions.style-binding.computed");
+    }
+    let key = (!scalar).then_some((b.kind as u8, b.id, b.written, b.expr.offset, b.expr.len));
+    if let Some(field) = key.and_then(|k| checked.borrow().get(&k).copied()) {
+        return Ok(field);
+    }
+    let prepare = |paint| styles.and_then(|(unit, column)| unit.prepare(p, b, paint, column));
+    let result = (|| match crate::rule_of(b, columns) {
+        Some(Lower::Metadata) => Ok(None),
+        Some(Lower::ControlType) => {
+            Ok(columns.and_then(|_| crate::theme::dynamic_control_field(p, b)))
+        }
+        Some(rule @ (Lower::PlaceholderColour | Lower::Paint(_))) => {
+            if scalar {
+                return Ok(None);
+            }
+            prepare(true)
+                .map(|_| rule.field(b.written))
+                .ok_or("regions.style-binding.computed")
+        }
+        Some(rule) => {
+            let Some(mut f) = rule.field(b.written) else {
+                return if ROWS & crate::CONTROLS != 0 {
+                    Ok(None)
+                } else {
+                    Err("regions.arm-bindings")
+                };
+            };
+            if let Field::Style(property, _) = f {
+                if !scalar {
+                    let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
+                        crate::baked::region_value(p, b, property, &v, styles)
+                    });
+                    if closed.is_none()
+                        && (super::code::guarded_values::<ROWS>(p, b, |_| Some(())).is_some()
+                            // Regional line heights read live values through the mounted table.
+                            || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
+                                && styles.and_then(|(u, _)| u.baked).is_none())
+                            || prepare(false).is_none())
+                    {
+                        return Err("regions.style-binding.computed");
+                    }
+                    f = Field::border(b.id, property, b.written).unwrap_or(f);
+                }
+            }
+            Ok(Some(f))
+        }
+        None if (p.surface == "terminal" || crate::IMAGE_NODES || ROWS & crate::IMAGES != 0)
+            && b.kind == exact_plan::BindingKind::Prop
+            && b.id == crate::vocab::PropId::ImageSource as u16 =>
+        {
+            Ok(Some(Field::String(
+                exact_core::scene_delta::StringProperty::ImageSource,
+            )))
+        }
+        None if ROWS & crate::IMAGES != 0
+            && b.kind == exact_plan::BindingKind::Style
+            && matches!(
+                crate::vocab::StyleId::from_bit(u32::from(b.id)),
+                Some(S::Mode | S::Widows | S::Orphans)
+            ) =>
+        {
+            Ok(None)
+        }
+        None if LISTS && crate::lists::owned_option(b) => Ok(None),
+        None if const { ROWS & crate::CONTROLS != 0 } && !crate::visibility::declaration(b) => {
+            Ok(None)
+        }
+        None => Err("regions.arm-bindings"),
+    })()?;
+    if let Some(k) = key {
+        checked.borrow_mut().insert(k, result);
+    }
+    Ok(result)
+}
+
 /// The template of a plan's regions. `ROWS` selects the bindings, layout kinds
 /// and component calls an arm can declare.
 pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     p: &Plan,
-    styles: Styles<'_>,
+    styles: Styles<'static>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
-    describe::<LISTS, ROWS, true>(p, styles, columns)?.ok_or("regions.arm-shape")
-}
-
-fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
-    p: &Plan,
-    styles: Styles<'_>,
-    columns: Option<&'static crate::ColumnLink>,
-) -> Result<Option<Template>, &'static str> {
-    let unit = styles.map(|(unit, _)| unit);
-    let prepare = |b: &exact_plan::BindingsRow, paint| {
-        styles.and_then(|(unit, column)| unit.prepare(p, b, paint, column))
-    };
-    let checked = core::cell::RefCell::new(alloc::collections::BTreeMap::new());
-    Template::declared::<MOUNT>(
+    let checked = core::cell::RefCell::new(CheckedBindings::new());
+    Template::declared(
         p,
         if const { ROWS & crate::COMPONENTS != 0 } {
             component_scopes(p)
         } else {
             Vec::new()
         },
-        |n| selected_layout_kind::<LISTS, ROWS>(p, n),
-        |b| {
-            if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
-                return Ok(None);
-            }
-            let scalar = crate::code::Scan::scalar(p.code(b.expr)).is_some();
-            // A literal no host here reads is nobody's: an arm publishes none, and the
-            // row's ordinal is asked before a key or a value is made of it. The constant
-            // comes first, so a shape that selects no row is compiled without the check.
-            if const { ROWS & crate::UNREAD_ROWS != 0 }
-                && b.kind == exact_plan::BindingKind::Style
-                && super::support::unread_style::<ROWS>(b.id)
-            {
-                return scalar
-                    .then_some(None)
-                    .ok_or("regions.style-binding.computed");
-            }
-            let key =
-                (!scalar).then_some((b.kind as u8, b.id, b.written, b.expr.offset, b.expr.len));
-            if let Some(field) = key.and_then(|k| checked.borrow().get(&k).copied()) {
-                return Ok(field);
-            }
-            let result = (|| match crate::rule_of(b, columns) {
-                Some(Lower::Metadata) => Ok(None),
-                Some(Lower::ControlType) => {
-                    Ok(columns.and_then(|_| crate::theme::dynamic_control_field(p, b)))
-                }
-                Some(rule @ (Lower::PlaceholderColour | Lower::Paint(_))) => {
-                    if scalar {
-                        return Ok(None);
-                    }
-                    prepare(b, true)
-                        .map(|_| rule.field(b.written))
-                        .ok_or("regions.style-binding.computed")
-                }
-                Some(rule) => {
-                    let Some(mut f) = rule.field(b.written) else {
-                        return if ROWS & crate::CONTROLS != 0 {
-                            Ok(None)
-                        } else {
-                            Err("regions.arm-bindings")
-                        };
-                    };
-                    if let Field::Style(property, _) = f {
-                        if !scalar {
-                            let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
-                                crate::baked::region_value(p, b, property, &v, styles)
-                            });
-                            if closed.is_none()
-                                && (super::code::guarded_values::<ROWS>(p, b, |_| Some(()))
-                                    .is_some()
-                                    // Regional line heights read live values through the mounted table.
-                                    || (property == exact_core::style_ir::StylePropId::LINE_HEIGHT
-                                        && unit.and_then(|u| u.baked).is_none())
-                                    || prepare(b, false).is_none())
-                            {
-                                return Err("regions.style-binding.computed");
-                            }
-                            f = Field::border(b.id, property, b.written).unwrap_or(f);
-                        }
-                    }
-                    Ok(Some(f))
-                }
-                None if (p.surface == "terminal"
-                    || crate::IMAGE_NODES
-                    || ROWS & crate::IMAGES != 0)
-                    && b.kind == exact_plan::BindingKind::Prop
-                    && b.id == crate::vocab::PropId::ImageSource as u16 =>
-                {
-                    Ok(Some(Field::String(
-                        exact_core::scene_delta::StringProperty::ImageSource,
-                    )))
-                }
-                None if ROWS & crate::IMAGES != 0
-                    && b.kind == exact_plan::BindingKind::Style
-                    && matches!(
-                        crate::vocab::StyleId::from_bit(u32::from(b.id)),
-                        Some(S::Mode | S::Widows | S::Orphans)
-                    ) =>
-                {
-                    Ok(None)
-                }
-                None if LISTS && crate::lists::owned_option(b) => Ok(None),
-                None if const { ROWS & crate::CONTROLS != 0 }
-                    && !crate::visibility::declaration(b) =>
-                {
-                    Ok(None)
-                }
-                None => Err("regions.arm-bindings"),
-            })()?;
-            if let Some(k) = key {
-                checked.borrow_mut().insert(k, result);
-            }
-            Ok(result)
+        if const { ROWS & crate::UNREAD_ROWS != 0 } {
+            Some(unread::<ROWS>)
+        } else {
+            None
         },
+        move |p, n| selected_layout_kind::<LISTS, ROWS>(p, n),
+        move |p, b| classify_binding::<LISTS, ROWS>(p, b, styles, columns, &checked),
     )
 }
 
@@ -210,7 +209,17 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     styles: Styles<'_>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
-    describe::<LISTS, ROWS, false>(p, styles, columns).map(drop)
+    let checked = core::cell::RefCell::new(CheckedBindings::new());
+    Template::check(
+        p,
+        if const { ROWS & crate::COMPONENTS != 0 } {
+            component_scopes(p)
+        } else {
+            Vec::new()
+        },
+        |n| selected_layout_kind::<LISTS, ROWS>(p, n),
+        |b| classify_binding::<LISTS, ROWS>(p, b, styles, columns, &checked),
+    )
 }
 
 pub(super) fn lower<const ROWS: u32>(
