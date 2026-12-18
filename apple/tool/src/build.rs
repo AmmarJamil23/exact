@@ -269,6 +269,7 @@ fn build_at(
             crate::recorded_canvas::check_plan(&compiled.0)
                 .map_err(|error| Failure::finding(error, &fix))?;
         }
+        own.bar_menus = crate::admit::product_menus(&compiled.0)?;
         let mut refusals = crate::admit::product_refusals(&compiled.0, has_canvas, has_world);
         let tier2_promotions = if resident.is_none() && !reference {
             crate::selection::tier2_text_promotions(&compiled.0)
@@ -562,10 +563,9 @@ fn build_at(
         let fold_env = owner.enabled || resident.is_some() || crate::selection::fold_env(&plan);
         viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
-        let bar_menus = reloadable || !crate::admit::bar_menu_nodes(&plan).is_empty();
-        own.bar_menus = bar_menus;
+        own.bar_menus |= reloadable;
         own.arrangement = owner.arrangement;
-        nav_chrome |= bar_menus
+        nav_chrome |= own.bar_menus
             || search
             || crate::selection::navigation_chrome(&plan)
             || native_tab_bar
@@ -1091,6 +1091,7 @@ fn build_at(
         }
         let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());
         let mut hooks = swift_hooks::SwiftHooks {
+            radio_segments: hosts.radio_segments,
             appearance,
             heading,
             text_styles,
@@ -1215,7 +1216,7 @@ fn build_at(
             &mut registry,
             &mut sources,
             nav_chrome,
-            bar_menus && alerts,
+            own.bar_menus && alerts,
             hrefs
                 && (resident.is_some()
                     || dynamic_core

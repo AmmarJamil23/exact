@@ -92,6 +92,10 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestPreference {
+        name: String,
+        value: String,
+    },
     /// Read the next deadline without advancing the authored test's clock.
     TestDeadline,
     /// Advance through the next release or the end of the authored interval.
@@ -109,6 +113,7 @@ pub enum Op {
     /// The controls with this accessible name that a person could press in the settled
     /// hostless scene, in reading order.
     Named(String),
+    TestName(String),
     TestFocus(String),
     DragOffer(String),
     Show(Option<String>),
@@ -126,6 +131,9 @@ pub enum Op {
     TakeCancelled,
     TakeRevision,
     Resize(Viewport),
+    /// Set the authored size and optional top, right, bottom and left insets.
+    /// The host preference supplies the font size.
+    TestViewport(Viewport, Option<[f32; 4]>),
     Acknowledge(Acknowledgement),
     Refuse(Acknowledgement),
     Open(String),
@@ -141,12 +149,7 @@ pub enum Op {
     /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
     /// after each open and `states` states (the walk's own bound where none), on a worker of
     /// its own: a handle at once, whose verdict is the receipt.
-    StartVerify {
-        depth: Option<u32>,
-        states: Option<u64>,
-        #[serde(default)]
-        merge: Option<String>,
-    },
+    StartVerify(VerifyRequest),
     Url,
     Turns(u64),
     /// Post one input and run it, before the session takes another request: the posted
@@ -296,6 +299,7 @@ pub enum Answer {
     Screen(Result<Vec<String>, String>),
     Layout(Result<Vec<f64>, String>),
     Named(Result<Vec<u32>, String>),
+    TestName(Result<String, String>),
     TestFocus(Result<bool, String>),
     DragOffer(Result<Vec<DragFormat>, String>),
     Shown(Result<Option<(Vec<String>, selection::Selection)>, String>),

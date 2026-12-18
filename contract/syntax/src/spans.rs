@@ -314,6 +314,7 @@ record_variants! {
         Fold { degrees, span }, Rotate { orientation, span }, KeyboardHeight { points, span }, AwaitKeyboard { overlap, span },
         ExpectLayout { target, dimension, comparison, value, tolerance, span },
         ExpectDrag { target, kind, present, value, name, span },
+        ExpectName { target, value, span },
         ExpectText { target, value, span }, ExpectState { name, comparison, value, span },
         ExpectSound { src, present, at, gain, ends, playback_rate, pan, by, span },
         ExpectMediaSession { field, value, span }, ExpectMediaSessionAction { action, present, span },
@@ -626,6 +627,7 @@ impl Step {
             | Step::ExpectFocused { span, .. }
             | Step::ExpectDrag { span, .. }
             | Step::ExpectText { span, .. }
+            | Step::ExpectName { span, .. }
             | Step::ExpectState { span, .. }
             | Step::ExpectWakelock { span, .. }
             | Step::ExpectSound { span, .. }

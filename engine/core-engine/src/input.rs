@@ -394,6 +394,16 @@ where
             #[cfg(not(any(exact_core_no_std, exact_native, exact_core_product)))]
             Event::Field { node, action } => self.dispatch_field(*node, action, writes),
             Event::KeyboardHeight { points } => self.posted_keyboard(*points, writes),
+            #[cfg(all(
+                feature = "development",
+                not(any(exact_core_no_std, exact_core_product))
+            ))]
+            Event::Pick { node, wire } => self.authored_pick(*node, wire.as_deref(), writes),
+            #[cfg(all(
+                not(exact_core_no_std),
+                any(not(feature = "development"), exact_core_product)
+            ))]
+            Event::Pick { .. } => Verdict::AppRefused,
             Event::Clock { by_ms } => {
                 if by_ms.is_none() && self.timing.clock.is_some() {
                     return Verdict::AppRefused;
@@ -861,80 +871,76 @@ where
         };
         use exact_plan::EventKind;
         use exact_scene::NativeEvent;
-        let mut deliver = |event, payload| {
-            if self
-                .session
-                .as_ref()
-                .expect("displayed document")
-                .handler(id, event)
-                .is_some()
-            {
-                self.deliver_action(id, event, payload, writes)
-            } else {
-                Verdict::Accepted
-            }
-        };
-        let (verdict, allowed) = match kind {
-            NativeEvent::Activate => {
-                let mouse = if cfg!(exact_host_appkit) && !value.is_empty() {
-                    let Some(record) = gesture_commit::mouse(value) else {
-                        return Verdict::AppRefused;
-                    };
-                    Some(record)
-                } else {
-                    None
+        let (event, payload, prior_commands, dialog_cmds_before) = match kind {
+            NativeEvent::Activate if cfg!(exact_host_appkit) && !value.is_empty() => {
+                let Some(record) = gesture_commit::mouse(value) else {
+                    return Verdict::AppRefused;
                 };
-                (deliver(EventKind::Press, mouse), false)
+                (EventKind::Press, Some(record), None, 0)
             }
+            NativeEvent::Activate => (EventKind::Press, None, None, 0),
             NativeEvent::Toggle => {
-                let Some((old @ ("open" | "closed"), new @ ("open" | "closed"))) =
+                let Some((a @ ("open" | "closed"), b @ ("open" | "closed"))) =
                     value.split_once(',')
                 else {
                     return Verdict::AppRefused;
                 };
-                let record = Value::record(vec![Value::str(old), Value::str(new)]);
-                return deliver(EventKind::Toggle, Some(record));
+                let record = Value::record(vec![Value::str(a), Value::str(b)]);
+                (EventKind::Toggle, Some(record), None, 0)
             }
-            NativeEvent::Close => (deliver(EventKind::Close, None), false),
-            exact_scene::NativeEvent::RequestClose => {
-                let session = self.session.as_mut().expect("displayed document");
-                let event = exact_plan::EventKind::Cancel;
-                let has = session.handler(id, event).is_some();
-                let mut prior_commands = session.drain_commands();
+            NativeEvent::Close => (EventKind::Close, None, None, 0),
+            NativeEvent::RequestClose => {
+                let prior = self
+                    .session
+                    .as_mut()
+                    .expect("displayed document")
+                    .drain_commands();
                 #[cfg(not(exact_core_no_std))]
-                let dialog_cmds_before = self.pending_dialog_command_count();
-                let verdict = if has {
-                    self.deliver_action(id, event, None, writes)
-                } else {
-                    Verdict::Accepted
-                };
-                #[cfg(not(exact_core_no_std))]
-                let dialog_cmds_added = self.pending_dialog_command_count() > dialog_cmds_before;
+                let before = self.pending_dialog_command_count();
                 #[cfg(exact_core_no_std)]
-                let dialog_cmds_added = false;
-                let session = self.session.as_mut().expect("displayed document");
-                let mut allowed = !dialog_cmds_added;
-                for command in session.drain_commands() {
-                    if command.0 == "haptic" {
-                        prior_commands.push(command);
-                    } else {
-                        allowed = false;
-                    }
-                }
-                if !prior_commands.is_empty() {
-                    session.restore_commands(prior_commands);
-                }
-                (verdict, allowed)
+                let before = 0;
+                (EventKind::Cancel, None, Some(prior), before)
             }
             _ => return Verdict::Dropped,
         };
+        let has = self
+            .session
+            .as_ref()
+            .expect("displayed document")
+            .handler(id, event)
+            .is_some();
+        let verdict = if has {
+            self.deliver_action(id, event, payload, writes)
+        } else {
+            Verdict::Accepted
+        };
+        if kind == NativeEvent::Toggle {
+            return verdict;
+        }
+        let allowed = if let Some(mut prior) = prior_commands {
+            #[cfg(not(exact_core_no_std))]
+            let mut allowed = self.pending_dialog_command_count() == dialog_cmds_before;
+            #[cfg(exact_core_no_std)]
+            let mut allowed = true;
+            let session = self.session.as_mut().expect("displayed document");
+            for command in session.drain_commands() {
+                if command.0 == "haptic" {
+                    prior.push(command);
+                } else {
+                    allowed = false;
+                }
+            }
+            if !prior.is_empty() {
+                session.restore_commands(prior);
+            }
+            allowed
+        } else {
+            false
+        };
         if verdict == Verdict::Accepted {
-            self.view.native_decision = exact_scene::NativeDecision::new(
-                request,
-                target.node,
-                target.generation,
-                u32::from(allowed),
-            );
+            let (node, generation) = (target.node, target.generation);
+            self.view.native_decision =
+                exact_scene::NativeDecision::new(request, node, generation, u32::from(allowed));
         }
         verdict
     }
@@ -1146,7 +1152,9 @@ where
         view: &mut PublicationState<SELECT>,
         window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
-        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
+        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
+            && !session.hostless_lists()
+        {
             for (_, args) in
                 session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7)
             {

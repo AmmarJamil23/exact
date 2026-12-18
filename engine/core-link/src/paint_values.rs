@@ -67,7 +67,7 @@ pub(super) fn gradient(
 
 pub fn plan_uses_foreground_blur(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
+        b.kind == BindingKind::Style
             && b.id == StyleId::Filter as u16
             && super::super::binding_closed_values(plan, &b, |value| {
                 let filters = FilterList::parse(value.as_str()?)?;

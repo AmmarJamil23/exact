@@ -144,6 +144,18 @@ pub fn only_later_sizes(doc: &Document<'_>, leaf: usize) -> bool {
     })
 }
 
+pub fn only_table_widths(doc: &Document<'_>) -> bool {
+    doc.actions.is_empty()
+        && doc.checked.iter().flatten().all(|&i| {
+            let node = &doc.elements[i];
+            ATTRIBUTES.iter().all(|&(name, metric)| {
+                !node.attrs.contains_key(name)
+                    || (matches!(node.name.as_str(), "table" | "tbody" | "tr" | "td")
+                        && matches!(metric, Metric::OffsetSize(0) | Metric::Bounds(0)))
+            })
+        })
+}
+
 /// A vertical translation of a body child can change its snapped client
 /// height. Descendants snap both axes relative to their own parent.
 pub fn only_local_client_sizes(doc: &Document<'_>, body: usize) -> bool {
@@ -626,7 +638,7 @@ fn observe(
     let tree = laid.job.tree();
     let style = tree.style(nodes[index]);
     if metric == Metric::Display {
-        return Actual::Text(display_name(style.display).into());
+        return Actual::Text(display_name(&doc.elements[index].name, style.display).into());
     }
     let frame = frames.get(&nodes[index]);
     if let Metric::Margin(side) = metric {
@@ -675,6 +687,8 @@ fn observe(
         let parent = ancestors(doc, index).find(|&parent| {
             doc.elements[parent].name == "body"
                 || tree.style(nodes[parent]).position != Position::Static
+                || (style.position == Position::Static
+                    && matches!(doc.elements[parent].name.as_str(), "table" | "td"))
         });
         let origin = match parent {
             Some(parent)

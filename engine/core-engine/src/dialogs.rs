@@ -17,12 +17,11 @@ impl DialogState {
     }
 
     pub(super) fn discard_replay(&mut self) -> bool {
-        if !self.selected {
-            return false;
+        if self.selected {
+            self.pending.clear();
+            self.in_flight = None;
         }
-        self.pending.clear();
-        self.in_flight = None;
-        true
+        self.selected
     }
 }
 
@@ -40,10 +39,8 @@ where
         if self.window.app.is_none() {
             self.select_declared_back_guards();
         }
-        if required {
-            if let Some(session) = self.session.as_mut() {
-                session.set_validate_dialog_commands(true);
-            }
+        if let Some(session) = self.session.as_mut().filter(|_| required) {
+            session.set_validate_dialog_commands(true);
         }
         Ok(required)
     }
@@ -56,18 +53,13 @@ where
 
     pub(super) fn sync_dialog_open(&mut self) {
         self.view.dialogs.clear_open();
-        if self.view.dialogs.selected {
-            if let Some(session) = self.session.as_mut() {
-                session.set_validate_dialog_commands(true);
-            }
+        if let Some(session) = self.session.as_mut().filter(|_| self.view.dialogs.selected) {
+            session.set_validate_dialog_commands(true);
         }
     }
 
     pub(super) fn collect_dialog_commands(&mut self) {
-        if !self.view.dialogs.selected {
-            return;
-        }
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.session.as_mut().filter(|_| self.view.dialogs.selected) else {
             return;
         };
         let commands = session.drain_command_overloads(|name, argc| {
@@ -78,46 +70,38 @@ where
             return;
         }
         // Pin both mounts before a later input can reuse an authored name.
-        let reader = session.reader();
+        let (reader, style) = (session.reader(), session.style_reader());
         let mut by_id = std::collections::BTreeMap::new();
         for (name, node, slot) in self.command_targets(&reader, &self.view.numbers) {
             by_id.entry(name).or_insert((node, slot));
         }
         let resolve = |arg: &exact_plan::Value| {
             let &(node, slot) = by_id.get(arg.as_str()?)?;
-            let generation = self
-                .session
-                .as_ref()?
-                .style_reader()
-                .list_generation(slot)
-                .or_else(|| reader.get(slot).map(|row| row.mount_generation))?;
-            Some((node, generation))
+            let row = || reader.get(slot).map(|row| row.mount_generation);
+            Some((node, style.list_generation(slot).or_else(row)?))
         };
-        self.view
-            .dialogs
-            .pending
-            .extend(commands.into_iter().filter_map(|(name, args)| {
-                let (target, generation) = resolve(args.first()?)?;
-                let action = match name.as_str() {
-                    "showModal" => DialogAction::ShowModal,
-                    "showPopover" => DialogAction::Show,
-                    "hidePopover" => DialogAction::Hide,
-                    _ => DialogAction::Close,
-                };
-                let source = match args.get(1) {
-                    Some(arg) if action == DialogAction::Show && arg.as_str().is_some() => {
-                        Some(resolve(arg)?)
-                    }
-                    _ => None,
-                };
-                let popover = matches!(action, DialogAction::Show | DialogAction::Hide)
-                    .then_some(PopoverTarget { generation, source });
-                Some(DialogCommand {
-                    target,
-                    action,
-                    popover,
-                })
-            }));
+        use DialogAction::{Close, Hide, Show, ShowModal};
+        let parsed = commands.into_iter().filter_map(|(name, args)| {
+            let (target, generation) = resolve(args.first()?)?;
+            let action = match name.as_str() {
+                "showModal" => ShowModal,
+                "showPopover" => Show,
+                "hidePopover" => Hide,
+                _ => Close,
+            };
+            let source = match (action, args.get(1)) {
+                (Show, Some(arg)) if arg.as_str().is_some() => Some(resolve(arg)?),
+                _ => None,
+            };
+            let popover =
+                matches!(action, Show | Hide).then_some(PopoverTarget { generation, source });
+            Some(DialogCommand {
+                target,
+                action,
+                popover,
+            })
+        });
+        self.view.dialogs.pending.extend(parsed);
     }
 
     pub(super) fn resolve_dialog_commands(&mut self) {
@@ -127,14 +111,11 @@ where
             return;
         }
         let session = self.session.as_ref().expect("mounted dialog target");
-        let numbers = &self.view.numbers;
-        let live = |(node, generation)| session.shown_target(numbers, node, generation).is_some();
+        let live = |(node, g)| session.shown_target(&self.view.numbers, node, g).is_some();
         let scene = self.view.scene.snapshot();
         let is_sheet = |id| {
             cfg!(exact_host_appkit)
-                && scene
-                    .row::<exact_scene::Dialog>(id)
-                    .is_some_and(|(row, _)| row.kind == 1)
+                && matches!(scene.row::<exact_scene::Dialog>(id), Some((r, _)) if r.kind == 1)
         };
         let dialogs = &mut self.view.dialogs;
         // Only the host can tell whether a named anchor is visible and attached.
@@ -142,29 +123,22 @@ where
         let mut open: Vec<_> = dialogs.presented.iter().map(|&id| (id, None)).collect();
         dialogs.pending.retain(|command| {
             let id = command.target;
-            if let Some(p) = command.popover {
-                if !live((id, p.generation)) || !p.source.is_none_or(live) {
-                    return false;
-                }
+            if command
+                .popover
+                .is_some_and(|p| !live((id, p.generation)) || !p.source.is_none_or(live))
+            {
+                return false;
             }
             let source = command.popover.and_then(|p| p.source);
-            match (
-                command.action,
-                open.iter().position(|&(node, _)| node == id),
-            ) {
+            let pos = open.iter().position(|&(node, _)| node == id);
+            match (command.action, pos) {
                 (Close | Hide, None) => return false,
-                (Show, Some(i)) => {
-                    if open[i].1.is_none() || open[i].1 == source {
-                        return false;
-                    }
-                    open[i].1 = source;
-                }
+                (Show, Some(i)) if open[i].1.is_none() || open[i].1 == source => return false,
+                (Show, Some(i)) => open[i].1 = source,
                 (_, None) => open.push((id, source)),
                 // AppKit dismisses every presentation above a closing sheet.
                 (Close, Some(i)) if is_sheet(id) => open.truncate(i),
-                (Close | Hide, Some(i)) => {
-                    open.remove(i);
-                }
+                (Close | Hide, Some(i)) => _ = open.remove(i),
                 _ => {}
             }
             true
@@ -221,14 +195,13 @@ where
         &mut self,
         shown: Acknowledgement,
     ) -> Result<Vec<DialogCommand>, Verdict> {
-        let verdict = self.acknowledge(shown);
-        if verdict != Verdict::Accepted {
-            return Err(verdict);
+        match self.acknowledge(shown) {
+            Verdict::Accepted => Ok(state::take_commands(
+                &mut self.view.dialogs.in_flight,
+                shown,
+            )),
+            verdict => Err(verdict),
         }
-        Ok(state::take_commands(
-            &mut self.view.dialogs.in_flight,
-            shown,
-        ))
     }
 
     fn set_presented_dialogs(&mut self, open: &[Node]) {

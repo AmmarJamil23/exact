@@ -108,6 +108,7 @@ final class SessionView: NSView {
   deinit { teardownForTermination() }
 
   private func retirePointerAndSheets() {
+    viewport.stop()
     retireAppPopovers(self)
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
@@ -289,7 +290,7 @@ final class SessionView: NSView {
     // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
-    if appHandle == nil || macCoreOffMain {
+    if appHandle == nil || !macWindowOpensAtCreation {
       guard openAppSession(self, raw, startURL) else { return presentRefusal(sessionError()) }
     } else {
       _ = exact_session_run(raw)
