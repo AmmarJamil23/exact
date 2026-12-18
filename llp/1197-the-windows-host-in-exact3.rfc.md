@@ -2078,6 +2078,19 @@ dismissal against the picker window itself.
     Each square bracket must belong to a complete link or image. A line
     ending stops a bare URL. Keep embeds with their surrounding text
     because a URL on its own can include different punctuation.
+  - When a long block fails that check, try breaks before list items.
+    Use the [shared list marker rules](../markdown/src/block.rs) for
+    bullets, tasks and ordered items, including indentation, quotes
+    and the distinction between a bullet and a horizontal rule.
+    Keep continuation lines with the item. Skip this split if a pipe
+    or possible fence could put a marker inside a table or code.
+    On a first-line edit include the previous item in the check.
+    A deletion can remove the marker or join several items. Check
+    through the last affected group and keep the next break.
+    [Compare styles](../host/windows/editor/tests/markdown.rs) with
+    a full parse after changing a task, removing and restoring its
+    marker, splitting and joining items and introducing fences and
+    tables. Use the same 64-line limit for this local check.
   - Recheck a single edited group and shift the remaining breaks if its
     boundaries still hold and it has at most 64 lines. Otherwise start at
     the preceding empty-line restart and continue until the new breaks
@@ -2093,9 +2106,11 @@ dismissal against the picker window itself.
   - On the same desktop, [replace one letter](../host/windows/form/tests/desktop/device.rs)
     in the middle of 1 MiB of emphasized lines with no blank separators.
     Repeat with a link on the first line, then with inline code there.
-    Enclose the text in a fenced code block for a fourth run. Check
-    the style of the edited line. Its context covers at most 64 lines
-    in ordinary text and one in code. DirectWrite rebuilds one line.
+    Enclose the text in a fenced code block for a fourth run.
+    In a fifth run start each line with `- [ ] ` and edit the first
+    emphasized letter. Check the style of the edited line. Its context
+    covers at most 64 lines in ordinary text and one in this checklist
+    and in code. DirectWrite rebuilds one line.
     Compare restored pixels with a fresh layout. Time 200 edits through
     the GDI flush after 20 warmups. This excludes display latency.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)

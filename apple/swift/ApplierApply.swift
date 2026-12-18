@@ -718,7 +718,7 @@ extension SessionView {
       let titleCoverageChanged = false
     #endif
     #if VIEWPORT
-      fitViewport(cover: cover)
+      applyViewportFit(cover: cover, revision: revision)
     #endif
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)

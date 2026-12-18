@@ -636,10 +636,14 @@ impl FieldEdit {
         })
     }
 
-    fn observe(self: &Rc<Self>, input: Sender<Action>) -> impl Fn(&str) + 'static {
+    fn observe(self: &Rc<Self>, input: Sender<Action>, field: &Widget) -> impl Fn(&str) + 'static {
+        let reveal = scroll::watch_caret(field);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
+            if !text.is_empty() {
+                reveal();
+            }
             let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
             if !ended || edit.settling.replace(true) {
                 return;
@@ -858,7 +862,10 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
+                let observe = edit
+                    .as_ref()
+                    .unwrap()
+                    .observe(tx.clone(), field.upcast_ref());
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -873,7 +880,6 @@ impl Native {
             Kind::Field => {
                 let field = Entry::new();
                 field.set_width_chars(1);
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
                 let text = field
                     .delegate()
                     .and_downcast::<gtk4::Text>()
@@ -881,6 +887,10 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
+                let observe = edit
+                    .as_ref()
+                    .unwrap()
+                    .observe(tx.clone(), text.upcast_ref());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();

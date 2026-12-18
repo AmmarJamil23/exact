@@ -3,6 +3,8 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
+use exact_core_data::cell;
+use exact_core_eval::ResourcePart;
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub(super) fn settle(
@@ -643,6 +645,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
+                    if windows.is_none() && region.rows.is_none() {
+                        // Only this whole render needs the wider set. A family
+                        // aggregate and every page projection read the same
+                        // value cell as the resource whose draft they consult.
+                        if DATA {
+                            for &resource in questions.keys() {
+                                changed.insert(cell(&self.plan, resource, ResourcePart::Value));
+                            }
+                        }
+                        image.siblings = Some(region.reads.candidate(&changed, &locals));
+                    }
                     let base = region.links.kept.map(|links| rows::Program {
                         page_append: if const { DATA && SELECT & crate::PAGINATED != 0 }
                             && !self.plan.resource_pages.is_empty()
@@ -716,17 +729,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             None => {
                                 if let Some(sites) = &sites {
                                     sites.borrow_mut().begin();
-                                }
-                                // The root has no enclosing frame. A local write can
-                                // reach a descendant without a graph edge, and a
-                                // pending question can change a projected resource.
-                                if sites.is_none() && region.rows.is_none() {
-                                    image.siblings =
-                                        Some(if outer.is_empty() && questions.is_empty() {
-                                            region.reads.candidate(&changed)
-                                        } else {
-                                            Box::default()
-                                        });
                                 }
                                 let (change, rendered) = region
                                     .render_whole::<DATA, SELECT>(

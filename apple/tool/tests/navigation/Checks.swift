@@ -319,6 +319,30 @@ final class NavigationChecks {
       scrollRange(h)
       return
     }
+    if argument("--plain-fit") != nil {
+      guard let controller = h.navigation.values.first?.topViewController,
+        let page = button("Toggle fit")?.superview
+      else {
+        check(false, "missing page or controller")
+        finish()
+        return
+      }
+      let covered = stage == 1
+      let view = controller.view!
+      let safe = view.safeAreaLayoutGuide.layoutFrame
+      let expected = covered ? view.bounds : safe
+      let actual = page.convert(page.bounds, to: view)
+      check(safe != view.bounds && h.viewportCover == covered, "viewport policy")
+      check(actual == expected, "page \(actual) expected \(expected)")
+      if stage == 2 {
+        finish()
+        return
+      }
+      press("Toggle fit")
+      stage += 1
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
+      return
+    }
     if argument("--window-padding") != nil {
       windowPadding(h)
       return
