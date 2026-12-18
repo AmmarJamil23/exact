@@ -1289,7 +1289,7 @@
       "from": [
         "Control:File"
       ],
-      "role": "none",
+      "role": "button",
       "drawn_by_role": true,
       "flags": [
         "pressable",

@@ -41,6 +41,7 @@ final class SessionView: NSView {
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
   let scrollGeometry = MacScrollGeometry()
+  var deferredWrites = MacDeferredWrites()
   let routeSheets = AppRouteSheets()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()

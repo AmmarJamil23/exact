@@ -1,12 +1,9 @@
 let macosHasSnap = true
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
-
 let macosHasVisualEffects = false
 final class MacRowImages {}
 final class SceneTextView: NSView {}
-struct MacPointerTarget {
-  let listens = false
-}
+struct MacPointerTarget { let listens = false }
 func macClippedRowImage(_ view: NSView) -> Bool { false }
 final class SceneBoxView: NSView {
   var visits = 0
@@ -105,6 +102,7 @@ final class SessionView {
   var editorIdle = AppEditorIdle()
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
+  var deferredWrites = MacDeferredWrites()
   var scrollGeometry: SessionView { self }
   func schedule(_ host: SessionView, node: UInt32) {}
   var hoveredNode: UInt32?

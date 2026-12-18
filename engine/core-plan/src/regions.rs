@@ -261,23 +261,21 @@ impl crate::RegionLinks {
 }
 
 impl crate::Links {
-    pub(super) fn selects_list_shape<const SELECT: u32>(self, p: &Plan) -> bool {
+    pub(super) fn selects_list_shape<const SELECT: u32>(&self, p: &Plan) -> bool {
         SELECT & self.property_mask & crate::LISTS != 0
             && p.nodes
                 .iter()
                 .any(|n| n.node_type == crate::vocab::NodeType::List as u8)
     }
 
-    pub(super) fn selected_regions<const SELECT: u32>(
-        self,
-        p: &Plan,
-    ) -> Option<crate::RegionLinks> {
-        let mut region = self.regions?;
-        if self.selects_list_shape::<SELECT>(p) {
-            region.shape = check::<true, SELECT>;
+    pub(super) fn region_shape<const SELECT: u32>(&self, p: &Plan) -> Option<crate::RegionShape> {
+        let region = self.regions.as_ref()?;
+        Some(if self.selects_list_shape::<SELECT>(p) {
+            check::<true, SELECT>
         } else if SELECT & self.property_mask & crate::IMAGES != 0 {
-            region.shape = check::<false, SELECT>;
-        }
-        Some(region)
+            check::<false, SELECT>
+        } else {
+            region.shape
+        })
     }
 }

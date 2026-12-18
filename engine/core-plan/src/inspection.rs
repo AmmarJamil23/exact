@@ -36,7 +36,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
-    let shape = links.selected_regions::<SELECT>(p).map(|r| r.shape);
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let mut a = Admission::default();
@@ -134,19 +133,17 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(key, n);
         }
     }
-    // An entry that varies by app tuple or names a value the core reads as no literal
-    // changes what every node shows; fixed colour (including fixed literal role overrides
-    // such as `AccentColor` in `app.forma`, `LLP 1258.003` D3), family, length, number, and shadow
-    // entries translate.
+    // A theme entry can change every node. Check even the rows no literal names.
     if let (false, Some(theme)) = (p.theme.is_empty(), links.theme) {
         if !theme.contextual {
+            let scale = host.uikit_viewport(links.style_column);
             let contextual = |r: &exact_plan::ThemeRow| {
                 let name = p.str(r.name);
                 r.slices.len != 0
                     || (theme.colour)(p, name).is_none()
                         && (!p.str(r.role).is_empty()
                             || theme::family(p, name).is_none()
-                                && theme::fixed_style(p, r).is_none())
+                                && theme::fixed_style(p, r, scale).is_none())
             };
             if !p.axes.is_empty() || p.theme.iter().any(contextual) {
                 record("theme.contextual", 1);
@@ -383,7 +380,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else {
             unmounted.as_ref()
         };
-        if let Err(r) = shape
+        if let Err(r) = links
+            .region_shape::<SELECT>(p)
             .ok_or("regions.unlinked")
             .and_then(|f| f(p, region_styles, columns))
         {
