@@ -35,6 +35,39 @@ fn label(h: &mut Host) -> &str {
 }
 
 #[test]
+fn geometry_resize_keeps_a_change_made_by_an_earlier_listener() {
+    let mut h = mounted(
+        r#"component App:
+  state size = 100
+  state answer = ""
+  action grow(w: number, h: number):
+    size = 120
+  action record(w: number, h: number):
+    answer = `${answer}[${w}]`
+  view:
+    column:
+      view testId="a" resize=grow width=50 height=20
+      view testId="b" resize=record width=size height=20
+      text answer testId="result"
+"#,
+    );
+    for name in ["a", "b"] {
+        let shown = target(&mut h, name);
+        assert_eq!(
+            post(&mut h, shown, NativeEvent::Resize, ""),
+            Verdict::Accepted
+        );
+    }
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    assert_eq!(label(&mut h), "[100]");
+    let b = target(&mut h, "b");
+    assert_eq!(h.scene.row::<Site>(b.node).unwrap().0.content_width, 120.);
+    assert_eq!(post(&mut h, b, NativeEvent::Resize, ""), Verdict::Accepted);
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    assert_eq!(label(&mut h), "[100][120]");
+}
+
+#[test]
 fn resize_measures_content_and_stops_its_own_relayout() {
     let mut h = mounted(
         r#"component App:
@@ -203,4 +236,44 @@ fn window_resize_updates_only_the_session_with_new_layout() {
         assert!(h.apply(&Op::Present).starts_with("taken"));
         assert_eq!(label(h), expected);
     }
+}
+
+#[test]
+fn a_row_receives_the_reflow_pending_when_its_resize_runs() {
+    let mut h = mounted(
+        r#"component App
+  state inset = 274
+  state measured = 0
+  action release
+    inset = 0
+  action sized(w: number, h: number)
+    measured = h
+  view
+    column
+      button "Release" testId="release" press=release
+      list listStyle="none" virtualized=true estimated-item-height=90 width=320 height=200 scrollTop=1000000 scrollFollowEnd=true
+        for i in range(1) key=i
+          column width=(320 - inset) height=(measured > 0 ? measured : "auto")
+            text "An answer wraps at the old width" font-size=16 width="100%" testId="answer" resize=sized
+      text `${measured}` testId="result"
+"#,
+    );
+    let old = target(&mut h, "answer");
+    let height = |h: &Host| h.scene.row::<Site>(old.node).unwrap().0.content_height;
+    assert_eq!(height(&h), 112.);
+    assert!(h.apply(&Op::Press("release")).contains("Accepted"));
+    assert_eq!(
+        post(&mut h, old, NativeEvent::Resize, ""),
+        Verdict::Accepted
+    );
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    let next = target(&mut h, "answer");
+    assert_eq!(height(&h), 16.);
+    assert_eq!(label(&mut h), "112");
+    assert_eq!(
+        post(&mut h, next, NativeEvent::Resize, ""),
+        Verdict::Accepted
+    );
+    assert!(h.apply(&Op::Present).starts_with("taken"));
+    assert_eq!(label(&mut h), "16");
 }
