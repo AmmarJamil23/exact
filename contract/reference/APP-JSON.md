@@ -14,7 +14,6 @@ The schema covers more than any one host supports. Run `exact check ios` or `exa
   "app": { "id": "com.example.sample", "name": "Sample" },
   "name": "Sample",
   "start_url": "/",
-  "host": { "web": { "head": [] } },
   "icons": [{ "src": "assets/icon-1024.png", "purpose": "any maskable" }],
   "grants": ["clipboard.write"]
 }
@@ -24,7 +23,9 @@ Rebuild each target after changing the manifest or grants. Run `exact build ios`
 
 ## Identity and install
 
-To publish a web app manifest with a static site, set `start_url`, include at least one icon and supply `host.web.head`. Use an empty array if you have no extra tags. The build includes `id`, `name`, `short_name`, `display`, `start_url`, `theme_color`, `background_color`, `launch_handler.client_mode` and `icons` when supplied.
+To publish a web app manifest with a static site, set `start_url` to a path such as `/` and list at least one icon in `icons`. The build includes `id`, `name`, `short_name`, `display`, `start_url`, `theme_color`, `background_color`, `launch_handler.client_mode` and `icons` when supplied.
+
+Use the optional `host.web.head` array for extra tags. Omitting it has the same effect as supplying an empty array.
 
 | Key | Value | What it does |
 |---|---|---|

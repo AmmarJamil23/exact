@@ -31,6 +31,7 @@ on:
       - 'apps/notes/README.md'
       - 'apps/stocktake/README.md'
       - 'contract/reference/CARD.md'
+      - 'contract/reference/DIAGNOSTICS.md'
       - 'package.json'
       - '.github/workflows/docs.yml'
   pull_request:
@@ -62,6 +63,7 @@ on:
       - 'apps/notes/README.md'
       - 'apps/stocktake/README.md'
       - 'contract/reference/CARD.md'
+      - 'contract/reference/DIAGNOSTICS.md'
       - 'package.json'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
