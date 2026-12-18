@@ -1,10 +1,8 @@
-// The touch runner (LLP 1080.000 D1): one XCTest UI test that stays alive
-// across agent sessions and taps the device's screen, so a touch comes from
+// The touch runner (LLP 1080.000 D1): one XCTest UI test that taps the device's screen, so a touch comes from
 // the HID system and reaches the app through UIKit's own hit-testing and
-// gesture recognizers. It connects out to the driver
-// (`host/apple/touches.mjs`) with the token it was launched with, says the
-// loopback port it listens on, and answers JSON lines until the driver hangs
-// up; then it waits on that port for the next session, which opens with
+// gesture recognizers. A phone accepts one drive over the CoreDevice tunnel.
+// A simulator connects to the driver, announces a loopback port and answers
+// JSON lines. After hangup it waits on that port for another session, which opens with
 // `{"token":T,"app":bundle id}`, and ends after ten idle minutes or `quit`.
 //   {"op":"tap","point":[x,y],"screen":[x,y]?,"display":[w,h]?,"double":bool?}
 //                                a tap at a point in the app's scene, points
@@ -72,18 +70,20 @@ import Foundation
 final class ExactTouches: XCTestCase {
     func testDrive() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let endpoint = env["EXACT_TOUCH_CONNECT"], let token = env["EXACT_TOUCH_TOKEN"],
-              var app = env["EXACT_TOUCH_APP"] else { XCTFail("EXACT_TOUCH_CONNECT, EXACT_TOUCH_TOKEN and EXACT_TOUCH_APP are required"); return }
-        let parts = endpoint.split(separator: ":")
-        guard parts.count == 2, let port = UInt16(parts[1]) else { XCTFail("bad endpoint \(endpoint)"); return }
+        guard let token = env["EXACT_TOUCH_TOKEN"], var app = env["EXACT_TOUCH_APP"] else {
+            XCTFail("EXACT_TOUCH_TOKEN and EXACT_TOUCH_APP are required"); return
+        }
         signal(SIGPIPE, SIG_IGN) // a driver that hung up mid-reply ends its session, not the runner
         #if targetEnvironment(simulator)
+        guard let endpoint = env["EXACT_TOUCH_CONNECT"] else { XCTFail("EXACT_TOUCH_CONNECT is required"); return }
+        let parts = endpoint.split(separator: ":")
+        guard parts.count == 2, let port = UInt16(parts[1]) else { XCTFail("bad endpoint \(endpoint)"); return }
         let listener: Listener? = try Listener()
-        #else
-        // The paired Mac cannot reconnect to a phone's loopback listener.
-        let listener: Listener? = nil
-        #endif
         var link: Link? = try Link(host: String(parts[0]), port: port)
+        #else
+        let listener: Listener? = nil
+        var link: Link? = try Listener.phoneDriver(env)
+        #endif
         var hello: [String: Any] = ["ready": true, "token": token, "pid": getpid()]
         if let listener { hello["listen"] = Int(listener.port) }
         link?.send(hello)
@@ -564,7 +564,7 @@ enum Synthesizer {
     }
 }
 
-/// The loopback port the next session connects to.
+/// The simulator's loopback port or the paired phone's CoreDevice endpoint.
 final class Listener {
     let fd: Int32
     let port: UInt16
@@ -582,6 +582,47 @@ final class Listener {
         if !bound { throw NSError(domain: "ExactTouches", code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "listen on loopback failed"]) }
         port = UInt16(bigEndian: addr.sin_port)
     }
+
+    private init(tunnel: String, port: UInt16) throws {
+        var addr = sockaddr_in6()
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = port.bigEndian
+        guard inet_pton(AF_INET6, tunnel, &addr.sin6_addr) == 1 else { throw POSIXError(.EINVAL) }
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
+        }
+        guard bound == 0, listen(fd, 1) == 0 else {
+            let failure = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            Darwin.close(fd)
+            throw failure
+        }
+        self.fd = fd
+        self.port = port
+    }
+
+    deinit { Darwin.close(fd) }
+
+    static func phoneDriver(_ env: [String: String]) throws -> Link {
+        guard let host = env["EXACT_TOUCH_HOST"], let port = env["EXACT_TOUCH_PORT"].flatMap(UInt16.init), port > 0,
+              let driver = env["EXACT_TOUCH_DRIVER"], driver.utf8.count == 64 else { throw POSIXError(.EINVAL) }
+        let listener = try Listener(tunnel: host, port: port)
+        guard let link = listener.accept(idle: 30) else { throw POSIXError(.ETIMEDOUT) }
+        // Read only the driver's fixed-length greeting before revealing the runner token or accepting commands.
+        let expected = Array((driver + "\n").utf8)
+        var received = [UInt8](repeating: 0, count: expected.count)
+        func timeout(_ seconds: Int) -> Bool {
+            var interval = timeval(tv_sec: seconds, tv_usec: 0)
+            return setsockopt(link.fd, SOL_SOCKET, SO_RCVTIMEO, &interval, socklen_t(MemoryLayout<timeval>.size)) == 0
+        }
+        guard timeout(5), recv(link.fd, &received, expected.count, MSG_WAITALL) == expected.count,
+              received == expected, timeout(0) else {
+            link.close()
+            throw POSIXError(.EACCES)
+        }
+        return link
+    }
+
     /// The next connection, or nil after `idle` seconds without one.
     func accept(idle: Int32) -> Link? {
         var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)

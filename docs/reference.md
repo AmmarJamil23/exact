@@ -3979,8 +3979,10 @@ timers advance in real time between operations, and `perf frames` records real f
 On macOS the window opens in front without taking the focus; `--display` puts it on a display other than the one being worked at.
 On iOS, `--touch platform` sends the gesture through XCTest so UIKit delivers the scroll callbacks.
 For example, `bun exact.mjs agent ios --device --live --touch platform "tap s drag 0 -300 over 100" "perf frames health scroll"`
-drags the scroll view named `s` on a phone. Unlock the paired phone, enable Developer Mode and UI Automation,
-and allow local network access if prompted. The Mac needs an Apple Development identity and a provisioning profile
+drags the scroll view named `s` on a phone. Unlock the paired phone and enable Developer Mode and UI Automation.
+The Mac connects to the touch runner through Xcode's CoreDevice tunnel. The app under test still connects
+to the Mac over the LAN. Allow Local Network access for that app if prompted.
+The Mac needs an Apple Development identity and a provisioning profile
 covering the phone and `com.exact.touches.xctrunner`. On the wall clock use `perf frames live <ms>` to observe an interval.
 `--storage` chooses the drive's
 scratch store. Set
@@ -8428,7 +8430,7 @@ above the bundle's 15.0 minimum. The normal native
 build captures bundle inputs under the `hermes-lean-sys/` bake receipt root.
 `smoke.mjs --app-only` runs the selected app and its tests without unrelated
 bare-plan host fixtures. The driver supports `ios --device [--phone <name|udid>]`:
-the phone connects outward to a temporary Mac-side port with a per-launch token.
+the app under test connects to a temporary Mac-side port with a per-launch token.
 Use a trusted LAN, allow local networking, and keep the app visible;
 `EXACT_AGENT_HOST` overrides the Mac IPv4 address. The carrier is not encrypted.
 The first launch of each bundle id can raise Apple's Local Network prompt. Allow

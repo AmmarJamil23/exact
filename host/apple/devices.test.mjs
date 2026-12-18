@@ -9,7 +9,8 @@ import { decodePng, encodePng } from '../../scripts/png.mjs';
 import { need, notApplicable } from '../../scripts/coverage.mjs';
 import { chooseSimulator, crashReports, crashSummary, crashWatch, developerDir, displayAsIs, forwardedEnv, phoneLaunch, installedAlready, simulator, simulatorAsync, forgetSimulator, simulatorTempDirectory, withDisplay, withMaterials, phoneBridge, phoneStartupFailure, softwareKeyboard, replacedNote, keepInstalledRelease } from './devices.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
+import { createInterface } from 'node:readline';
 import { EventEmitter, once } from 'node:events';
 
 test('simulator launches resolve the installed app bundle without touching its website data', async () => {
@@ -202,6 +203,59 @@ notApplicable(process.platform !== 'darwin' ? 'Darwin only' : !existsSync(XCODE)
     expect(runnerKey(true).platform).toBe(`${XCODE}/Platforms/iPhoneOS.platform/Developer`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }));
+
+test("the Mac connects to the phone's touch runner through the selected CoreDevice tunnel", async () => {
+  const { touchBridge } = await import('./touches.mjs');
+  const target = { device: true, udid: 'selected-phone', appId: 'test.app' };
+  const tunnel = 'fd12:3456:789a::1';
+  const details = address => (cmd, args) => {
+    expect([cmd, ...args.slice(0, -1)]).toEqual(['xcrun', 'devicectl', 'device', 'info', 'details', '--device', target.udid, '--timeout', '10', '--json-output']);
+    writeFileSync(args.at(-1), JSON.stringify({ result: { connectionProperties: { tunnelIPAddress: address } } }));
+  };
+  for (const address of [undefined, '::', '::1', 'not-an-address']) {
+    await expect(touchBridge(target, { run: details(address) })).rejects.toThrow('CoreDevice');
+  }
+  const server = createServer();
+  server.listen(0, '::1');
+  await once(server, 'listening');
+  try {
+    for (const valid of [false, true]) {
+      const connections = [];
+      const openSocket = (port, host) => {
+        connections.push([port, host]);
+        if (connections.length === 1) {
+          const pending = new EventEmitter();
+          queueMicrotask(() => pending.emit('error', { code: 'ECONNREFUSED' }));
+          return pending;
+        }
+        return createConnection(server.address().port, '::1');
+      };
+      const incoming = once(server, 'connection');
+      const bridge = await touchBridge(target, { run: details(tunnel), openSocket });
+      let peer;
+      try {
+        const env = bridge.env;
+        expect(env.EXACT_TOUCH_CONNECT).toBeUndefined();
+        expect(env.EXACT_TOUCH_HOST).toBe(tunnel);
+        expect(env.EXACT_TOUCH_APP).toBe(target.appId);
+        expect(env.EXACT_TOUCH_DRIVER).not.toBe(env.EXACT_TOUCH_TOKEN);
+        [peer] = await incoming;
+        const address = [Number(env.EXACT_TOUCH_PORT), tunnel];
+        expect(connections).toEqual([address, address]);
+        const lines = createInterface({ input: peer });
+        expect(await once(lines, 'line')).toEqual([env.EXACT_TOUCH_DRIVER]);
+        peer.write(JSON.stringify({ ready: true, token: valid ? env.EXACT_TOUCH_TOKEN : env.EXACT_TOUCH_DRIVER }) + '\n');
+        if (valid) {
+          const { socket, announcement } = await bridge.ready;
+          expect(announcement).toEqual({ ready: true });
+          const request = once(lines, 'line');
+          socket.write('{"op":"screen"}\n');
+          expect(await request).toEqual(['{"op":"screen"}']);
+        } else await expect(bridge.ready).rejects.toThrow('touch runner');
+      } finally { peer?.destroy(); bridge.close(); }
+    }
+  } finally { server.close(); }
+});
 
 test("a phone's touch runner that stays silent names the sheet the phone may show", async () => {
   const { runnerStartFailure } = await import('./touches.mjs');
