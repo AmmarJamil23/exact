@@ -195,11 +195,11 @@ pub fn needs_layout(p: &Plan) -> bool {
 
 pub type LaunchRoute =
     fn(&Plan, &str) -> Result<(exact_core_eval::routes::Routes, exact_plan::Value), String>;
-/// The router's launch and its check of a written router value; a product without a
-/// router names neither.
+/// Only a product with a router links its launch, write checks and turn operations.
 #[derive(Clone, Copy)]
 pub struct RouteLinks {
     pub launch: LaunchRoute,
+    pub operations: &'static state::RouteOps,
     /// Whether a turn may commit this router value.
     pub router: RouterCheck,
     /// An engine's check of the same value by its location table. It stands beside the
@@ -207,15 +207,21 @@ pub struct RouteLinks {
     pub location: Option<RouterCheck>,
 }
 pub type RouterCheck = fn(&Plan, &exact_core_eval::routes::Routes, &exact_plan::Value) -> bool;
-pub const ROUTES: RouteLinks = RouteLinks {
-    launch: exact_core_eval::routes::Routes::from_launch,
-    router: |_, routes, value| routes.router(value).is_some(),
-    location: None,
-};
+pub const ROUTES: RouteLinks = RouteLinks::selected::<true>();
 /// Secondary-window launcher booting solely at the target route without ancestor or
 /// sibling tab history (`LLP 1212.003` D1).
 pub const LAUNCH_ROOTED: LaunchRoute = exact_core_eval::routes::Routes::from_launch_rooted;
 impl RouteLinks {
+    /// Guard predicates use the same data access as the plan's other expressions.
+    pub const fn selected<const DATA: bool>() -> Self {
+        Self {
+            launch: exact_core_eval::routes::Routes::from_launch,
+            operations: state::RouteOps::selected::<DATA>(),
+            router: |_, routes, value| routes.router(value).is_some(),
+            location: None,
+        }
+    }
+
     pub(crate) fn admits(
         &self,
         plan: &Plan,
