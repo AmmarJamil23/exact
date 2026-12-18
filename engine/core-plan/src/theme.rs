@@ -87,7 +87,7 @@ pub fn fixed_literal<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     }
 }
 
-// A number token supplies a factor, while a string such as "1.5" is invalid CSS here.
+// A number token supplies a factor. The Exact style parser refuses numeric text such as "1.5".
 pub(crate) fn line_height(p: &Plan, value: &Value) -> Option<Value> {
     match fixed_scalar(p, value.as_str()?.trim())? {
         (1, raw) => Some(Value::str(raw)),

@@ -10,6 +10,68 @@ use std::fmt::Write;
 #[cfg(feature = "glass-trial")]
 mod glass;
 
+pub(super) struct DialogSlot {
+    root: gtk4::Overlay,
+    widgets: std::cell::OnceCell<DialogWidgets>,
+}
+
+pub(super) struct DialogWidgets {
+    pub card: gtk4::Frame,
+    pub content: gtk4::Overlay,
+    popup: Fixed,
+}
+
+impl DialogSlot {
+    pub(super) fn new(root: &gtk4::Overlay) -> Self {
+        Self {
+            root: root.clone(),
+            widgets: Default::default(),
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.widgets.get().is_some_and(|d| d.card.get_visible())
+    }
+
+    pub(super) fn popup(&self) -> &Fixed {
+        &self.widgets.get().expect("modal frame").popup
+    }
+
+    pub(super) fn display(&self, page: &ScrolledWindow, visible: bool) -> Option<&DialogWidgets> {
+        let dialog = if visible {
+            self.widgets.get_or_init(|| {
+                let popup = Fixed::new();
+                let content = dialog_content(&popup);
+                let card = gtk4::Frame::builder()
+                    .accessible_role(Ar::Dialog)
+                    .child(&content)
+                    .visible(false)
+                    .halign(gtk4::Align::Center)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                card.add_css_class("background");
+                self.root.add_overlay(&card);
+                // Menus and notices can already be above the page.
+                card.insert_after(&self.root, Some(page));
+                DialogWidgets {
+                    card,
+                    content,
+                    popup,
+                }
+            })
+        } else {
+            self.widgets.get()?
+        };
+        // A hidden parent must not prevent dismissal.
+        if dialog.card.get_visible() != visible {
+            dialog.card.set_visible(visible);
+            page.set_sensitive(!visible);
+            page.update_state(&[State::Hidden(visible)]);
+        }
+        visible.then_some(dialog)
+    }
+}
+
 // GtkFixed measures wrapped labels at their minimum width. The worker
 // already sized the dialog using the line breaks at the displayed width.
 pub(super) fn dialog_content(popup: &Fixed) -> gtk4::Overlay {

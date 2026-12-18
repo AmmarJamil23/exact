@@ -1,17 +1,10 @@
 //! ICU marks the digits, separators and decimal signs. Preserve the innermost
 //! annotation so a group separator inside an integer splits it into two parts.
 
-use crate::NumberStyle;
+use crate::{FormatPart, NumberStyle};
 use std::fmt;
 use writeable::adapters::WithPart;
 use writeable::{Part, PartsWrite};
-
-/// One span of a formatted number and its ECMA-402 part type.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NumberFormatPart {
-    pub part_type: &'static str,
-    pub value: String,
-}
 
 pub(crate) fn tagged<T>(value: &'static str, writeable: T) -> WithPart<T> {
     WithPart {
@@ -24,7 +17,7 @@ pub(crate) fn tagged<T>(value: &'static str, writeable: T) -> WithPart<T> {
 }
 
 pub(crate) struct NumberParts {
-    pub(crate) parts: Vec<NumberFormatPart>,
+    pub(crate) parts: Vec<FormatPart>,
     current: &'static str,
 }
 
@@ -52,7 +45,7 @@ impl NumberParts {
                 return;
             }
         }
-        self.parts.push(NumberFormatPart {
+        self.parts.push(FormatPart {
             part_type,
             value: value.to_owned(),
         });

@@ -103,6 +103,8 @@ The hourly acceptance commands are `cargo test -p exact-core`, `cargo test -p ex
 
 When a conditional returns fixed colours, the product generator includes every reachable colour even if only one branch calls a helper. A jump over an inlined helper skips that helper’s local cleanup. The plan reader strips only cleanup shared by both branches. A branch that returns a runtime value keeps the set open (`a_paint_choice_can_call_a_helper_in_just_its_last_arm`).
 
+Only an open border, background, pressed background or text colour links the sRGB parser (`only_open_colours_link_the_srgb_parser`). It shares the literal reader’s hex, named, RGB, HSL and HWB rules and reads both colours of a `light-dark()` pair. A malformed colour refuses the whole turn, including any text change from the same press (`live_border_and_label_commit_together_on_press`).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 When `top(nav)` chooses a font size, the generator checks both alternatives for named text styles. It links the reader for those styles even if only the second tab uses one. Two fixed sizes need no reader (`route_font_size_checks_closed_alternatives_for_named_text_styles`). For `min(-exact-body, 19px)`, the scene follows the host body size up to 19 px across tab changes and resizes (`route_font_size_tracks_the_selected_tab_and_the_host_body`).
@@ -689,6 +691,15 @@ allocations on average, with the row count and last cell checked after
 each load.
 
 A native button can own a conditional caption, including the only region on a page. The button keeps its identity and press target as the branch changes. A symbol occupies its declared position beside the title and has no independent layout box. Removing it drops its size. A late measurement from an earlier mount cannot resize a replacement. Contract still checks the possible captions and refuses repeated children. Check `cargo test -p exact-core-engine --test layout_env_1245 a_native_button_owns_its_only_conditional_region`.
+
+Admission keeps four bytes per box for checks that read other nodes.
+Binding facts occupy pages of up to 4,096 slots. Each slot holds a two-byte
+index into the page's checked results. A property can reuse a result only
+when all its facts match. Each wire binding keeps its own counts and sites.
+An overflow binding reports a missing link at its first use, even when
+another binding shares its result. In the repeated caption test, moving a
+caption across the page boundary preserves the verdict and costs at most
+four bytes of extra allocation per added binding on average.
 
 A region forest validates each distinct bytecode body once, including bodies
 in closed arms. Fields, subjects, keys, local initializers and component

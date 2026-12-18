@@ -23,6 +23,12 @@ pub(crate) mod theme_batch;
 
 pub const DEFAULT_ALLOW_ROLES: bool = cfg!(not(any(target_os = "ios", exact_no_scene_colours)));
 
+pub(super) fn choices(p: &Plan) -> u32 {
+    exact_core_plan::guard_calls(p)
+        | exact_core_plan::display_toggles(p)
+        | exact_core_plan::optional_displays(p)
+}
+
 pub(crate) fn line_height_reader(p: &Plan) -> &'static str {
     if exact_core_plan::LineHeights::needs_theme(p) {
         "Some(exact_core_plan::LineHeights::with_theme(exact_core_plan::themed_line_height))"
