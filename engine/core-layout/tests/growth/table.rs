@@ -141,15 +141,15 @@ impl Cell {
 /// and the frame stepped point at.
 const SITES: &str = "\
 step with a large budget | * | layout/api/src/job.rs:1174
-commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:26
-rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:103
+commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:28
+rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:105
 LayoutReleases::step with a large budget | * | layout/api/src/retirement.rs:75
 core driver: commit_step with a large budget | * | engine/core-layout/src/lib.rs:376
 core driver: rollback_step with a large budget | * | engine/core-layout/src/lib.rs:413
 paint_order | * | layout/api/src/paint.rs:54
 sticky_constraints | * | layout/api/src/sticky.rs:104
 state_text | * | layout/api/src/incremental/state.rs:22
-intern_calc | calc | layout/api/src/incremental.rs:353
+intern_calc | calc | layout/api/src/incremental.rs:357
 write | queued | layout/api/src/job.rs:1040
 write | column-c | layout/api/src/fragment.rs:997
 start | column-c | layout/api/src/fragment.rs:997
@@ -157,7 +157,7 @@ write | depth refusal:u | layout/api/src/style.rs:1108
 start | refusal | layout/api/src/style/admission.rs:192
 LayoutCheckpoints::poll | refusal | layout/api/src/style/admission.rs:192
 txn_remove_begin | depth refusal:u | layout/api/src/style/undo.rs:235
-txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:917
+txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:929
 txn_reparent | depth refusal:u | layout/api/src/style.rs:1376
 txn_remove_begin | * | layout/api/src/style/order.rs:90
 txn_reparent | * | layout/api/src/style/order.rs:90
@@ -168,7 +168,7 @@ commit_txn | grid-t | layout/api/src/incremental.rs:59
 txn_set_style | grid-t | layout/api/src/style.rs:607
 txn_set_shared_style | grid-t | layout/api/src/style.rs:607
 txn_set_text | held sparse | layout/api/src/pages.rs:486
-txn_set_text | * | layout/api/src/incremental.rs:770
+txn_set_text | * | layout/api/src/incremental.rs:782
 txn_set_style | held sparse | layout/api/src/pages.rs:486
 txn_set_shared_style | held sparse | layout/api/src/pages.rs:486
 txn_set_leaf | held sparse | layout/api/src/pages.rs:486
@@ -200,7 +200,7 @@ step | fallback | layout/block/src/shaper.rs:461
 LayoutCheckpoints::poll | fallback | layout/block/src/shaper.rs:461
 step | floats | layout/block/src/lib.rs:663
 core driver: unmount | children:of | engine/core-layout/src/unmount.rs:65
-core driver: unmount | depth | layout/api/src/incremental.rs:917
+core driver: unmount | depth | layout/api/src/incremental.rs:929
 core driver: unmount | roots | engine/core-layout/src/unmount.rs:52
 core driver: unmount | * | layout/api/src/style/order.rs:90
 core driver: place_before | * | layout/api/src/style/order.rs:90

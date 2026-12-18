@@ -1447,6 +1447,7 @@ grow = [
   [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
   [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
   [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
+  [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -2158,6 +2159,7 @@ grow = [
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
   [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
+  [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -3719,6 +3721,9 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
+  [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
+  [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
   [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
   [185, "Route displayed collection links through Core and retire pending browser launches (LLP 1231.000 D10, D23)."],
   [73, "Size dialog content, bind collection input to the displayed dialog and retire a reopened visit (LLP 1231.000 D3, D23)."],
@@ -3919,6 +3924,7 @@ grow = [
   [-2, "Reuse the native handoff for both checked and on-demand images (LLP 1231.000 D3)."],
   [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
   [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
+  [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

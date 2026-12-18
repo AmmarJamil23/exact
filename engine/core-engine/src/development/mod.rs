@@ -306,6 +306,53 @@ impl CoreEngine {
         Self::development(app, session, accounts, true)
     }
 
+    /// Run one clock input. A virtual seek gives the host a chance to answer
+    /// released work before advancing beyond that deadline.
+    pub fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
+        use exact_core_plan::TIMER_FIRE_LIMIT;
+        let refused = "the Contract test's Clock was refused";
+        let now = self.now_ms();
+        let (by, seek) = match step {
+            TestClock::Advance(ms) => (ms, Some((now + ms, 0))),
+            TestClock::Resume { until_ms, fired } if fired <= TIMER_FIRE_LIMIT => {
+                (until_ms - now, Some((until_ms, fired)))
+            }
+            TestClock::Resume { .. } => return Err(refused.into()),
+            TestClock::RealSlice(ms) => (ms, None),
+        };
+        let input = Event::Clock { by_ms: Some(by) };
+        if self.posted_len() != 0 || self.post(input) != Verdict::Queued {
+            return Err(refused.into());
+        }
+        let start = self.log.turns.len();
+        self.timing.seek = seek;
+        let verdict = self.run();
+        self.timing.seek = None;
+        let turns = &self.log.turns[start..];
+        // A pause or budget refusal has no final cutoff turn. Every recorded
+        // clock turn in that batch is a fire, including those with zero delta.
+        let fired = seek.map_or(0, |(_, fired)| fired) + turns.len();
+        if verdict == Verdict::CommitRefused {
+            if let Some(turn) = turns.iter().find(|t| t.verdict == Verdict::CommitRefused) {
+                return Err(self
+                    .detail(turn.index)
+                    .and_then(|d| d.refusal.clone())
+                    .unwrap_or_else(|| verdict.fix().into()));
+            }
+            if fired == TIMER_FIRE_LIMIT {
+                return Err(format!(
+                    "The clock step exceeded the limit of {TIMER_FIRE_LIMIT} timer fires. Split the advance into smaller `clock +N` steps."
+                ));
+            }
+        }
+        if verdict != Verdict::Accepted {
+            return Err(refused.into());
+        }
+        Ok(seek.and_then(|(until_ms, _)| {
+            (self.now_ms() < until_ms).then_some(TestClock::Resume { until_ms, fired })
+        }))
+    }
+
     fn development(
         app: &Compiled,
         session: u64,
@@ -444,29 +491,53 @@ where
         })
     }
 
-    /// Authored tests can address the root link receiver and focus an editor.
-    /// Direct handlers keep their normal precedence.
+    pub(super) fn authored_text(
+        &mut self,
+        id: exact_core::SlotId,
+        kind: EventKind,
+        props: &exact_core::scene_delta::Properties,
+        data: &str,
+        paste: bool,
+        writes: &mut Vec<Write>,
+    ) -> Verdict {
+        use exact_core_plan::vocab::PropId;
+        use exact_plan::Value;
+        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+            return Verdict::Dropped;
+        }
+        let (text, input_type) = if paste {
+            let Ok(current) = props.owned(StringProperty::Value) else {
+                return Verdict::CommitRefused;
+            };
+            let mut text = current.unwrap_or_default();
+            text.push_str(data);
+            (std::borrow::Cow::Owned(text), "insertFromPaste")
+        } else {
+            (std::borrow::Cow::Borrowed(data), "insertText")
+        };
+        let caret = text.encode_utf16().count();
+        let value = Value::str(&text);
+        let record =
+            crate::input::controls::input_record(&value, false, caret, input_type, Some(data));
+        self.deliver_control_event(id, kind, value, record, writes)
+    }
+
+    /// Prefer the direct handler. Resolve the same fallback for dispatch and its record.
     pub(super) fn authored_kind(&self, id: exact_core::SlotId, kind: EventKind) -> EventKind {
         use EventKind::{Focus, Input, Navigate, Press};
-        let Some(session) = &self.session else {
-            return kind;
-        };
-        if !self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
-            || session.handler(id, kind).is_some()
-        {
+        let session = self.session.as_ref().expect("mounted target");
+        let listens = |event| session.handler(id, event).is_some();
+        if listens(kind) {
             return kind;
         }
+        let authored = self.inspect.dev.as_ref().is_some_and(|dev| dev.authored);
         let root = self.view.sites.roots.first() == Some(&id);
-        match kind {
-            Input if root && session.handler(id, Navigate).is_some() => Navigate,
-            Press
-                if matches!(
-                    self.view.sites.site(session.core(), id),
-                    Some((Kind::Field, _))
-                ) =>
-            {
-                Focus
-            }
+        let control = self.view.sites.site(session.core(), id).map(|(k, _)| k);
+        match (kind, control) {
+            (Input, _) if authored && root && listens(Navigate) => Navigate,
+            (Press, Some(Kind::Field)) if authored => Focus,
+            #[cfg(not(exact_native))]
+            (Press, Some(Kind::Checkbox | Kind::Switch)) => self.edit_kind(id).unwrap_or(kind),
             _ => kind,
         }
     }
@@ -499,50 +570,32 @@ where
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
-            Event::Text { node, .. } => (*node, EventKind::Input),
+            Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
             #[cfg(exact_native)]
             Event::Submit { target } => (target.node, EventKind::Submit),
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
-        let (target, handler) = if node != 0 {
-            let reader = session.reader();
-            if let Some(id) = self.view.numbers.resolve(&reader, node) {
+        let reader = session.reader();
+        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
+            Some(id) if node != 0 => {
                 let target = reader
                     .get(id)
                     .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
                 let kind = match event {
-                    Event::Text { .. }
-                        if session.handler(id, kind).is_none()
-                            && session.handler(id, EventKind::Change).is_some() =>
-                    {
-                        EventKind::Change
-                    }
-                    #[cfg(not(exact_native))]
-                    Event::Press { .. }
-                        if session.handler(id, kind).is_none()
-                            && matches!(
-                                self.view.sites.site(session.core(), id),
-                                Some((Kind::Checkbox | Kind::Switch, _))
-                            ) =>
-                    {
-                        [EventKind::Input, EventKind::Change]
-                            .into_iter()
-                            .find(|&fallback| session.handler(id, fallback).is_some())
-                            .unwrap_or(kind)
-                    }
-                    Event::Text { .. } | Event::Press { .. } => self.authored_kind(id, kind),
+                    Event::Text { .. } => self
+                        .edit_kind(id)
+                        .unwrap_or_else(|| self.authored_kind(id, kind)),
+                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+                    Event::Press { .. } => self.authored_kind(id, kind),
                     _ => kind,
                 };
                 let handler = session
                     .handler(id, kind)
                     .map(|action| self.plan.str(self.plan.action(action).name).to_string());
                 (target, handler)
-            } else {
-                (None, None)
             }
-        } else {
-            (None, None)
+            _ => (None, None),
         };
         let old = self.dev_snapshot_slots().unwrap_or_default();
         Some((target, handler, old))

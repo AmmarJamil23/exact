@@ -1491,9 +1491,12 @@ grapheme boundaries on both sides and require one scalar. For Latin,
 Greek, Cyrillic, Han and kana letters of class L, Right enters from
 the leading edge. For Hebrew and Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
-and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
-opposite directions in a paragraph with implicit direction changes.
-Preserve the new edge and the selection anchor. Keep screen geometry
+turns AL into R. Under [I1](https://www.unicode.org/reports/tr9/#I1)
+and [I2](https://www.unicode.org/reports/tr9/#I2), L ends at an even
+level and R at an odd one. An isolate or embedding can change the
+level while preserving this parity. A directional override can
+change the letter's type. Wait for layout in that case. Preserve
+the new edge and the selection anchor. Keep screen geometry
 unavailable until paint.
 
 [Compare both steps](../host/windows/tests/multiline/bidi.rs) with
@@ -1513,11 +1516,9 @@ GDI flush. Use four optimized build pairs, reversing the middle
 two. Discard two of seven cycles per case and build.
 
 The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
-reached the form before a layout reply. With a combining accent on
-the first letter or a directional isolate around the number, all 40
-edits waited. Their median went from 181.3 to 179.1 ms. Every caret
-matched. The interval excludes physical input and display refresh.
-The final layout still exceeds the 16 ms echo target.
+reached the form before a layout reply. Every caret matched. The
+interval excludes physical input and display refresh. The final
+layout still exceeds the 16 ms echo target.
 
 During unwrapped layout an arrow can use the shared grapheme stops
 between simple letters of the same strong direction. Follow the
@@ -1639,12 +1640,17 @@ override, all 40 waited. Their median went from 181.3 to 181.0 ms.
 Every final caret matched. The 16 ms echo target remains open.
 
 DirectWrite lays out each hard paragraph separately. For a step
-before layout or a collapse within one paragraph, check that
-paragraph for U+2028, U+2029 and explicit embeddings, overrides
-and isolates. Any of these requires layout. When moving across
-a break into a missing row, check the destination paragraph.
-Remember a successful check only for that paragraph number and
-text revision. Wait on a step into an unknown run or row, uncertain
+before layout or a collapse within one paragraph, wait on U+2028,
+U+2029 or an explicit override in that paragraph. Wait on embeddings
+and isolates too, except when stepping into one strong letter from
+its known edge. For a move into a missing row across a hard break,
+check the destination paragraph.
+
+Cache the presence of isolates and embeddings by paragraph number
+and text revision. [Step into A](../host/windows/tests/multiline/bidi.rs)
+in an unterminated right-to-left isolate containing `AB!`. Return
+to its leading edge. Left at the end and Left on the selection AB
+must still wait for layout. Wait on an unknown run or row, uncertain
 selection order, open composition or uncertain cluster. Withhold
 geometry until paint.
 
@@ -1666,12 +1672,23 @@ two. Discard two of seven cycles per case and build.
 
 All 40 edits reached the form before layout, up from zero. Median
 time from paste through GDI flush fell from 174.2 to 88.3 ms. With
-an isolate in the same paragraph, all 20 edits still waited. Their
-median went from 174.5 to 173.9 ms. With 16,384 plain 64-byte lines
-and 256 copies before `draft`, median dispatch for the two arrows and
-X fell from 0.630 to 0.085 ms. All 80 caret rectangles matched.
-These timings exclude physical input and display refresh. The long
-paragraph still exceeds the 16 ms target.
+16,384 plain 64-byte lines and 256 copies before `draft`, median
+dispatch for the two arrows and X fell from 0.630 to 0.085 ms.
+These timings exclude physical input and display refresh.
+
+Repeat in one paragraph with an isolated number before the mixed
+text, an open left-to-right isolate or an open right-to-left
+embedding. Replace the first letter of `ירושלים` in the second
+case and `draft` in the others. All 60 edits reached the form
+before layout, up from zero. Across these pairs median time from
+paste through GDI flush fell from 175.3 to 87.4 ms. At p95 it fell
+from 202.7 to 95.6 ms. The two arrows and X took 0.137 ms to
+dispatch at the median, up from 0.022 ms to queue them.
+
+With an override around earlier text all 20 edits waited in both
+builds. Without controls all 20 went through before layout in both
+builds. All 100 paired caret rectangles matched. The long paragraph
+still exceeds the 16 ms target.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include
