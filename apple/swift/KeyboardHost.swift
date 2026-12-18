@@ -81,13 +81,18 @@ final class KeyboardHost: NSObject {
         NotificationCenter.default.addObserver(self, selector: action, name: name, object: nil)
       }
     }
-    observe(#selector(handleKeyboard(_:)), UIResponder.keyboardWillChangeFrameNotification,
+    observe(
+      #selector(handleKeyboard(_:)), UIResponder.keyboardWillChangeFrameNotification,
       UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification)
     guard onRest != nil else { return }
-    observe(#selector(editingBegan(_:)), UITextField.textDidBeginEditingNotification,
+    observe(
+      #selector(editingBegan(_:)), UITextField.textDidBeginEditingNotification,
       UITextView.textDidBeginEditingNotification)
-    observe(#selector(expire(_:)), UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification)
-    observe(#selector(settled(_:)), UIResponder.keyboardDidChangeFrameNotification,
+    observe(
+      #selector(expire(_:)), UIWindow.didResignKeyNotification, UIWindow.didBecomeHiddenNotification
+    )
+    observe(
+      #selector(settled(_:)), UIResponder.keyboardDidChangeFrameNotification,
       UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification)
   }
 
@@ -132,7 +137,8 @@ final class KeyboardHost: NSObject {
         duration.isFinite, duration > 0
       {
         let curve = info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
-        UIView.animate(withDuration: duration, delay: 0,
+        UIView.animate(
+          withDuration: duration, delay: 0,
           options: [.beginFromCurrentState, .allowUserInteraction, .init(rawValue: curve << 16)]
         ) {
           root.layoutIfNeeded()
