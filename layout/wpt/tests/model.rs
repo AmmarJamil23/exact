@@ -16,17 +16,26 @@ use crate::{
 use exact_layout::*;
 use std::{collections::BTreeMap, rc::Rc};
 
+mod baseline;
 mod controls;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
 mod inline_spacing;
 mod replaced_flow;
+mod tables;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Ahem,
+    Monospace,
+    Serif,
+    Other,
+}
 
 #[derive(Clone, Copy)]
 struct FontStyle {
-    ahem: bool,
-    monospace: bool,
+    family: Family,
     absolute_size: bool,
     size: f32,
     weight: u16,
@@ -35,15 +44,18 @@ struct FontStyle {
 
 impl FontStyle {
     fn ready(self, doc: &Document<'_>) -> bool {
-        self.ahem && self.weight == 400 && doc.loads_ahem
+        self.family == Family::Ahem && self.weight == 400 && doc.loads_ahem
+    }
+
+    fn monospace(self) -> bool {
+        self.family == Family::Monospace
     }
 }
 
 impl Default for FontStyle {
     fn default() -> Self {
         Self {
-            ahem: false,
-            monospace: false,
+            family: Family::Serif,
             absolute_size: false,
             size: 16.,
             weight: 400,
@@ -59,6 +71,7 @@ struct Resolved {
     only_margins: bool,
     font: FontStyle,
     display: Display,
+    border_spacing: [f32; 2],
     writing: Writing,
     float: FloatSide,
     clear: ClearSide,
@@ -98,8 +111,6 @@ pub struct Case {
     pub area: &'static str,
 }
 
-// CSS name/keyword helpers live in `model_names.rs`.
-
 fn compute(
     doc: &Document<'_>,
     doc_path: &str,
@@ -123,6 +134,7 @@ fn compute(
                 only_margins: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
+                border_spacing: [0.; 2],
                 writing: parent.map_or(Writing::default(), |p| p.writing),
                 float: FloatSide::None,
                 clear: ClearSide::None,
@@ -198,8 +210,14 @@ fn compute(
         let get = |key: &str| rules.get(key).map(String::as_str);
         let inherited = parent.map_or(FontStyle::default(), |style| style.font);
         let family = get("font-family").or(matches!(name, "pre" | "code").then_some("monospace"));
-        let ahem = family.map_or(inherited.ahem, values::ahem_family);
-        let monospace = family.map_or(inherited.monospace, |value| value == "monospace");
+        let family = match family {
+            None => inherited.family,
+            Some("monospace") => Family::Monospace,
+            Some("serif") => Family::Serif,
+            Some(value) if values::ahem_family(value) => Family::Ahem,
+            _ => Family::Other,
+        };
+        let monospace = family == Family::Monospace;
         let heading = heading(name);
         let weight = match get("font-weight") {
             Some("bold" | "700") => 700,
@@ -223,7 +241,7 @@ fn compute(
             None => inherited.size * heading.map_or(1., |(size, _)| size),
         };
         // The browser profile uses 16px proportional and 13px fixed defaults.
-        let size = match (absolute_size, inherited.monospace, monospace) {
+        let size = match (absolute_size, inherited.monospace(), monospace) {
             (false, false, true) => size * (13. / 16.),
             (false, true, false) => size * (16. / 13.),
             _ => size,
@@ -231,23 +249,27 @@ fn compute(
         let units = Units {
             em: size,
             rem: if index == 0 { size } else { initial_rem },
-            ahem: ahem && weight == 400 && doc.loads_ahem,
+            ahem: family == Family::Ahem && weight == 400 && doc.loads_ahem,
         };
         let line_height = get("line-height")
             .map(|v| LineHeight::compute(v, units))
             .transpose()?
             .unwrap_or(inherited.line_height);
         let font = FontStyle {
-            ahem,
-            monospace,
+            family,
             absolute_size,
             size,
             weight,
             line_height,
         };
-        let mut display = get("display")
-            .map(display_from)
-            .unwrap_or_else(|| default_display(name).expect("admitted element"));
+        let default = default_display(name).expect("admitted element");
+        let mut display = get("display").map(display_from).unwrap_or(default);
+        tables::validate_display(name, default, display, &rules)?;
+        let border_spacing = match get("border-spacing") {
+            Some(value) => units.border_spacing(value)?,
+            None if name == "table" => [2.; 2],
+            None => parent.map_or([0.; 2], |p| p.border_spacing),
+        };
         if metadata(name) && display != Display::None {
             return Err("visible metadata element".into());
         }
@@ -323,21 +345,27 @@ fn compute(
             css.push_str(value);
             css.push(';');
         };
-        // Emit `display:block` to the parity adapter when `display:flow-root` is set on a
-        // non-root element (the parity adapter itself refuses `flow-root` for its own fixtures),
-        // then restore `Display::FlowRoot` on the solver `BoxStyle` and keep `display:flow-root`
-        // in the browser reading CSS.
-        let adapter_display = if display == Display::FlowRoot {
-            Display::Block
-        } else {
-            display
-        };
-        emit("display", display_name(adapter_display));
-        if control {
-            if name == "button" && get("box-sizing").is_none() {
-                emit("box-sizing", "border-box");
+        // Read the shared block properties through the parity adapter.
+        // The solver and the browser keep the original formatting context.
+        let adapter_display = match display {
+            Display::FlowRoot | Display::Table | Display::TableRow | Display::TableCell => {
+                Display::Block
             }
-        } else {
+            _ => display,
+        };
+        emit("display", display_name(name, adapter_display));
+        if matches!(name, "table" | "button") && get("box-sizing").is_none() {
+            emit("box-sizing", "border-box");
+        }
+        if name == "td" {
+            for side in ["top", "right", "bottom", "left"] {
+                let key = format!("padding-{side}");
+                if !rules.contains_key(&key) {
+                    emit(&key, "1px");
+                }
+            }
+        }
+        if !control {
             emit("font-size", &size.to_string());
             emit("line-height", &font.line_height.css(font.size)?);
         }
@@ -423,6 +451,10 @@ fn compute(
         let mut abspos_align_self: Option<String> = None;
         let mut abspos_justify_self: Option<String> = None;
         let mut reading_extras = String::new();
+        if display == Display::Table || get("border-spacing").is_some() {
+            let [across, down] = border_spacing;
+            reading_extras.push_str(&format!("border-spacing:{across}px {down}px;"));
+        }
         let mut vertical_align = VerticalAlign::Baseline;
         let viewport =
             name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]);
@@ -442,10 +474,10 @@ fn compute(
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
             match name.as_str() {
-                "display" | "direction" | "writing-mode" | "font-family" | "font-size"
-                | "font-weight" | "line-height" | "float" | "clear" | "text-align"
-                | "background" | "background-color" | "color" | "outline" | "outline-offset"
-                | "unicode-bidi" | "z-index" => continue,
+                "display" | "border-spacing" | "direction" | "writing-mode" | "font-family"
+                | "font-size" | "font-weight" | "line-height" | "float" | "clear"
+                | "text-align" | "background" | "background-color" | "color" | "outline"
+                | "outline-offset" | "unicode-bidi" | "z-index" => continue,
                 "margin-trim" => {
                     margin_trim = values::margin_trim(value)?;
                     reading_extras.push_str(&format!("margin-trim:{value};"));
@@ -712,8 +744,12 @@ fn compute(
         let inherits_size = authored_size.is_none()
             && heading.is_none()
             && parent.is_some()
-            && monospace == inherited.monospace;
-        let mut reading = browser_css(&css, inherits_size, hypothetical_inline.unwrap_or(display));
+            && monospace == inherited.monospace();
+        let mut reading = browser_css(
+            &css,
+            inherits_size,
+            display_name(name, hypothetical_inline.unwrap_or(display)),
+        );
         if viewport {
             // The viewport takes this overflow; the browser propagates it the same way.
             for (axis, value) in ["overflow-x", "overflow-y"].into_iter().zip(overflow) {
@@ -735,7 +771,13 @@ fn compute(
         reading.push_str(&reading_extras);
         if !control {
             // An unverified Ahem face can change the line strut around vertical inline grids.
-            let reading_font = if font.ready(doc) { "Ahem" } else { "serif" };
+            let reading_font = if font.ready(doc) {
+                "Ahem"
+            } else if monospace {
+                "monospace"
+            } else {
+                "serif"
+            };
             reading.push_str(&format!(
                 "font-family:{reading_font};font-weight:{};float:{};clear:{};text-align:{};unicode-bidi:{};",
                 font.weight,
@@ -752,6 +794,7 @@ fn compute(
             only_margins: rules.keys().all(|key| key.starts_with("margin-")),
             font,
             display,
+            border_spacing,
             writing,
             float,
             clear,
@@ -797,6 +840,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
+    tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
     let mut leaves: Vec<Option<LeafMetrics>> = vec![None; styles.len()];
@@ -834,9 +878,7 @@ pub fn convert_with_overrides(
         {
             return Err("root placement".into());
         }
-        if styles[index].display == Display::FlowRoot {
-            style.style.display = Display::FlowRoot;
-        }
+        style.style.display = styles[index].display;
         style.style.hypothetical_inline = styles[index].hypothetical_inline;
         style.style.float = styles[index].float;
         style.style.clear = styles[index].clear;
@@ -936,12 +978,16 @@ pub fn convert_with_overrides(
     let mut glyphs = BTreeMap::new();
     let mut add = Build {
         doc,
+        first_float: styles
+            .iter()
+            .position(|s| !s.hidden && s.float != FloatSide::None),
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
         independent_text: flow::independent_leading_text(
             doc,
             &styles,
+            &computed,
             before_boxes.iter().any(Option::is_some),
         ),
         styles: &styles,
@@ -949,13 +995,17 @@ pub fn convert_with_overrides(
         before_boxes: &before_boxes,
         group_sizes_only: before_boxes.iter().all(Option::is_none)
             && inline_spacing::group_sizes_only(doc, &styles, &computed),
+        table_widths_only: before_boxes.iter().all(Option::is_none)
+            && tables::independent_widths(doc, &computed),
         leaves: &leaves,
         font,
         glyphs: &mut glyphs,
         tree: &mut tree,
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
+        fixed_lines: BTreeMap::new(),
     };
+    add.fixed_lines = add.baseline_lines().unwrap_or_default();
     add.node(0, None, false)?;
     // The harness appends an in-flow log during the first check. It can
     // grow the body and any box that uses the body as its containing block.
@@ -1015,18 +1065,21 @@ pub fn convert_with_overrides(
 
 struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
+    first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: Option<usize>,
     styles: &'a [Resolved],
     computed: &'a [parity::Computed],
     before_boxes: &'a [Option<(parity::Computed, String)>],
     group_sizes_only: bool,
+    table_widths_only: bool,
     leaves: &'a [Option<LeafMetrics>],
     font: &'a Font<'font>,
     glyphs: &'a mut BTreeMap<char, GlyphMetric>,
     tree: &'a mut SimpleTree,
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
+    fixed_lines: BTreeMap<usize, LeafMetrics>,
 }
 
 fn css_whitespace(text: &str) -> bool {
@@ -1037,6 +1090,13 @@ fn css_whitespace(text: &str) -> bool {
 mod breaks;
 
 impl Build<'_, '_, '_> {
+    fn insert_before_box(&mut self, index: usize, parent: NodeKey) {
+        if let Some((before, _)) = &self.before_boxes[index] {
+            let key = self.tree.insert(Some(parent), before.style.clone());
+            self.tree.set_text_style(key, before.text.clone());
+        }
+    }
+
     fn record_hidden_subtree(&mut self, index: usize, parent: NodeKey) {
         let key = self.tree.insert(
             Some(parent),
@@ -1097,6 +1157,9 @@ impl Build<'_, '_, '_> {
         if self.independent_text == Some(index) {
             return Ok(());
         }
+        if !style.hidden && style.display == Display::Table {
+            return self.table(index, key);
+        }
         if let Some(leaf) = self.leaves[index] {
             let epoch = self.tree.epoch(key);
             let source: Rc<dyn MeasureLeaf> = Rc::new(leaf);
@@ -1112,10 +1175,7 @@ impl Build<'_, '_, '_> {
             return Ok(());
         }
         // CSS Pseudo 4 §4.1 suppresses generated children of replaced elements.
-        if let Some((before_comp, _)) = &self.before_boxes[index] {
-            let bkey = self.tree.insert(Some(key), before_comp.style.clone());
-            self.tree.set_text_style(bkey, before_comp.text.clone());
-        }
+        self.insert_before_box(index, key);
         let maintained_space = matches!(
             computed.text.white_space,
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::BreakSpaces
@@ -1180,6 +1240,9 @@ impl Build<'_, '_, '_> {
                         return Err("font".into());
                     }
                 } else if !atom_dominates {
+                    if style.display == Display::TableCell && !self.table_widths_only {
+                        return Err("font".into());
+                    }
                     // Atomic-inline boxes with no sibling text still get a line strut
                     // from their parent. Allow when all inline atoms are self-contained
                     // (`inline-grid`/`inline-flex`/`inline-block`) whose own subtrees
@@ -1291,6 +1354,10 @@ impl Build<'_, '_, '_> {
                         continue;
                     }
                     if !verified_font {
+                        if let Some(&line) = self.fixed_lines.get(&index) {
+                            self.add_lines(key, style.writing, text, line)?;
+                            continue;
+                        }
                         if unmeasured_text || node.parent.is_some_and(|p| self.fixed_grids[p]) {
                             continue;
                         }
@@ -1324,6 +1391,7 @@ impl Build<'_, '_, '_> {
                                     Display::Contents
                                 },
                                 writing: computed.style.writing,
+                                text_orientation: computed.style.text_orientation,
                                 ..Default::default()
                             },
                         );
@@ -1361,6 +1429,7 @@ impl Case {
         registry.register_measured_leaves();
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
+        registry.table = registry.grid;
         let metrics = self.shaper.clone();
         let registry = registry.with_configured_factory(move |question| match question.solver {
             Solver::Block => Some(Ok(Box::new(

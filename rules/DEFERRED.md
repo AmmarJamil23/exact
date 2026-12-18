@@ -114,11 +114,22 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-18)
 
+- **Accessible names in hostless tests** (LLP 1172.025.000 §1.3). Granted on
+  2026-12-18 under the owner's delegation for the backlog run, pending the
+  owner's ratification. `expect name` may check the accessible name of a
+  control by test ID in the hostless scene. The check adds no app code.
+
 - **Stored settings in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. A hostless test may supply a declared root `persist`
   setting before its first launch to reproduce a value the app can no
   longer write. The waiver covers only the test driver and its syntax.
+
+- **Press click counts on web and AppKit** (LLP 1190 C10, LLP 1252 D3).
+  Granted on 2026-12-18 under the owner’s delegation for the backlog run,
+  pending the owner’s ratification. Expose numeric `MouseEvent.detail` on
+  `press`. Refuse reads on UIKit and Android until they can distinguish
+  pointer clicks from keyboard and assistive activation.
 
 - **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
