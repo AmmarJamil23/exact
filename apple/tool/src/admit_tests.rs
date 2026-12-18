@@ -174,7 +174,7 @@ component Chevron(open: bool):
 
 #[test]
 fn uikit_rotation_refusals_agree_before_product_links_are_checked() {
-    use exact_plan::Opcode;
+    use exact_plan::{BindingKind, BindingsId, Opcode};
     use exact_schema::StyleId::{Rotate, RotateAxis};
     let (app, base) = compile_ios_plan(
         r#"component App:
@@ -234,10 +234,7 @@ fn uikit_rotation_refusals_agree_before_product_links_are_checked() {
     mismatch.bindings.to_mut()[axis].expr = other;
     check(&mismatch, &both);
     let mut invalid = plan.clone();
-    let pc = plan
-        .binding(exact_plan::BindingsId(angle as u32))
-        .expr
-        .offset as usize;
+    let pc = plan.binding(BindingsId(angle as u32)).expr.offset as usize;
     assert_eq!(plan.code[pc], Opcode::LoadSlot as u8);
     invalid.code.to_mut()[pc] = Opcode::Str as u8;
     check(&invalid, &both);
