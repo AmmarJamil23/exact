@@ -133,16 +133,7 @@ component App:
   view:
     text `${count()} ${Note(title="next").count} ${Note(title="last", count=0).count}` testId="counts"
 "#;
-    let plan = contract::compile(source).unwrap();
-    let runner = Runner::boot(
-        Plan::decode(&plan.encode()).unwrap(),
-        Echo,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
-    assert_eq!(text(&runner, "counts"), "3 3 0");
+    assert_eq!(text(&boot(source), "counts"), "3 3 0");
 }
 
 const SHAPES: &str = "type F = {\n  a: string,\n  b: number,\n  c: bool,\n}\ncomponent App:\n  state f = F(a=\"q\", b=1, c=true)\n  state s = \"x\"\n";
