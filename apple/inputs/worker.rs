@@ -1,8 +1,8 @@
 //! The Apple worker owns Core, the loader and each transport exchange (LLP 1250.001 D2/D3).
 //! Only ticket identities cross to main. Main reads the published frame without waiting on Core.
 use exact_apple_session::{
-    core_engine, core_styled_engine, CoreEngine, Measure, PlatformMeasure, PlatformStyledMeasure,
-    SessionLoader, StyledMeasure, BODY_CEILING,
+    core_engine, core_styled_engine, host_viewport, CoreEngine, Measure, PlatformMeasure,
+    PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
 use exact_engine_worker::{Mailbox, Notification, Worker};
@@ -287,8 +287,9 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let pending = self.meta.0.lock().unwrap().pending_shown.pop_front();
-                let Some((identity, _sequence)) = pending else {
+                let Some((identity, _sequence)) =
+                    self.meta.0.lock().unwrap().pending_shown.pop_front()
+                else {
                     return Verdict::WrongSession;
                 };
                 #[cfg(all(exact_host_appkit, exact_native))]
@@ -843,14 +844,6 @@ mod worker_text;
 use worker_text::ContextStyledMeasure;
 pub use worker_text::{WorkerCtxCreate, WorkerCtxDrop, WorkerPlainMeasure, WorkerStyledMeasure};
 
-fn worker_viewport(width: f32, height: f32, font: f32) -> Viewport {
-    Viewport {
-        width,
-        height,
-        font,
-    }
-}
-
 /// # Safety
 /// Transient bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
 /// execute exclusively on the worker thread (zero global state, `P12`).
@@ -871,7 +864,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
         bytes,
         len,
         id,
-        worker_viewport(width, height, font),
+        host_viewport(width, height, font),
         links,
         move || {
             Box::new(ContextStyledMeasure {
@@ -932,7 +925,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
         return WorkerSession::failed_handle("missing text measurer; supply the platform callback");
     };
     let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
-    let viewport = worker_viewport(width, height, font);
+    let viewport = host_viewport(width, height, font);
     let open = links.is_null();
     let m = SendMeasure(measure);
     let session = WorkerSession::start(
@@ -960,7 +953,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_inputs(
         bytes,
         len,
         id,
-        worker_viewport(width, height, font),
+        host_viewport(width, height, font),
         links,
         move || Box::new(PlatformStyledMeasure(measure)),
     )
@@ -1168,7 +1161,7 @@ pub unsafe extern "C" fn exact_worker_resize(
     let Some(ref worker) = s.worker else {
         return false;
     };
-    worker.resize(worker_viewport(width, height, font)).is_ok()
+    worker.resize(host_viewport(width, height, font)).is_ok()
 }
 
 #[no_mangle]

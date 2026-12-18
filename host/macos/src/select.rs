@@ -108,6 +108,7 @@ selection_flags! {
         app_module_views: false,
         worker_haptics: false,
         wakelock: false,
+        orientationlock: false,
         clipboard_writer: false,
         bar_menus: false,
         arrangement: false,
@@ -626,11 +627,9 @@ pub(crate) fn select_with_modules(
     let scroll = selection::native(plan, "Scroll");
     let textarea = selection::textarea(plan);
     let tier2 = selection::needs_tier2_text(plan);
-    let heading = selection::heading(plan);
     let test_identifiers = selection::test_identifiers(plan);
     let router = plan.router.is_some();
     let clock = selection::clock(plan);
-    let frame_timers = plan.timers.iter().any(|t| t.frame);
     let captured = CapturedInputs::for_plan(
         plan,
         clock || dialog_commands,
@@ -678,6 +677,7 @@ pub(crate) fn select_with_modules(
         app_module_views: local_views,
         worker_haptics: false,
         wakelock: exact_core_plan::wakelock_required(plan),
+        orientationlock: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bar_menus: false,
         arrangement: false,
@@ -796,8 +796,8 @@ pub(crate) fn select_with_modules(
         vectors,
         transport,
         clock,
-        frame_timers,
-        heading,
+        frame_timers: plan.timers.iter().any(|t| t.frame),
+        heading: selection::heading(plan),
         test_identifiers,
         router,
         route_inspectors: !plan.route_inspectors.is_empty(),
