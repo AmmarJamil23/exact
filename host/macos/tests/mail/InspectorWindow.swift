@@ -40,20 +40,30 @@ extension ExactMacAppDelegate {
     let native = NSSplitViewItem(inspectorWithViewController: NSViewController())
     precondition(abs(pane.bounds.width - native.minimumThickness) < 1)
     pane.additionalSafeAreaInsets = NSEdgeInsets(top: 13, left: 7, bottom: 17, right: 11)
-    window.layoutIfNeeded()
-    until("inspector used document edges") {
-      let expected = pane.safeAreaLayoutGuide.frame
-      return abs(panel.frame.minX - expected.minX) < 1 && abs(panel.frame.minY - expected.minY) < 1
-        && abs(panel.bounds.width - expected.width) < 1
-        && abs(panel.frame.maxY - pane.bounds.maxY) < 1
-    }
-    if checksChain {
-      until("native chain disagreed with inspector safe area") {
-        let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
-        return host.snapshot?.text(find("reported")!)
-          == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+    func checkPane() {
+      window.layoutIfNeeded()
+      until("inspector used document edges") {
+        let expected = pane.safeAreaLayoutGuide.frame
+        return abs(pane.bounds.height - window.contentLayoutRect.height) < 1
+          && abs(panel.frame.minX - expected.minX) < 1
+          && abs(panel.frame.minY - expected.minY) < 1
+          && abs(panel.bounds.width - expected.width) < 1
+          && abs(panel.frame.maxY - pane.bounds.maxY) < 1
+      }
+      if checksChain {
+        until("native chain disagreed with inspector safe area") {
+          let values = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top]
+          return host.snapshot?.text(find("reported")!)
+            == values.map { String(Int($0.rounded())) }.joined(separator: ",")
+        }
       }
     }
+    checkPane()
+    let toolbar = window.toolbar
+    window.toolbar = NSToolbar(identifier: "Inspector")
+    checkPane()
+    window.toolbar = toolbar
+    checkPane()
     let choice = view("choose")!
     let point = choice.convert(
       CGPoint(x: choice.bounds.midX, y: choice.bounds.midY), to: host.superview)
@@ -71,6 +81,53 @@ extension ExactMacAppDelegate {
         return abs(sheet.bounds.width - host.bounds.width) < 1
       }
     }
+    guard let draft = (view("draft") as? SceneTextAreaScroll)?.textArea,
+      window.makeFirstResponder(draft)
+    else { fatalError("cannot focus inspector editor") }
+    draft.setSelectedRange(NSRange(location: 2, length: 1))
+    draft.setMarkedText(
+      "あ", selectedRange: NSRange(location: 1, length: 0),
+      replacementRange: draft.selectedRange())
+    let marked = draft.markedRange()
+    let selection = draft.selectedRange()
+    let value = draft.string
+    precondition(draft.hasMarkedText())
+    func checkEditor(_ owner: NSWindow) {
+      until("lost inspector editing session") {
+        owner.firstResponder === draft && draft.hasMarkedText() && draft.markedRange() == marked
+          && draft.selectedRange() == selection && draft.string == value
+      }
+    }
+    checkEditor(window)
+    resize(390, 430)
+    checkSheet(panel)
+    checkEditor(host.routeSheets.front!)
+    resize(1024)
+    until("could not restore the editing column", attached)
+    checkEditor(window)
+    draft.insertText("愛", replacementRange: draft.markedRange())
+    until("inspector did not commit the replacement") { draft.string == "ab愛d" }
+    guard let title = view("title") as? NSTextField, window.makeFirstResponder(title),
+      let editor = title.currentEditor() as? NSTextView
+    else { fatalError("cannot focus inspector title") }
+    func checkTitle(_ owner: NSWindow, _ range: NSRange) {
+      until("lost inspector title or its selection") {
+        guard let current = title.currentEditor() as? NSTextView else { return false }
+        return owner.firstResponder === current && current.selectedRange() == range
+          && current.string == "North"
+      }
+    }
+    let span = NSRange(location: 1, length: 3)
+    editor.setSelectedRange(span)
+    resize(390, 430)
+    checkSheet(panel)
+    checkTitle(host.routeSheets.front!, span)
+    let caret = NSRange(location: 4, length: 0)
+    (title.currentEditor() as! NSTextView).setSelectedRange(caret)
+    resize(1024)
+    until("title did not return", attached)
+    checkTitle(window, caret)
+    precondition(window.makeFirstResponder(host))
     func reader() -> SceneScrollView { view("reader") as! SceneScrollView }
     func move(_ offset: CGFloat) {
       let scroll = reader()
@@ -133,11 +190,42 @@ extension ExactMacAppDelegate {
     }
     compact()
     let list = reader()
+    if !padded {
+      let clip = list.contentView
+      let initial = clip.scrollRange.height
+      press("trade")
+      until("missing native margin") { clip.contentInsets.bottom == 84 }
+      let end = initial + 84
+      move(end - 21)
+      press("trade")
+      until("spacing did not reach the document") {
+        clip.contentInsets.bottom == 0 && abs(clip.scrollRange.height - end) < 1
+      }
+      precondition(abs(distance() - (end - 21)) < 1, "the sheet lost its reader at \(distance())")
+      press("trade")
+      until("spacing did not clear") { abs(clip.scrollRange.height - initial) < 1 }
+    }
     checkClearance(host.routeSheets.front!.contentView!, at: 69)
     resize(1024)
     until("whole list did not fit") { attached() && list.contentView.scrollRange.height == 0 }
     compact()
     until("lost position through a zero range") { abs(distance() - 69) < 1 }
+    // Resize the column without changing its width, in both directions.
+    for heights: [CGFloat] in [[700, 430], [430, 700]] {
+      move(69)
+      for h in heights {
+        resize(1024, h)
+        let expected: CGFloat = h == 430 ? 69 : 0
+        until("inspector height \(h) lost reader at \(distance())") {
+          attached() && list.bounds.width < 300
+            && (h == 430
+              ? list.contentView.scrollRange.height > 69 : list.contentView.scrollRange.height == 0)
+            && abs(distance() - expected) < 1
+        }
+      }
+      compact()
+      until("height change lost reader on return") { abs(distance() - 69) < 1 }
+    }
     // A short list can touch both edges. Only the clamped reader has
     // a position to recover as the local bottom inset changes.
     for (offset, moveToEnd) in [(CGFloat(0), false), (7, false), (7, true), (69, false)] {
@@ -165,6 +253,23 @@ extension ExactMacAppDelegate {
       compact()
       until("expected \(restored) after the inspector fit") { abs(distance() - restored) < 1 }
     }
+    // A reveal can move the clip without starting a live scroll.
+    move(69)
+    resize(1024, 636)
+    until("expected a clamped reader") {
+      attached() && list.contentView.scrollRange.height == 0 && list.bounds.width < 300
+    }
+    let owner = panel.superview!
+    let spare = list.contentView.bounds.height - list.flippedDoc.frame.height
+    changeBottom(owner, depth: 34, initial: -spare)
+    until("expected partial recovery") { abs(distance() - (34 - spare)) < 1 }
+    list.revealPosition(.zero)
+    precondition(abs(distance()) < 1 && !list.isLiveScrolling)
+    changeBottom(owner, depth: 0, initial: -spare)
+    changeBottom(owner, depth: 34, initial: -spare)
+    precondition(abs(distance()) < 1, "restored over a reveal in the column")
+    compact()
+    until("replayed a stale position after revealing the top") { abs(distance()) < 1 }
     press("append")
     until("expected overflow in both presentations") { list.contentView.scrollRange.height > 350 }
     precondition(scriptAppScroll(host, find("reader")!, 320))

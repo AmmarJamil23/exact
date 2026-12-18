@@ -261,7 +261,11 @@ class ScreenController: LaunchScreen {
     // Every later layout carries the platform's size, safe area and text size to the sessions.
     guard sessions.isEmpty else {
       #if VIEWPORT
-        sessions.forEach { fitViewport($0, cover: $0.viewportCover) }
+        for session in sessions {
+          let size = session.bounds.size
+          fitViewport(session, cover: session.viewportCover)
+          if session.bounds.size != size { flushWindowOwner(session) }
+        }
         return
       #else
         return resized(
@@ -327,6 +331,22 @@ class ScreenController: LaunchScreen {
     }
   }
   #if VIEWPORT
+    override func viewWillTransition(
+      to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+      super.viewWillTransition(to: size, with: coordinator)
+      guard
+        rotatesViewport(from: view.bounds.size, to: size, transform: coordinator.targetTransform)
+      else { return }
+      for session in sessions where usesOwnerViewport(session) {
+        let prior = session.bounds.size
+        session.rotatingFrom = prior
+        coordinator.animate(alongsideTransition: nil) { [weak session] _ in
+          if session?.rotatingFrom == prior { session?.rotatingFrom = nil }
+        }
+      }
+    }
+
     func fitViewport(_ session: SessionView, cover: Bool) {
       let raw =
         cover || usesOwnerViewport(session) ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
@@ -599,6 +619,7 @@ private func sceneContentDidLayoutHook<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func keepsViewportHeight<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
+@inline(__always) private func flushWindowOwner<T: UIView>(_: T) {}
 @inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
 @inline(__always)
 private func prepareKeyboardHost<S: UIViewController>(_: S) {}

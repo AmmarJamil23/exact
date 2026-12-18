@@ -1,6 +1,10 @@
 # Exact
 
-Build apps for the web, iOS and Android with Exact.
+Build exactly what you want.
+
+Ultra high speed native apps with complete control over every detail, built for agents.
+
+Web · iOS · macOS · Android · Windows · Linux · and more
 
 - [Exact documentation](./home.md)
 - [Start here](./start.md)

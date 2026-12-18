@@ -271,7 +271,7 @@ pub(crate) fn script(
     if routed {
         let split_active = crate::routes::split::active(plan, census);
         let cover = crate::output::covering_script_if(
-            crate::routes::joined(plan) && !page.covered && !split_active,
+            crate::routes::joined(plan) && !page.covered && census.embed.is_none() && !split_active,
             crate::output::plan_has_tabpanel(plan),
         );
         if census.split_regions && !cover.is_empty() {
@@ -403,6 +403,7 @@ pub(crate) fn script(
     plan.facts.view_each.set(false);
     plan.facts.range_selection.set(false);
     plan.facts.fixed_text_range.set(false);
+    plan.facts.fixed_buttons.set(None);
     plan.facts.range_prior.set(false);
     plan.facts.filtered_text.set(false);
     plan.facts.compared_rows.borrow_mut().clear();
@@ -425,6 +426,7 @@ pub(crate) fn script(
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()
+        || plan.facts.fixed_buttons.get().is_some()
         || plan.facts.filtered_text.get();
     let root_only = direct_ranges
         && (no_requests || crate::resource::sources::subscription_only(plan))
@@ -791,17 +793,6 @@ pub(crate) fn script(
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
-    let inert = if crate::routes::joined(plan) {
-        if controls.change {
-            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){node.inert=inert;if(node.inert)controlInside(node,controlEnd);}}"
-        } else if plan.facts.binding_graph.get() {
-            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert)node.inert=inert;}"
-        } else {
-            "if(row.inert!==undefined)node.inert=!!row.inert||row.attrs.inert==='';"
-        }
-    } else {
-        ""
-    };
     // Retained hover targets keep their listener table when the full session takes over.
     let multi = if cold && !plan_hover {
         census.events_multiple
@@ -906,6 +897,7 @@ pub(crate) fn script(
             }
         }
     }
+    let inert = crate::output::inert_patch_js(plan, controls.change, split);
     let split_inert;
     let inert = if split {
         row_hooks.record.push_str("routeSplitRemember(node,row);");
@@ -935,11 +927,14 @@ pub(crate) fn script(
         split_inert = format!("if(!row.split){{{inert}}}");
         &split_inert
     } else {
-        inert
+        &inert
     };
     row_hooks
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
+    row_hooks
+        .attrs
+        .insert_str(0, crate::output::inert_attr_guard(plan, split));
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
@@ -1047,6 +1042,7 @@ pub(crate) fn script(
     };
     let dom = crate::viewport_list::dom(plan, dom, &range_retire)?;
     let ordered = root_only
+        && plan.facts.fixed_buttons.get().is_none()
         && !mode_sheet
         && (!platform || plan.regions.len() == 1 && plan.facts.fixed_text_range.get());
     let mut dom = if ordered {
@@ -1076,6 +1072,7 @@ pub(crate) fn script(
             dom,
             crate::head::enabled(authored.unwrap_or(plan)),
             routed && !omit_dead_each,
+            plan.facts.fixed_buttons.get(),
             row_hooks.mount,
             row_hooks.placement(),
             &row_hooks.remove(),

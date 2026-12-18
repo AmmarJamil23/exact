@@ -455,30 +455,35 @@ pub(super) fn dialog_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::View as u8
         && literal_prop(p, n, PropId::SemanticTag).is_some_and(|id| p.str(id) == "dialog")
 }
-pub(super) fn popover_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
-    if n.node_type != NodeType::View as u8 || literal_prop(p, n, PropId::Popover).is_none() {
-        return false;
-    }
-    let sticky = n
-        .bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|b| {
-            b.written
-                && b.kind == BindingKind::Style
-                && b.id == crate::vocab::StyleId::PositionType as u16
-        })
-        .last()
-        .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
-        .is_some_and(|s| p.str(StrId(s)) == "sticky");
-    !sticky
-}
-pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+pub(super) fn view_kind(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::View as u8 {
         return None;
     }
-    let tag = literal_prop(p, n, PropId::SemanticTag)?;
-    Some(match p.str(tag) {
+    let (mut tag, mut popover, mut sticky) = (None, false, false);
+    for b in n.bindings.iter().map(|id| p.binding(id)) {
+        if b.kind == BindingKind::Prop {
+            if b.id == PropId::SemanticTag as u16 {
+                tag = crate::direct(p.code(b.expr), Opcode::Str).map(StrId);
+            } else if b.id == PropId::Popover as u16 {
+                popover = crate::direct(p.code(b.expr), Opcode::Str).is_some();
+            }
+        } else if b.written
+            && b.kind == BindingKind::Style
+            && b.id == crate::vocab::StyleId::PositionType as u16
+        {
+            sticky = crate::direct(p.code(b.expr), Opcode::Str)
+                .is_some_and(|s| p.str(StrId(s)) == "sticky");
+        }
+    }
+    match tag.map(|id| p.str(id)) {
+        Some("dialog") => Some(LayoutKind::Dialog),
+        _ if popover && !sticky => Some(LayoutKind::Popover),
+        Some(tag) => table_tag(tag),
+        None => None,
+    }
+}
+fn table_tag(tag: &str) -> Option<LayoutKind> {
+    Some(match tag {
         "table" => LayoutKind::Table,
         "caption" => LayoutKind::TableCaption,
         "thead" => LayoutKind::TableHead,
@@ -488,6 +493,12 @@ pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKin
         "th" | "td" => LayoutKind::TableCell,
         _ => return None,
     })
+}
+pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
+    (n.node_type == NodeType::View as u8)
+        .then(|| literal_prop(p, n, PropId::SemanticTag))
+        .flatten()
+        .and_then(|tag| table_tag(p.str(tag)))
 }
 pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8 {
@@ -931,17 +942,7 @@ pub(super) fn selected_layout_kind<const LISTS: bool, const ROWS: u32>(
             .or_else(|| progress(p, n))
             .or_else(|| form_control(p, n)),
         Some(NodeType::Pressable) => button_box(p, n).then_some(LayoutKind::ButtonBox),
-        Some(NodeType::View) => {
-            let (mut tag, mut popover) = (false, false);
-            for b in n.bindings.iter().map(|id| p.binding(id)) {
-                tag |= b.kind == BindingKind::Prop && b.id == PropId::SemanticTag as u16;
-                popover |= b.kind == BindingKind::Prop && b.id == PropId::Popover as u16;
-            }
-            (tag && dialog_block(p, n))
-                .then_some(LayoutKind::Dialog)
-                .or_else(|| (popover && popover_block(p, n)).then_some(LayoutKind::Popover))
-                .or_else(|| tag.then(|| table_part(p, n)).flatten())
-        }
+        Some(NodeType::View) => view_kind(p, n),
         _ => None,
     };
     if special.is_some() {
