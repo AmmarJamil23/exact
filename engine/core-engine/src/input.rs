@@ -5,9 +5,8 @@ use crate::no_std_prelude::*;
 use exact_plan::{EventKind, Value};
 
 #[cfg(not(exact_core_no_std))]
-pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
+pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> EventKind {
     use exact_engine_api::FieldAction::*;
-    use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
         Dialog(input) if input.command.is_none() => EventKind::Cancel,
@@ -364,6 +363,7 @@ where
             }
             Event::Press { node }
             | Event::Text { node, .. }
+            | Event::Enter { node }
             | Event::Paste { node, .. }
             | Event::ContextMenu { node } => {
                 use exact_plan::EventKind::{Input, Press};
@@ -416,17 +416,16 @@ where
                     };
                     (kind, Some(value))
                 } else {
-                    let context = matches!(event, Event::ContextMenu { .. });
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
                         not(exact_core_product)
                     ))]
-                    let session = match self.authored_press(id, context, writes) {
+                    let session = match self.authored_activation(id, event, writes) {
                         Some(verdict) => return verdict,
                         None => self.session.as_ref().expect("mounted target"),
                     };
-                    if context {
+                    if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
                     if session.handler(id, Press).is_none() {
@@ -521,7 +520,6 @@ where
         value: &mut String,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use exact_plan::EventKind;
         use exact_scene::NativeEvent;
         let session = self.session.as_ref().expect("mounted target");
         match kind {

@@ -1,6 +1,6 @@
 //! The active surface for authored field taps and auto menus (LLP 1021).
 //! The menu stays mounted while closed.
-use super::{CoreEngine, DataPath, EventKind, Kind, StringProperty, Verdict, Write};
+use super::{CoreEngine, DataPath, Event, EventKind, Kind, StringProperty, Verdict, Write};
 use exact_core::scene_delta::{columns::Value, Properties, ReaderProjection, Text, TextNode};
 use exact_core::SlotId;
 use exact_core_plan::native_tables::{is_alertdialog_role, is_popover_hide_action};
@@ -211,20 +211,29 @@ where
         Verdict::Accepted
     }
 
-    pub(crate) fn authored_press(
+    pub(crate) fn authored_activation(
         &mut self,
         id: SlotId,
-        context: bool,
+        event: &Event,
         writes: &mut Vec<Write>,
     ) -> Option<Verdict> {
         if const { SELECT & exact_core_plan::CARRIED == 0 } {
             return None;
         }
-        let dev = self.inspect.dev.as_ref()?;
-        if !dev.authored {
-            return None;
-        }
+        let dev = self.inspect.dev.as_ref().filter(|dev| dev.authored)?;
         let session = self.session.as_ref()?;
+        if matches!(event, Event::Enter { .. }) {
+            let site = self.view.sites.site(session.core(), id);
+            if !matches!(site, Some((Kind::Field, _)))
+                || session.handler(id, EventKind::Submit).is_none()
+                || session.handler(id, EventKind::Key).is_some()
+                || self.visible_mount(id).is_none()
+            {
+                return Some(Verdict::Dropped);
+            }
+            return Some(self.deliver_action(id, EventKind::Submit, None, writes));
+        }
+        let context = matches!(event, Event::ContextMenu { .. });
         if !context && self.authored_kind(id, EventKind::Press) == EventKind::Focus {
             return Some(self.focus_field(id, writes));
         }

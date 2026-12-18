@@ -192,6 +192,9 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             Cause::Event(Event::ContextMenu { node }) => Input::ContextMenu {
                 target: label(*node),
             },
+            Cause::Event(Event::Enter { node }) => Input::Enter {
+                target: label(*node),
+            },
             Cause::Event(Event::Press { node }) => Input::Press {
                 target: label(*node),
             },

@@ -5,6 +5,7 @@ use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
+use exact_core_engine::{Compiled, CoreEngine};
 use exact_engine_api::{Answered, Event, Question, Reply, TestClock, Verdict};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
@@ -26,7 +27,7 @@ pub enum CompileMode {
 }
 
 impl CompileMode {
-    pub(crate) fn compiled(self, app: &Path) -> Result<exact_core_engine::Compiled, String> {
+    pub(crate) fn compiled(self, app: &Path) -> Result<Compiled, String> {
         self.compiled_with_refusal(app, |error| error.to_string())
     }
 
@@ -34,8 +35,7 @@ impl CompileMode {
         self,
         app: &Path,
         refuse: impl FnOnce(contract::CompileError) -> String,
-    ) -> Result<exact_core_engine::Compiled, String> {
-        use exact_core_engine::Compiled;
+    ) -> Result<Compiled, String> {
         let entry = entry(app);
         match self {
             Self::Development | Self::Authored => Compiled::with_refusal(&entry, refuse),
@@ -44,19 +44,15 @@ impl CompileMode {
     }
 
     /// Start a source-backed engine with this mode's development records.
-    pub fn engine(self, app: &Path) -> Result<exact_core_engine::CoreEngine, String> {
+    pub fn engine(self, app: &Path) -> Result<CoreEngine, String> {
         self.start(&self.compiled(app)?, crate::identity(app))
     }
 
-    pub(crate) fn start(
-        self,
-        app: &exact_core_engine::Compiled,
-        session: u64,
-    ) -> Result<exact_core_engine::CoreEngine, String> {
+    pub fn start(self, app: &Compiled, session: u64) -> Result<CoreEngine, String> {
         if matches!(self, Self::Authored) {
-            exact_core_engine::CoreEngine::compiled_for_test(app, session, false)
+            CoreEngine::compiled_for_test(app, session, false)
         } else {
-            exact_core_engine::CoreEngine::compiled(app, session)
+            CoreEngine::compiled(app, session)
         }
     }
 }
@@ -73,7 +69,7 @@ pub(crate) fn entry(app: &Path) -> std::path::PathBuf {
 
 /// A component `root` tested standalone has no app directory, so no data
 /// module to answer the app's own sources: one that asks any is refused.
-pub(crate) fn standalone(root: &str, engine: &exact_core_engine::CoreEngine) -> Result<(), String> {
+pub(crate) fn standalone(root: &str, engine: &CoreEngine) -> Result<(), String> {
     let asked = engine.own_app_sources();
     if asked.is_empty() {
         return Ok(());
@@ -138,6 +134,7 @@ pub fn host_requirement(test: &TestDecl) -> Option<String> {
                 TapForm::Drop { .. } => "a drop",
                 _ => continue,
             },
+            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
             Step::Drag { .. } => "a drag",
             _ => continue,
         };
@@ -395,18 +392,22 @@ fn report(faults: &Faults, assertions: Vec<String>, refused: Option<String>) -> 
         carrier_asks: table.carrier_asks,
     }
 }
+
+pub type Request = (String, String, Vec<u8>);
+
+pub fn released_requests(client: &Client) -> Result<impl Iterator<Item = Request>, String> {
+    let Answer::Work(work) = call(client, Op::TakeWork)? else {
+        return Err("the session did not return its released work".into());
+    };
+    Ok(work.into_iter().map(|w| (w.method, w.url, w.body)))
+}
+
 fn take_work_requests(
     client: &mut Client,
     faults: &Faults,
     observed_hits: &mut usize,
-) -> Result<Vec<(String, String, Vec<u8>)>, String> {
-    let Answer::Work(work) = call(client, Op::TakeWork)? else {
-        return Err("the session did not return its released work".into());
-    };
-    let mut issued: Vec<_> = work
-        .into_iter()
-        .map(|w| (w.method, w.url, w.body))
-        .collect();
+) -> Result<Vec<Request>, String> {
+    let mut issued: Vec<_> = released_requests(client)?.collect();
     // Injected HTTP requests have already left the session's pending-work queue.
     let table = faults.lock();
     for Hit { work, reply } in &table.hits[*observed_hits..] {
@@ -418,7 +419,14 @@ fn take_work_requests(
     Ok(issued)
 }
 
-fn format_requests(issued: &[(String, String, Vec<u8>)]) -> String {
+pub fn expected_request(method: &str, url: &str, body: Option<&str>) -> String {
+    match body {
+        Some(b) => format!("exactly one {method} {url} {b}"),
+        None => format!("exactly one {method} {url}"),
+    }
+}
+
+pub fn format_requests(issued: &[Request]) -> String {
     if issued.is_empty() {
         return "no HTTP requests".into();
     }
@@ -692,10 +700,7 @@ fn run_lines(
                 let expected = crate::request_json::parse_expected(body.as_deref())?;
                 let issued = take_requests(client)?;
                 if !crate::request_json::matches_request(method, url, expected.as_ref(), &issued)? {
-                    let wanted = match body {
-                        Some(b) => format!("exactly one {method} {url} {b}"),
-                        None => format!("exactly one {method} {url}"),
-                    };
+                    let wanted = expected_request(method, url, body.as_deref());
                     let body_hint = match (body, issued.as_slice()) {
                         (None, [(m, u, b)]) if m == method && u == url && !b.is_empty() => {
                             " (request carried a JSON body; include the expected body after the URL)"
@@ -713,6 +718,7 @@ fn run_lines(
                     Step::Tap { target, .. }
                     | Step::TapRefusal { target, .. }
                     | Step::Clipboard { target, .. }
+                    | Step::Key { target, .. }
                     | Step::Type { target, .. }
                     | Step::TypeRefusal { target, .. } => Some(target.as_str()),
                     _ => None,
@@ -750,7 +756,7 @@ fn read_text(client: &Client, node: u32, target: &str) -> Result<String, String>
     }
 }
 
-fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
+pub fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     let question = Question::Find {
         test_id: target.into(),
     };
@@ -801,6 +807,11 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
     }
 }
 
+/// Only a complete Enter can stand for a field submission without a keyboard host.
+pub fn is_enter(step: &Step) -> bool {
+    matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
+}
+
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
     let field = |target: &str| {
@@ -842,6 +853,9 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         } if edit == "paste" => Event::Paste {
             node: field(target)?,
             text: text.clone(),
+        },
+        Step::Key { target, .. } if is_enter(step) => Event::Enter {
+            node: field(target)?,
         },
         Step::Type {
             target,
@@ -890,6 +904,11 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
     let answer = call(client, Op::Input(event))?;
+    if let (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) = (step, &answer) {
+        return Err(format!(
+            "Enter was refused for {target:?}. Use a visible, enabled input with a submit handler and no keydown handler."
+        ));
+    }
     let expected_refusal = match step {
         Step::TapRefusal { .. } => Some("Tap"),
         Step::TypeRefusal { .. } => Some("Type"),

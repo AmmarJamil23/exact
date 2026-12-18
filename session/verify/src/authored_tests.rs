@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn enter_replays_the_named_field_only_as_a_complete_key() {
+    let input = Input::Enter { target: "search title".into() };
+    let steps = crate::replay::test_steps(&[input.to_string()]).unwrap();
+    for suffix in ["", " down", " up", " for 20"] {
+        let source = format!(
+            "test \"submit\":\n  before data\n  {}{suffix}\n  expect no requests\n",
+            steps[0]
+        );
+        let tests = contract::tests(&source).unwrap();
+        let schedule = Schedule::from(&tests[0]);
+        let required = exact_session::test_driver::host_requirement(&tests[0]);
+        assert_eq!(required.is_none(), suffix.is_empty());
+        if suffix.is_empty() {
+            assert_eq!(schedule.unwrap().inputs, std::slice::from_ref(&input));
+        } else {
+            assert!(schedule.is_err());
+        }
+    }
+}
+
+#[test]
 fn request_assertion_checks_count_method_url_and_json() {
     let body = r#"{"id":1,"title":""}"#;
     let expect = Expected {
