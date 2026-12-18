@@ -384,6 +384,10 @@ impl Selected {
         self.own == Some(Own::DynamicCore)
     }
 
+    pub(super) fn is_shared_host(&self) -> bool {
+        self.module_host || self.is_dynamic_core()
+    }
+
     pub(super) fn select_haptic_commands(
         &mut self,
         plan: &exact_plan::Plan,
@@ -1162,3 +1166,7 @@ pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf>
 #[cfg(test)]
 #[path = "core_product_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "menu_hooks_tests.rs"]
+mod menu_hooks_tests;

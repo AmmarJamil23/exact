@@ -424,3 +424,108 @@ fn mac_fine_scroll_releases_rows_as_new_ones_arrive() {
         assert_eq!(exchanges, step.abs() as usize);
     }
 }
+
+#[test]
+fn nearby_pictures_are_direct_fields_of_unconditional_rows() {
+    const SOURCE: &str = r#"type Item = {
+  id: number,
+  url: string,
+}
+component App:
+  state rows: Item[] = []
+  action replace(values: Item[]):
+    rows = values
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=80 height=128 width=160 testId="list":
+      for item in rows key=item.id:
+        column height=80 width=160:
+          image item.url width=140 height=64
+"#;
+    for (expression, admitted) in [
+        ("item.url", true),
+        ("\"https://example.org/poster\"", false),
+        ("`https://example.org/${item.id}`", false),
+        ("item.url loading=\"lazy\"", false),
+        (
+            "item.url display=(item.id > 0 ? \"flex\" : \"none\")",
+            false,
+        ),
+        ("conditional", false),
+    ] {
+        let source = if expression == "conditional" {
+            SOURCE.replace(
+                "image item.url",
+                "if item.id >= 0:\n            image item.url",
+            )
+        } else {
+            SOURCE.replace("item.url", expression)
+        };
+        let p = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut links = crate::DYNAMIC;
+        links.property_mask |= crate::IMAGES;
+        let mut s =
+            crate::boot_selected(&p, 1, Constraints::new(160 * 64, 128 * 64), "/", 0., links)
+                .unwrap();
+        let id = s.target("list").unwrap();
+        let urls = (0..100)
+            .map(|n| format!("https://example.org/a?k={n}"))
+            .collect::<Vec<_>>();
+        let items = urls
+            .iter()
+            .enumerate()
+            .map(|(i, url)| Value::record(vec![Value::Number(i as f64), Value::str(url)]))
+            .collect();
+        s.action(ActionsId(0), &[Value::list(items)]).unwrap();
+        settle(&mut s, id, 0.);
+        let mounted = |s: &Session| {
+            s.list(id)
+                .unwrap()
+                .mounts
+                .live
+                .keys()
+                .copied()
+                .find(|&slot| {
+                    s.reader()
+                        .get(slot)
+                        .unwrap()
+                        .properties
+                        .string(exact_core::scene_delta::StringProperty::ImageSource)
+                        .is_some()
+                })
+                .unwrap()
+        };
+        let retired = mounted(&s);
+        assert!(s
+            .next_image_sources(id, retired, false)
+            .unwrap_or_default()
+            .is_empty());
+        settle(&mut s, id, 3200.);
+        let picture = mounted(&s);
+        let rows = s
+            .list(id)
+            .unwrap()
+            .mounted
+            .iter()
+            .filter_map(|m| match m.child {
+                Child::Row(i) => Some(i),
+                Child::Space(..) => None,
+            })
+            .collect::<Vec<_>>();
+        let start = rows[0];
+        let after = rows.last().unwrap() + 1;
+        for down in [true, false] {
+            let expected = (0..if admitted { 4 } else { 0 })
+                .map(|i| &urls[if down { after + i } else { start - i - 1 }])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                s.next_image_sources(id, picture, down).unwrap_or_default(),
+                expected
+            );
+            assert!(s
+                .next_image_sources(id, retired, down)
+                .unwrap_or_default()
+                .is_empty());
+            assert!(s.next_image_sources(id, id, down).is_none());
+        }
+    }
+}

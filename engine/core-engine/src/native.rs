@@ -13,7 +13,7 @@ use exact_schema::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn sheet_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
+pub(super) fn content_scroll_bar(bar: &exact_scene::Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 
@@ -25,6 +25,7 @@ struct NavNode {
     scrolls: bool,
     implicit_background: bool,
     disabled: bool,
+    readout_kind: bool,
     symbol: Option<String>,
 }
 
@@ -45,6 +46,7 @@ pub(super) struct NavUpdate {
     scrolls: bool,
     implicit_background: bool,
     disabled: bool,
+    readout_kind: bool,
     symbol: Option<String>,
     route: Option<NavRoute>,
 }
@@ -182,6 +184,8 @@ impl Navigation {
             scrolls,
             implicit_background,
             disabled,
+            readout_kind: matches!(node_type, NodeType::Text | NodeType::Image)
+                || (node_type == NodeType::Control && site.control(plan) == Some("progress")),
             symbol,
             route,
         })
@@ -229,6 +233,7 @@ impl Navigation {
                 scrolls: update.scrolls,
                 implicit_background: update.implicit_background,
                 disabled: update.disabled,
+                readout_kind: update.readout_kind,
                 symbol: update.symbol,
             },
         );
@@ -375,24 +380,34 @@ impl Navigation {
                             let Some(nav_node) = self.nodes.get(&item_id) else {
                                 continue;
                             };
-                            if nav_node.facts
-                                & (fact::PRESS | fact::OPENS | fact::DISABLED | fact::LINK)
-                                == 0
-                            {
+                            // The schema places passive status readouts alongside actions.
+                            // Restrict bar custom-view projection to direct self-sizing leaves.
+                            let action_mask =
+                                fact::PRESS | fact::OPENS | fact::DISABLED | fact::LINK;
+                            let is_action = nav_node.facts & action_mask != 0;
+                            let readout = nav_node.readout_kind
+                                && nav_node.children.is_empty()
+                                && nav_node.facts & fact::STATUS != 0
+                                && !is_action;
+                            if !readout && !is_action {
                                 continue;
                             }
                             let (item_title, item_symbol, item_label) =
                                 self.chrome_item_spec(item_id, sides);
-                            if item_title.is_empty()
+                            if !readout
+                                && item_title.is_empty()
                                 && item_symbol.is_empty()
                                 && item_label.is_empty()
                             {
                                 continue;
                             }
                             let disabled = nav_node.disabled
-                                || (nav_node.facts & (fact::PRESS | fact::OPENS) == 0
+                                || (!readout
+                                    && nav_node.facts & (fact::PRESS | fact::OPENS) == 0
                                     && !sides.hrefs.contains_key(&u64::from(item_id)));
-                            let flags = u32::from(trailing) | (u32::from(disabled) << 1);
+                            let flags = u32::from(trailing)
+                                | (u32::from(disabled) << 1)
+                                | (u32::from(readout) << 5);
                             let spec = encode_chrome_spec(&item_title, &item_symbol, &item_label);
                             insert(
                                 sides,

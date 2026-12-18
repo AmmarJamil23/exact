@@ -549,6 +549,18 @@ class ExactActivity : WakeActivity() {
 
     private fun dispatchPressOnOwner(rev: Long, node: Int, gen: Int) {
         checkInputFrame()
+        if (DATE_PICKERS) {
+            val handled = scene.showPicker(this, node, gen, darkMode) { value ->
+                checkInputFrame()
+                owner.execute {
+                    val h = sessionHandle
+                    if (h == 0L) return@execute
+                    Native.text(h, rev, node, gen, value, false, nowMs())
+                    drainOwner()
+                }
+            }
+            if (handled) return
+        }
         owner.execute {
             val h = sessionHandle; if (h == 0L) return@execute
             externalLink.dispatchPress(this, appHandle, h, rev, node, gen, nowMs())
@@ -1275,6 +1287,7 @@ class ExactActivity : WakeActivity() {
     private fun nowMs(): Long = (SystemClock.uptimeMillis() - bootStartMs).coerceAtLeast(0L)
 
     override fun onDestroy() {
+        if (DATE_PICKERS) scene.dismissPicker()
         scene.layoutMotion.clear()
         deadlineWake.onDestroy()
         if (::dialogHost.isInitialized) dialogHost.onDestroy()
