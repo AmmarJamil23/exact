@@ -1336,7 +1336,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     );
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || (host == AdmissionHost::AppKit
+            || ((host == AdmissionHost::AppKit
+                || native_tables::uikit_scene(host, links.style_column))
                 && key == "command.stopPropagation"
                 && code::non_key_stop(p))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())

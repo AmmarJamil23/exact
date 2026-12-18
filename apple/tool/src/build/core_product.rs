@@ -61,6 +61,7 @@ pub(super) struct Selected {
     pub(super) wakelock: bool,
     pub(super) bar_menus: bool,
     pub(super) arrangement: bool,
+    pub(super) key_routes: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
@@ -221,6 +222,7 @@ impl Selected {
             wakelock: false,
             bar_menus: false,
             arrangement: false,
+            key_routes: false,
             file_picker: false,
             bound_path: false,
             date_picker: false,
@@ -429,6 +431,7 @@ impl Selected {
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
             self.select_control = exact_core_link::plan_uses_select(plan);
+            self.key_routes = crate::selection::window_keys(plan);
             self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
             self.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
@@ -559,6 +562,7 @@ impl Selected {
             wakelock: self.wakelock,
             bar_menus: self.bar_menus,
             arrangement: self.arrangement,
+            key_routes: self.key_routes,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
@@ -828,6 +832,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
             (plan.select_control, "exact_select_control"),
+            (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
             (plan.arrangement, "exact_arrangement"),
             (plan.file_picker, "exact_file_input"),
@@ -875,6 +880,7 @@ fn dynamic_recipe(
         flags.extend(["--cfg", cfg]);
     }
     if !extra_cfgs.contains(&"exact_host_appkit") {
+        flags.extend(["--cfg", "exact_key_routes"]);
         if catalogue.starts_with("rust-vectors") {
             flags.extend(["--cfg", "exact_bound_path"]);
         }
@@ -979,6 +985,7 @@ pub struct CoreArchivePlan {
     pub wakelock: bool,
     pub bar_menus: bool,
     pub arrangement: bool,
+    pub key_routes: bool,
     pub file_picker: bool,
     pub bound_path: bool,
     pub date_picker: bool,

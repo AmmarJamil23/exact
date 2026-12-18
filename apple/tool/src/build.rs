@@ -527,7 +527,7 @@ fn build_at(
             .iter()
             .enumerate()
             .any(|(i, _)| exact_vector::lower::has_bound_path(&plan, i as u32));
-        own.date_picker = date_picker;
+        own.date_picker = date_picker.any();
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         let reloadable = resident.is_some() || dynamic_core;
@@ -639,8 +639,7 @@ fn build_at(
             prompt_fields = alerts && field && crate::selection::prompt_fields(&plan);
             field_change = resident.is_some()
                 || crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
-            field_keys = resident.is_some()
-                || crate::selection::field_handles(&plan, exact_plan::EventKind::Key);
+            field_keys = resident.is_some() || crate::selection::window_keys(&plan);
             hover = resident.is_some()
                 || plan
                     .handlers
@@ -659,7 +658,7 @@ fn build_at(
             sources.push(root().join("apple/swift/Separator.swift"));
         }
         let keys = field_keys || separator_keys;
-        let input_controls = slider || switch_control || file_picker || date_picker;
+        let input_controls = slider || switch_control || file_picker || date_picker.any();
         let native_interactions =
             alerts || hrefs || keys || hover || gesture_commits || search || refresh;
         captured_inputs::add_event_sources(

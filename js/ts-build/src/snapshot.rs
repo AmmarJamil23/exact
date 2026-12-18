@@ -23,6 +23,7 @@ pub(super) struct Snapshot {
 #[derive(Debug, Default)]
 pub(super) struct CheckerWork {
     pub(super) allow_ts_extensions: bool,
+    pub(super) env_reads: BTreeSet<String>,
     pub(super) mounts: SourceMounts,
     bytes: u64,
     expands_types: bool,
@@ -139,7 +140,7 @@ pub(super) fn dependency_directory(root: &Path) -> PathBuf {
     }
 }
 
-fn stage(
+pub(super) fn stage(
     app: &Path,
     entry: &str,
     deps: Option<&Path>,
@@ -341,6 +342,9 @@ impl Stager<'_> {
 
     fn drain(&mut self) -> Result<(), BuildError> {
         while let Some((rel, refs)) = self.queue.pop_front() {
+            if !rel.starts_with("node_modules") {
+                self.work.env_reads.extend(refs.env_reads);
+            }
             let dir = rel.parent().unwrap_or_else(|| Path::new(""));
             for path_ref in refs.reference_paths {
                 self.resolve_relative(dir, &path_ref)?;
@@ -892,6 +896,7 @@ fn collect_types_versions_targets(types_versions: &Value, subpath: Option<&str>)
 #[derive(Default)]
 struct ModuleRefs {
     expands_types: bool,
+    env_reads: BTreeSet<String>,
     specifiers: Vec<String>,
     runtime_locals: BTreeSet<String>,
     reference_paths: Vec<String>,
@@ -919,6 +924,20 @@ impl<'a> Visit<'a> for ModuleRefs {
                 | TSType::TSIntersectionType(_)
         );
         walk::walk_ts_type(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        if let Expression::StaticMemberExpression(env) = &it.object {
+            if env.property.name == "env" && matches!(env.object, Expression::ImportMeta(_)) {
+                self.env_reads.insert(it.property.name.to_string());
+                return;
+            }
+        }
+        if it.property.name == "env" && matches!(it.object, Expression::ImportMeta(_)) {
+            // A bare env object cannot be replaced by a public literal.
+            self.env_reads.insert(String::new());
+        }
+        walk::walk_static_member_expression(self, it);
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {

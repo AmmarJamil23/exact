@@ -802,7 +802,7 @@ where
                     return Verdict::AppRefused;
                 };
                 value.clear();
-                #[cfg(exact_host_appkit)]
+                #[cfg(any(exact_host_appkit, exact_key_routes))]
                 if self.view.sites.key_capture || !self.view.sites.bubbling_keys.is_empty() {
                     return self.dispatch_routed_key(*target, id, event, writes);
                 }
