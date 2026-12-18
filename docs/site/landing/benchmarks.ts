@@ -29,7 +29,7 @@ function measurements() {
     pages,
     run: `Exact ${provenance.compilerRevision.slice(0, 7)} · ${date}`,
     conditions: `Largest Contentful Paint (LCP) across ${config.samples} cold loads per page in headless Chrome ${browser} on an ${environment.cpu}. The local API delayed responses by ${provenance.fixture.delayMs} ms.`,
-    size: `Computed Brotli size for one cold home page load was ${bytes.median.toLocaleString('en-US')} bytes.`,
+    size: `Computed Brotli size for one cold home load was ${bytes.median.toLocaleString('en-US')} bytes.`,
   };
 }
 
@@ -47,7 +47,7 @@ export function renderLanding(template: string): string {
     BENCHMARK_SUMMARY: Bun.escapeHTML(conditions),
     BENCHMARK_ROWS: rows,
     BENCHMARK_SCALE: String(scale),
-    BENCHMARK_NOTE: `${size} <a href="${report}">${reportLabel}</a>.`,
+    BENCHMARK_NOTE: `${size} <a href="${report}">${reportLabel}</a>`,
   };
   for (const [name, value] of Object.entries(replacements)) {
     const marker = `{{${name}}}`;
@@ -68,6 +68,6 @@ export function benchmarkMarkdown(): string {
       '| --- | ---: | ---: | ---: |',
       ...pages.map(p => `| ${p.label} | ${p.median} ms | ${p.min} ms | ${p.max} ms |`),
     ].join('\n'),
-    `${size} [${reportLabel}](${report}).`,
+    `${size} [${reportLabel}](${report})`,
   ].join('\n\n');
 }
