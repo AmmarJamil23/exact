@@ -164,12 +164,12 @@ impl Plan {
     /// (RFC 4647 lookup: `zh-Hant-TW`, `zh-Hant`, `zh`), else the base.
     /// `None` when the plan has no strings.
     pub fn resolve_locale(&self, requested: &str) -> Option<&str> {
-        let base = self.locales.first()?;
+        let base = self.locales.row(0)?;
         let mut tag = requested;
         loop {
             if let Some(row) = self
                 .locales
-                .iter()
+                .rows()
                 .find(|row| self.str(row.name).eq_ignore_ascii_case(tag))
             {
                 return Some(self.str(row.name));
@@ -184,18 +184,25 @@ impl Plan {
     /// `key`'s text in the table named `locale`, or in the base when that
     /// table lacks it (a translation that is behind is still readable).
     pub fn localized(&self, locale: &str, key: &str) -> Option<&str> {
-        let find = |row: &LocalesRow| {
-            let texts = &self.texts[row.texts.start as usize..][..row.texts.len as usize];
-            texts
-                .binary_search_by(|t| self.str(t.key).cmp(key))
-                .ok()
-                .map(|i| self.str(texts[i].text))
+        let find = |row: LocalesRow| {
+            let start = row.texts.start as usize;
+            let (mut lo, mut hi) = (0usize, row.texts.len as usize);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let t = self.texts.row(start + mid)?;
+                match self.str(t.key).cmp(key) {
+                    core::cmp::Ordering::Less => lo = mid + 1,
+                    core::cmp::Ordering::Greater => hi = mid,
+                    core::cmp::Ordering::Equal => return Some(self.str(t.text)),
+                }
+            }
+            None
         };
         self.locales
-            .iter()
+            .rows()
             .find(|row| self.str(row.name) == locale)
             .and_then(find)
-            .or_else(|| find(self.locales.first()?))
+            .or_else(|| find(self.locales.row(0)?))
     }
 
     /// The format data of the table a format locale names ([`format_tag`]'s
@@ -209,7 +216,7 @@ impl Plan {
         };
         let data = self
             .locales
-            .iter()
+            .rows()
             .find(|row| self.str(row.name) == table)
             .map(|row| self.str(row.format))
             .filter(|data| !data.is_empty())?;
@@ -227,7 +234,7 @@ impl Plan {
         match self.locale {
             Some(id) => {
                 let slot = self.slot(id);
-                if self.type_(slot.ty).kind != TypeKind::String
+                if self.types.at(slot.ty.0 as usize).kind != TypeKind::String
                     || slot.owner.is_some()
                     || self.locales.is_empty()
                 {
@@ -241,13 +248,13 @@ impl Plan {
         // compiler bakes it (LLP 1054.000.003 D6).
         let formats = self
             .locales
-            .iter()
+            .rows()
             .filter(|row| !self.str(row.format).is_empty())
             .count();
         match self.format {
             Some(id) => {
                 let slot = self.slot(id);
-                if self.type_(slot.ty).kind != TypeKind::String
+                if self.types.at(slot.ty.0 as usize).kind != TypeKind::String
                     || slot.owner.is_some()
                     || slot.late
                     || slot.persist
@@ -261,27 +268,28 @@ impl Plan {
             None if formats > 0 => return Err(bad("locales", 0, "format")),
             None => {}
         }
-        for (i, row) in self.locales.iter().enumerate() {
+        for (i, row) in self.locales.rows().enumerate() {
             let name = self.str(row.name);
             if name.is_empty()
-                || self.locales[..i]
-                    .iter()
+                || self
+                    .locales
+                    .rows()
+                    .take(i)
                     .any(|other| self.str(other.name).eq_ignore_ascii_case(name))
             {
                 return Err(bad("locales", i, "name"));
             }
-            let texts = &self.texts[row.texts.start as usize..][..row.texts.len as usize];
-            if texts
-                .iter()
-                .any(|text| validate_message(self.str(text.text)).is_err())
-            {
-                return Err(bad("locales", i, "texts"));
-            }
-            if texts
-                .windows(2)
-                .any(|pair| self.str(pair[0].key) >= self.str(pair[1].key))
-            {
-                return Err(bad("locales", i, "texts"));
+            let mut prev_key: Option<&str> = None;
+            for id in row.texts.iter() {
+                let text = self.text(id);
+                if validate_message(self.str(text.text)).is_err() {
+                    return Err(bad("locales", i, "texts"));
+                }
+                let key = self.str(text.key);
+                if prev_key.is_some_and(|p| p >= key) {
+                    return Err(bad("locales", i, "texts"));
+                }
+                prev_key = Some(key);
             }
         }
         Ok(())

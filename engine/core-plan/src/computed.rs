@@ -91,7 +91,7 @@ impl LineHeights {
         }
     }
     pub fn needs_theme(p: &Plan) -> bool {
-        p.theme.iter().any(|row| matches!(row.kind, 1 | 2))
+        p.theme.rows().any(|row| matches!(row.kind, 1 | 2))
     }
 }
 
@@ -354,7 +354,7 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
             Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
             Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
             LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
-            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
+            LoadDerive => plan.type_(plan.derives.at(arg as usize).ty).kind != TypeKind::Number,
             Concat => !fixed_suffix,
             DropLocal => possible,
             _ => true,
@@ -363,7 +363,7 @@ pub fn may_return_unit(plan: &Plan, binding: &BindingsRow, unit: &str) -> bool {
             let suffix = plan.str(StrId(arg)).trim_end();
             strip_unit(suffix, unit).is_none()
                 && strip_unit(unit, suffix).is_none()
-                && !plan.theme.iter().any(|row| {
+                && !plan.theme.rows().any(|row| {
                     row.kind == 1
                         && plan.str(row.name).ends_with(suffix.trim_start())
                         && strip_unit(plan.str(row.value).trim(), unit).is_some()

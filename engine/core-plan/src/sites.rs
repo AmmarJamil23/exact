@@ -84,7 +84,7 @@ pub fn ancestor_nodes(
         // Stop an outlet walk at its definition. The enclosing caller is
         // already on the stack, even when the outlet forwards another fill.
         if !outlet {
-            for u in &p.component_uses {
+            for u in p.component_uses.rows() {
                 if p.component_def(u.def).arm == arm {
                     stack.push((u.parent, u.arm, false));
                 }
@@ -240,7 +240,7 @@ impl Site {
         let Some(h) = node
             .handlers
             .iter()
-            .map(|id| p.handler(id))
+            .map(|id| p.handlers.at(id.0 as usize))
             .find(|h| h.event == EventKind::Press)
         else {
             return false;
@@ -311,7 +311,7 @@ impl Site {
             press: node
                 .handlers
                 .iter()
-                .any(|id| p.handler(id).event == EventKind::Press),
+                .any(|id| p.handlers.at(id.0 as usize).event == EventKind::Press),
             control: literal_prop(p, &node, PropId::Type),
         }
     }
@@ -450,7 +450,7 @@ pub(super) fn editor_sizing(
                 && node
                     .handlers
                     .iter()
-                    .any(|h| plan.handler(h).event == exact_plan::EventKind::Input)
+                    .any(|h| plan.handlers.at(h.0 as usize).event == exact_plan::EventKind::Input)
         }
         _ => false,
     }
@@ -785,10 +785,10 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
     // A region or component can add children to either the row or one of its items.
     for parent in p
         .regions
-        .iter()
+        .rows()
         .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
+        .chain(p.component_uses.rows().filter_map(|u| u.parent))
+        .chain(p.component_slots.rows().filter_map(|s| s.parent))
     {
         heights[parent.0 as usize] = None;
         if let Some(port) = p.node(parent).parent {

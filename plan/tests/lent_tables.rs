@@ -6,11 +6,10 @@ use exact_plan::builder::PlanBuilder;
 use exact_plan::input::PlanInput;
 use exact_plan::table_id::{ALL_MASK, NODES};
 use exact_plan::{
-    ActionsId, ArgsId, ArmsId, BindingKind, BindingsRow, ComponentDefFramesId, ComponentDefsId,
+    ArgsId, ArmsId, BindingKind, BindingsRow, ComponentDefFramesId, ComponentDefsId,
     ComponentSlotsId, ComponentSlotsRow, ComponentUseActionsId, ComponentUseFramesId,
-    ComponentUsesId, ComponentUsesRow, DerivesId, EventKind, HandlersId, LooksId, NodesId,
-    ParamsId, Plan, PlanError, RegionKind, RegionsId, SlotsId, SlotsRange, TypeKind, Value,
-    WritesId,
+    ComponentUsesRow, DerivesId, EventKind, LooksId, NodesId, ParamsId, Plan, PlanError,
+    RegionKind, SlotsId, SlotsRange, TypeKind, Value, WritesId,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -245,37 +244,8 @@ fn mapped_nodes_need_no_large_allocation() {
     assert!(!owned.plan().nodes.is_lent());
 }
 
-// Require plain vectors so owned readers cannot pull in mapped storage.
-// This fixture keeps validation scratch and the binding dictionary below LARGE.
-fn large_vector_allocations(p: &Plan) -> (usize, usize) {
-    fn bytes<T>(rows: &Vec<T>) -> usize {
-        std::mem::size_of_val(rows.as_slice())
-    }
-    [
-        bytes(&p.derives),
-        bytes(&p.regions),
-        bytes(&p.arms),
-        bytes(&p.args),
-        bytes(&p.actions),
-        bytes(&p.handlers),
-        bytes(&p.slots),
-        bytes(&p.component_uses),
-        bytes(&p.writes),
-        bytes(&p.params),
-        bytes(&p.looks),
-        bytes(&p.component_defs),
-        bytes(&p.component_use_actions),
-        bytes(&p.component_use_frames),
-        bytes(&p.component_def_frames),
-        bytes(&p.component_slots),
-    ]
-    .into_iter()
-    .filter(|&size| size >= LARGE)
-    .fold((0, 0), |(n, total), size| (n + 1, total + size))
-}
-
 #[test]
-fn mapped_decode_only_allocates_the_owned_table_vectors() {
+fn mapped_decode_lends_all_eligible_fixed_width_tables_without_large_allocations() {
     let plan = build_populated_plan(2048);
     let bytes: &'static [u8] = plan.encode().leak();
     let (mapped_input, allocations) =
@@ -285,34 +255,54 @@ fn mapped_decode_only_allocates_the_owned_table_vectors() {
     let owned = owned_input.plan();
     let static_plan = Plan::decode_static(bytes).unwrap();
 
-    assert_eq!(allocations, large_vector_allocations(owned));
+    // All fixed-width lent tables borrow directly from the mapping with zero large copies.
+    assert_eq!(allocations, (0, 0));
     assert!(mapped.nodes.is_lent() && !mapped.bindings.is_lent());
     assert!(static_plan.nodes.is_lent() && static_plan.bindings.is_lent());
     assert!(!owned.nodes.is_lent() && !owned.bindings.is_lent());
+    assert!(mapped.derives.is_lent() && !mapped.derives.is_materialized());
+    assert!(mapped.regions.is_lent() && !mapped.regions.is_materialized());
+    assert!(mapped.arms.is_lent() && !mapped.arms.is_materialized());
+    assert!(mapped.args.is_lent() && !mapped.args.is_materialized());
+    assert!(mapped.actions.is_lent() && !mapped.actions.is_materialized());
+    assert!(mapped.handlers.is_lent() && !mapped.handlers.is_materialized());
+    assert!(mapped.slots.is_lent() && !mapped.slots.is_materialized());
+    assert!(mapped.resources.is_lent() && !mapped.resources.is_materialized());
+    assert!(mapped.component_uses.is_lent() && !mapped.component_uses.is_materialized());
+    assert!(mapped.writes.is_lent() && !mapped.writes.is_materialized());
+    assert!(mapped.params.is_lent() && !mapped.params.is_materialized());
+    assert!(mapped.looks.is_lent() && !mapped.looks.is_materialized());
+    assert!(mapped.component_defs.is_lent() && !mapped.component_defs.is_materialized());
+    assert!(
+        mapped.component_use_actions.is_lent() && !mapped.component_use_actions.is_materialized()
+    );
+    assert!(
+        mapped.component_use_frames.is_lent() && !mapped.component_use_frames.is_materialized()
+    );
+    assert!(
+        mapped.component_def_frames.is_lent() && !mapped.component_def_frames.is_materialized()
+    );
+    assert!(mapped.component_slots.is_lent() && !mapped.component_slots.is_materialized());
 
-    // Full structural equality and canonical Format-7 round-trip.
+    // Full structural equality and canonical Format-7 round-trip without materializing.
     assert_eq!(**mapped, **owned);
     assert_eq!(*mapped.as_ref(), static_plan);
     assert_eq!(mapped.encode(), bytes);
     assert_eq!(owned.encode(), bytes);
     assert_eq!(static_plan.encode(), bytes);
     assert_eq!(mapped.structure(), owned.structure());
+    assert!(!mapped.derives.is_materialized());
+    assert!(!mapped.regions.is_materialized());
 
     assert_eq!(mapped.node(NodesId(17)), owned.node(NodesId(17)));
     assert_eq!(mapped.derive(DerivesId(17)), owned.derive(DerivesId(17)));
-    assert_eq!(mapped.region(RegionsId(17)), owned.region(RegionsId(17)));
+    assert_eq!(mapped.regions.row(17), owned.regions.row(17));
     assert_eq!(mapped.arm(ArmsId(17)), owned.arm(ArmsId(17)));
     assert_eq!(mapped.arg(ArgsId(1)), owned.arg(ArgsId(1)));
-    assert_eq!(mapped.action(ActionsId(17)), owned.action(ActionsId(17)));
-    assert_eq!(
-        mapped.handler(HandlersId(17)),
-        owned.handler(HandlersId(17))
-    );
+    assert_eq!(mapped.actions.row(17), owned.actions.row(17));
+    assert_eq!(mapped.handlers.row(17), owned.handlers.row(17));
     assert_eq!(mapped.slot(SlotsId(17)), owned.slot(SlotsId(17)));
-    assert_eq!(
-        mapped.component_use(ComponentUsesId(17)),
-        owned.component_use(ComponentUsesId(17))
-    );
+    assert_eq!(mapped.component_uses.row(17), owned.component_uses.row(17));
     assert_eq!(mapped.write(WritesId(17)), owned.write(WritesId(17)));
     assert_eq!(mapped.param(ParamsId(0)), owned.param(ParamsId(0)));
     assert_eq!(mapped.look(LooksId(17)), owned.look(LooksId(17)));
@@ -337,18 +327,31 @@ fn mapped_decode_only_allocates_the_owned_table_vectors() {
         owned.component_slot(ComponentSlotsId(0))
     );
 
-    assert!(mapped.derives.iter().rev().eq(owned.derives.iter().rev()));
-    assert!(mapped.regions.iter().rev().eq(owned.regions.iter().rev()));
+    assert!(mapped.derives.rows().rev().eq(owned.derives.rows().rev()));
+    assert!(mapped.regions.rows().rev().eq(owned.regions.rows().rev()));
     assert_eq!(
-        mapped.handlers.iter().nth(500),
-        owned.handlers.iter().nth(500)
+        mapped.handlers.rows().nth(500),
+        owned.handlers.rows().nth(500)
     );
-    assert_eq!(mapped.derives.get(mapped.derives.len()), None);
-    assert_eq!(mapped.regions.get(usize::MAX), None);
+    assert_eq!(mapped.derives.row(mapped.derives.len()), None);
+    assert_eq!(mapped.regions.row(usize::MAX), None);
+    assert!(mapped.views.is_lent() && !mapped.views.is_materialized());
+    assert!(mapped.texts.is_lent() && !mapped.texts.is_materialized());
+    assert!(mapped.routes.is_lent() && !mapped.routes.is_materialized());
+    assert!(mapped.mutations.is_lent() && !mapped.mutations.is_materialized());
+    assert!(mapped.icons.is_lent() && !mapped.icons.is_materialized());
+    assert!(!mapped.derives.is_materialized());
+    assert!(!mapped.regions.is_materialized());
+    assert!(!mapped.handlers.is_materialized());
 
+    // Clone keeps lent tables unmaterialized; editing detaches only the edited table.
     let mut edited = (**mapped).clone();
+    assert!(edited.derives.is_lent() && !edited.derives.is_materialized());
     edited.derives[0].unsettled = !edited.derives[0].unsettled;
+    assert!(!edited.derives.is_lent());
+    assert!(mapped.derives.is_lent() && !mapped.derives.is_materialized());
     assert!(edited.nodes.is_lent());
+    assert!(edited.regions.is_lent() && !edited.regions.is_materialized());
     assert_ne!(edited.derive(DerivesId(0)), mapped.derive(DerivesId(0)));
     edited.nodes.to_mut()[1].order = 7;
     assert!(!edited.nodes.is_lent());

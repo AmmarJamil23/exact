@@ -7,6 +7,10 @@ fn plan(source: &str) -> Plan {
 }
 
 fn rows(p: &Plan) -> Option<paint::PaintRows> {
+    rows_ref(&PlanRef::new(p.clone()))
+}
+
+fn rows_ref(p: &PlanRef) -> Option<paint::PaintRows> {
     let unit = DYNAMIC.styles.unwrap();
     (unit.paint.unwrap().prepare)(p, unit.parse, unit.metric, DYNAMIC.style_column)
 }
@@ -122,7 +126,7 @@ fn paint_rows_keep_the_last_operand_for_each_field() {
         binding.id = StyleId::Opacity as u16;
     }
     let unit = DYNAMIC.styles.unwrap();
-    let paint = (paint::FIXED.prepare)(&p, unit.parse, None, None).unwrap();
+    let paint = (paint::FIXED.prepare)(&PlanRef::new(p.clone()), unit.parse, None, None).unwrap();
     let mut core = CoreSession::new(1);
     let site = core.turn(|turn| turn.create_text("")).unwrap();
     let node = core.reader().get(site).unwrap();
@@ -197,7 +201,7 @@ fn layout_only_rows_do_not_call_the_paint_parser() {
     );
     let unit = DYNAMIC.styles.unwrap();
     let parsed = (unit.paint.unwrap().prepare)(
-        &p,
+        &PlanRef::new(p.clone()),
         |_, _, _| panic!("layout rows reached paint"),
         None,
         DYNAMIC.style_column,
@@ -222,14 +226,13 @@ fn regional_paint_rows_share_choices_across_repeated_declarations() {
         ))
     };
     let allocations = |n| {
-        let p = build(n);
+        let p = PlanRef::new(build(n));
         state::work_tests::allocations(|| {
-            rows(&p).unwrap();
+            rows_ref(&p).unwrap();
         })
     };
-    let single = allocations(1);
-    let repeated = allocations(512);
-    assert!(repeated <= single + 4, "{single} vs {repeated}");
+    assert_eq!(allocations(1), 0);
+    assert_eq!(allocations(512), 0);
 
     let p = build(8);
     let paint = rows(&p).unwrap();

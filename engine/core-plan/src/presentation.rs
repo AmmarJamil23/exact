@@ -49,7 +49,7 @@ pub struct Presentation {
 }
 
 pub fn hears_pan(plan: &Plan) -> bool {
-    plan.handlers.iter().any(|h| h.event == EventKind::Pan)
+    plan.handlers.rows().any(|h| h.event == EventKind::Pan)
 }
 
 pub(crate) struct RotationChecks {
@@ -345,7 +345,7 @@ fn rotation_choices<const CHOICES: bool>(
     planar: bool,
 ) -> Option<bool> {
     let ty = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive)
-        .map(|id| plan.derives[id as usize].ty);
+        .map(|id| plan.derives.at(id as usize).ty);
     let mut moves = false;
     let mut check = |value: exact_plan::Value| {
         if ty.is_some_and(|ty| !value.conforms(plan, ty)) {
@@ -457,7 +457,11 @@ fn drag(plan: &Plan, handle: NodesId, photo: bool) -> Option<(NodesId, u32)> {
         PropId::HeightDragFor
     };
     let name = literal_prop(plan, &node, prop)?;
-    let hears = |kind| node.handlers.iter().any(|h| plan.handler(h).event == kind);
+    let hears = |k| {
+        node.handlers
+            .iter()
+            .any(|h| plan.handlers.at(h.0 as usize).event == k)
+    };
     if !(if photo {
         hears(EventKind::Transformrelease) && hears(EventKind::Transformgeometry)
     } else {
@@ -519,7 +523,7 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
         let geometry = node
             .handlers
             .iter()
-            .any(|h| plan.handler(h).event == EventKind::Transformgeometry);
+            .any(|h| plan.handlers.at(h.0 as usize).event == EventKind::Transformgeometry);
         if !photo && !sheet && !geometry {
             return None;
         }
@@ -643,7 +647,7 @@ pub fn resolve(plan: &Plan) -> Policies {
         let hears = |event| {
             node.handlers
                 .iter()
-                .any(|id| plan.handler(id).event == event)
+                .any(|id| plan.handlers.at(id.0 as usize).event == event)
         };
         if hears(EventKind::Pan) {
             row.touch |= 4;
@@ -928,7 +932,7 @@ fn gesture_dataset<const PRESENCE: bool>(
         stack.push(match op.op {
             Op::Str if joins.is_empty() => Literal(plan.str(StrId(id as u32)) == "exact-gesture"),
             Op::Str | Op::Bool | Op::Number | Op::Some | Op::Concat => Present,
-            Op::LoadSlot if PRESENCE && scalar(plan.type_(plan.slots.get(id)?.ty).kind) => Present,
+            Op::LoadSlot if PRESENCE && scalar(plan.type_(plan.slots.row(id)?.ty).kind) => Present,
             Op::LoadItem | Op::LoadBound | Op::LoadIndex
                 if PRESENCE
                     && crate::code::frame_kind(plan, arm, op.op, op.args[0])

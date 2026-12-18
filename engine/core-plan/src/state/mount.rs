@@ -89,6 +89,9 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
     if SELECT & crate::MOUNTED_STYLE != 0 {
         session.styles = crate::baked::mount_operands(&session.plan, links, stateful_flag);
         if let Some(paint) = session.styles.as_ref().and_then(|s| s.paint()) {
+            if !p.theme.is_empty() && links.theme.is_some_and(|t| t.batch.is_some()) {
+                paint.warm(&order);
+            }
             if let Some(link) = paint.link_body {
                 link(paint, core, &order);
             }
@@ -198,10 +201,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     )?;
     // Owned slots live in their instances. A settled derive defines one cell
     // even when it aliases a slot, while an at-read body defines none.
-    let roots = p.slots.iter().filter(|s| s.owner.is_none()).count();
+    let roots = p.slots.rows().filter(|s| s.owner.is_none()).count();
     let (settled, settled_len) = p
         .derives
-        .iter()
+        .rows()
         .enumerate()
         .filter(|(_, d)| !d.unsettled)
         .fold((0, 0), |(n, _), (i, _)| (n + 1, i + 1));
@@ -289,7 +292,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         Some(link) => (link.operations.lower)(p, &mut state, lower)?,
         None => BTreeSet::new(),
     };
-    for (i, row) in p.slots.iter().enumerate() {
+    for (i, row) in p.slots.rows().enumerate() {
         if row.owner.is_some() || row.late {
             if let Some(seed) = carry.as_deref_mut().filter(|_| CARRY) {
                 seed.boot_inits.push(None);
@@ -359,7 +362,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                                 state: &mut State,
                                 questions: &BTreeMap<usize, exact_core_data::Question>|
      -> Result<(), String> {
-        let row = &p.derives[index];
+        let row = p.derives.at(index);
         if row.unsettled {
             return Ok(());
         }
@@ -492,7 +495,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 }
                 continue;
             }
-            let row = &p.derives[index];
+            let row = p.derives.at(index);
             let bytes = p.code_at(row.body);
             let mut reader = exact_plan::bytes::Reader::new(&bytes);
             let mut depends_post_guard = false;
@@ -551,7 +554,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             eval_root_derive(index, &mut state, &questions)?;
         }
     }
-    for (i, row) in p.slots.iter().enumerate() {
+    for (i, row) in p.slots.rows().enumerate() {
         if !row.late {
             continue;
         }
@@ -973,7 +976,7 @@ pub(super) fn windowed_parent<const SELECT: u32>(plan: &Plan, parent: exact_plan
 fn restored_setting(plan: &Plan, state: &State, index: usize) -> Option<Value> {
     #[cfg(not(exact_core_no_std))]
     if let Some(store) = &state.settings {
-        let row = &plan.slots[index];
+        let row = plan.slots.at(index);
         if row.persist && row.owner.is_none() {
             return store
                 .load(plan, SlotsId(index as u32))

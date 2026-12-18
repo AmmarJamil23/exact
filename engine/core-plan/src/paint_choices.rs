@@ -1,12 +1,16 @@
 //! Each closed binding has a sorted slice of the shared key buffers.
 //! Text is stored verbatim, including aliases that are substrings of theme values.
 use super::*;
-use core::ops::Range;
 
+#[derive(Clone, Copy)]
 pub(super) struct Choices {
-    none: Option<u32>,
-    numbers: Range<usize>,
-    strings: Range<usize>,
+    none: u32,
+    pub(super) ops_start: u32,
+    pub(super) ops_len: u16,
+    num_len: u16,
+    num_start: u32,
+    str_start: u32,
+    str_len: u32,
 }
 
 #[derive(Default)]
@@ -17,25 +21,22 @@ pub(super) struct Keys {
 }
 
 impl Keys {
-    pub(super) fn compact(&mut self) {
-        self.numbers.shrink_to_fit();
-        self.strings.shrink_to_fit();
-        self.text.shrink_to_fit();
-    }
     pub(super) fn number(&self, range: &Choices, n: f64) -> Option<u32> {
-        let numbers = &self.numbers[range.numbers.clone()];
+        let start = range.num_start as usize;
+        let numbers = &self.numbers[start..start + usize::from(range.num_len)];
         let at = numbers.binary_search_by_key(&n.to_bits(), |e| e.0).ok()?;
         Some(numbers[at].1)
     }
     pub(super) fn string(&self, range: &Choices, s: &str) -> Option<u32> {
-        let mut indices = range.strings.clone();
-        while !indices.is_empty() {
-            let i = indices.start + indices.len() / 2;
+        let mut lo = range.str_start as usize;
+        let mut hi = lo + range.str_len as usize;
+        while lo < hi {
+            let i = lo + (hi - lo) / 2;
             let start = if i == 0 { 0 } else { self.strings[i - 1].0 };
             let (end, index) = self.strings[i];
             match self.text[start as usize..end as usize].cmp(s) {
-                core::cmp::Ordering::Less => indices.start = i + 1,
-                core::cmp::Ordering::Greater => indices.end = i,
+                core::cmp::Ordering::Less => lo = i + 1,
+                core::cmp::Ordering::Greater => hi = i,
                 core::cmp::Ordering::Equal => return Some(index),
             }
         }
@@ -43,7 +44,7 @@ impl Keys {
     }
     pub(super) fn index(&self, range: &Choices, value: &exact_plan::Value) -> Option<u32> {
         match value {
-            exact_plan::Value::Option(None) => range.none,
+            exact_plan::Value::Option(None) => (range.none != u32::MAX).then_some(range.none),
             exact_plan::Value::Number(n) => self.number(range, *n),
             s => self.string(range, s.as_str()?),
         }
@@ -54,10 +55,11 @@ impl Keys {
         b: &exact_plan::BindingsRow,
         parse: StyleLink,
         index_literals: bool,
+        ops_start: u32,
     ) -> Option<(Choices, Vec<Op>)> {
-        let mut none = None;
-        let numbers = self.numbers.len();
-        let strings = self.strings.len();
+        let mut none = u32::MAX;
+        let num_start = self.numbers.len();
+        let str_start = self.strings.len();
         let mut words = BTreeMap::new();
         let mut declarations = Vec::new();
         let forms = crate::guarded_forms::<ROWS>(p, b, parse)?;
@@ -76,10 +78,8 @@ impl Keys {
             }
             let i = u32::try_from(i).ok()?;
             match v {
-                exact_plan::Value::Option(None) => none = Some(i),
-                exact_plan::Value::Number(n) => {
-                    self.numbers.push((n.to_bits(), i));
-                }
+                exact_plan::Value::Option(None) => none = i,
+                exact_plan::Value::Number(n) => self.numbers.push((n.to_bits(), i)),
                 s => {
                     let raw = s.as_str()?;
                     words.insert(raw, i);
@@ -89,20 +89,26 @@ impl Keys {
                 }
             }
         }
+        self.numbers[num_start..].sort_unstable_by_key(|e| e.0);
         for (word, i) in words {
             self.text.push_str(word);
             self.strings.push((self.text.len().try_into().ok()?, i));
         }
+        let ops: Vec<Op> = declarations
+            .into_iter()
+            .map(Op::from)
+            .collect::<Option<_>>()?;
         Some((
             Choices {
                 none,
-                numbers: numbers..self.numbers.len(),
-                strings: strings..self.strings.len(),
+                ops_start,
+                ops_len: u16::try_from(ops.len()).ok()?,
+                num_len: u16::try_from(self.numbers.len() - num_start).ok()?,
+                num_start: u32::try_from(num_start).ok()?,
+                str_start: u32::try_from(str_start).ok()?,
+                str_len: u32::try_from(self.strings.len() - str_start).ok()?,
             },
-            declarations
-                .into_iter()
-                .map(Op::from)
-                .collect::<Option<_>>()?,
+            ops,
         ))
     }
 }

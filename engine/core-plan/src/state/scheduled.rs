@@ -14,7 +14,10 @@ pub(super) fn step<const DATA: bool, const SELECT: u32>(
 ) -> Result<Vec<SlotsId>, ActionError> {
     match due {
         crate::Due::Then(index) => {
-            let id = session.plan.mutations[index]
+            let id = session
+                .plan
+                .mutations
+                .at(index)
                 .then
                 .expect("armed continuation");
             let set_follow = |s: &mut Session<DATA, SELECT>, armed, time| {
@@ -65,7 +68,7 @@ pub(super) fn deliver<const SELECT: u32>(
         let crate::WorkTarget::Mutation { index, .. } = target else {
             return None;
         };
-        let row = &session.plan.mutations[index];
+        let row = session.plan.mutations.at(index);
         (row.then.is_some() || session.due().is_some())
             .then(|| (row.slot, session.slot(row.slot).cloned()))
     });
@@ -79,7 +82,10 @@ pub(super) fn deliver<const SELECT: u32>(
             return false;
         }
         if let crate::Due::Then(index) = due {
-            let id = session.plan.mutations[index]
+            let id = session
+                .plan
+                .mutations
+                .at(index)
                 .then
                 .expect("armed continuation");
             for i in session.plan.action(id).writes.iter() {
@@ -98,7 +104,7 @@ pub(super) fn deliver<const SELECT: u32>(
             Ok(_) => (),
             Err(error) => {
                 let id = match due {
-                    crate::Due::Then(index) => session.plan.mutations[index].then,
+                    crate::Due::Then(index) => session.plan.mutations.at(index).then,
                     crate::Due::Queue(_) => None,
                     crate::Due::Timer(index) => Some(session.plan.timers[index].action),
                     crate::Due::Poll(_) | crate::Due::LiveTime => None,

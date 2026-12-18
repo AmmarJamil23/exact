@@ -52,7 +52,7 @@ pub fn native_bar(p: &Plan) -> u32 {
 
 /// [`crate::TABS`] where a route of the plan is a tab.
 pub fn tabs(p: &Plan) -> u32 {
-    if p.routes.iter().any(|r| r.tab) {
+    if p.routes.rows().any(|r| r.tab) {
         crate::TABS
     } else {
         0
