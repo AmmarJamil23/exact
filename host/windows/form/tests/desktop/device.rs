@@ -320,6 +320,13 @@ fn seeded_indented_blanks_keep_unfinished_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_inline_backticks_leave_markdown_headings_independent() -> Result<()> {
+    markdown_edit("## Visiting ```the museum```")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;

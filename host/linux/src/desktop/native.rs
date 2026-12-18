@@ -345,8 +345,9 @@ pub(super) struct Native {
     tint: Option<gtk4::CssProvider>,
 }
 
-fn label() -> Label {
+fn label(halign: gtk4::Align) -> Label {
     Label::builder()
+        .halign(halign)
         .ellipsize(pango::EllipsizeMode::End)
         .build()
 }
@@ -370,8 +371,7 @@ fn captioned_symbol(button: &Button, c: &Control) {
             icon.set_halign(gtk4::Align::Center);
             icon.set_valign(gtk4::Align::Center);
             row.append(&icon);
-            let text = label();
-            text.set_halign(gtk4::Align::Center);
+            let text = label(gtk4::Align::Center);
             row.append(&text);
             row.set_can_target(false);
             row.set_halign(gtk4::Align::Center);
@@ -1034,7 +1034,7 @@ impl Native {
                 field.upcast()
             }
             Kind::Text => {
-                let text = label();
+                let text = label(gtk4::Align::Fill);
                 text.set_xalign(0.);
                 text.upcast()
             }
@@ -1451,7 +1451,7 @@ impl Native {
                     .child()
                     .and_then(|child| child.downcast::<Label>().ok())
                     .unwrap_or_else(|| {
-                        let text = label();
+                        let text = label(gtk4::Align::Center);
                         button.set_child(Some(&text));
                         text
                     });

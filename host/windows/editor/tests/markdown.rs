@@ -286,7 +286,10 @@ fn check_styles(doc: &Document, source: &str, add: &str) {
                 | (u8::from(run.rgba == 0x596679ff) * md::MARKER)
                 | (u8::from(run.rgba == 0x126553ff) * md::CODE)
                 | (u8::from(run.rgba == 0x1558b2ff) * md::LINK);
-            actual[run.range].fill(flags);
+            // DirectWrite keeps the heading weight under inline colors.
+            for style in &mut actual[run.range] {
+                *style |= flags;
+            }
         }
         assert_eq!(
             actual,
@@ -444,4 +447,34 @@ fn seeded_blank_line_inside_an_indexed_markdown_group_splits_the_parse() {
     assert_eq!(doc.markdown().unwrap().context(72).start, 72);
     assert_eq!(doc.markdown().unwrap().context(71).end, 72);
     check_styles(&doc, &source, "   ");
+}
+
+#[test]
+fn seeded_inline_delimiters_leave_the_next_markdown_section_independent() {
+    let section = "## Today\r\n*unfinished 🦊\r\n";
+    let mut source = section.repeat(80);
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let header = 40 * section.len();
+    let at = source[..header].encode_utf16().count();
+    let mut previous = "## Today";
+    for (text, local) in [
+        ("## Using ```ticks```", true),
+        ("## Use ~~~ here", true),
+        ("## ```", true),
+        ("   ```rust", false),
+        ("## Next", true),
+        ("   ~~~", false),
+        ("## Done", true),
+    ] {
+        doc.replace(at..at + previous.encode_utf16().count(), text)
+            .unwrap();
+        source.replace_range(header..header + previous.len(), text);
+        let view = doc.markdown().unwrap();
+        if local {
+            assert_eq!(view.context(81), 80..82, "{text}");
+            assert_eq!(view.context(83), 82..84);
+        }
+        check_styles(&doc, &source, text);
+        previous = text;
+    }
 }

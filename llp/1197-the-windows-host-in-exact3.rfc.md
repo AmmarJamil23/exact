@@ -2747,8 +2747,8 @@ dismissal against the picker window itself.
     lines and the code lines between them, including blank lines.
     Each fence ends a group. Each code line has a single style and
     needs no inline parse. On a replacement entirely inside
-    code, check the resulting lines for three consecutive backticks
-    or tildes. If neither occurs, adjust the index for any split or
+    code, check the resulting lines for a possible closing fence.
+    If none can close the block, adjust the index for any split or
     join and keep the surrounding styles. Otherwise recheck from the
     preceding restart. A deletion alone can create a closing fence.
   - For more than 64 lines between restarts, check for explicit
@@ -2764,6 +2764,12 @@ dismissal against the picker window itself.
     emphasis, strikethrough or inline code within its group. If that
     fails, split only at explicit markers. A pipe or possible fence
     prevents both splits because a table or code can hide a marker.
+    A possible fence starts with at least three backticks or tildes
+    after any leading spaces. Leave the indentation limit, delimiter
+    length and closing rules to the block parser. In a heading, a run
+    of backticks can mark inline code. Keep the heading weight under
+    the inline color. Compare both with the full parse after replacing
+    the heading with a fence indented by three spaces and back again.
     A code delimiter can include a padding space.
     Count only the backticks in that case. Two spaces could otherwise
     hide two unmatched markers and change the style of a later line.
@@ -2819,6 +2825,16 @@ dismissal against the picker window itself.
     nonbreaking space or em space separates an opener from a closer.
     Replacing that whitespace with U+200B or an emoji joins the text.
     Inside fenced code the blank line keeps the code style.
+  - [Repeat the outline edit](../host/windows/form/tests/desktop/device.rs)
+    with three backticks around two words in every heading. Keep eight
+    lines of context and rebuild one layout. On Windows 11 x64 at 96 DPI,
+    compare four pairs of optimized builds. Reverse order in the middle
+    two pairs and measure 20 edits after four warmups in each process.
+    From selecting the previous letter through replacement and GDI
+    flush, the 76th of 80 sorted times fell from 27.09 to 0.72 ms.
+    Editing between indented blank lines with the same method gave
+    16.97 and 0.71 ms before and after recognizing whitespace. These
+    measurements exclude input delivery and display refresh.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.

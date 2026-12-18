@@ -42,7 +42,7 @@ pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a st
     if b.kind != BindingKind::Prop || b.id != crate::vocab::PropId::Type as u16 {
         return None;
     }
-    let word = p.str(StrId(crate::direct(p.code(b.expr), Opcode::Str)?));
+    let word = p.str(StrId(crate::direct(&p.code_at(b.expr), Opcode::Str)?));
     (!word.eq_ignore_ascii_case("password")
         && !crate::catalog::KEYBOARDS
             .iter()
@@ -73,8 +73,8 @@ pub fn appkit_window_name(target: &str) -> bool {
 }
 
 pub fn literal_string(plan: &Plan, expr: exact_plan::Code) -> Option<&str> {
-    let (body, _) = plan.read_code(plan.code(expr));
-    crate::direct(body, Opcode::Str).map(|id| plan.str(StrId(id)))
+    let (body, _) = plan.read_code_at(expr);
+    crate::direct(&body, Opcode::Str).map(|id| plan.str(StrId(id)))
 }
 
 // Only internal links send Navigate to Core. A computed href or target can
@@ -134,7 +134,7 @@ pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
                     && PropId::from_wire(b.id) == Some(prop)
                     && (prop != PropId::Markup || literal_string(plan, b.expr) != Some("none"))
                     && (prop != PropId::Multiple
-                        || plan.read_code(plan.code(b.expr)).0
+                        || plan.read_code_at(b.expr).0.as_ref()
                             != [Opcode::Bool as u8, 0, Opcode::Return as u8])
             })
     })
@@ -602,7 +602,7 @@ mod rows {
                     .filter(|b| b.kind == super::BindingKind::Prop && b.id == PropId::Id as u16)
                     .last();
                 let Some(binding) = binding else { continue };
-                if let Some(id) = crate::direct(plan.code(binding.expr), exact_plan::Opcode::Str) {
+                if let Some(id) = crate::direct(&plan.code_at(binding.expr), super::Opcode::Str) {
                     targets
                         .literal
                         .record(plan.str(exact_plan::StrId(id)).to_owned(), index as u32);
@@ -1035,7 +1035,7 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
     let b = p.binding(id);
     b.kind == BindingKind::Prop
         && b.id == crate::vocab::PropId::Refreshing as u16
-        && p.code(b.expr)
+        && p.code_at(b.expr)
             != [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,

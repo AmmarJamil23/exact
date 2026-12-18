@@ -249,7 +249,10 @@ fn groups(text: RopeSlice<'_>, source: &str, breaks: &str) -> (String, String) {
 }
 
 fn possible_fence(source: &str) -> bool {
-    source.contains("```") || source.contains("~~~")
+    source.lines().any(|line| {
+        let start = line.trim_start_matches(' ');
+        start.starts_with("```") || start.starts_with("~~~")
+    })
 }
 
 fn restarts(source: &str, count: usize) -> String {

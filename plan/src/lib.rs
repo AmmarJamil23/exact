@@ -39,6 +39,8 @@ pub mod asm;
 pub mod builder;
 pub mod bytecode;
 pub mod bytes;
+pub mod code_links;
+pub mod code_pool;
 mod entry;
 pub mod i18n;
 pub mod input;
@@ -47,6 +49,7 @@ pub mod page;
 pub mod pool;
 pub mod units;
 mod unsettled;
+pub use code_pool::CodeSlice;
 pub use entry::entry_identifier;
 pub use units::Units;
 pub use unsettled::is_literal;
@@ -463,8 +466,9 @@ impl Plan {
     /// progress. Called by the generated `validate`, so every loaded or built
     /// plan has passed it.
     pub fn validate_semantics(&self) -> Result<(), PlanError> {
-        self.validate_base_semantics()?;
-        self.validate_resource_pages()?;
+        let mut code = self.code.reader();
+        self.validate_base_semantics_in(&mut code)?;
+        self.validate_resource_pages_in(&mut code)?;
         self.validate_components()
     }
 
@@ -476,7 +480,10 @@ impl Plan {
             .map(|i| &self.resource_pages[i])
     }
 
-    fn validate_resource_pages(&self) -> Result<(), PlanError> {
+    fn validate_resource_pages_in(
+        &self,
+        code: &mut code_pool::CodeReader<'_>,
+    ) -> Result<(), PlanError> {
         let mut previous = None;
         for (i, row) in self.resource_pages.iter().enumerate() {
             let bad = |field| PlanError::BadReference {
@@ -503,8 +510,13 @@ impl Plan {
             ) {
                 return Err(bad("cursor_ty"));
             }
-            let key = bytecode::page_query_key(self, row.resource, row.next_expr).map_err(bad)?;
-            if self.code(row.query_key_expr) != key.finish() {
+            let key = bytecode::page_query_key_in(self, code, row.resource, row.next_expr)
+                .map_err(bad)?;
+            if code
+                .get(row.query_key_expr)
+                .ok_or_else(|| bad("query_key_expr"))?
+                != key.finish()
+            {
                 return Err(bad("query_key_expr"));
             }
             if self.list_maximum(resource.ty).map(|n| n.get()) != Some(row.max_pages) {
@@ -514,8 +526,11 @@ impl Plan {
         Ok(())
     }
 
-    fn validate_base_semantics(&self) -> Result<(), PlanError> {
-        self.validate_unsettled()?;
+    fn validate_base_semantics_in(
+        &self,
+        code: &mut code_pool::CodeReader<'_>,
+    ) -> Result<(), PlanError> {
+        self.validate_unsettled_in(code)?;
         self.validate_list_maxima()?;
         for (i, request) in self.route_inspectors.iter().enumerate() {
             let slot = request.route.0;
@@ -1277,7 +1292,8 @@ impl Plan {
             return None;
         }
         let body = self.arg(handler.args.iter().next()?).expr;
-        let mut code = bytecode::instructions(self.code(body));
+        let bytes = self.code_at(body);
+        let mut code = bytecode::instructions(&bytes);
         let name = code.next()?.ok()?;
         if name.op != Opcode::Str
             || code.next()?.ok()?.op != Opcode::Return
