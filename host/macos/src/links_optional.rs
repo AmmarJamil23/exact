@@ -71,7 +71,7 @@ struct MacScrollGeometry {
         );
     }
     if selected.scroll {
-        if selected.virtual_lists && !selected.origin && selected.captured.is_some() {
+        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
             let prefix = selected.session_prefix();
             header.push_str(&format!(
                 "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
@@ -712,6 +712,7 @@ struct AppRouteOwners {
   @inline(__always) func restoreFocus(_ host: SessionView) {}
   var toolbarRoutes: Set<UInt32> { [] }
   var showBack: Bool { false }
+  var backAllowed: Bool { false }
   var backRoute: UInt32? { nil }
   @inline(__always) func contains(_ node: UInt32) -> Bool { false }
   @inline(__always) func update(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) -> Set<UInt32> { [] }

@@ -98,6 +98,27 @@ pub use state::{
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
 
+/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+pub fn input_record(
+    value: &Value,
+    checked: bool,
+    caret: usize,
+    kind: &str,
+    data: Option<&str>,
+) -> Value {
+    Value::record(vec![
+        value.clone(),
+        Value::Bool(checked),
+        Value::Number(caret as f64),
+        Value::Number(caret as f64),
+        Value::str("none"),
+        Value::str(kind),
+        data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
+        Value::Bool(false),
+        Value::Bool(false),
+    ])
+}
+
 /// Validate a geometry declaration and project it before a native view is mounted.
 pub fn unmounted_geometry(
     plan: &exact_plan::Plan,
@@ -373,7 +394,7 @@ impl Links {
                 .or_else(|| {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText"))
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
@@ -390,11 +411,9 @@ impl Links {
 
     /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
     fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
+        use AdmissionHost as H;
         (support::WAKE_ROWS
-            && matches!(
-                host,
-                AdmissionHost::UIKit | AdmissionHost::AndroidCanvas | AdmissionHost::Portable
-            )
+            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
             && self.property_mask & WAKELOCK != 0
             && key == support::WAKELOCK_KEY)
             .then_some(support::WAKELOCK_COLUMN)
@@ -509,7 +528,7 @@ pub use tags::needs_conditional_descriptions;
 pub use translate::mount_order;
 
 use exact_core::layout_seam::Constraints;
-use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib};
+use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib, Value};
 use support::Lower;
 
 pub use exact_core::vm::{Admission, Counts};

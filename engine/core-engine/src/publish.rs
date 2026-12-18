@@ -173,6 +173,11 @@ where
                 .pending_projection::<EDITS>(core, &self.view.numbers, based);
         let direct_structural =
             based && self.view.scene.based() && !self.receiver.needs_text_comparison();
+        #[cfg(exact_host_appkit)]
+        let history = self.view.sites.history_policy || self.view.entries.history.is_some();
+        // A structural change can replace a guard without touching the root.
+        #[cfg(exact_host_appkit)]
+        let direct_structural = direct_structural && !history;
         let direct = direct_structural
             && !self.view.sites.navigation
             && self.view.last.as_ref().is_some_and(|l| l.nav.is_none());
@@ -342,8 +347,8 @@ where
         #[cfg(exact_host_appkit)]
         let projection = {
             let mut projection = projection;
-            if let Some(history) = &self.view.entries.history {
-                history.publish(&mut projection.tables, &numbers, session);
+            if history {
+                self.publish_history(&mut projection.tables, &numbers);
             }
             projection
         };
@@ -555,7 +560,6 @@ where
                     items: staged.items.iter().map(|(_, item)| item).collect(),
                     rows: rows.clone(),
                     removals,
-                    replaces: Vec::new(),
                 };
                 let next = self.view.scene.change(&last.tables.roots, change)?;
                 #[cfg(test)]

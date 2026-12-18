@@ -465,7 +465,6 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         if let parent = view as? UIScrollView {
           guard let id = UInt32(exactly: parent.tag), views[id] === parent,
             parent.contentSize.width <= parent.bounds.width,
-            parent.contentSize.height > parent.bounds.height,
             parent.adjustedContentInset.left == 0, parent.adjustedContentInset.right == 0
           else { return .zero }
           let safe = parent.safeAreaInsets
@@ -490,10 +489,32 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       policies: Set<UInt32> = []
     ) {
       guard let revision = snapshot?.header.revision, revision != 0 else { return }
+      // A strip reads its parent's adjusted insets. Apply the list's side credit
+      // first, even when UIKit has just withdrawn its own horizontal adjustment.
+      var strips: [(UInt32, UInt32?, UIScrollView, ExactScrollClearance)] = []
       for (id, registered) in scrollInsets.routes {
         guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
         // A pane can move a mounted group without remounting its scroll views.
         if let owner, !scroll.isDescendant(of: owner) { continue }
+        let measured = usesScrollPadding(self) ? scrollPaddingHook(self, revision, id) : nil
+        if usesScrollPadding(self) && measured == nil { continue }
+        if let measured, scrollInsets.routes.count > 1,
+          measured.credit.left == 0, measured.credit.right == 0,
+          let strip = scroll as? ViewportScroll, strip.contentSize.height <= strip.bounds.height,
+          strip.stripInsets != .zero || strip.contentSize.width > strip.bounds.width
+        {
+          strips.append((id, registered, strip, measured))
+        } else {
+          apply(id, registered, scroll, measured)
+        }
+      }
+      for (id, registered, strip, measured) in strips {
+        apply(id, registered, strip, measured)
+      }
+      func apply(
+        _ id: UInt32, _ registered: UInt32?, _ scroll: UIScrollView,
+        _ measured: ExactScrollClearance?
+      ) {
         #if NAV_CHROME
           let route = reconcileScrollRoute(id, scroll, registered)
           let updatePolicy =
@@ -503,11 +524,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           let updatePolicy = policies.contains(id)
         #endif
         let reported = scrollTermsHook(self, revision, id)
-        if usesScrollTerms(self) && reported == nil { continue }
+        if usesScrollTerms(self) && reported == nil { return }
         let terms = reported ?? ExactScrollTerms()
         var overlap = terms.overlap
-        let measured = usesScrollPadding(self) ? scrollPaddingHook(self, revision, id) : nil
-        if usesScrollPadding(self) && measured == nil { continue }
         let old = scrollInsets.applied[id] ?? .init()
         let policy = scrollPolicyHook(self, id)
         let modeChanged = policy?.mode != old.policy?.mode
@@ -659,7 +678,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
-        guard old != next else { continue }
+        guard old != next else { return }
         var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
@@ -672,7 +691,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
               self, scroll, old.keyboard ? old.indicators.bottom : nil, indicators.bottom)
           }
         }
-        guard next.content != old.content || padding != old.padding else { continue }
+        guard next.content != old.content || padding != old.padding else { return }
         let rebase = returning != nil
         returning = nil
         let floatingY = next.keyboard && !old.keyboard ? takeFloatingSearch(id, scroll) : nil

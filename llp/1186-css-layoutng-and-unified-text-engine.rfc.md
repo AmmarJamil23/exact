@@ -234,6 +234,8 @@ pub struct Fragment {
 }
 ```
 
+- **An orthogonal item** receives its containing block’s inline size in `percent_basis[1]`. For a flex item this is the container’s inner inline size. For a grid item it is the inline size of the grid area, which remains indefinite during column measurement. Both layout and intrinsic keys preserve that basis when a margin or padding reads it. A definite block offer for a content measurement also stays in the layout key. It can determine how far a flex line or a grid row stretches before the item reports its content size.
+
 - **Box children** follow CSS Display 3 §2.5. Block, flex and grid traverse descendants through `display: contents` in source order. The wrapper contributes no fragment, sizing, positioning or placement. A `display: none` subtree contributes no boxes. Flex and grid's `BoxChildren` cursor advances over at most one edge or returns one item per charged step. A node's own text precedes its children. In flex and grid, the container's own text and a wrapper's text each become an anonymous block item, keyed `NodeKey::anonymous_text(owner)`: the tree answers for that key with no children, the owner's text and text style, and a block style that inherits only the owner's writing mode and direction. Its fragment carries that key. Text that is only white space its `white-space` collapses generates no item, and in block flow it starts no anonymous block.
 
 - **Spaces are interned and normalized** per session into a `SpaceId`, so a cache key is three words. The key is the full space unless a listed dependency proves a field unread, and each is a derived bit kept as a count over the subtree, so a removed property clears it without a scan: the percentage basis is dropped when nothing in the subtree resolves against the containing block (a percentage, a `calc()` with one, a keyword sized from the containing block, a ratio transferred from such a size); the available block size when nothing reads it, except that a min-content block offer stays distinct for track sizing; `bfc_offset` and `exclusions` when the exclusion space is empty and no clearance applies. Exclusion rectangles are in the block formatting context's coordinates. A child's vertical position in an ordinary block flow is therefore not in its key, so inserting a sibling above it leaves its key unchanged.
@@ -316,6 +318,13 @@ work. The host posts a new snapshot on a metric change, so a resumable job needs
 no platform call or outstanding measurement ticket. Refused or invalid replies
 end the job before publication and never enter the answer cache.
 
+A measured leaf keeps the last first-line baseline from its content top,
+before the box clamps the baseline to its height. A flush reads it from
+the installed source and retains the published value with the box.
+Restoring a previous source also restores its measurement. Replacing a
+leaf allocates no separate first-line cell
+(`replacing_a_leaf_keeps_its_first_line_with_the_source`).
+
 The box style's `leaf_sizing` distinguishes a control’s intrinsic inline size, a
 font-relative block and a replaced element. Flex and grid read replaced status
 there. The layout tree reports whether a host source is present, so block flow
@@ -361,6 +370,12 @@ a line aligns; its first baseline stays unset, so a flex or grid container
 synthesizes one from its border box. A line aligns an inline-flex or
 inline-grid box on its first baseline and an inline-block on its last. A
 tree without a button builds no such frame. A button that establishes columns fits its outer box to the intrinsic widths of its tracks and gaps. Each anonymous column uses its assigned track width. The style writer sets the control’s sizing mode to `LeafSizing::Button` without allocating a column style so an enclosing column break moves the control as one box. Its own forced break reaches the outer row. Breaks inside its formatting context stay inside. A supplied font permits automatic block, flex and grid labels. Compound labels across an intervening scroller or a dependent nested control retain the mixed-formatting refusal. A direct flex or grid label inside a percentage-height button needs its own sizing offer. A label with fixed lengths on one or both axes can use its button’s inner layout when the in-flow button has a fixed width and height. The outer block, flex or grid lays out the button, including any flex shrink. An empty button without columns reads its own style once to validate its contents. For a button with H ancestors and D visible or skipped descendant roots visited before reaching another button or a hidden subtree, each validation reads at most 1 + H + D styles. A fitted frame validates once across its sizing passes. A reused frame needs no validation.
+
+In Tier 2, an in-flow block text leaf with a fixed width and automatic
+height can contribute to a button’s intrinsic size, even inside a row.
+The label’s width is known before the button is sized.
+The core layout test `tier2_reveals_an_auto_sized_button_with_a_fixed_width_label`
+checks that a press reveals the button and publishes the label’s width and glyphs.
 
 A fixed-width, fixed-height block button supplies a definite inner
 width to a direct Tier-2 block text leaf. An in-flow caption can use a
@@ -1084,6 +1099,7 @@ The fast-path diagnostic returns the first exit reason, or a length-resolution e
 Common shapes of CSS get paths that cost less than the general algorithm and answer exactly as it does. Each is admitted by derived style bits kept with the epoch, and each is checked against the general path on the generator corpus, bit for bit, with a seed that drops one admission condition.
 
 - **The single-pass stack.** A flex container whose bits show `flex-wrap: nowrap`, no `order`, no baseline alignment, no auto margins, no `aspect-ratio` item, no percentage that depends on an indefinite size, no item with a definite or intrinsic maximum main size, every item's minimum main size zero, a definite cross size or no item that needs the line size for stretch alignment, a stretch size or a stretch bound, and grow factors summing to zero or at least one is laid out by a single distribution: each child is asked for its base size at most once and laid out once at its final size. After the bases, the path checks the free space: if it is negative and any item can shrink, the container takes the general path from there, keeping the answers already cached. With no maximum, a zero minimum and non-negative free space, no item can violate a bound, so CSS Flexbox 1 §9.7's freeze loop ends after one round; one line and fixed cross sizes need no second pass; so the answer is the general algorithm's. Everything else takes the general path, and the admission conditions widen only as the comparison admits each.
+- **Nested flex boxes.** When the synchronous flex path needs a border-box size from a sizing keyword, it defers to the general solver. `stretch` needs the available room after margins, and intrinsic keywords need content measurements. A nested column must give a stretched child the same height at every work budget.
 - **Leaves and empty boxes.** A childless block or flex box is sized without entering its container algorithm (a childless grid can still have tracks and gaps); a text leaf answers a wider definite offer from its max-content measure (§2.2).
 - **Scratch per pass.** Per-pass tables are cleared by raising a generation, not by freeing, and scratch vectors are pooled per session, so a warm layout allocates nothing per box.
 

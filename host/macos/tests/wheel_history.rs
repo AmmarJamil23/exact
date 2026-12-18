@@ -100,3 +100,55 @@ fn native_wheel_ownership_and_history_tracking_are_session_local() {
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn component_wheel_rejects_a_conditional_veto() {
+    let source = r#"component App:
+  state stop = true
+  action veto:
+    if stop:
+      preventDefault()
+  action observe:
+    stop = !stop
+  view:
+    column:
+      Pad(turn=veto)
+      Pad(turn=observe)
+
+component Pad(turn: action()):
+  view:
+    text "Scroll" wheel=turn
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let errors = admit_plan(&plan, dir.path(), false).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|e| e.key.as_deref() == Some("handlers.event.wheel")));
+}
+
+#[test]
+fn bound_history_without_swipes_selects_the_native_back_policy() {
+    let source = r#"routes nav:
+  home "/"
+  page "/page"
+component App:
+  state ways = "none"
+  action allow:
+    ways = "back"
+  view:
+    main navigationKey="root" navigationHistory=ways:
+      button "Allow" press=allow
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          text e.name
+"#;
+    let plan = contract::compile(source).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    admit_plan(&plan, dir.path(), false).unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("History"), true);
+    assert!(selected.router && selected.native_hints && !selected.history_swipe);
+    let (_, swift) = emit_links(&selected);
+    assert!(swift.contains("e.back_withheld != 0"));
+    assert!(!swift.contains("trackSwipeEvent("));
+}

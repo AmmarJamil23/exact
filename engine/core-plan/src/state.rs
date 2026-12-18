@@ -566,11 +566,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
-            let (action, args, context) = if kind == EventKind::Press {
+            // Only the resolved action determines whether it takes a trailing record.
+            let input = payload.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
+            let (action, mut args, context) = if kind == EventKind::Press {
                 s.press_invocation(target, payload)?
             } else {
                 s.invocation(target, kind, payload)?
             };
+            if input && args.len() + 1 == s.plan.action(action).params.len as usize {
+                if let Some(value) = args.last().filter(|v| v.is_str()) {
+                    // A full value alone supplies neither a caret nor an insertion.
+                    args.push(crate::input_record(value, false, 0, "", None));
+                }
+            }
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }

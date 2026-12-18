@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 24] {
+) -> [(PathBuf, &'static str, bool); 26] {
     [
         (
             "clipped_title",
@@ -46,6 +46,18 @@ pub fn viewport_seeds(
             "shift.x == 0 ? after.left : before.left",
             "before.left",
             "credited inset exchange moved",
+        ),
+        (
+            "short_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "parent.contentSize.width <= parent.bounds.width, parent.contentSize.height > parent.bounds.height,",
+            "a fitting list clipped the gallery at the safe edge",
+        ),
+        (
+            "wide_list_strip",
+            "parent.contentSize.width <= parent.bounds.width,",
+            "true,",
+            "a scrolling parent lent its horizontal clearance",
         ),
         (
             "staged_strip",
@@ -368,10 +380,12 @@ pub fn compile_applier_probe(
     let start = applier.find("  func childPositions<").unwrap();
     let end = applier[start..].find("  func placeLayer(").unwrap();
     let ordering = &applier[start..start + end];
+    let extents = &applier[applier.find("    func preGrowScrollExtents").unwrap()..];
+    let (extents, _) = extents.split_once("\n  #endif\n}").unwrap();
     let hooks = exact_apple_tool::build::emit_fold_hooks(true);
     fs::write(
         &links_path,
-        format!("{hooks}\nextension SessionView {{\n{ordering}}}\n"),
+        format!("{hooks}\nextension SessionView {{\n{ordering}\n{extents}}}\n"),
     )
     .unwrap();
 
@@ -387,6 +401,10 @@ pub fn compile_applier_probe(
             triple.to_owned(),
             "-swift-version".to_owned(),
             "5".to_owned(),
+            "-D".to_owned(),
+            "SCROLL".to_owned(),
+            "-D".to_owned(),
+            "TYPOGRAPHY".to_owned(),
             "-Xcc".to_owned(),
             "-DNATIVE_HINTS".to_owned(),
             "-I".to_owned(),

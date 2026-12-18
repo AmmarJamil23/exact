@@ -450,3 +450,219 @@ fn publishing_an_inert_root_retires_the_tracker_without_a_terminal() {
         .active
         .is_none());
 }
+
+const STACK: &str = r#"routes nav:
+  home "/"
+  page "/page"
+  other "/other"
+component App:
+  state editing = true
+  state count = 0
+  state ways = "back forward"
+  action toggle:
+    editing = !editing
+  action append:
+    nav = push(nav, "/page")
+  action confirm:
+    count = count + 10
+  action navigate(url: string):
+    nav = go(nav, url)
+  action swipe(e: HistorySwipeEvent):
+    if e.phase == "ended":
+      count = count + 1
+  view:
+    main navigationKey="root" navigationBack="back" navigate=navigate historyswipe=swipe testId="root":
+      button "Toggle" press=toggle testId="toggle"
+      button "Append" press=append testId="append"
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          button "Confirm" id="back" disabled=editing press=confirm
+          text `${count} ${ways}`
+"#;
+
+fn swipe(host: &mut Host, direction: &str) -> Vec<Write> {
+    let (target, visit) = swipe_target(host);
+    let mut writes = vec![];
+    for phase in ["began", "ended"] {
+        let sample = format!("1,2,0.4,{phase},{direction}");
+        assert_eq!(
+            host.engine
+                .history_swipe(target, visit, &sample, &mut writes),
+            Verdict::Accepted
+        );
+    }
+    host.apply(&Op::Present);
+    writes
+}
+
+#[test]
+fn swipe_back_checks_the_named_guard_before_navigate() {
+    let (mut host, target, visit) = mounted(STACK);
+    assert_eq!(
+        host.scene
+            .row::<exact_scene::PointerTarget>(target.node)
+            .unwrap()
+            .0
+            .history,
+        0
+    );
+    assert_eq!(
+        host.engine
+            .history_swipe(target, visit, "1,2,0.4,began,back", &mut vec![]),
+        Verdict::Dropped
+    );
+    host.apply(&Op::Press("toggle"));
+    host.apply(&Op::Present);
+    let writes = swipe(&mut host, "back");
+    assert_eq!(host.engine.url(), "/page");
+    assert!(
+        writes.iter().any(|w| w.slot == "count" && w.value == "11"),
+        "{writes:?}"
+    );
+    let (mut unguarded, _, _) = mounted(&STACK.replace("navigationBack=\"back\"", ""));
+    swipe(&mut unguarded, "back");
+    assert_eq!(unguarded.engine.url(), "/");
+}
+
+#[test]
+fn disabling_back_during_tracking_blocks_release_and_replay() {
+    let source = STACK.replace("state editing = true", "state editing = false");
+    let (mut host, target, visit) = mounted(&source);
+    let mut writes = vec![];
+    assert_eq!(
+        host.engine
+            .history_swipe(target, visit, "1,2,0.4,began,back", &mut writes),
+        Verdict::Accepted
+    );
+    for _ in 0..2 {
+        host.apply(&Op::Press("toggle"));
+        host.apply(&Op::Present);
+        let (target, visit) = swipe_target(&mut host);
+        assert_eq!(
+            host.engine
+                .history_swipe(target, visit, "1,2,0.4,ended,back", &mut writes),
+            Verdict::Dropped
+        );
+        assert_eq!(host.engine.url(), "/page");
+        assert!(writes.is_empty());
+    }
+}
+
+#[test]
+fn command_back_obeys_live_policy_without_a_swipe_listener() {
+    for word in ["none", "forward"] {
+        let source = STACK
+            .replace(
+                "navigationBack=\"back\" navigate=navigate historyswipe=swipe",
+                "navigationHistory=ways",
+            )
+            .replace(
+                "editing = !editing",
+                &format!("ways = ways == \"back forward\" ? \"{word}\" : \"back\""),
+            );
+        let mut host = Host::new(&contract::compile(&source).unwrap());
+        host.engine.open("/").unwrap();
+        host.apply(&Op::Present);
+        assert_eq!(host.engine.go("/page", &mut vec![]), Verdict::Accepted);
+        host.apply(&Op::Present);
+        let withheld = |host: &Host| {
+            let entries = host.scene.entries();
+            assert_eq!(entries.len(), 2);
+            entries[0].0.back_withheld
+        };
+        assert_eq!(withheld(&host), 0);
+        host.apply(&Op::Press("toggle"));
+        host.apply(&Op::Present);
+        assert_eq!(withheld(&host), 1);
+        host.apply(&Op::Back);
+        assert_eq!(host.engine.url(), "/page", "{word}");
+        host.apply(&Op::Press("toggle"));
+        host.apply(&Op::Present);
+        assert_eq!(withheld(&host), 0);
+        host.apply(&Op::Back);
+        assert_eq!(host.engine.url(), "/");
+    }
+}
+
+#[test]
+fn implicit_forward_replays_a_repeated_url_on_the_same_stack() {
+    let source = STACK.replace("navigationBack=\"back\" navigate=navigate ", "");
+    let (mut host, _, _) = mounted(&source);
+    assert_eq!(host.engine.go("/other", &mut vec![]), Verdict::Accepted);
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("append"));
+    host.apply(&Op::Present);
+    let visits = |host: &Host| {
+        host.scene
+            .entries()
+            .iter()
+            .map(|e| e.1.clone())
+            .collect::<Vec<_>>()
+    };
+    let expected = ["/", "/page", "/other", "/page"];
+    assert_eq!(visits(&host), expected);
+    swipe(&mut host, "back");
+    assert_eq!(visits(&host), &expected[..3]);
+    swipe(&mut host, "forward");
+    assert_eq!(visits(&host), expected);
+    let (target, _) = swipe_target(&mut host);
+    assert_eq!(
+        host.scene
+            .row::<exact_scene::PointerTarget>(target.node)
+            .unwrap()
+            .0
+            .history,
+        BACK
+    );
+    swipe(&mut host, "back");
+    assert_eq!(host.engine.url(), "/other");
+}
+
+#[test]
+fn component_wheel_policies_follow_each_action_binding() {
+    let source = r#"component App:
+  state count = 0
+  action veto:
+    preventDefault()
+  action observe:
+    count = count + 1
+  view:
+    column:
+      Pad(name="first", turn=veto)
+      Pad(name="second", turn=observe)
+      text "Direct" testId="direct" wheel=veto
+      Wrapper(name="forwarded", turn=veto)
+      Wrapper(name="passive", turn=observe)
+
+component Wrapper(name: string, turn: action()):
+  view:
+    column:
+      Pad(name=name, turn=turn)
+
+component Pad(name: string, turn: action()):
+  view:
+    text "Scroll" testId=name wheel=turn
+"#;
+    let mut host =
+        Host::new(&contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap());
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    for (name, expected) in [
+        ("first", 2),
+        ("second", 1),
+        ("direct", 2),
+        ("forwarded", 2),
+        ("passive", 1),
+    ] {
+        let node = host.node(name);
+        assert_eq!(
+            host.scene
+                .row::<exact_scene::PointerTarget>(node)
+                .unwrap()
+                .0
+                .wheel,
+            expected,
+            "{name}"
+        );
+    }
+}

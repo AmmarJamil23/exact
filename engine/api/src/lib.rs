@@ -192,6 +192,10 @@ pub enum Event {
     Submit {
         target: exact_scene::Target,
     },
+    /// An authored Enter on a single-line field with a submit handler.
+    Enter {
+        node: Node,
+    },
     /// An authored context gesture on the current test surface.
     ContextMenu {
         node: Node,
@@ -222,6 +226,8 @@ pub enum FieldAction {
     Choose(Box<FieldChoice>),
     Files(Box<FileSelection>),
     Dialog(Box<DialogInput>),
+    /// A pointer crossing on a shown control, including a non-pressable group.
+    Hover(bool),
 }
 
 /// A displayed command button, or a dismissal request addressed to the

@@ -41,6 +41,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pub portable_symbols: bool,
     #[cfg(exact_native)]
     pub navigation: bool,
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub history_policy: bool,
     #[cfg(exact_native)]
     pub dialogs: bool,
     #[cfg(exact_native)]
@@ -177,6 +179,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             portable_symbols: false,
             #[cfg(exact_native)]
             navigation,
+            #[cfg(all(exact_native, exact_host_appkit))]
+            history_policy: has("prop.navigationHistory"),
             #[cfg(exact_native)]
             dialogs: SELECT & exact_core_plan::PROPERTY_WORDS != 0
                 && crate::native::needs_dialogs(plan),

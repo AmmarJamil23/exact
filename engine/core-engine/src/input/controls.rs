@@ -1,6 +1,11 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+#[cfg(all(
+    not(exact_core_product),
+    any(not(exact_native), feature = "development")
+))]
+pub(crate) use exact_core_plan::input_record;
 use exact_plan::Value;
 use exact_scene::Kind;
 
@@ -248,9 +253,24 @@ where
             }
         }
         use exact_engine_api::FieldAction::*;
-        if matches!(action, Control(_) | Choose(_) | Files(_) | Dialog(_)) {
+        if matches!(
+            action,
+            Control(_) | Choose(_) | Files(_) | Dialog(_) | Hover(_)
+        ) {
             #[cfg(feature = "form-controls")]
             return match action {
+                Hover(entered) => {
+                    let kind = exact_plan::EventKind::Hover;
+                    if session.handler(id, kind).is_none()
+                        || session
+                            .core()
+                            .computed_style(id)
+                            .is_none_or(|style| style.interactive() == Some(false))
+                    {
+                        return Verdict::Dropped;
+                    }
+                    self.deliver_action(id, kind, Some(Value::Bool(*entered)), writes)
+                }
                 Dialog(input) => self.dispatch_dialog(id, input, writes),
                 _ => self.dispatch_shown_control(node, id, action, writes),
             };
@@ -538,31 +558,6 @@ where
             writes,
         ))
     }
-}
-
-// Field order follows `InputEvent` in contract/types/src/selection.rs.
-#[cfg(all(
-    not(exact_core_product),
-    any(not(exact_native), feature = "development")
-))]
-pub(crate) fn input_record(
-    value: &Value,
-    checked: bool,
-    caret: usize,
-    kind: &str,
-    data: Option<&str>,
-) -> Value {
-    Value::record(vec![
-        value.clone(),
-        Value::Bool(checked),
-        Value::Number(caret as f64),
-        Value::Number(caret as f64),
-        Value::str("none"),
-        Value::str(kind),
-        data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
-        Value::Bool(false),
-        Value::Bool(false),
-    ])
 }
 
 #[cfg(all(test, exact_native, any(not(exact_core_product), exact_file_input)))]

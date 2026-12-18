@@ -34,66 +34,6 @@ fn seeded_account_open_observes_close_and_latest_size() {
     );
 }
 
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
-fn seeded_account_wait_cannot_acknowledge_a_retired_screen() {
-    let window = Window::new();
-    let root = gtk4::Overlay::new();
-    let ground: Ground = glib::Object::new();
-    root.set_child(Some(&ground));
-    window.set_child(Some(&root));
-    let clock = ground.imp();
-    clock.start_account(None, &window, &root);
-    assert!(clock.opening.get().is_none());
-    assert!(clock.can_present());
-
-    clock.start_account(Some(Rc::default()), &window, &root);
-    let wait = clock.opening.get().unwrap();
-    assert!(!wait.status.get_visible());
-    assert!(!clock.can_present());
-    let first = Arc::new(());
-    let stale = Screen::Active(Arc::downgrade(&first));
-    assert!(wait.mount(&stale));
-    assert!(clock.can_present());
-    assert!(wait.delay.take().is_none());
-    drop(first);
-    assert!(!clock.can_present());
-
-    assert!(wait.mount(&Screen::Waiting));
-    window.present();
-    let (tx, rx) = futures_channel::oneshot::channel();
-    let shown = Cell::new(Some(tx));
-    wait.status.connect_visible_notify(move |label| {
-        if label.get_visible() {
-            shown.take().unwrap().send(()).unwrap();
-        }
-    });
-    glib::MainContext::default().block_on(async {
-        let timeout = glib::timeout_future(Duration::from_secs(5));
-        assert!(matches!(
-            select(rx, timeout).await,
-            Either::Left((Ok(()), _))
-        ));
-    });
-    assert!(!wait.mount(&stale));
-    assert!(wait.status.get_visible());
-    assert_eq!(wait.status.accessible_role(), gtk4::AccessibleRole::Status);
-    let text = wait.status.first_child().and_downcast::<Label>().unwrap();
-    assert_eq!(text.accessible_role(), gtk4::AccessibleRole::Label);
-    assert_eq!(text.label(), "Opening account…");
-    assert!(!wait.status.is_focusable());
-    assert!(!wait.status.can_target());
-    assert!(!clock.can_present());
-
-    let next = Arc::new(());
-    assert!(wait.mount(&Screen::Active(Arc::downgrade(&next))));
-    assert!(!wait.status.get_visible());
-    assert!(clock.can_present());
-    assert!(!wait.mount(&stale));
-    assert!(clock.can_present());
-    window.close();
-}
-
 fn signed_in(
     source: &str,
     check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
@@ -614,6 +554,29 @@ fn seeded_collection_markdown_retires_the_editor_before_a_late_edit() {
         assert!(target(&locked, "Sign in").is_some());
         assert!(target(&locked, "Title").is_none());
         assert!(note_ids(&locked).is_empty());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_hover_stays_with_its_account() {
+    let source = fixture::NOTES
+        .replace("  state draftText", "  state trace = \"\"\n  state draftText")
+        .replace("  action typeDraft", "  action over(inside: bool):\n    trace = trace + (inside ? \"+\" : \"-\")\n  action typeDraft")
+        .replace("    column gap=8:", "    column gap=8:\n      text `Trace ${trace}`")
+        .replace("input value=draft ", "input hover=over value=draft ");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let stale = Target {
+            visit: retired,
+            ..field
+        };
+        for (t, entered) in [(stale, true), (field, true), (stale, false), (field, false)] {
+            input.send(Action::Hover(t, entered)).unwrap();
+        }
+        input.send(Action::Size(520, 460)).unwrap();
+        let frame = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(target(&frame, "Trace +-").is_some());
     });
 }
 

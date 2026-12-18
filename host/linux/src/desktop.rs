@@ -120,8 +120,8 @@ type Shape = (i32, i32, u16, u32);
 
 #[derive(Default)]
 struct GroundData {
-    #[cfg(feature = "account")]
-    opening: std::cell::OnceCell<account::Opening>,
+    #[cfg(feature = "origin")]
+    opening: std::cell::OnceCell<opening::Opening>,
     shapes: RefCell<HashMap<Shape, gdk::MemoryTexture>>,
     node: RefCell<Option<gsk::RenderNode>>,
     drawn: Cell<bool>,
@@ -316,8 +316,8 @@ impl WindowState {
     }
 
     fn present(&mut self, frame: Frame) -> Result<(), String> {
-        #[cfg(feature = "account")]
-        if !self.mount_account(&frame.screen) {
+        #[cfg(feature = "origin")]
+        if !self.mount_collection(&frame) {
             return Ok(());
         }
         let ground = self.ground.imp();
@@ -646,7 +646,7 @@ impl WindowState {
         self.ground.set_size_request(extent.0, extent.1);
         ground.drawn.set(false);
         let receipt = Some(frame.receipt.id);
-        #[cfg(feature = "account")]
+        #[cfg(feature = "origin")]
         let receipt = receipt.filter(|_| ground.can_present());
         ground.pending.set(receipt);
         self.ground.queue_draw();
@@ -683,6 +683,8 @@ fn wall_at(
     Ok(time)
 }
 
+#[cfg(feature = "origin")]
+mod opening;
 #[cfg(feature = "origin")]
 mod origin;
 
@@ -920,8 +922,8 @@ struct Options {
     editors: Option<editor::Inbox>,
     #[cfg(feature = "commands")]
     member: Option<windows::Member>,
-    #[cfg(feature = "account")]
-    account_window: Option<Rc<glib::WeakRef<Window>>>,
+    #[cfg(feature = "origin")]
+    collection: Option<opening::Collection>,
     dev: bool,
     gesture: Option<Gesture>,
     reorder: bool,
@@ -937,17 +939,6 @@ struct Options {
 }
 
 impl Options {
-    #[cfg(feature = "origin")]
-    fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
-        Self {
-            dev,
-            drain_on_close: true,
-            #[cfg(feature = "commands")]
-            commands: _commands.then(|| commands::Policy::read(_plan)),
-            ..Default::default()
-        }
-    }
-
     fn motion<const MOTION: bool>(&mut self, plan: &exact_plan::Plan) {
         if MOTION {
             self.gesture = Some(gesture::attach);
@@ -1022,8 +1013,8 @@ async fn session(
             editors: presentations,
         #[cfg(feature = "commands")]
         member,
-        #[cfg(feature = "account")]
-        account_window,
+        #[cfg(feature = "origin")]
+        collection,
         dev,
         gesture,
         reorder,
@@ -1074,8 +1065,8 @@ async fn session(
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
-    #[cfg(feature = "account")]
-    ground.imp().start_account(account_window, &window, &root);
+    #[cfg(feature = "origin")]
+    ground.imp().start_collection(collection, &window, &root);
     let card = Rc::new(native::DialogSlot::new(&root));
     #[cfg(feature = "showcase")]
     if let Some(signal) = sample_failure {
@@ -1296,7 +1287,7 @@ async fn session(
         };
         let clock = ground.imp();
         if clock.drawn.replace(false) {
-            #[cfg(feature = "account")]
+            #[cfg(feature = "origin")]
             if !clock.can_present() {
                 clock.pending.take();
                 return;
@@ -1347,7 +1338,8 @@ async fn session(
             closing,
         )) = event
         {
-            if !prompt.retry(&window, closing).await {
+            let choice = prompt.retry(&window, closing);
+            if !state.ground.imp().retry_opening(choice).await {
                 dismissed = Some(prompt.message);
                 break Ok(());
             }
@@ -1402,10 +1394,8 @@ async fn session(
         task.abort();
     }
     state.receipt.set(Receipt::default());
-    #[cfg(feature = "account")]
-    if let Some(opening) = state.ground.imp().opening.get() {
-        opening.stop();
-    }
+    #[cfg(feature = "origin")]
+    state.ground.imp().stop_opening();
     let _ = state.input.send(Action::End);
     state.ground.imp().pending.take();
     gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&Widget>);

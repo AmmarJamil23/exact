@@ -4,7 +4,7 @@
 mod updates;
 
 use crate::build::SelectedPlan;
-use exact_apple_tool::build::{LinkSelection, TIER2_TEXT_C_HEADER};
+use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};
 
 macro_rules! swift_link {
     ($out:expr, $enabled:expr, $name:literal else $stub:literal) => {{
@@ -517,8 +517,7 @@ fn emit_transport_and_clock_links(
 ) {
     if selected.transport {
         if selected.captured.is_some() {
-            let prefix = selected.session_prefix();
-            let (declarations, aliases) = exact_apple_tool::build::carrier_bindings(prefix);
+            let (declarations, aliases) = carrier_bindings(selected.session_prefix());
             header.push_str(&declarations);
             swift.push_str(&aliases);
         }
@@ -677,9 +676,11 @@ struct MacDocumentMotion {
     }
 
     swift.push_str(if selected.native_hints {
-        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n"
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n\
+         @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { e.back_withheld != 0 }\n"
     } else {
-        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n"
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n\
+         @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }\n"
     });
 
     swift.push_str(if selected.visual_effects {

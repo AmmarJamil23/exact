@@ -42,6 +42,7 @@ pub(super) fn parse(kind: NativeEvent, value: &str) -> Option<(EventKind, Vec<Va
     Some((event, vec![Value::record(record)]))
 }
 
+use super::back_guard::BackGuard;
 use crate::{CoreEngine, DataPath};
 use exact_core::scene_delta::{columns, ReaderProjection};
 use exact_engine_api::{Verdict, Write};
@@ -96,10 +97,10 @@ impl History {
         self.ahead = before.ahead;
     }
 
-    fn offered(&self, reader: &ReaderProjection, id: exact_core::SlotId) -> u32 {
+    fn allowed(reader: &ReaderProjection, id: exact_core::SlotId) -> u32 {
         let Some(root) = reader.get(id) else { return 0 };
         let columns = root.properties.carried();
-        let allowed = match columns
+        match columns
             .as_ref()
             .and_then(|c| c.get(exact_schema::PropId::NavigationHistory as u16))
         {
@@ -110,16 +111,20 @@ impl History {
                 _ => 0,
             }),
             _ => BACK | FORWARD,
-        };
+        }
+    }
+
+    fn offered(&self, allowed: u32) -> u32 {
         allowed
             & (u32::from(self.stack.len() > 1) * BACK | u32::from(!self.ahead.is_empty()) * FORWARD)
     }
 
-    pub(crate) fn publish<const DATA: bool, const SELECT: u32>(
+    fn publish<const DATA: bool, const SELECT: u32>(
         &self,
         tables: &mut exact_scene::Tables,
         numbers: &exact_core::scene_names::NodeNumbers,
         session: &exact_core_plan::Session<DATA, SELECT>,
+        allowed: u32,
     ) {
         let Some(&node) = tables.roots.first() else {
             return;
@@ -135,7 +140,7 @@ impl History {
                 .values()
                 .any(|(entry, _)| entry.outlet != 0);
         target.history = if follows_router {
-            self.offered(&session.reader(), id)
+            self.offered(allowed)
         } else {
             0
         };
@@ -148,6 +153,39 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    fn history_directions(&self) -> u32 {
+        let Some(&root) = self.view.sites.roots.first() else {
+            return 0;
+        };
+        let Some(session) = &self.session else {
+            return 0;
+        };
+        History::allowed(&session.reader(), root)
+    }
+
+    pub(crate) fn back_withheld(&self) -> bool {
+        self.history_directions() & BACK == 0
+    }
+
+    pub(crate) fn publish_history(
+        &self,
+        tables: &mut exact_scene::Tables,
+        numbers: &exact_core::scene_names::NodeNumbers,
+    ) {
+        let mut allowed = self.history_directions();
+        if self.view.sites.history_policy {
+            for (entry, _) in tables.sides.entries.values_mut() {
+                entry.back_withheld = u32::from(allowed & BACK == 0);
+            }
+        }
+        if let Some(history) = &self.view.entries.history {
+            if matches!(self.find_active_back_guard(), Some(BackGuard::Disabled)) {
+                allowed &= !BACK;
+            }
+            history.publish(tables, numbers, self.session.as_ref().unwrap(), allowed);
+        }
+    }
+
     pub(crate) fn retire_swipe(&mut self) {
         if let Some((target, _)) = self.view.entries.history.as_ref().and_then(|h| h.active) {
             if self.live_native_slot(target, true).is_none() {
@@ -169,7 +207,6 @@ where
         let Some(id) = self.live_native_slot(target, true) else {
             return Verdict::Dropped;
         };
-        use super::back_guard::BackGuard;
         use exact_core_plan::HistoryStep;
         let session = self.session.as_ref().expect("mounted root");
         let Some(history) = &self.view.entries.history else {
@@ -185,7 +222,6 @@ where
         let back = fields[1].as_str() == Some("back");
         let direction = if back { BACK } else { FORWARD };
         let phase = fields[0].as_str().unwrap();
-        let offered = history.offered(&session.reader(), id) & direction != 0;
         // A surviving view can report the next phase on a newer revision.
         let owner = Some((Target::new(0, target.node, target.generation), direction));
         let active = match phase {
@@ -194,26 +230,36 @@ where
             "cancelled" | "ended" if history.active == owner => None,
             _ => return Verdict::Dropped,
         };
-        let result = if phase == "ended" && offered {
+        let guard = if matches!(phase, "began" | "ended") {
+            let guard = back.then(|| self.find_active_back_guard()).flatten();
+            if history.offered(self.history_directions()) & direction == 0
+                || matches!(guard, Some(BackGuard::Disabled))
+            {
+                self.view.entries.history.as_mut().unwrap().active = None;
+                return Verdict::Dropped;
+            }
+            guard
+        } else {
+            None
+        };
+        let result = if phase == "ended" {
             let url = if back {
                 &history.stack[history.stack.len() - 2].1
             } else {
                 history.ahead.last().unwrap()
             };
-            let step = if session.handler(id, EventKind::Navigate).is_some() {
+            let step = if let Some(BackGuard::Press(slot)) = guard {
+                HistoryStep::Guard(slot)
+            } else if session.handler(id, EventKind::Navigate).is_some() {
                 HistoryStep::Navigate(Value::str(url))
-            } else if let Some(guard) = back.then(|| self.find_active_back_guard()).flatten() {
-                match guard {
-                    BackGuard::Disabled => return Verdict::Dropped,
-                    BackGuard::Press(slot) => HistoryStep::Guard(slot),
-                }
             } else {
                 let (routes, current) = session.route().unwrap();
                 let router = routes.router(current).unwrap();
                 let next = if back {
                     self.back_step()(&routes.table, router)
                 } else {
-                    exact_route::go(&routes.table, router, &routes.resolve_redirect(url)).0
+                    // A previous visit or another tab can have the same URL.
+                    exact_route::push(&routes.table, router, &routes.resolve_redirect(url)).0
                 };
                 HistoryStep::Route(routes.value(&next))
             };
@@ -230,9 +276,6 @@ where
             // even when that replacement also fails.
             if phase == "began" {
                 self.view.entries.history.as_mut().unwrap().active = None;
-                if !offered {
-                    return Verdict::Dropped;
-                }
             }
             self.deliver_action_args(id, event, &args, writes)
         };

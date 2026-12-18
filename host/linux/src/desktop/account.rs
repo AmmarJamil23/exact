@@ -17,121 +17,10 @@ use exact_engine_origin::{Collecting, Origin};
 use exact_origin_state::Draws;
 use exact_secrets::LeasedBackend;
 pub use product::run as run_product;
-use std::sync::{mpsc::Receiver, Arc, Weak};
+use std::sync::{mpsc::Receiver, Arc};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Default)]
-pub(super) enum Screen {
-    #[default]
-    Fixed,
-    Waiting,
-    Active(Weak<()>),
-}
-
-impl Screen {
-    pub(super) fn expired(&self) -> bool {
-        matches!(self, Self::Active(screen) if screen.upgrade().is_none())
-    }
-}
-
-pub(super) struct Opening {
-    status: gtk4::Box,
-    screen: RefCell<Screen>,
-    delay: Cell<Option<glib::JoinHandle<()>>>,
-}
-
-impl Opening {
-    const MESSAGE: &'static str = "Opening account…";
-
-    fn new(root: &gtk4::Overlay) -> Self {
-        let status = gtk4::Box::builder()
-            .accessible_role(gtk4::AccessibleRole::Status)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .can_target(false)
-            .visible(false)
-            .build();
-        // A label with the status role loses its accessible name on GTK 4.14.
-        status.append(&Label::new(Some(Self::MESSAGE)));
-        root.add_overlay(&status);
-        let opening = Self {
-            status,
-            screen: RefCell::default(),
-            delay: Cell::default(),
-        };
-        opening.mount(&Screen::Waiting);
-        opening
-    }
-
-    fn mount(&self, screen: &Screen) -> bool {
-        if screen.expired() {
-            return false;
-        }
-        let previous = self.screen.replace(screen.clone());
-        if matches!(screen, Screen::Waiting) {
-            if !matches!(previous, Screen::Waiting) {
-                let status = self.status.clone();
-                self.delay.set(Some(glib::spawn_future_local(async move {
-                    glib::timeout_future(Duration::from_millis(200)).await;
-                    status.set_visible(true);
-                    status.announce(Self::MESSAGE, gtk4::AccessibleAnnouncementPriority::Medium);
-                })));
-            }
-        } else {
-            self.stop();
-        }
-        true
-    }
-
-    pub(super) fn stop(&self) {
-        if let Some(delay) = self.delay.take() {
-            delay.abort();
-            self.status.set_visible(false);
-        }
-    }
-}
-
-impl GroundData {
-    pub(super) fn start_account(
-        &self,
-        target: Option<Rc<glib::WeakRef<Window>>>,
-        window: &Window,
-        root: &gtk4::Overlay,
-    ) {
-        if let Some(target) = target {
-            target.set(Some(window));
-            self.opening.get_or_init(|| Opening::new(root));
-        }
-    }
-
-    // An account can retire after projection but before the frame clock fires.
-    pub(super) fn can_present(&self) -> bool {
-        self.opening.get().is_none_or(|opening| {
-            let screen = opening.screen.borrow();
-            !matches!(*screen, Screen::Waiting) && !screen.expired()
-        })
-    }
-}
-
-impl WindowState {
-    pub(super) fn mount_account(&mut self, screen: &Screen) -> bool {
-        let ground = self.ground.imp();
-        if let Some(opening) = ground.opening.get() {
-            if !opening.mount(screen) {
-                return false;
-            }
-        }
-        if matches!(screen, Screen::Waiting) {
-            ground.aim.take();
-            ground.pending.take();
-            ground.node.take();
-            ground.shapes.borrow_mut().clear();
-            self.return_to = None;
-            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
-        }
-        true
-    }
-}
+pub(super) use super::opening::Screen;
 
 pub(super) fn wait(events: &Receiver<Action>, deadline: Option<f64>, now: f64) -> Action {
     let Some(at) = deadline else {
@@ -377,7 +266,7 @@ fn present(
     let result = window(
         name,
         Options {
-            account_window: Some(target),
+            collection: Some(opening::Collection::Account(target)),
             ..options
         },
         move |font, channels| {

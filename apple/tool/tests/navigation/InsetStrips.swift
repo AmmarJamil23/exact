@@ -192,6 +192,32 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 21 - left
     apply()
     check(strip.contentOffset.x == 21 - left, "a repeated pass moved the reader")
+    let writes = strip.originWrites
+    let tall = parent.contentSize.height
+    for height in [parent.bounds.height, parent.bounds.height / 2, tall] {
+      parent.contentSize.height = height
+      apply()
+      check(parent.contentSize.height == height, "unexpected list height")
+      check(
+        strip.frame.minX == -left && strip.bounds.width == parent.bounds.width,
+        "a fitting list clipped the gallery at the safe edge")
+      check(
+        strip.contentOffset.x + strip.adjustedContentInset.left == 21
+          && strip.accessibilityFrame == port,
+        "list height changed the gallery reader or accessible area")
+    }
+    check(strip.originWrites == writes, "list height rewrote the gallery offset")
+    // A wider document lets UIKit add side insets that the list pays in padding.
+    // Returning to the original width withdraws both contributions in one pass.
+    let originalWidth = parent.contentSize.width
+    parent.contentSize.width = parent.bounds.width + 1
+    apply()
+    check(strip.frame == group.bounds, "a scrolling parent lent its horizontal clearance")
+    parent.contentSize.width = originalWidth
+    host.queries.removeAll()
+    apply()
+    check(host.queries == [12, 11], "the strip needs one update after its parent")
+    check(strip.contentOffset.x == 21 - left, "the gallery lost its reader on return")
     func checkTravel(_ end: Double) {
       let axis = mainAxis(strip)
       check(

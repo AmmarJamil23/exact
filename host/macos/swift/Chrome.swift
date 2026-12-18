@@ -66,7 +66,8 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
   }
 
   func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-    item.itemIdentifier == Self.backId ? (back?.enabled ?? true) : item.isEnabled
+    guard item.itemIdentifier == Self.backId else { return item.isEnabled }
+    return host?.routeRoots.backAllowed == true && (back?.enabled ?? true)
   }
 
   init(identifier: String, host: SessionView) {
@@ -78,9 +79,11 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     self.toolbar.allowsUserCustomization = false
   }
 
-  /// Sync `<header>` action buttons and navigation Back button. Honors `navigationHistory="none"`
-  /// by omitting Back altogether instead of showing a permanently disabled chevron (`#3903`).
+  /// Keep Back visible but disabled while the root withholds it.
   func sync(items newItems: [ItemSpec], showBack: Bool, search: NSToolbarItem? = nil) {
+    if let item = toolbar.items.first, item.itemIdentifier == Self.backId {
+      item.isEnabled = validateToolbarItem(item)
+    }
     guard newItems != items || showBack != showBackButton || search !== searchItem else { return }
     items = newItems
     showBackButton = showBack

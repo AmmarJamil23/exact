@@ -60,6 +60,9 @@ pub enum Input {
     Open {
         url: String,
     },
+    Enter {
+        target: String,
+    },
     ContextMenu {
         target: String,
     },
@@ -186,6 +189,7 @@ impl Display for Input {
                     points.as_deref().unwrap_or("clear")
                 )
             }
+            Input::Enter { target } => write!(f, "enter {target}"),
             Input::ContextMenu { target } => write!(f, "contextmenu {target}"),
             Input::Press { target } => write!(f, "press {target}"),
             Input::Type { target, text } => write!(f, "type {target} {}", quoted(text)),
