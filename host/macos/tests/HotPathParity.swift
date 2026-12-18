@@ -63,6 +63,7 @@ enum SceneFlag {
   static let fieldInput: UInt32 = 1 << 13
   static let fieldChange: UInt32 = 1 << 14
   static let scrollCompletion: UInt32 = 1 << 15
+  static let suppressFocusRing: UInt32 = 1 << 16
 }
 
 struct ExactSceneHeader {
@@ -522,6 +523,7 @@ final class SessionView: NSView {
   var keyViewLoopDirty = false
   var isWindowKey = false
   var buttonBezels = MacButtonBezels()
+  var resolvedFonts = MacUpdateFonts()
   var scrollReportsStorage: AnyObject?
   var displayNoneHidden: Set<UInt32> = []
   var retiredViews = MacRetiredViews()
@@ -585,7 +587,9 @@ func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}
 func addVectorTouched(_ set: inout Set<UInt32>, _ r: Revision, _ s: Snapshot) {}
 func isAppToolbarChromeNode(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func syncMacFocusRing(_ v: NSView, _ flags: UInt32) {}
+func macHasTitle(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func applyMacTitle(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
+func macHasPointerTarget(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func applyMacPointerTarget(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func appDialogRowsChanged(_ r: Revision) -> Bool { !r.dialogs.isEmpty }
 func isExternallyHostedAppDialog(_ h: SessionView, _ id: UInt32) -> Bool { false }

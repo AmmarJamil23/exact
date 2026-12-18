@@ -18,6 +18,7 @@ final class SessionView: SessionViewBase {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
+  var resolvedFonts = MacUpdateFonts()
   var views: [UInt32: NSView] = [:]
   var retiredViews = MacRetiredViews()
   var testIdSlots: [UInt32: UInt32] = [:]
@@ -164,6 +165,7 @@ final class SessionView: SessionViewBase {
     cancelAppScrollReports(self)
     fieldStorage = nil
     retiredViews = MacRetiredViews()
+    resolvedFonts = MacUpdateFonts()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
@@ -804,7 +806,9 @@ final class SessionView: SessionViewBase {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil && (v is SceneTextView || v is SceneBoxView) {
+      if v.wantsUpdateLayer && v.layer != nil
+        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v))
+      {
         v.updateLayer()
       }
       materials.prepare(v)
@@ -919,12 +923,14 @@ final class SessionView: SessionViewBase {
           }
         case "type":
           if let id = targetId(), let session, let snapshot, let node = snapshot.node(id) {
+            // Allow empty value (`type:<testId>:`) so scripts can clear fields and verify
+            // empty-state transitions (`B16`).
             let val = parts.count >= 3 ? parts[2] : ""
             let target = ExactSceneTarget(
               revision: snapshot.header.revision, node: id, generation: node.generation)
             timed { if postAppText(session, target, val, snapshot) { take() } }
           } else {
-            missedSteps.append(rawStep)
+            record(false)
           }
         case "resize":
           if parts.count >= 3, let w = Double(parts[1]), let h = Double(parts[2]), w > 0, h > 0,
@@ -941,7 +947,7 @@ final class SessionView: SessionViewBase {
             stepsRun += 1
           }
         case "scroll":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]), let y = Double(parts[2]) {
+          if parts.count >= 3, let id = targetId(), let y = Double(parts[2]) {
             let t0 = CFAbsoluteTimeGetCurrent()
             if scriptAppScroll(self, id, y) {
               timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)

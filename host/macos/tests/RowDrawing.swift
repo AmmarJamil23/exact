@@ -107,7 +107,7 @@ private func checkDrawing() {
     v.apply(wire: wire, lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true, host: host)
   }
   func image(_ v: SceneVectorView) -> CGImage {
-    v.layer!.sublayers!.first!.contents as! CGImage
+    v.layer!.contents as! CGImage
   }
   for scale: CGFloat in [1, 2] {
     window.scale = scale
@@ -151,6 +151,6 @@ private func checkDrawing() {
   a.layout()
   precondition(image(a).width == 60)
   a.resetForRecycle(newId: 4)
-  precondition(a.layer!.sublayers!.first!.contents == nil)
+  precondition(a.layer!.contents == nil)
 }
 checkDrawing()
