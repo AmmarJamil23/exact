@@ -1,7 +1,7 @@
 //! Generated `Links.h` and `Links.swift` bridge emitters for macOS (`LLP 1252`, `P9`).
 
 #[path = "updates.rs"]
-pub(crate) mod updates;
+mod updates;
 
 use crate::build::SelectedPlan;
 use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};

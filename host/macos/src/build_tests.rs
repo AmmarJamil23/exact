@@ -196,7 +196,7 @@ fn compiled_plan() -> (Vec<u8>, Vec<u8>) {
         let (_, links) = super::emit_links(&host);
         assert_eq!(
             links
-                .matches(crate::links::updates::MACOS_PLAN_READER)
+                .matches(exact_apple_tool::build::delivery::MACOS_PLAN_READER)
                 .count(),
             1
         );
@@ -217,7 +217,7 @@ fn seeded_swift_bundle_plan_decoder() {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "swiftc",
-            "swift/BundlePlan.swift",
+            "../../apple/delivery/swift/BundlePlan.swift",
             "tests/BundlePlanTests.swift",
             "-o"
         ])
@@ -245,9 +245,11 @@ fn seeded_swift_bundle_plan_decoder() {
     let range = cached_bytes.as_ptr_range();
     assert!(decoded.strings.is_lent());
     assert!(decoded.strings.iter().all(|s| range.contains(&s.as_ptr())));
-    assert!(matches!(decoded.code, std::borrow::Cow::Borrowed(_)));
-    if !decoded.code.is_empty() {
-        assert!(range.contains(&decoded.code.as_ptr()));
+    let code = decoded.code_bytes();
+    assert_eq!(decoded.code_owned_bytes(), 0);
+    assert!(matches!(code, std::borrow::Cow::Borrowed(_)));
+    if !code.is_empty() {
+        assert!(range.contains(&code.as_ptr()));
     }
     if !decoded.data.is_empty() {
         assert!(range.contains(&decoded.data.as_ptr()));

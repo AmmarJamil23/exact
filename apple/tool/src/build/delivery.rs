@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 
 /// The C declarations of the delivery link unit, kept beside its source.
 pub(super) const C_HEADER: &str = include_str!("../../../delivery/include/exact_delivery.h");
+/// The macOS bundle plan reader and LZFSE decoder, kept beside the delivery Swift host.
+pub const MACOS_PLAN_READER: &str = include_str!("../../../delivery/swift/BundlePlan.swift");
 
 /// Return the stored plan.bin bytes and the digest of the original input.
 /// Origin products ship their envelope instead of plan.bin.
