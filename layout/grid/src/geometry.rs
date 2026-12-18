@@ -392,20 +392,19 @@ impl ItemGeometry {
         let orthogonal = parent.writing.mode.is_vertical() != style.writing.mode.is_vertical();
         let alignments = [0, 1].map(|axis| item_alignment(parent_style, style, axis));
         let align = alignments.map(|(align, _)| align);
-        let margin_values = resolve_lengths(style.margin, [Some(area[0].1); 4], calc)?;
-        let margin = logical_sides(
-            parent.writing,
-            sides(margin_values.map(Option::unwrap_or_default)),
-        );
-        let auto = logical_sides(
-            parent.writing,
-            sides(margin_values.map(|v| LayoutUnit::from_raw(i32::from(v.is_none())))),
-        );
-        let margin = core::array::from_fn(|axis| {
-            core::array::from_fn(|side| {
-                (auto[axis][side] == LayoutUnit::ZERO).then_some(margin[axis][side])
+        let margin = if all_zero_edges(&style.margin) {
+            [[Some(LayoutUnit::ZERO); 2]; 2]
+        } else {
+            let mv = resolve_lengths(style.margin, [Some(area[0].1); 4], calc)?;
+            let m = logical_sides(parent.writing, sides(mv.map(Option::unwrap_or_default)));
+            let a = logical_sides(
+                parent.writing,
+                sides(mv.map(|v| LayoutUnit::from_raw(i32::from(v.is_none())))),
+            );
+            core::array::from_fn(|ax| {
+                core::array::from_fn(|s| (a[ax][s] == LayoutUnit::ZERO).then_some(m[ax][s]))
             })
-        });
+        };
         let size = area.map(|a| a.1);
         let mut available = [Available::MaxContent; 2];
         let mut fixed = [None; 2];
@@ -646,13 +645,22 @@ impl ItemGeometry {
     }
 }
 
+#[inline]
+pub(crate) fn all_zero_edges(edges: &[LengthValue; 4]) -> bool {
+    edges[0].is_zero_px() && edges[1].is_zero_px() && edges[2].is_zero_px() && edges[3].is_zero_px()
+}
+
 pub(crate) fn box_edges(
     style: &BoxStyle,
     inline: Option<LayoutUnit>,
     calc: &CalcTable,
 ) -> Result<[LayoutUnit; 2], UnitDiagnostic> {
     let border = style.padding_edge_inset();
-    let padding = resolve_nonneg_edges(&style.padding, inline, calc)?;
+    let padding = if all_zero_edges(&style.padding) {
+        [LayoutUnit::ZERO; 4]
+    } else {
+        resolve_nonneg_edges(&style.padding, inline, calc)?
+    };
     if style.writing.mode == WritingMode::HorizontalTb {
         return Ok([
             border.left + border.right + padding[3] + padding[1],

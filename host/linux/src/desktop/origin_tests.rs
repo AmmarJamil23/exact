@@ -54,6 +54,7 @@ fn device(
     let (frames, mut pages) = unbounded();
     let (input, events) = mpsc::channel();
     let channels = worker::Channels {
+        scale: 1,
         drain_on_close: true,
         system: Default::default(),
         entry,
@@ -487,4 +488,207 @@ fn seeded_collection_pickers_validate_ranges_and_consume_each_selection_once() {
         },
     );
     assert_eq!(saved, ["01:30", "2028-02-29"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_publish_only_accepted_selections() {
+    let folder = tempfile::tempdir().unwrap();
+    let one = folder.path().join("one.txt");
+    let two = folder.path().join("two.txt");
+    std::fs::write(&one, "1").unwrap();
+    std::fs::write(&two, "22").unwrap();
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let saved = saved_by_controls(
+        &format!(
+            r#"  action record(files: Picked[]):
+    write notes.add(Note(title=files.slice(0, 2).map(f => f.name).join("+"), updatedAt=2))
+  action overflow(files: Picked[]):
+{extra}"#
+        ),
+        r#"input type="file" input=record aria-label="Single"
+        input type="file" multiple input=record change=overflow aria-label="Save""#,
+        |frame, input| {
+            let choose = |name, paths| {
+                let c = frame.controls.iter().find(|c| c.name == name).unwrap();
+                forms::files::tests::pick(input, c, paths, None)
+            };
+            assert_eq!(
+                choose("Single", vec![two.clone(), one.clone()]).unwrap_err(),
+                "This control cannot receive the selection."
+            );
+            assert_eq!(choose("Save", vec![two, one]).unwrap(), "2 files selected");
+        },
+    );
+    assert_eq!(saved, ["two.txt+one.txt"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_allow_a_caption_without_writing_a_row() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let saved = saved_by_controls(
+        "",
+        r#"input type="file" aria-label="Display only""#,
+        |frame, input| {
+            let control = frame
+                .controls
+                .iter()
+                .find(|c| c.name == "Display only")
+                .unwrap();
+            let name =
+                forms::files::tests::pick(input, control, vec![file.path().into()], None).unwrap();
+            assert_eq!(name, file.path().file_name().unwrap().to_str().unwrap());
+        },
+    );
+    assert!(saved.is_empty());
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_dialogs_keep_accepted_writes_and_reject_retired_presses() {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace(
+            "  action add:",
+            r#"  state guard = true
+  state attempts = 0
+  action blocked:
+    attempts = attempts + 1
+    preventDefault()
+  action check:
+    if guard:
+      guard = false
+      preventDefault()
+    else:
+      write notes.add(Note(title="Cancel", updatedAt=2))
+  action confirmed:
+    write notes.add(Note(title="Press", updatedAt=1))
+  action finished:
+    write notes.add(Note(title="Close", updatedAt=3))
+  action add:"#,
+        )
+        .replace(
+            r#"button "Add note" press=add testId="add""#,
+            r#"button "Ask" commandfor="ask" command="show-modal"
+        dialog id="ask" width=340 height=300 aria-label="Save?" cancel=check close=finished:
+          text `Attempts ${attempts}`
+          button "Blocked" press=blocked commandfor="ask" command="close"
+          button "Save" press=confirmed commandfor="ask" command="request-close"
+          button "Keep" commandfor="ask" command="close""#,
+        );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let show = |pages: &mut Pages| {
+                let frame = wait_for(input, pages, |f| {
+                    target(f, "Ask").is_some() && f.dialog.is_none()
+                });
+                send(Action::Presented(frame.receipt.id));
+                send(Action::Press(target(&frame, "Ask").unwrap()));
+                let dialog = wait_for(input, pages, |f| f.dialog.is_some());
+                send(Action::Presented(dialog.receipt.id));
+                dialog
+            };
+            let first = show(pages);
+            let old = target(&first, "Save").unwrap();
+            send(Action::Press(target(&first, "Blocked").unwrap()));
+            let blocked = wait_for(input, pages, |f| target(f, "Attempts 1").is_some());
+            assert_eq!(blocked.back, first.back);
+            send(Action::Presented(blocked.receipt.id));
+            send(Action::Back(first.back.unwrap()));
+            send(Action::Size(530, 470));
+            let guarded = wait_for(input, pages, |f| f.size == (530, 470));
+            assert!(guarded.dialog.is_some());
+            send(Action::Presented(guarded.receipt.id));
+            send(Action::Press(target(&guarded, "Keep").unwrap()));
+            let second = show(pages);
+            assert_ne!(second.back, first.back);
+            send(Action::Press(old));
+            send(Action::Back(first.back.unwrap()));
+            send(Action::Size(510, 460));
+            let current = wait_for(input, pages, |f| f.size == (510, 460));
+            assert_eq!(current.back, second.back);
+            send(Action::Presented(current.receipt.id));
+            send(Action::Press(target(&current, "Save").unwrap()));
+            let done = wait_for(input, pages, |f| f.dialog.is_none());
+            assert!(target(&done, "Ask").is_some());
+        },
+    );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let page = wait_for(input, pages, |f| target(f, "Ask").is_some());
+            let mut titles: Vec<_> = page
+                .controls
+                .iter()
+                .filter_map(|c| c.meta.test_id.as_deref()?.strip_prefix("open-"))
+                .collect();
+            titles.sort_unstable();
+            assert_eq!(titles, ["Cancel", "Close", "Close", "Press"]);
+        },
+    );
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_dialogs_reopen_in_place_and_keep_a_write_if_close_refuses() {
+    let project = tempfile::tempdir().unwrap();
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace("  action add:", &format!(r#"  action reopen:
+    close("ask")
+    showModal("ask")
+  action keep:
+    write notes.add(Note(title="Kept", updatedAt=1))
+  action overflow:
+{extra}  action add:"#))
+        .replace(r#"button "Add note" press=add testId="add""#, r#"button "Ask" commandfor="ask" command="show-modal" -exact-menu="file" aria-keyshortcuts="Control+S"
+        dialog id="ask" role="alertdialog" aria-label="Save?" cancel=reopen close=overflow:
+          button "Confirm" press=keep commandfor="ask" command="close""#);
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let list = wait_for(input, pages, |f| target(f, "Ask").is_some());
+            let ask = target(&list, "Ask").unwrap();
+            let key = commands::Chord::authored("Control+S").unwrap();
+            assert!(list.commands.owns(ask, Some(&key)));
+            send(Action::Presented(list.receipt.id));
+            send(Action::Command(ask, Some(key)));
+            let first = wait_for(input, pages, |f| f.dialog.is_some());
+            assert!(!first.commands.owns(ask, None));
+            send(Action::Presented(first.receipt.id));
+            send(Action::Back(first.back.unwrap()));
+            let reopened = page(pages);
+            assert!(reopened.dialog.is_some());
+            assert_ne!(reopened.back, first.back);
+            send(Action::Presented(reopened.receipt.id));
+            send(Action::Press(target(&first, "Confirm").unwrap()));
+            send(Action::Size(510, 460));
+            let current = wait_for(input, pages, |f| f.size == (510, 460));
+            assert_eq!(current.back, reopened.back);
+            send(Action::Presented(current.receipt.id));
+            send(Action::Press(target(&current, "Confirm").unwrap()));
+            let done = wait_for(input, pages, |f| f.dialog.is_none());
+            assert!(done.commands.owns(ask, None));
+        },
+    );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "Ask").is_some());
+            assert!(target(&list, "Kept").is_some());
+            assert!(target(&list, "Overflow").is_none());
+        },
+    );
 }

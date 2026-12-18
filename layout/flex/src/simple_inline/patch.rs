@@ -37,26 +37,39 @@ pub(super) fn resolve_flex_child_container(
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
     let ch = it.node;
-    let epoch = tree.epoch(ch);
-    let deps = tree.deps(ch);
-    let hints = tree.hints(ch);
-    if !cold.has_patched(ch) {
-        if let Some(reused) = prev.and_then(|pf| {
-            ctx.arena
-                .reuse_child_if_matches(pf, idx, ch, epoch, child_space, deps, hints)
-        }) {
-            it.set_obs_reused_prev(true);
-            it.obs_serial = 0;
-            return Some(reused);
-        }
-    }
     it.set_obs_reused_prev(false);
-    let csolver = solver_for_display(it.child_display);
-    if let Some(cached) =
-        cold.lookup_cached(ctx.arena, ch, csolver, child_space, deps, hints, epoch)
-    {
-        it.obs_serial = 0;
-        return Some(cached);
+    if prev.is_some() || cold.has_caches() {
+        let cinfo = tree.node_info(ch);
+        if !cold.has_patched(ch) {
+            if let Some(reused) = prev.and_then(|pf| {
+                ctx.arena.reuse_child_if_matches(
+                    pf,
+                    idx,
+                    ch,
+                    cinfo.epoch,
+                    child_space,
+                    cinfo.deps,
+                    cinfo.hints,
+                )
+            }) {
+                it.set_obs_reused_prev(true);
+                it.obs_serial = 0;
+                return Some(reused);
+            }
+        }
+        let csolver = solver_for_display(it.child_display);
+        if let Some(cached) = cold.lookup_cached(
+            ctx.arena,
+            ch,
+            csolver,
+            child_space,
+            cinfo.deps,
+            cinfo.hints,
+            cinfo.epoch,
+        ) {
+            it.obs_serial = 0;
+            return Some(cached);
+        }
     }
     let child_prev = prev
         .and_then(|pf| ctx.arena.prev_child_at(pf, idx, ch))
@@ -279,6 +292,9 @@ fn simple_min_content_width(
     }
     let info = tree.node_info(node);
     let s = info.style;
+    if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
+        return None;
+    }
     let calc = tree.calc_table();
     let pad = if all_zero_edges(&s.padding) {
         [ZERO; 4]

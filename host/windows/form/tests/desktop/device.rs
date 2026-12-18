@@ -569,7 +569,8 @@ fn compare_text_sizes(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
 fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     compare_text_sizes(hwnd, &line, &full)?;
     compare_selections(hwnd, &line, &full)?;
-    compare_scroll(hwnd, &line, &full, AREA)?;
+    let mixed = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
+    compare_scroll(hwnd, &line, &full, AREA, &mixed)?;
     let end = [
         "a",
         "a\u{301}\u{302}\u{303}\u{304}",
@@ -651,15 +652,12 @@ fn compare_edits(hwnd: HWND, line: Line, full: Line) -> Result<()> {
     }
     // Leave enough room between the exposed row and the edit for two clips.
     unsafe { MoveWindow(hwnd, 40, 40, 540, 360, false)? };
-    compare_scroll(
-        hwnd,
-        &line,
-        &full,
-        RECT {
-            bottom: 228,
-            ..AREA
-        },
-    )
+    let tall = RECT {
+        bottom: 228,
+        ..AREA
+    };
+    compare_scroll(hwnd, &line, &full, tall, &mixed)?;
+    compare_scroll(hwnd, &line, &full, tall, &"英🇬🇧日🇯🇵韓🇰🇷米🇺🇸".repeat(40))
 }
 
 // The reference starts with a fresh view at each step, even on hardware.
@@ -716,7 +714,7 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
     Ok(())
 }
 
-fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT) -> Result<()> {
+fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT, text: &str) -> Result<()> {
     use exact_windows_editor::tsf::Contrast;
 
     let field = Field {
@@ -724,8 +722,7 @@ fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT) -> Result<()
         generation: 1,
         node: 3,
     };
-    let text = "👍👍🏾👍🏻❤️🎶🤝 אבג e\u{301}\u{323} 👩🏾‍🔬 불🔥떡🍡 ".repeat(15);
-    let open = || Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
+    let open = || Store::multiline(hwnd, Document::new(field, 1, text).unwrap());
     for dpi in [96, 120, 144, 192] {
         let store = open();
         let reference = open();
@@ -760,7 +757,7 @@ fn compare_scroll(hwnd: HWND, line: &Line, full: &Line, area: RECT) -> Result<()
             s.select_span(end..end)?;
         }
         compare(0)?;
-        for tail in [" a few more words that wrap to the next row", ""] {
+        for tail in ["W", "WX", " a few more words that wrap to the next row", ""] {
             for s in [&store, &reference] {
                 s.select_span(end..s.value()?.encode_utf16().count())?;
                 s.insert(tail)?;

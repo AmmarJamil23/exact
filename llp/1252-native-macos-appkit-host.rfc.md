@@ -571,6 +571,21 @@ dismissal finishes even when no further scene arrives. Exercise the same
 return without any sheet routes in `mail::fullscreen_dialog_on_main`.
 A queued dismissal callback must leave focus alone after retirement.
 
+An AppKit dialog sheet uses the first height in `navigationDetent`.
+Limit it to the smaller of the presenting view’s height and the window’s
+content layout height so a covering view leaves room for the title bar.
+`large` fills that space, `medium` takes half and percentages use the same
+limit. Clamp point heights and `fit-content` to that limit too. Until the
+content has a height, use 240 points for `fit-content`. Validate
+`navigationGrabber` with the same rules as UIKit. AppKit draws no grabber.
+
+Keep the sheet open when a button edits its content. Present a child
+sheet or alert on the front sheet and dismiss children first. In
+`mail::fullscreen_dialog_on_main`, change the parent’s height with a
+half-height child open. Both windows must resize in place. In a background
+preview the child takes half the parent card’s height while both
+backdrops cover the document.
+
 A route sheet follows its presenter's explicit window appearance for
 the life of the presentation. When the presenter clears the override,
 clear it on the sheet so AppKit can follow the application. A nested
@@ -1121,6 +1136,7 @@ A burst of scripted reveals inside the quiet range reports the final offset once
 - **Deliverables:**
   1. Async HTTP transport via reused `apple/transport/Carrier.swift` + `EXLS`/`EXKP` kept answers (single `transport`/`inputs` archive).
   2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorLayer` (`exact_vector::bake`), and route `Entry` stack/tab switching.
+     A vector paint row with no resolved colour uses the current appearance’s label colour (LLP 1177.019 §6). An explicit zero RGBA value is transparent. The bitmap cache skips drawings that depend on the system label colour.
   3. `exact dev macos` (`MacosRunner` backed by a fast-reloading dynamic-core macOS host so `.contract` edits do not trigger a fat-LTO Rust relink, updating `cli/tables/operations.toml`, `help_bytes`, and `cli/REFERENCE.md`).
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 

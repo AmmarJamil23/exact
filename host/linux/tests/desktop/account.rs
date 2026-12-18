@@ -141,17 +141,41 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v2"));
+            .ends_with("/origin-commands-v4"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
-    for other in [
-        r#"input type="file" aria-label="Import""#,
-        r#"button "Other" -exact-menu="file""#,
-    ] {
-        let edited = menu.replace(
+    for source in [&source, &menu] {
+        let files = source.replace(
             "button \"Done\"",
-            &format!("{other}\n        button \"Done\""),
+            r#"input type="file" aria-label="Import"
+        button "Done""#,
         );
-        assert!(compile(&edited).is_err(), "{other}");
+        let (app, plan) = compile(&files).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v4"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
+    for dialog in [
+        r#"dialog id="question" cancel=done"#,
+        r#"dialog id="question" close=done"#,
+        r#"button "Confirm" commandfor="question" command="show-modal"
+        dialog id="question""#,
+    ] {
+        let (app, plan) =
+            compile(&source.replace(r#"button "Done" press=done testId="done""#, dialog)).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v4"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+        assert!(origin::decode(&encode(&ordinary, &plan).unwrap()).is_err());
+    }
+    let inert = menu.replace(
+        "button \"Done\"",
+        r#"button "Other" -exact-menu="file"
+        button "Done""#,
+    );
+    assert!(compile(&inert).is_err());
 }

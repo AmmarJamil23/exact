@@ -67,7 +67,11 @@ mod desktop {
         }
     }
 
-    impl CoreEngine {
+    impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+        CoreEngine<DATA, EDITS, ROUTES, SELECT>
+    where
+        Self: DataPath,
+    {
         pub fn picker(&self, node: u32) -> Option<Picker> {
             use crate::input::controls::time_units;
             use exact_core::scene_delta::{columns::Value, StringProperty};
@@ -113,7 +117,7 @@ mod desktop {
                 row: session
                     .core()
                     .repeated_row(slot)
-                    .and_then(|row| row.fields().first())
+                    .and_then(|row| row.key(0))
                     .cloned(),
             })
         }

@@ -12,9 +12,11 @@ use crate::{
 #[cfg(debug_assertions)]
 use alloc::rc::Rc;
 use alloc::{string::String, vec::Vec};
+mod directed;
 #[cfg(debug_assertions)]
 use core::cell::Cell;
 use core::{cell::RefCell, fmt};
+use directed::DirectedSet;
 
 #[derive(Clone)]
 pub struct Text(pub(crate) Handle<String>);
@@ -441,7 +443,7 @@ impl<T: Clone> Tree<T> {
 pub struct ReaderProjection {
     pub(crate) epoch: u64,
     nodes: Tree<TextNode>,
-    directed: Option<Tree<SlotId>>,
+    directed: Option<DirectedSet>,
     orders: crate::directory::Directory<ChildOrder>,
     /// The border paint and scroll bounds of each node whose record has either.
     extended: crate::directory::Directory<Extended>,
@@ -456,9 +458,7 @@ pub enum TextQuery<'a> {
 impl ReaderProjection {
     pub(crate) async fn drop_async(self) {
         self.nodes.drop_async().await;
-        if let Some(directed) = self.directed {
-            directed.drop_async().await;
-        }
+        drop(self.directed);
         self.orders
             .drop_with_async(async |order| order.drop_async().await)
             .await;
@@ -469,16 +469,14 @@ impl ReaderProjection {
     pub(crate) fn reclaims(&self) -> u64 {
         self.nodes.pool.reclaims()
             + self.nodes.values.reclaims()
-            + self
-                .directed
-                .as_ref()
-                .map_or(0, |t| t.pool.reclaims() + t.values.reclaims())
+            + self.directed.as_ref().map_or(0, DirectedSet::reclaims)
     }
     pub fn child_order(&self, parent: SlotId) -> ChildOrder {
         self.orders.get(parent.bits()).cloned().unwrap_or_default()
     }
     fn directed(&self, id: SlotId) -> bool {
-        self.directed.as_ref().and_then(|t| t.get(id.slot)) == Some(id)
+        self.directed.as_ref().is_some_and(|d| d.contains(id.slot))
+            && self.nodes.at(id.slot, |n| n.read(|r| r.id == id)) == Some(true)
     }
     pub(crate) fn set_directed(
         &mut self,
@@ -486,13 +484,16 @@ impl ReaderProjection {
         directed: bool,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        if directed != self.directed(id) {
-            self.directed.get_or_insert_with(Default::default).set(
-                id.slot,
-                directed.then_some(id),
-                #[cfg(debug_assertions)]
-                counts,
-            )?
+        if self.directed.as_ref().is_some_and(|d| d.contains(id.slot)) == directed {
+            return Ok(());
+        }
+        self.directed
+            .get_or_insert_with(Default::default)
+            .set(id.slot, directed)?;
+        #[cfg(debug_assertions)]
+        {
+            counts.directory_visits += 1;
+            counts.pages_prepared += 1;
         }
         Ok(())
     }
@@ -1197,7 +1198,7 @@ impl Scene {
                 .reader
                 .directed
                 .as_ref()
-                .map_or(0, |t| t.row_reads.get());
+                .map_or(0, DirectedSet::row_reads);
         counters.delta_row_reads = self.pending.edits.row_reads.get()
             + self
                 .pending
@@ -1276,12 +1277,20 @@ impl crate::CoreSession {
     /// mounts rows after boot publishes such a revision, and only its product calls this.
     pub fn release_records(&mut self) {
         let pending = &self.scene.pending;
-        (
-            pending.edits.values.give_back(),
-            pending.edits.pool.give_back(),
-        );
-        if let Some(children) = &pending.children {
-            (children.values.give_back(), children.pool.give_back());
+        let edits = pending.edits.values.give_back();
+        let pages = pending.edits.pool.give_back();
+        let children = pending.children.as_ref().is_some_and(|children| {
+            let values = children.values.give_back();
+            let pages = children.pool.give_back();
+            values || pages
+        });
+        // A sparse edit at a high slot needs its page again on the next turn.
+        if !(edits || pages || children) {
+            return;
+        }
+        self.scratch.release_idle();
+        if self.scratch.writes.is_empty() {
+            self.staged_text.rows.release_if_bulk();
         }
     }
     /// Whether the next delta can be taken without waiting for a receipt.

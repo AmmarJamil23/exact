@@ -1,7 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use exact_plan::{bytes::Reader, Opcode, Stdlib, StrId};
+use exact_plan::{bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
 pub(crate) struct Instruction {
     pub op: Opcode,
@@ -63,17 +63,13 @@ pub(crate) fn optional_record(kind: exact_plan::EventKind) -> bool {
     )
 }
 
-pub(crate) fn unsupported_appkit_command(plan: &exact_plan::Plan, key: &str) -> bool {
-    match key {
-        "command.stopPropagation" => non_key_stop(plan),
-        "command.preventDefault" => plan.handlers.iter().any(|h| {
-            h.event == exact_plan::EventKind::Wheel && wheel_consumption(plan, h.action).is_none()
-        }),
-        _ => false,
-    }
+pub(crate) fn conditional_wheel_veto(plan: &exact_plan::Plan) -> bool {
+    plan.handlers.iter().any(|h| {
+        h.event == exact_plan::EventKind::Wheel && wheel_consumption(plan, h.action).is_none()
+    })
 }
 
-fn non_key_stop(plan: &exact_plan::Plan) -> bool {
+pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
     plan.handlers.iter().any(|h| {
         !matches!(h.event, Key | Keycapture)
@@ -83,7 +79,7 @@ fn non_key_stop(plan: &exact_plan::Plan) -> bool {
 
 /// A scalar shortcut owns the key unless its action controls event handling.
 /// A detailed handler can pass an unhandled key to its parent.
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, exact_key_routes))]
 pub fn bubbling_keys(
     plan: &exact_plan::Plan,
 ) -> alloc::collections::BTreeSet<exact_plan::ActionsId> {
@@ -850,16 +846,19 @@ pub(crate) fn guard_slot<const COMPONENTS: bool>(
     .then_some(slot.ty)
 }
 
+pub(crate) use scalar::boolean_choice;
 #[cfg(not(exact_core_no_std))]
 pub(crate) use scalar::{frame_kind, scalar_choice};
 
-#[cfg(not(exact_core_no_std))]
 mod scalar {
+    use alloc::{
+        collections::{BTreeMap, BTreeSet},
+        vec::Vec,
+    };
     use exact_plan::{
         bytecode::instructions, ArmsId, BindingsRow, Opcode as Op, Plan, SlotsId, TypeKind as Kind,
         TypesId,
     };
-    use std::collections::{BTreeMap, BTreeSet};
 
     fn input_type(p: &Plan, arm: Option<ArmsId>, op: Op, id: u32) -> Option<TypesId> {
         match op {
@@ -872,6 +871,11 @@ mod scalar {
         }
     }
 
+    pub(crate) fn boolean_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
+        result(p, arm, b, None, &mut BTreeSet::new(), 0) == Some(Kind::Bool)
+    }
+
+    #[cfg(not(exact_core_no_std))]
     pub(crate) fn scalar_choice(p: &Plan, arm: Option<ArmsId>, b: &BindingsRow) -> bool {
         matches!(
             result(p, arm, b, None, &mut BTreeSet::new(), 0),
@@ -1040,6 +1044,7 @@ mod scalar {
 
     // Selection only needs to know what a successfully settled subject can publish.
     // Admission also checks the subject body before trusting its declared type.
+    #[cfg(not(exact_core_no_std))]
     pub(crate) fn frame_kind(p: &Plan, arm: Option<ArmsId>, op: Op, depth: u64) -> Option<Kind> {
         frame_input(
             p,
@@ -1291,6 +1296,61 @@ pub fn closed_values(
     domain::values::<0>(p, b, false, false, add)
 }
 
+/// A helper can construct a fixed CSS expression after lowering its arguments
+/// to locals. Evaluate only straight-line templates with the plan's own text
+/// conversions. The emitted guard still compares the entire runtime string.
+pub fn fixed_template(
+    p: &exact_plan::Plan,
+    b: &exact_plan::BindingsRow,
+) -> Option<exact_plan::Value> {
+    use exact_core_eval::{op, Scope, Step, Trap};
+    use exact_plan::{Opcode, Stdlib, Value};
+    struct Closed;
+    impl Scope for Closed {
+        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
+            Err(Trap::Malformed { pc })
+        }
+        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
+    let code = p.code(b.expr);
+    let mut reader = exact_plan::bytes::Reader::new(code);
+    let mut steps = Vec::new();
+    let mut joined = false;
+    while !reader.is_empty() {
+        let pc = reader.position();
+        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+        // Select only the template instructions. A product never links the dynamic resolver.
+        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
+            Opcode::Number => op::number,
+            Opcode::Str => op::string,
+            Opcode::BindLocal => op::bind,
+            Opcode::LoadLocal => op::local,
+            Opcode::DropLocal => op::drop_local,
+            Opcode::Neg => op::neg,
+            Opcode::Return => op::finish,
+            Opcode::Call if operand == Stdlib::ToString as u64 => {
+                operand = Stdlib::ToString.arity() as u64;
+                exact_core_eval::calls::to_string
+            }
+            Opcode::Concat => {
+                joined = true;
+                op::concat
+            }
+            _ => return None,
+        };
+        steps.push(Step { run, pc, operand });
+    }
+    if !joined {
+        return None;
+    }
+    exact_core_eval::run(&steps, p, &mut Closed).ok()
+}
+
 /// [`closed_values`] with the selected guard calls and display option matches.
 pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,
@@ -1354,11 +1414,17 @@ fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
 }
 
 /// A host needs a press cue if any reachable value can request feedback.
-pub fn active_press_cue(plan: &exact_plan::Plan, binding: &exact_plan::BindingsRow) -> bool {
-    press_cue(binding)
-        && domain::values::<{ crate::GUARD_CALLS }>(plan, binding, true, true, |value| {
-            (value.as_str() == Some("none")).then_some(())
-        })
+pub fn active_press_cue(plan: &Plan, binding: &BindingsRow) -> bool {
+    selected_press_cue::<{ crate::GUARD_CALLS }>(plan, binding, u32::MAX)
+}
+
+pub(crate) fn selected_press_cue<const SELECT: u32>(p: &Plan, b: &BindingsRow, mask: u32) -> bool {
+    let silent = |v: exact_plan::Value| (v.as_str() == Some("none")).then_some(());
+    press_cue(b)
+        && match SELECT & mask & crate::GUARD_CALLS {
+            0 => domain::values::<0>(p, b, true, true, silent),
+            _ => domain::values::<SELECT>(p, b, true, true, silent),
+        }
         .is_none()
 }
 
