@@ -15,12 +15,12 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     if selected.route_inspectors && selected.captured.is_some() {
-        let source = selected.session_prefix();
+        let prefix = selected.session_prefix();
         header.push_str(&format!(
-            "ExactColumnRect {source}inspector_column(void *);\n"
+            "ExactColumnRect {prefix}inspector_column(void *);\n"
         ));
         swift.push_str(&format!(
-            "private let macInspectorColumn = {source}inspector_column\n"
+            "private let macInspectorColumn = {prefix}inspector_column\n"
         ));
     }
     if selected.worker_engine && selected.route_inspectors {
@@ -53,8 +53,15 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
             include_str!("../swift/NoInspectorReader.swift")
         });
     }
+    let prefix = selected.session_prefix();
+    if selected.archive_plan.wakelock {
+        exact_apple_tool::build::wakelock::register(prefix, header, swift);
+        swift.push_str(include_str!("../../../apple/wakelock/WakeCombiner.swift"));
+        swift.push_str(include_str!("../swift/Wakelock.swift"));
+    } else {
+        swift.push_str("@inline(__always) func syncMacWakelock(_: SessionView) {}\n@inline(__always) func closeMacWakelock(_: SessionView) {}\n");
+    }
     if selected.archive_plan.clipboard_writer {
-        let prefix = selected.session_prefix();
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
@@ -932,6 +939,14 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
         );
     }
 
+    if selected.replace_text {
+        swift.push_str(include_str!(
+            "../../../apple/selection/TextReplacement.swift"
+        ));
+        swift.push_str(include_str!("../swift/ReplaceText.swift"));
+    } else {
+        swift.push_str("struct MacTextReplacement { @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false } }\n");
+    }
     swift.push_str(if selected.select_text {
         r#"@MainActor func selectMacFieldText(_ host: SessionView, _ id: UInt32) {
   guard let field = appSearchField(host, id) ?? host.views[id], macFieldNodeId(field) == id,

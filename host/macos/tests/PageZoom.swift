@@ -20,8 +20,14 @@ final class SessionView: NSView {
 
   func zoom(_ factor: Double) {
     let bits = factor.bitPattern
-    applyMacWindowCommand(self, 61, UInt32(truncatingIfNeeded: bits))
-    applyMacWindowCommand(self, 62, UInt32(bits >> 32))
+    var pending: TextReplacement?
+    let words: [(UInt32, UInt32)] = [
+      (66, UInt32(truncatingIfNeeded: bits)), (67, UInt32(bits >> 32)),
+    ]
+    for (kind, word) in words {
+      precondition(!TextReplacement.consume(&pending, kind, word) { _ in preconditionFailure() })
+      applyMacWindowCommand(self, kind, word)
+    }
     layoutSubtreeIfNeeded()
   }
 }

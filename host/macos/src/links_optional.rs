@@ -38,7 +38,7 @@ struct MacScrollGeometry {
         );
     }
     if selected.scroll {
-        if selected.virtual_lists && !selected.origin && selected.captured.is_some() {
+        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
             let prefix = selected.session_prefix();
             header.push_str(&format!(
                 "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"

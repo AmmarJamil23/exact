@@ -290,7 +290,7 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::{HostCommand, RevealPosition, ShareRequest};
+pub use state::{HostCommand, ReplacementSelection, RevealPosition, ShareRequest, TextReplacement};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
@@ -1091,14 +1091,13 @@ where
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
         match question {
-            Question::Find { test_id } => session
-                .target(&test_id)
+            Question::Find { test_id } => self
+                .test_target(&test_id)
                 .map(|id| session.reader().number(id).ok_or(Verdict::AppRefused))
                 .transpose()
                 .map(Answered::Node),
             Question::Disabled { test_id } => Ok(Answered::Disabled(
-                session
-                    .target(&test_id)
+                self.test_target(&test_id)
                     .map(|id| self.view.slot_disabled(&session.reader(), id)),
             )),
             Question::Text { node } => self.texts(node).map(Answered::Texts),

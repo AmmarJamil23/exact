@@ -19,7 +19,7 @@
       return
     }
     window.alphaValue = CGFloat(opacity)
-  case 61, 62:
+  case 66, 67:
     applyMacPageZoom(host, kind, arg)
   case 8:
     if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }

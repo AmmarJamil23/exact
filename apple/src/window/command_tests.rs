@@ -1,4 +1,4 @@
-use super::*;
+use super::{host_command_wire, HostCommand};
 
 #[test]
 fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
@@ -24,8 +24,8 @@ fn relative_scroll_wire_keeps_the_node_and_both_fractional_deltas_together() {
         (54, u32::MAX),
         (55, x),
         (56, y),
-        (61, 0x9999_999a),
-        (62, 0x3ff1_9999),
+        (66, 0x9999_999a),
+        (67, 0x3ff1_9999),
         (3, 0),
     ]));
 }
@@ -45,6 +45,40 @@ fn an_opened_url_keeps_each_scalar_between_its_start_and_open_words() {
         (59, 0),
         (57, 0),
         (59, 0),
+        (3, 0),
+    ]));
+}
+
+#[test]
+fn replacements_keep_live_and_explicit_ranges_separate() {
+    use exact_core_engine::{ReplacementSelection, TextReplacement};
+    let commands = [
+        HostCommand::ReplaceText(
+            9,
+            Box::new(TextReplacement {
+                text: "🌊".into(),
+                range: None,
+                selection: ReplacementSelection::Preserve,
+            }),
+        ),
+        HostCommand::ReplaceText(
+            5,
+            Box::new(TextReplacement {
+                text: String::new(),
+                range: Some([0, 2]),
+                selection: ReplacementSelection::End,
+            }),
+        ),
+        HostCommand::Blur,
+    ];
+    assert!(commands.into_iter().flat_map(host_command_wire).eq([
+        (61, 9),
+        (64, u32::from('🌊')),
+        (65, 0),
+        (61, 5),
+        (62, 0),
+        (63, 2),
+        (65, 3),
         (3, 0),
     ]));
 }

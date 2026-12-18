@@ -936,10 +936,18 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
+        HostCommand::ReplaceText(node, edit) => {
+            if let Some([start, end]) = edit.range {
+                parts.extend([(62, start), (63, end)]);
+            }
+            parts.extend(edit.text.chars().map(|c| (64, u32::from(c))));
+            parts.push((65, edit.selection as u32));
+            (61, node)
+        }
         HostCommand::SetPageZoom(bits) => {
             rest[0] = (bits >> 32) as u32;
             len = 1;
-            (61, bits as u32)
+            (66, bits as u32)
         }
         HostCommand::Blur => (3, 0),
         // Kind 4 releases a context menu request on the worker.

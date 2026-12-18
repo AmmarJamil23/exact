@@ -79,6 +79,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(&source, [
+        include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/PagePopovers.swift"),
         include_str!("../swift/WindowCommands.swift"),
