@@ -3,6 +3,7 @@ use super::support::{Field, Lower};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
+use crate::vocab::StyleId as S;
 use core::any::Any;
 use exact_core::keyed::{instances::Instances, schedule::Interval, tree::Node};
 use exact_core::{CoreFault, SlotId, Turn};
@@ -91,6 +92,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
     unit: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Option<Template>, &'static str> {
+    let checked = core::cell::RefCell::new(alloc::collections::BTreeMap::new());
     Template::declared::<MOUNT>(
         p,
         if const { ROWS & crate::COMPONENTS != 0 } {
@@ -103,6 +105,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
             if const { ROWS & crate::HIDDEN_TEXT != 0 } && crate::visibility::declaration(b) {
                 return Ok(None);
             }
+            let scalar = crate::code::Scan::scalar(p.code(b.expr)).is_some();
             // A literal no host here reads is nobody's: an arm publishes none, and the
             // row's ordinal is asked before a key or a value is made of it. The constant
             // comes first, so a shape that selects no row is compiled without the check.
@@ -110,41 +113,38 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                 && b.kind == exact_plan::BindingKind::Style
                 && super::support::unread_style::<ROWS>(b.id)
             {
-                let literal = crate::code::Scan::default().literal(p.code(b.expr));
-                return literal
-                    .map(|_| None)
-                    .or(Err("regions.style-binding.computed"));
+                return scalar
+                    .then_some(None)
+                    .ok_or("regions.style-binding.computed");
             }
-            match crate::rule_of(b, columns) {
+            let key =
+                (!scalar).then_some((b.kind as u8, b.id, b.written, b.expr.offset, b.expr.len));
+            if let Some(field) = key.and_then(|k| checked.borrow().get(&k).copied()) {
+                return Ok(field);
+            }
+            let result = (|| match crate::rule_of(b, columns) {
                 Some(Lower::Metadata) => Ok(None),
                 Some(Lower::ControlType) => {
                     Ok(columns.and_then(|_| crate::theme::dynamic_control_field(p, b)))
                 }
-                Some(Lower::PlaceholderColour) => {
-                    if super::literal_value(p, b).is_some() {
+                Some(rule @ (Lower::PlaceholderColour | Lower::Paint(_))) => {
+                    if scalar {
                         return Ok(None);
                     }
                     unit.and_then(|unit| unit.prepare(p, b, true))
-                        .map(|_| Some(Field::HostStyle(b.id)))
-                        .ok_or("regions.style-binding.computed")
-                }
-                Some(Lower::Paint(ordinal)) => {
-                    if super::literal_value(p, b).is_some() {
-                        return Ok(None);
-                    }
-                    unit.and_then(|unit| unit.prepare(p, b, true))
-                        .map(|_| Some(Field::HostStyle(ordinal)))
+                        .map(|_| rule.field(b.written))
                         .ok_or("regions.style-binding.computed")
                 }
                 Some(rule) => {
                     let Some(f) = rule.field(b.written) else {
-                        if ROWS & crate::CONTROLS != 0 {
-                            return Ok(None);
-                        }
-                        return Err("regions.arm-bindings");
+                        return if ROWS & crate::CONTROLS != 0 {
+                            Ok(None)
+                        } else {
+                            Err("regions.arm-bindings")
+                        };
                     };
                     if let Field::Style(property, _) = f {
-                        if super::literal_value(p, b).is_none() {
+                        if !scalar {
                             let closed = super::code::guarded_values::<ROWS>(p, b, |v| {
                                 crate::baked::region_value(p, b, property, &v, unit)
                             });
@@ -174,11 +174,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                     && b.kind == exact_plan::BindingKind::Style
                     && matches!(
                         crate::vocab::StyleId::from_bit(u32::from(b.id)),
-                        Some(
-                            crate::vocab::StyleId::Mode
-                                | crate::vocab::StyleId::Widows
-                                | crate::vocab::StyleId::Orphans
-                        )
+                        Some(S::Mode | S::Widows | S::Orphans)
                     ) =>
                 {
                     Ok(None)
@@ -190,7 +186,11 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                     Ok(None)
                 }
                 None => Err("regions.arm-bindings"),
+            })()?;
+            if let Some(k) = key {
+                checked.borrow_mut().insert(k, result);
             }
+            Ok(result)
         },
     )
 }

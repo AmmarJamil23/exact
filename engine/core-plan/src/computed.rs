@@ -966,13 +966,11 @@ fn node_display<const SELECT: u32>(
 
 /// The typed literal a generated style link answers for, including numeric paint rows.
 pub fn literal_value(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    Some(
-        match crate::code::Scan::default().literal(p.code(b.expr)).ok()? {
-            crate::code::Value::Number(n) => Value::Number(n),
-            crate::code::Value::Bool(v) => Value::Bool(v),
-            crate::code::Value::Str(s) => Value::str(p.str(s)),
-        },
-    )
+    Some(match crate::code::Scan::scalar(p.code(b.expr))? {
+        crate::code::Value::Number(n) => Value::Number(n),
+        crate::code::Value::Bool(v) => Value::Bool(v),
+        crate::code::Value::Str(s) => Value::str(p.str(s)),
+    })
 }
 
 #[inline(never)]

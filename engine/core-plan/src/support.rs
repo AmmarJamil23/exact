@@ -130,6 +130,12 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
     }
 }
 
+pub(crate) fn node(id: u8) -> Option<Lower> {
+    SUPPORT
+        .get(*NODE_RULES.get(id as usize)? as usize)
+        .map(|row| row.1)
+}
+
 pub(crate) fn binding(kind: exact_plan::BindingKind, id: u16) -> Option<Lower> {
     let rows = match kind {
         exact_plan::BindingKind::Prop => PROP_RULES,
