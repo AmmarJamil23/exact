@@ -52,6 +52,10 @@ final class MacGlyphTextView: NSView {
   }
 
   func resetForRecycle() {
+    host = nil
+    lightInk = 0
+    darkInk = 0
+    hasAuthoredInk = false
     selectedRange = nil
     selectionAnchor = nil
     wireString = ""

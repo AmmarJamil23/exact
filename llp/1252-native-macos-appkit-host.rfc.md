@@ -238,6 +238,16 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      other views without their own reset use the shared path. Boxes, text
      and images remember identifier assignments, including direct writes.
      Compare the assigned bytes without querying AppKit on every update.
+   - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
+     128 static labels and 128 glyph views per session. Reuse only detached
+     leaves whose drawing, input and accessibility state the host can reset.
+     Keep editors, controls, pinned headers and externally hosted dialogs
+     out of the pool. Disable both reuse paths while VoiceOver or Switch
+     Control is active. Session teardown releases all three stacks.
+     The AppKit window test `retired_scene_leaves_reuse_only_clean_views`
+     compares fresh and reused pixels, hit tests and accessibility, counts
+     allocations across 32-row openings and 40-row scrolls, and tracks
+     1,000 retired boxes through teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
      no label, subrole or identifier. Answer the role and enabled queries
      from the box and use AppKit’s empty defaults for the other attributes.

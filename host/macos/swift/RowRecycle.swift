@@ -24,10 +24,6 @@ private struct MacRowShape: Hashable {
 }
 
 extension SessionView {
-  var rowRecycleAllowed: Bool {
-    !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
-  }
-
   func prepareMacRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32])
     -> MacRowRecyclePlan
   {

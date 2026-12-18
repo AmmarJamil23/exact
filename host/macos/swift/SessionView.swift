@@ -11,6 +11,7 @@ final class SessionView: NSView {
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
   var views: [UInt32: NSView] = [:]
+  var retiredViews = MacRetiredViews()
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
@@ -151,6 +152,7 @@ final class SessionView: NSView {
     retireMacStatusItems(self)
     cancelAppScrollReports(self)
     fieldStorage = nil
+    retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
