@@ -171,14 +171,6 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
     assert!(start(&p).is_err());
     p.derives[0].body = body;
     p.bindings.to_mut()[binding.0 as usize].expr = invalid;
-    let links = dynamic(StyleColumn::Web);
-    assert!((links.regions.unwrap().lower)(
-        &p,
-        links.body.lower,
-        links.styles,
-        links.columns,
-        None
-    )
-    .is_err());
+    assert!(start(&p).is_err());
     assert!(n < 500 && bytes < 300_000, "{n} {bytes}");
 }

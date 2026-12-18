@@ -177,7 +177,41 @@ fn flat_tables_bound_boot_cost_for_repeated_and_distinct_text() {
     assert!(equal_held < 180.0 && distinct_held < 180.0);
 }
 
+fn is_direct_literal(bytes: &[u8]) -> bool {
+    const RET: u8 = Opcode::Return as u8;
+    const STR: u8 = Opcode::Str as u8;
+    const NUM: u8 = Opcode::Number as u8;
+    const BOOL: u8 = Opcode::Bool as u8;
+    const UNIT: u8 = Opcode::Unit as u8;
+    const NONE: u8 = Opcode::None as u8;
+    matches!(
+        *bytes,
+        [STR, _, _, _, _, RET]
+            | [NUM, _, _, _, _, _, _, _, _, RET]
+            | [BOOL, _, RET]
+            | [UNIT, RET]
+            | [NONE, RET]
+    )
+}
+
 fn check_lowering(p: &Plan) {
+    use exact_core_regions::template::Forest;
+    struct FixedScope(Vec<exact_plan::Value>);
+    impl exact_core_eval::Scope for FixedScope {
+        fn slot(
+            &mut self,
+            id: exact_plan::SlotsId,
+            _: usize,
+        ) -> Result<exact_plan::Value, exact_core_eval::Trap> {
+            Ok(self.0[id.0 as usize].clone())
+        }
+        fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
     thread_local! {
         static CALLS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     }
@@ -187,41 +221,89 @@ fn check_lowering(p: &Plan) {
     }
     let mut expected = BTreeSet::new();
     for binding in p.bindings.iter() {
-        expected.insert(p.code(binding.expr));
+        let bytes = p.code(binding.expr);
+        if !is_direct_literal(bytes) {
+            expected.insert(bytes);
+        }
     }
     for region in &p.regions {
-        expected.insert(p.code(region.subject));
+        let subject = p.code(region.subject);
+        if !is_direct_literal(subject) {
+            expected.insert(subject);
+        }
         if region.kind == exact_plan::RegionKind::Each {
-            expected.insert(p.code(region.key));
+            let key = p.code(region.key);
+            if !is_direct_literal(key) {
+                expected.insert(key);
+            }
         }
     }
     for arg in &p.args {
-        expected.insert(p.code(arg.expr));
+        let bytes = p.code(arg.expr);
+        if !is_direct_literal(bytes) {
+            expected.insert(bytes);
+        }
     }
     for slot in &p.slots {
         if slot.owner.is_some() {
-            expected.insert(p.code(slot.init));
+            let bytes = p.code(slot.init);
+            if !is_direct_literal(bytes) {
+                expected.insert(bytes);
+            }
         }
     }
-    (exact_core_plan::REGIONS.lower)(p, counted, None, None, None).unwrap();
+    let lowered = (exact_core_plan::REGIONS.lower)(p, counted, None, None, None).unwrap();
+    assert!(
+        CALLS.take().is_empty(),
+        "lower_forest defers bytecode lowering until first mount"
+    );
+    let forest = lowered.downcast_ref::<Forest>().unwrap();
+    let slots: Vec<_> = p
+        .slots
+        .iter()
+        .map(|s| match p.str(s.name) {
+            "visible" => exact_plan::Value::Bool(true),
+            "items" => exact_plan::Value::List(
+                vec![exact_plan::Value::str("a"), exact_plan::Value::str("b")].into(),
+            ),
+            _ => exact_plan::Value::str("two"),
+        })
+        .collect();
+    let mut scope = FixedScope(slots);
+    let mut live = Default::default();
+    let (_, next) = forest
+        .render(p, &mut scope, &live, &Default::default(), &mut None)
+        .unwrap();
+    live = next;
     let mut calls = CALLS.take();
     println!(
-        "{} lower calls for {} distinct bodies",
+        "{} lower calls for {} distinct non-literal bodies",
         calls.len(),
         expected.len()
     );
     assert_eq!(calls.len(), expected.len());
     calls.sort_unstable();
     assert_eq!(calls, expected.into_iter().collect::<Vec<_>>());
+    // Re-rendering reuses every cached lowered body without lowering again.
+    forest
+        .render(p, &mut scope, &live, &Default::default(), &mut None)
+        .unwrap();
+    assert!(CALLS.take().is_empty());
 }
 
 #[test]
 fn repeated_rows_lower_each_distinct_body_once() {
-    let mut p = compile(&source(ROWS, false, false));
+    let mut p = compile(&source(ROWS, false, true));
     check_lowering(&p);
-    // One repeated binding has a separate wire range with identical contents.
-    let i = p.bindings.len() - 1;
-    let code = p.bindings.iter().last().unwrap().expr;
+    // One repeated dynamic binding has a separate wire range with identical contents.
+    let i = p
+        .bindings
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(idx, b)| (!is_direct_literal(p.code(b.expr))).then_some(idx))
+        .unwrap();
+    let code = p.binding(exact_plan::BindingsId(i as u32)).expr;
     let bytes = p.code(code).to_vec();
     let offset = p.code.len() as u32;
     p.code.to_mut().extend(bytes);
@@ -233,15 +315,16 @@ fn repeated_rows_lower_each_distinct_body_once() {
 fn arguments_and_initializers_share_bodies_with_bindings() {
     let p = contract::compile_at_tier(
         r#"component App:
+  state shared = "two"
   view:
     view:
       if true:
-        text "one" testId="two"
-        Label(value="two")
-        Label(value="three")
-        Label(value="three")
+        text shared testId=shared
+        Label(value=shared)
+        Label(value=(shared + "!"))
+        Label(value=(shared + "!"))
 component Label(value: string):
-  state local = "two"
+  state local = value
   view:
     text value testId=local
 "#,

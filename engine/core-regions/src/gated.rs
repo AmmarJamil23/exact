@@ -13,7 +13,7 @@ use crate::no_std_prelude::*;
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::schedule::{Group, Site};
 use exact_core::keyed::tree::Node;
-use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
+use exact_core_eval::{run, ReadSite, Scope, Trap};
 use exact_plan::{NodesId, Opcode, Plan, RegionKind, Value};
 
 /// How a node stands at a gate.
@@ -150,8 +150,8 @@ pub fn occurrence<G: Gate>(
 }
 
 impl<G: Gate> Walk<'_, '_, G> {
-    fn outer(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {
-        self.budget.charge(bytes, body)?;
+    fn outer_pc(&mut self, bytes: usize, pc: usize) -> Result<(), Trap> {
+        self.budget.charge_pc(bytes, pc)?;
         if let Some(keep) = self.keep.as_deref_mut() {
             keep.charge_outer(self.p, bytes)?;
         }
@@ -176,7 +176,8 @@ impl<G: Gate> Walk<'_, '_, G> {
             return Ok(());
         };
         let prefix = format!("{path}:{}:{key}", key.len());
-        self.outer(prefix.len(), &self.forest.region(region, self.p)?.subject)?;
+        let subject_pc = self.forest.region_subject_pc(self.p, region)?;
+        self.outer_pc(prefix.len(), subject_pc)?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
             live.enter_in(
@@ -237,7 +238,7 @@ impl<G: Gate> Walk<'_, '_, G> {
         let forest = self.forest;
         let children = forest.tree.children(group);
         let split = !children.is_empty() && scope.siblings().is_some();
-        for (position, (_, site)) in children.iter().enumerate() {
+        for (position, &packed) in children.iter().enumerate() {
             let path = format!("{prefix}/{position}");
             if split
                 && self
@@ -246,31 +247,55 @@ impl<G: Gate> Walk<'_, '_, G> {
             {
                 continue;
             }
-            match site {
+            match packed.unpack() {
                 Site::Node(id) => {
-                    if !self.p.node(NodesId(*id)).handlers.is_empty() {
-                        live.bind(path.clone(), *id, context);
+                    if !self.p.node(NodesId(id)).handlers.is_empty() {
+                        live.bind(path.clone(), id, context);
                     }
-                    self.outer(path.len(), &[])?;
+                    self.outer_pc(path.len(), 0)?;
                     let p = self.p;
                     let mut node =
-                        forest
-                            .nodes
-                            .evaluate(*id, path.clone(), |field, (id, body)| {
-                                let body = &forest.programs.steps(*body, p)?;
-                                let value = if field.unsets_on_refusal() {
-                                    crate::text(body, p, scope, &mut self.budget)
+                        forest.evaluate_node(p, id, path.clone(), |field, bid, steps| {
+                            let value = if let Some(steps) = steps {
+                                if field.unsets_on_refusal() {
+                                    crate::text_steps(steps, p, scope, &mut self.budget)
                                         .and_then(|v| super::charge_binding(&mut self.keep, p, v))
                                 } else {
-                                    run(body, p, scope).and_then(|v| {
-                                        self.outer(v.text_len(), body)?;
+                                    run(steps, p, scope).and_then(|v| {
+                                        self.outer_pc(
+                                            v.text_len(),
+                                            steps.last().map_or(0, |s| s.pc),
+                                        )?;
                                         Ok(Some(exact_core_eval::one_nan(v)))
                                     })
-                                };
-                                value.map_err(|e| e.at(ReadSite::Binding(*id)))
-                            })?;
-                    let stand = (self.gate).holds(*id, &path, self.previous, self.writes, live);
-                    let sole = forest.sole(Group::Node(*id));
+                                }
+                            } else {
+                                let (v, pc) =
+                                    super::eval_literal(p, &p.code_at(p.binding(bid).expr))
+                                        .ok_or(Trap::Malformed { pc: 0 })
+                                        .and_then(|r| r)
+                                        .map_err(|e| e.at(ReadSite::Binding(bid)))?;
+                                if field.unsets_on_refusal() {
+                                    if !v.is_str() {
+                                        return Err(Trap::TypeMismatch {
+                                            pc,
+                                            op: Opcode::Return,
+                                        }
+                                        .at(ReadSite::Binding(bid)));
+                                    }
+                                    self.outer_pc(v.text_len(), pc)
+                                        .map_err(|e| e.at(ReadSite::Binding(bid)))?;
+                                    Ok(Some(v))
+                                } else {
+                                    self.outer_pc(v.text_len(), pc)
+                                        .map_err(|e| e.at(ReadSite::Binding(bid)))?;
+                                    Ok(Some(exact_core_eval::one_nan(v)))
+                                }
+                            };
+                            value.map_err(|e| e.at(ReadSite::Binding(bid)))
+                        })?;
+                    let stand = (self.gate).holds(id, &path, self.previous, self.writes, live);
+                    let sole = forest.sole(p, Group::Node(id));
                     let needs_parent =
                         slots.call.is_some() || stand != Stand::Free || self.inside != 0;
                     match (sole, self.keep.as_deref_mut()) {
@@ -280,14 +305,14 @@ impl<G: Gate> Walk<'_, '_, G> {
                             let (children, bytes) =
                                 keep.render(forest, site, p, scope, self.writes, live)?;
                             self.budget
-                                .charge(bytes, &[])
+                                .charge_pc(bytes, 0)
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
                         _ => {
                             let open = usize::from(stand == Stand::Open);
                             self.inside += open;
-                            let at = (Group::Node(*id), path.as_str());
+                            let at = (Group::Node(id), path.as_str());
                             let below =
                                 self.append(at, scope, context, live, &mut node.children, slots);
                             self.inside -= open;
@@ -297,12 +322,12 @@ impl<G: Gate> Walk<'_, '_, G> {
                     rows.push(node);
                 }
                 Site::Branch(i) => self
-                    .branch(*i, &path, scope, context, live, rows, slots)
-                    .map_err(|e| e.at(ReadSite::Region(*i)))?,
+                    .branch(i, &path, scope, context, live, rows, slots)
+                    .map_err(|e| e.at(ReadSite::Region(i)))?,
                 Site::Use(id) => {
                     let mut call = forest.enter_component(
                         self.p,
-                        (*id, &path, slots),
+                        (id, &path, slots),
                         CallerScope {
                             context,
                             base: scope,
@@ -323,7 +348,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                     )?;
                 }
                 Site::Slot(slot_idx) => {
-                    let sl = &self.p.component_slots[*slot_idx as usize];
+                    let sl = &self.p.component_slots[slot_idx as usize];
                     if let Some((context, fill_arm, caller_path)) =
                         slots.fill(sl.def.0, self.keep.as_deref())
                     {
@@ -358,29 +383,32 @@ impl<G: Gate> Walk<'_, '_, G> {
         rows: &mut Vec<Node<Value>>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        let row = self.forest.region(region, self.p)?;
-        if let Some(key) = row.key.as_deref() {
-            // Every key is charged to the shared budget before any item renders, as
-            // `Region::visit` charges them.
-            let (forest, p) = (self.forest, self.p);
-            let charge = |bytes| self.outer(bytes, key);
-            let items = forest.charged_occurrences(region, p, scope, &Fresh, charge)?;
-            for (index, keyed) in items.keyed {
-                let frame = Enclosing {
-                    region,
-                    value: Some(keyed.item),
-                    index: Some(index),
-                    context: Default::default(),
-                    lazy: None,
-                };
-                let at = (region, 0, path, keyed.identity.as_str());
-                self.arm(at, frame, scope, context, live, rows, slots)?;
+        if self.p.regions[region as usize].kind == RegionKind::Each {
+            let row = self.forest.region_exec(self.p, region)?;
+            if let Some(key) = &row.key {
+                // Every key is charged to the shared budget before any item renders, as
+                // `Region::visit` charges them.
+                let (forest, p) = (self.forest, self.p);
+                let key_pc = key.return_pc();
+                let charge = |bytes| self.outer_pc(bytes, key_pc);
+                let items = forest.charged_occurrences(region, p, scope, &Fresh, charge)?;
+                for (index, keyed) in items.keyed {
+                    let frame = Enclosing {
+                        region,
+                        value: Some(keyed.item),
+                        index: Some(index),
+                        context: Default::default(),
+                        lazy: None,
+                    };
+                    let at = (region, 0, path, keyed.identity.as_str());
+                    self.arm(at, frame, scope, context, live, rows, slots)?;
+                }
+                return Ok(());
             }
-            return Ok(());
         }
-        let subject = run(&row.subject, self.p, scope)?;
+        let (subject, subject_pc) = self.forest.eval_branch_subject(self.p, region, scope)?;
         let mismatch = Trap::TypeMismatch {
-            pc: row.subject.last().map_or(0, |s| s.pc),
+            pc: subject_pc,
             op: Opcode::Return,
         };
         let (branch, value) = match self.p.regions[region as usize].kind {
@@ -397,9 +425,9 @@ impl<G: Gate> Walk<'_, '_, G> {
             context: Default::default(),
             lazy: None,
         };
-        let key = branch.to_string();
+        let key = if branch == 0 { "0" } else { "1" };
         self.arm(
-            (region, branch, path, &key),
+            (region, branch, path, key),
             frame,
             scope,
             context,

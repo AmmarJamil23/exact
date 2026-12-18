@@ -1,14 +1,15 @@
 //! Document-ordered nodes and regions in the lexical frame that owns them.
-use super::{Budget, Region};
+use super::Budget;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::borrow::Cow;
 use alloc::rc::Rc;
+use core::cell::RefCell;
 use exact_core::keyed::{
     instances::{Context, Instances, LocalWrites},
-    schedule::{Group, Place, Site, Topology},
-    tree::{Declarations, Node},
+    schedule::{Group, Site},
+    tree::Node,
 };
 use exact_core::{layout_seam::LayoutKind, scene_delta::Field};
 use exact_core_eval::{run, ReadSite, Scope, Step, Trap};
@@ -16,66 +17,18 @@ use exact_plan::{BindingsId, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
 
 mod components;
 mod leaves;
+mod store;
 pub use components::{component_fills, component_scopes, Call, ComponentScope};
 pub use leaves::{LeafBinding, LeafBindingPlan};
+pub(crate) use store::{eval_literal, ExecBody};
 
-#[derive(Clone, Copy)]
-pub(crate) struct ProgramId(u32);
-type Binding = (BindingsId, ProgramId);
-
-// A string literal carries its pool index in place of a program table entry.
-const STRING: u32 = 1 << 31;
-
-pub(crate) enum Steps<'a> {
-    Shared(&'a [Step]),
-    Literal([Step; 2]),
-}
-
-impl core::ops::Deref for Steps<'_> {
-    type Target = [Step];
-
-    fn deref(&self) -> &[Step] {
-        match self {
-            Self::Shared(steps) => steps,
-            Self::Literal(pair) => pair,
-        }
-    }
-}
-
-struct Program {
-    code: exact_plan::Code,
-    steps: core::cell::OnceCell<Box<[Step]>>,
-}
-
-// A window can replay a component call after the render that made its frame.
-#[derive(Clone)]
-pub(crate) struct Programs {
-    lower: Lower,
-    entries: Rc<[Program]>,
-    string: Option<[Step; 2]>,
-}
-impl Programs {
-    pub(crate) fn steps(&self, id: ProgramId, p: &Plan) -> Result<Steps<'_>, Trap> {
-        if id.0 & STRING != 0 {
-            let mut pair = self.string.clone().expect("validated string template");
-            pair[0].operand = u64::from(id.0 ^ STRING);
-            return Ok(Steps::Literal(pair));
-        }
-        let entry = &self.entries[id.0 as usize];
-        if let Some(steps) = entry.steps.get() {
-            return Ok(Steps::Shared(steps));
-        }
-        let steps = (self.lower)(&p.code_at(entry.code)).map_err(|_| Trap::Malformed { pc: 0 })?;
-        Ok(Steps::Shared(
-            entry.steps.get_or_init(|| steps.into_boxed_slice()),
-        ))
-    }
-}
-
+type Body = Vec<Step>;
+type NodeResolver =
+    Box<dyn Fn(&Plan, u32, &mut Vec<(Field, BindingsId)>) -> Result<LayoutKind, &'static str>>;
 pub struct Template {
-    tree: Topology,
-    nodes: Declarations<BindingsId>,
+    tree: store::CompactTopology,
     scopes: Vec<ComponentScope>,
+    resolver: NodeResolver,
 }
 pub type Render = fn(
     &Forest,
@@ -86,16 +39,18 @@ pub type Render = fn(
 ) -> Result<(Vec<Node<Value>>, Instances<Value>), Trap>;
 
 pub struct Forest {
-    tree: Topology,
-    nodes: Declarations<Binding>,
-    regions: Vec<Region<ProgramId>>,
-    programs: Programs,
-    calls: Vec<Call>,
-    initializers: Box<[(u32, SlotsId, ProgramId)]>,
+    tree: store::CompactTopology,
+    root_rows_region: Option<u32>,
+    resolver: NodeResolver,
+    bodies: RefCell<store::StepArena>,
+    nodes: RefCell<store::LazyNodes>,
+    regions: RefCell<store::LazyRegions>,
+    calls: RefCell<store::LazyCalls>,
+    initializers: Vec<(u32, SlotsId)>,
     stateful: bool,
-    fill_callers: Vec<bool>,
+    fill_callers: Vec<u64>,
 }
-type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
+type Lower = fn(&[u8]) -> Result<Body, String>;
 /// Where a branch renders: its region, which arm, the path of its site and its key.
 #[derive(Clone, Copy)]
 struct Arm<'a> {
@@ -103,6 +58,7 @@ struct Arm<'a> {
     branch: usize,
     path: &'a str,
     key: &'a str,
+    subject_pc: usize,
 }
 /// An occurrence of a keyed region: its identity among the region's keys, its item, the
 /// bytes its key charges to the render's budget, and whether its key read nothing but its
@@ -278,7 +234,7 @@ pub struct Enclosing {
     pub index: Option<usize>,
     pub context: Context<Value>,
     /// A lazy argument runs only when a re-entered row reads the prop.
-    pub lazy: Option<Call>,
+    pub lazy: Option<Rc<Call>>,
 }
 /// The enclosing frames as a render descends, innermost first.
 pub struct Link<'a> {
@@ -513,11 +469,10 @@ impl RowStyle {
         item: &Value,
         index: usize,
     ) -> bool {
-        let Some((_, (_, body))) = forest
-            .nodes
-            .fields(self.declaration)
-            .and_then(|fields| fields.iter().find(|(_, (id, _))| *id == self.binding))
-        else {
+        let Ok(entry) = forest.ensure_node(p, self.declaration) else {
+            return false;
+        };
+        let Some(fe) = forest.find_field(entry, self.binding) else {
             return false;
         };
         let Some(reads) = scope.reads() else {
@@ -529,10 +484,7 @@ impl RowStyle {
             track_owned: true,
             ..super::Item::row(scope, Some(site.region), item, index)
         };
-        let value = forest
-            .programs
-            .steps(*body, p)
-            .and_then(|steps| run(&steps, p, &mut frame));
+        let value = forest.eval_field_body(p, fe, &mut frame);
         let reads = scope.reads().unwrap();
         let same = *reads == self.reads;
         *reads = earlier;
@@ -582,69 +534,63 @@ pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
     p.layout_parent(n)
 }
 
+const CONTAINERS: &[LayoutKind] = &[
+    LayoutKind::Container,
+    LayoutKind::Scroll,
+    LayoutKind::Button,
+    LayoutKind::ButtonBox,
+    LayoutKind::Link,
+    LayoutKind::Table,
+    LayoutKind::TableCaption,
+    LayoutKind::TableHead,
+    LayoutKind::TableBody,
+    LayoutKind::TableFoot,
+    LayoutKind::TableRow,
+    LayoutKind::TableCell,
+    LayoutKind::Popover,
+    LayoutKind::Canvas,
+    LayoutKind::Svg,
+];
+
+fn build_topology(
+    p: &Plan,
+    scopes: &[ComponentScope],
+    root_kind: impl FnOnce(&exact_plan::NodesRow) -> Option<LayoutKind>,
+) -> Result<store::CompactTopology, &'static str> {
+    if scopes.len() != p.component_uses.len() {
+        return Err("components.unlinked");
+    }
+    let skip_regions = p.component_regions();
+    let span = outer_interval(p, &skip_regions)
+        .ok_or("regions.container")?
+        .map(|id| id.0);
+    let root = p.node(NodesId(span.parent));
+    if root.arm.is_some() || !root_kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
+        return Err("regions.container");
+    }
+    let tree = store::CompactTopology::from_plan(p, span, &skip_regions)?;
+    if p.regions.iter().enumerate().any(|(i, r)| {
+        !skip_regions[i]
+            && !matches!(
+                (r.kind, r.arms.len),
+                (RegionKind::When, 1 | 2) | (RegionKind::Match, 2) | (RegionKind::Each, 1)
+            )
+    }) {
+        return Err("regions.arm-shape");
+    }
+    Ok(tree)
+}
+
 impl Template {
-    pub fn declared<const MOUNT: bool>(
+    /// Validate every reachable arm node and binding during plan admission without
+    /// allocating retained declarations.
+    pub fn check(
         p: &Plan,
         scopes: Vec<ComponentScope>,
         kind: impl Fn(&exact_plan::NodesRow) -> Option<LayoutKind>,
         field: impl Fn(&exact_plan::BindingsRow) -> Result<Option<Field>, &'static str>,
-    ) -> Result<Option<Self>, &'static str> {
-        if scopes.len() != p.component_uses.len() {
-            return Err("components.unlinked");
-        }
-        let skip_regions = p.component_regions();
-        let span = outer_interval(p, &skip_regions)
-            .ok_or("regions.container")?
-            .map(|id| id.0);
-        let root = p.node(NodesId(span.parent));
-        use LayoutKind as K;
-        const CONTAINERS: &[K] = &[
-            K::Container,
-            K::Scroll,
-            K::Button,
-            K::ButtonBox,
-            K::Link,
-            K::Table,
-            K::TableCaption,
-            K::TableHead,
-            K::TableBody,
-            K::TableFoot,
-            K::TableRow,
-            K::TableCell,
-            K::Popover,
-            K::Canvas,
-            K::Svg,
-        ];
-        if root.arm.is_some() || !kind(&root).is_some_and(|k| CONTAINERS.contains(&k)) {
-            return Err("regions.container");
-        }
-        let place = |arm: Option<exact_plan::ArmsId>, parent: Option<NodesId>, order| Place {
-            arm: arm.map(|id| id.0),
-            parent: parent.map(|id| id.0),
-            order,
-        };
-        let tree = Topology::from_places(
-            span,
-            p.nodes.iter().map(|n| place(n.arm, n.parent, n.order)),
-            |id| p.node(NodesId(id)).arm.map(|a| a.0),
-            p.regions.iter().map(|r| place(r.arm, r.parent, r.order)),
-            p.component_uses
-                .iter()
-                .map(|u| place(u.arm, u.parent, u.order)),
-            p.component_slots
-                .iter()
-                .map(|s| place(s.arm, s.parent, s.order)),
-            &skip_regions,
-        )?;
-        if p.regions.iter().enumerate().any(|(i, r)| {
-            !skip_regions[i]
-                && !matches!(
-                    (r.kind, r.arms.len),
-                    (RegionKind::When, 1 | 2) | (RegionKind::Match, 2) | (RegionKind::Each, 1)
-                )
-        }) {
-            return Err("regions.arm-shape");
-        }
+    ) -> Result<(), &'static str> {
+        let tree = build_topology(p, &scopes, &kind)?;
         let sites = tree.descendants_with_uses(
             |i| {
                 let a = p.regions[i as usize].arms;
@@ -659,147 +605,120 @@ impl Template {
         )?;
         let (fact_count, fact_slot) = p.bindings.fact_slots();
         let mut field_cache = vec![None; fact_count];
-        let mut read = |id| {
+        for id in sites {
             let n = p.node(NodesId(id));
-            let kind = kind(&n).ok_or("regions.arm-shape")?;
-            let mut fields = Vec::with_capacity(if MOUNT { n.bindings.len as usize } else { 0 });
+            kind(&n).ok_or("regions.arm-shape")?;
             for b in n.bindings.iter() {
                 let slot = &mut field_cache[fact_slot(b)];
-                let resolved = match *slot {
-                    Some(f) => f,
-                    None => *slot.insert(field(&p.binding(b))?),
-                };
-                if let Some(f) = resolved.filter(|_| MOUNT) {
-                    f.push_binding(&mut fields, (f, b));
+                if slot.is_none() {
+                    *slot = Some(field(&p.binding(b))?);
                 }
             }
-            Ok::<_, &'static str>((kind, fields))
-        };
-        if !MOUNT {
-            for id in sites {
-                read(id)?;
-            }
-            return Ok(None);
         }
-        let nodes = Declarations::new(sites, read)?;
-        Ok(Some(Self {
-            tree,
-            nodes,
-            scopes,
-        }))
+        Ok(())
     }
-    pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
-        // Equal bytes can occupy different ranges. Validate each body even when its
-        // arm is closed, then retain only the plan range until its first use.
-        let mut bodies = exact_plan::code_pool::CodeInterner::default();
-        let mut entries = Vec::new();
-        let mut string = None;
-        let mut compile = |code| {
-            bodies.get_or_try_insert(p, code, |bytes| {
-                let selected = lower(bytes)?;
-                if let ([op, _, _, _, _, end], [load, ret]) = (bytes, selected.as_slice()) {
-                    if *op == Opcode::Str as u8
-                        && *end == Opcode::Return as u8
-                        && load.operand < u64::from(STRING)
-                    {
-                        string.get_or_insert_with(|| [load.clone(), ret.clone()]);
-                        return Ok::<_, String>(ProgramId(STRING | load.operand as u32));
+    /// Build a lazy region template whose node declarations and lowered bytecodes are
+    /// resolved on first mount rather than eagerly across cold arms.
+    pub fn declared(
+        p: &Plan,
+        scopes: Vec<ComponentScope>,
+        kind: impl Fn(&Plan, &exact_plan::NodesRow) -> Option<LayoutKind> + 'static,
+        field: impl Fn(&Plan, &exact_plan::BindingsRow) -> Result<Option<Field>, &'static str> + 'static,
+    ) -> Result<Self, &'static str> {
+        let tree = build_topology(p, &scopes, |root| kind(p, root))?;
+        let field_cache = RefCell::new(store::PagedFields::new());
+        let resolver: NodeResolver = Box::new(move |p, id, fields| {
+            let n = p.node(NodesId(id));
+            let k = kind(p, &n).ok_or("regions.arm-shape")?;
+            fields.clear();
+            let (fact_count, fact_slot) = p.bindings.fact_slots();
+            let use_cache = fact_count < p.bindings.len();
+            for b in n.bindings.iter() {
+                let resolved = if use_cache {
+                    let slot = fact_slot(b) as u32;
+                    let cached = field_cache.borrow().get(slot);
+                    match cached {
+                        Some(v) => v,
+                        None => {
+                            let val = field(p, &p.binding(b))?;
+                            field_cache.borrow_mut().insert(slot, val);
+                            val
+                        }
                     }
-                }
-                let id = ProgramId(
-                    i32::try_from(entries.len()).map_err(|_| "regions.arm-bindings")? as u32,
-                );
-                entries.push(Program {
-                    code,
-                    steps: Default::default(),
-                });
-                Ok(id)
-            })
-        };
-        let nodes = self
-            .nodes
-            .compile(|id| compile(p.binding(id).expr).map(|body| (id, body)))?;
-        let regions = p
-            .regions
-            .iter()
-            .map(|r| {
-                // A settled slot or derive, read whole, holds no number that is not finite.
-                let held = match *p.code_at(r.subject) {
-                    [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
-                        let id = u32::from_le_bytes([a, b, c, d]);
-                        load == Opcode::LoadSlot as u8
-                            || (load == Opcode::LoadDerive as u8
-                                && p.derives.get(id as usize).is_some_and(|d| !d.unsettled))
-                    }
-                    _ => false,
+                } else {
+                    field(p, &p.binding(b))?
                 };
-                Ok(Region {
-                    computed: !held,
-                    subject: compile(r.subject)?,
-                    key: (r.kind == RegionKind::Each)
-                        .then(|| compile(r.key))
-                        .transpose()?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        let mut initializers = Vec::new();
-        for (i, s) in p.slots.iter().enumerate() {
-            if let Some(arm) = s.owner {
-                initializers.push((arm.0, SlotsId(i as u32), compile(s.init)?));
+                if let Some(f) = resolved {
+                    f.push_binding(fields, (f, b));
+                }
             }
-        }
-        // Slots of different owners can be interleaved. Each arm reads in slot order.
-        initializers.sort_unstable_by_key(|&(arm, slot, _)| (arm, slot));
-        let mut args = Vec::new();
-        for caller in &p.component_uses {
-            for arg in caller.args.iter() {
-                args.push(compile(p.arg(arg).expr)?);
-            }
-        }
-        drop(bodies);
-        let programs = Programs {
-            lower,
-            entries: entries.into(),
-            string,
+            Ok(k)
+        });
+        Ok(Self {
+            tree,
+            scopes,
+            resolver,
+        })
+    }
+
+    pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
+        let root_rows_region = match self.tree.children(self.tree.root) {
+            [site] => match site.unpack() {
+                Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
+                _ => None,
+            },
+            _ => None,
         };
-        let calls = components::lower_calls(p, &self.scopes, args, &programs)?;
+        let mut initializers: Vec<(u32, SlotsId)> = p
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((s.owner?.0, SlotsId(i as u32))))
+            .collect();
+        initializers.sort_by_key(|&(arm, _)| arm);
         let stateful = !initializers.is_empty()
             || p.nodes
                 .iter()
                 .any(|n| n.arm.is_some() && !n.handlers.is_empty());
+        let fill_callers = if stateful {
+            Vec::new()
+        } else {
+            fill_callers(p, &self.scopes)
+        };
+        let calls = store::LazyCalls::new(&self.scopes);
         Ok(Forest {
             tree: self.tree,
-            nodes,
-            regions,
-            programs,
-            calls,
-            initializers: initializers.into_boxed_slice(),
+            root_rows_region,
+            resolver: self.resolver,
+            bodies: RefCell::new(store::StepArena::new(lower)),
+            nodes: RefCell::new(store::LazyNodes::new()),
+            regions: RefCell::new(store::LazyRegions::new()),
+            calls: RefCell::new(calls),
+            initializers,
             stateful,
-            fill_callers: if stateful {
-                Vec::new()
-            } else {
-                fill_callers(p, &self.scopes)
-            },
+            fill_callers,
         })
     }
 }
 
 // A stateless fill reads its caller's enclosing items and match payloads.
-fn fill_callers(p: &Plan, scopes: &[ComponentScope]) -> Vec<bool> {
+fn fill_callers(p: &Plan, scopes: &[ComponentScope]) -> Vec<u64> {
     let mut marked = Vec::new();
     for (caller, scope) in p.component_uses.iter().zip(scopes) {
         let (Some(start), Some(_)) = (caller.arm, scope.slot_arm) else {
             continue;
         };
         if marked.is_empty() {
-            marked.resize(p.arms.len(), false);
+            marked.resize(p.arms.len().div_ceil(64), 0u64);
         }
         for arm in core::iter::successors(Some(start), |&a| p.region(p.arm(a).region).arm) {
-            let caller = &mut marked[arm.0 as usize];
-            if *caller {
+            let idx = arm.0 as usize;
+            let bit = 1u64 << (idx & 63);
+            let word = &mut marked[idx >> 6];
+            if (*word & bit) != 0 {
                 break;
             }
-            *caller = true;
+            *word |= bit;
         }
     }
     marked
@@ -817,43 +736,12 @@ fn charge_binding(
 }
 
 impl Forest {
-    fn region(&self, index: u32, p: &Plan) -> Result<Region<Steps<'_>>, Trap> {
-        let row = &self.regions[index as usize];
-        Ok(Region {
-            subject: self.programs.steps(row.subject, p)?,
-            key: row.key.map(|key| self.programs.steps(key, p)).transpose()?,
-            computed: row.computed,
-        })
-    }
-
-    fn initializers(&self, arm: u32) -> impl Iterator<Item = (SlotsId, ProgramId)> + '_ {
-        let start = self.initializers.partition_point(|row| row.0 < arm);
-        self.initializers[start..]
-            .iter()
-            .take_while(move |row| row.0 == arm)
-            .map(|&(_, slot, body)| (slot, body))
-    }
-
-    fn initial(
-        &self,
-        slot: SlotsId,
-        body: ProgramId,
-        p: &Plan,
-        scope: &mut dyn Scope,
-    ) -> Result<Value, Trap> {
-        let value = run(&self.programs.steps(body, p)?, p, scope)?;
-        let ty = p.slot(slot).ty;
-        if !value.conforms(p, ty) {
-            return Err(Trap::SlotValue {
-                slot: slot.0 as usize,
-                typed: value.typed(p, ty),
-            });
-        }
-        Ok(value)
-    }
-
     fn scoped(&self, arm: usize) -> bool {
-        self.stateful || self.fill_callers.get(arm) == Some(&true)
+        self.stateful
+            || self
+                .fill_callers
+                .get(arm >> 6)
+                .is_some_and(|w| (w >> (arm & 63)) & 1 != 0)
     }
 
     pub fn render(
@@ -891,8 +779,15 @@ impl Forest {
         p: &Plan,
         frame: &mut super::Item<'_>,
     ) -> Result<alloc::collections::BTreeMap<u32, Value>, Trap> {
-        for (slot, body) in self.initializers(next as u32) {
-            let value = self.initial(slot, body, p, frame)?;
+        for &(_, slot) in self.arm_slots(next as u32) {
+            let value = self.eval_code(p, p.slot(slot).init, frame)?;
+            let ty = p.slot(slot).ty;
+            if !value.conforms(p, ty) {
+                return Err(Trap::SlotValue {
+                    slot: slot.0 as usize,
+                    typed: value.typed(p, ty),
+                });
+            }
             frame.initializing.insert(slot.0, value);
         }
         Ok(core::mem::take(&mut frame.initializing))
@@ -921,10 +816,7 @@ impl Forest {
             return Ok(());
         };
         let prefix = address(at.path, at.key);
-        budget.charge(
-            prefix.len(),
-            &self.programs.steps(self.regions[i].subject, p)?,
-        )?;
+        budget.charge_pc(prefix.len(), at.subject_pc)?;
         if let Some(keep) = hook.as_deref_mut() {
             keep.charge_outer(p, prefix.len())?;
         }
@@ -977,12 +869,15 @@ impl Forest {
     /// The root's keyed region when the root holds exactly that region: its rows can then
     /// be rendered and kept one occurrence at a time.
     pub fn rows_region(&self) -> Option<u32> {
-        self.sole(self.tree.root)
+        self.root_rows_region
     }
     /// The keyed region that is a group's only content.
-    fn sole(&self, group: Group) -> Option<u32> {
+    fn sole(&self, p: &Plan, group: Group) -> Option<u32> {
         match self.tree.children(group) {
-            [(_, Site::Branch(i))] if self.regions[*i as usize].key.is_some() => Some(*i),
+            [site] => match site.unpack() {
+                Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1015,8 +910,10 @@ impl Forest {
         bytes: usize,
         suffix: &[Value],
     ) -> Result<Option<Occurrences>, Trap> {
-        let program = self.region(region, p)?;
-        let Some(key) = program.key.as_deref() else {
+        let program = self
+            .region_exec(p, region)
+            .map_err(|e| e.at(ReadSite::Region(region)))?;
+        let Some(key) = &program.key else {
             return Ok(None);
         };
         if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
@@ -1047,7 +944,10 @@ impl Forest {
         kept: &dyn Kept,
         mut charge: impl FnMut(usize) -> Result<(), Trap>,
     ) -> Result<Occurrences, Trap> {
-        self.region(region, p)?
+        let program = self
+            .region_exec(p, region)
+            .map_err(|e| e.at(ReadSite::Region(region)))?;
+        program
             .occurrences_with_runs(p, scope, region, kept, &mut charge)
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
@@ -1078,11 +978,15 @@ impl Forest {
         };
         let mut rows = Vec::new();
         let mut budget = Budget(0);
+        let subject_pc = self
+            .region_subject_pc(p, region)
+            .map_err(|e| e.at(ReadSite::Region(region)))?;
         let at = Arm {
             region,
             branch: 0,
             path,
             key: &keyed.identity,
+            subject_pc,
         };
         let result = (|| {
             if let Some(keep) = hook.as_deref_mut() {
@@ -1129,7 +1033,7 @@ impl Forest {
     ) -> Result<(), Trap> {
         let sites = self.tree.children(at);
         let split = !sites.is_empty() && scope.siblings().is_some();
-        for (position, (_, site)) in sites.iter().enumerate() {
+        for (position, &packed) in sites.iter().enumerate() {
             // Only the final sibling can extend the arm address in place.
             let mut path = match &mut prefix {
                 Cow::Owned(s) if position + 1 == sites.len() => core::mem::take(s),
@@ -1144,56 +1048,80 @@ impl Forest {
             if split && budget.reuse(scope, position, &path, rows.len(), hook) {
                 continue;
             }
-            match site {
+            match packed.unpack() {
                 Site::Node(id) => {
-                    if !p.node(NodesId(*id)).handlers.is_empty() {
-                        live.bind(path.clone(), *id, context);
+                    if !p.node(NodesId(id)).handlers.is_empty() {
+                        live.bind(path.clone(), id, context);
                     }
-                    budget.charge(path.len(), &[])?;
+                    budget.charge_pc(path.len(), 0)?;
                     if let Some(keep) = hook.as_deref_mut() {
                         keep.charge_outer(p, path.len())?;
                     }
                     let watch = match at {
-                        Group::Arm(a) if self.initializers(a).next().is_none() => {
+                        Group::Arm(a) if !self.has_initializers(a) => {
                             Some(p.arms[a as usize].region.0)
                         }
                         _ => None,
                     };
-                    let declaration = *id;
+                    let declaration = id;
                     let mut last_expr: Option<(exact_plan::Code, Option<Value>)> = None;
-                    let mut node = self.nodes.evaluate(*id, path, |field, (id, body)| {
-                        let body = &self.programs.steps(*body, p)?;
-                        let expr = p.binding(*id).expr;
+                    let mut node = self.evaluate_node(p, id, path, |field, bid, steps| {
+                        let expr = p.binding(bid).expr;
                         let value = if !field.unsets_on_refusal()
                             && last_expr.as_ref().is_some_and(|(e, _)| *e == expr)
                         {
                             Ok(last_expr.as_ref().unwrap().1.clone())
-                        } else if field.unsets_on_refusal() {
-                            super::text(body, p, scope, budget)
+                        } else if let Some(steps) = steps {
+                            if field.unsets_on_refusal() {
+                                super::text_steps(steps, p, scope, budget)
+                            } else {
+                                // The row caches the field as it is published: its
+                                // NaNs are the one NaN (LLP 1190 C10).
+                                let watch = watch
+                                    .filter(|_| {
+                                        matches!(field, Field::HostStyle(_) | Field::Style(..))
+                                    })
+                                    .and_then(|r| hook.as_deref_mut()?.row_style(r))
+                                    .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
+                                run(steps, p, scope).and_then(|v| {
+                                    budget.charge(v.text_len(), steps)?;
+                                    let v = exact_core_eval::one_nan(v);
+                                    if let Some(slot) = watch {
+                                        RowStyle::capture(slot, scope, declaration, bid, &v);
+                                    }
+                                    let v = Some(v);
+                                    last_expr = Some((expr, v.clone()));
+                                    Ok(v)
+                                })
+                            }
                         } else {
-                            // The row caches the field as it is published: its
-                            // NaNs are the one NaN (LLP 1190 C10).
-                            let watch = watch
-                                .filter(|_| matches!(field, Field::HostStyle(_) | Field::Style(..)))
-                                .and_then(|r| hook.as_deref_mut()?.row_style(r))
-                                .filter(|_| scope.reads().is_some_and(|r| r.is_empty()));
-                            run(body, p, scope).and_then(|v| {
-                                budget.charge(v.text_len(), body)?;
-                                let v = exact_core_eval::one_nan(v);
-                                if let Some(slot) = watch {
-                                    RowStyle::capture(slot, scope, declaration, *id, &v);
-                                }
-                                let v = Some(v);
-                                last_expr = Some((expr, v.clone()));
-                                Ok(v)
-                            })
+                            store::eval_literal(p, &p.code_at(expr))
+                                .ok_or(Trap::Malformed { pc: 0 })
+                                .and_then(|r| r)
+                                .and_then(|(v, pc)| {
+                                    if field.unsets_on_refusal() {
+                                        if !v.is_str() {
+                                            return Err(Trap::TypeMismatch {
+                                                pc,
+                                                op: Opcode::Return,
+                                            });
+                                        }
+                                        budget.charge_pc(v.text_len(), pc)?;
+                                        Ok(Some(v))
+                                    } else {
+                                        budget.charge_pc(v.text_len(), pc)?;
+                                        let v = Some(exact_core_eval::one_nan(v));
+                                        last_expr = Some((expr, v.clone()));
+                                        Ok(v)
+                                    }
+                                })
                         };
                         value
                             .and_then(|v| charge_binding(hook, p, v))
-                            .map_err(|e| e.at(ReadSite::Binding(*id)))
+                            .map_err(|e| e.at(ReadSite::Binding(bid)))
                     })?;
                     let sole = hook.as_deref_mut().and_then(|h| {
-                        let region = self.sole(Group::Node(*id))?;
+                        let region = self.sole(p, Group::Node(id))?;
                         h.keeps(p, region, slots.call.is_some())
                             .then_some((region, h))
                     });
@@ -1203,12 +1131,12 @@ impl Forest {
                             let (children, bytes) =
                                 sole.render(self, site, p, scope, writes, live)?;
                             budget
-                                .charge(bytes, &[])
+                                .charge_pc(bytes, 0)
                                 .map_err(|e| e.at(ReadSite::Region(region)))?;
                             node.children = children;
                         }
                         None => self.append(
-                            Group::Node(*id),
+                            Group::Node(id),
                             Cow::Borrowed(&node.row.key),
                             p,
                             scope,
@@ -1224,32 +1152,77 @@ impl Forest {
                     }
                     rows.push(node);
                 }
-                Site::Branch(i) => self
-                    .region(*i, p)?
-                    .visit(
-                        p,
-                        scope,
-                        *i,
-                        budget,
-                        hook,
-                        |branch, key, frame, budget, hook| {
-                            let at = Arm {
-                                region: *i,
-                                branch,
-                                path: &path,
-                                key: &key,
-                            };
-                            self.arm(
-                                at, p, frame, context, previous, writes, live, rows, budget, hook,
-                                slots,
-                            )
-                        },
-                    )
-                    .map_err(|e| e.at(ReadSite::Region(*i)))?,
+                Site::Branch(i) => {
+                    if p.regions[i as usize].kind != RegionKind::Each {
+                        let (subject, subject_pc) = self
+                            .eval_branch_subject(p, i, scope)
+                            .map_err(|e| e.at(ReadSite::Region(i)))?;
+                        let mismatch = Trap::TypeMismatch {
+                            pc: subject_pc,
+                            op: Opcode::Return,
+                        };
+                        let (branch, value) = match p.regions[i as usize].kind {
+                            RegionKind::Match => match &subject {
+                                Value::Option(some) => {
+                                    (usize::from(some.is_none()), some.as_deref())
+                                }
+                                _ => return Err(mismatch.at(ReadSite::Region(i))),
+                            },
+                            _ => (
+                                usize::from(
+                                    !subject
+                                        .as_bool()
+                                        .ok_or_else(|| mismatch.at(ReadSite::Region(i)))?,
+                                ),
+                                None,
+                            ),
+                        };
+                        let key = if branch == 0 { "0" } else { "1" };
+                        let at = Arm {
+                            region: i,
+                            branch,
+                            path: &path,
+                            key,
+                            subject_pc,
+                        };
+                        let mut frame = super::Item::branch(scope, Some(i), value);
+                        self.arm(
+                            at, p, &mut frame, context, previous, writes, live, rows, budget, hook,
+                            slots,
+                        )
+                        .map_err(|e| e.at(ReadSite::Region(i)))?;
+                    } else {
+                        self.region_exec(p, i)
+                            .and_then(|region| {
+                                let subject_pc = region.subject.return_pc();
+                                region.visit(
+                                    p,
+                                    scope,
+                                    i,
+                                    budget,
+                                    hook,
+                                    |branch, key, frame, budget, hook| {
+                                        let at = Arm {
+                                            region: i,
+                                            branch,
+                                            path: &path,
+                                            key: &key,
+                                            subject_pc,
+                                        };
+                                        self.arm(
+                                            at, p, frame, context, previous, writes, live, rows,
+                                            budget, hook, slots,
+                                        )
+                                    },
+                                )
+                            })
+                            .map_err(|e| e.at(ReadSite::Region(i)))?;
+                    }
+                }
                 Site::Use(id) => {
                     let mut call = self.enter_component(
                         p,
-                        (*id, &path, slots),
+                        (id, &path, slots),
                         CallerScope {
                             context,
                             base: scope,
@@ -1276,7 +1249,7 @@ impl Forest {
                     )?;
                 }
                 Site::Slot(slot_idx) => {
-                    let sl = &p.component_slots[*slot_idx as usize];
+                    let sl = &p.component_slots[slot_idx as usize];
                     if let Some((context, fill_arm, caller_path)) =
                         slots.fill(sl.def.0, hook.as_deref())
                     {
@@ -1339,7 +1312,7 @@ mod tests {
     #[test]
     fn a_compiled_field_holds_three_words() {
         use super::*;
-        assert_eq!(core::mem::size_of::<(Field, Binding)>(), 12);
+        assert_eq!(core::mem::size_of::<store::FieldEntry>(), 12);
     }
 
     #[test]
@@ -1358,19 +1331,18 @@ mod tests {
         };
         b.node(0, None, Some(arms[0]), 0, &[field], &[], None);
         let p = b.finish().unwrap();
-        let forest = Template::declared::<true>(
+        let forest = Template::declared(
             &p,
             Vec::new(),
-            |_| Some(LayoutKind::Container),
-            |_| Ok(Some(Field::HostStyle(0))),
+            |_, _| Some(LayoutKind::Container),
+            |_, _| Ok(Some(Field::HostStyle(0))),
         )
-        .unwrap()
         .unwrap()
         .lower_forest(&p, exact_core_eval::lower)
         .unwrap();
-        let entries = &forest.programs.entries;
-        assert_eq!(entries.len(), 2);
-        assert!(entries.iter().all(|entry| entry.steps.get().is_none()));
+        assert!(forest.bodies.borrow().is_empty());
+        assert!(forest.nodes.borrow().is_empty());
+        assert!(forest.regions.borrow().is_empty());
     }
 
     /// Seed: an address or a count written any other way than the formatter writes it

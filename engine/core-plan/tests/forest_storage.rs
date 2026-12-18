@@ -171,14 +171,28 @@ fn arm_programs_share_storage_and_preserve_initializer_order() {
 }
 
 #[test]
-fn invalid_initializer_on_a_closed_arm_is_refused_at_lowering() {
+fn invalid_initializer_on_a_closed_arm_is_refused_at_validation_and_mount() {
     let mut p = plan();
+    let owner = p.slots[1].owner.unwrap().0;
     let offset = p.slots[1].init.offset;
     p.code.to_mut()[offset as usize] = 0xff;
-    let expected = lower(p.code(p.slots[1].init)).err().unwrap();
-    assert_eq!(
-        (TAB_REGIONS.lower)(&p, lower, None, None, None).err(),
-        Some(expected)
+    assert!(p.validate().is_err());
+    let program = (TAB_REGIONS.lower)(&p, lower, None, None, None).unwrap();
+    let forest = program.downcast_ref::<Forest>().unwrap();
+    let open = owner % 2 == 0;
+    let err = forest
+        .render(
+            &p,
+            &mut Toggle(open),
+            &Default::default(),
+            &Default::default(),
+            &mut None,
+        )
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, Trap::Reader { ref cause, .. } if matches!(&**cause, Trap::Malformed { pc: 0 })),
+        "{err:?}"
     );
 }
 
@@ -217,11 +231,27 @@ fn closed_fields_and_arguments_are_validated_before_mount() {
     for code in [field, p.arg(arg).expr] {
         let mut broken = p.clone();
         broken.code.to_mut()[code.offset as usize] = 0xff;
-        let expected = lower(broken.code(code)).err().unwrap();
-        assert_eq!(
-            (TAB_REGIONS.lower)(&broken, lower, None, None, None).err(),
-            Some(expected)
-        );
+        assert!(broken.validate().is_err());
+        let program = (TAB_REGIONS.lower)(&broken, lower, None, None, None).unwrap();
+        let forest = program.downcast_ref::<Forest>().unwrap();
+        assert!(forest
+            .render(
+                &broken,
+                &mut Toggle(false),
+                &Default::default(),
+                &Default::default(),
+                &mut None,
+            )
+            .is_ok());
+        assert!(forest
+            .render(
+                &broken,
+                &mut Toggle(true),
+                &Default::default(),
+                &Default::default(),
+                &mut None,
+            )
+            .is_err());
     }
 }
 
@@ -267,7 +297,7 @@ fn only_mounted_bodies_materialize_once_across_calls_and_remounts() {
     let p = components();
     let program = (TAB_REGIONS.lower)(&p, counted, None, None, None).unwrap();
     let forest = program.downcast_ref::<Forest>().unwrap();
-    let checked = CALLS.take();
+    assert!(CALLS.take().is_empty());
     let mut live = Default::default();
     let mut used = std::collections::BTreeSet::new();
     let shown = &[
@@ -293,7 +323,7 @@ fn only_mounted_bodies_materialize_once_across_calls_and_remounts() {
         let calls = CALLS.take();
         assert_eq!(calls.len(), count, "{calls:?}");
         for body in calls {
-            assert!(checked.contains(&body) && used.insert(body));
+            assert!(used.insert(body));
         }
         live = next;
     }

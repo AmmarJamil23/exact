@@ -6,7 +6,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::{Item, Own};
-use exact_core_eval::{instruction, run, ResourcePart};
+use exact_core_eval::{instruction, ResourcePart};
 use exact_plan::{bytes::Reader, Items, Stdlib};
 
 /// The resource a body reads whole, when it does nothing else.
@@ -178,10 +178,8 @@ impl Forest {
         let Ok(Value::List(items)) = scope.resource(resource, ResourcePart::Value, 0) else {
             return None;
         };
-        let key = &self
-            .programs
-            .steps(self.regions[region as usize].key?, p)
-            .ok()?;
+        let reg = self.region_exec(p, region).ok()?;
+        let key = reg.key.as_ref()?;
         match &landing[..] {
             [Value::List(reply), Value::List(places), _, _, Value::List(raw_runs)] => {
                 let row = &p.regions[region as usize];
@@ -215,9 +213,9 @@ impl Forest {
                         frame: Item::row(scope, Some(region), item, index),
                         beyond: Default::default(),
                     };
-                    let raw = run(key, p, &mut frame).ok()?;
+                    let raw = key.run(p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
-                    let identity = crate::typed(key, raw.clone()).ok()?;
+                    let identity = crate::typed(key.return_pc(), raw.clone()).ok()?;
                     let collides_survivor = kept.identity_index(&identity).is_some_and(|old_idx| {
                         runs.iter()
                             .any(|&(o, _, l)| old_idx >= o && old_idx < o + l)
@@ -261,7 +259,7 @@ impl Forest {
                         frame: Item::row(scope, Some(region), item, index),
                         beyond: Default::default(),
                     };
-                    let key = run(key, p, &mut frame).ok()?;
+                    let key = key.run(p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
                     let occurrence = Keyed {
                         identity: kept.identity(index, &key)?,
