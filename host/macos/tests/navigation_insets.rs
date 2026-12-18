@@ -30,18 +30,20 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
-    let borders = include_str!("../swift/Borders.swift");
-    let text = include_str!("../swift/Text.swift");
+    let recycle = include_str!("../swift/RowRecycle.swift");
+    let cache = &recycle[recycle.find("@MainActor final class MacRowImages").unwrap()..];
     run_appkit(&[
-        &borders[..borders.find("func macPaintMatches").unwrap()],
-        &text[text.find("func macViewAppearance").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Text.swift"),
+        cache,
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
         include_str!("../swift/Vectors.swift"),
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
         include_str!("RowDrawing.swift"),
+        include_str!("RowCacheIdle.swift"),
     ]);
 }
 

@@ -184,11 +184,43 @@ extension SessionView {
   private static let entryLimit = 128
   private static let smallCapacity = 2 * 1024 * 1024
   private static let smallLimit = 64 * 1024
-  private var bytes = 0
+  private(set) var bytes = 0
   private var smallBytes = 0
   private var next = 0
   private var recent: [Int] = []
   private var oldest = 0
+  private var trimWork: DispatchWorkItem?
+  private var trimDue = DispatchTime.distantFuture
+  var idleDelay = 2.5
+  var active: Bool {
+    didSet {
+      if active {
+        trimWork?.cancel()
+        trimWork = nil
+      } else {
+        scheduleTrim()
+      }
+    }
+  }
+
+  init(active: Bool = false) { self.active = active }
+  deinit { trimWork?.cancel() }
+
+  private func scheduleTrim(at due: DispatchTime? = nil) {
+    guard !active, bytes > 0 else { return }
+    trimDue = due ?? (.now() + idleDelay)
+    guard trimWork == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.trimWork = nil
+      guard !self.active, self.bytes > 0 else { return }
+      if self.trimDue > .now() { return self.scheduleTrim(at: self.trimDue) }
+      (self.indices, self.slots, self.vacant, self.recent) = ([:], [], [], [])
+      (self.bytes, self.smallBytes, self.next, self.oldest) = (0, 0, 0, 0)
+    }
+    trimWork = work
+    DispatchQueue.main.asyncAfter(deadline: trimDue, execute: work)
+  }
 
   // Remember one-off previews without retaining their text or pixels.
   // A collision can admit a preview early. Only a full key can return pixels.
@@ -212,6 +244,7 @@ extension SessionView {
       label: label, inlineDark: inlineDark, ink: ink, size: size, scale: scale, space: space)
     if let index = indices[key] {
       slots[index]!.reused = true
+      scheduleTrim()
       return slots[index]!.image
     }
     guard let image = draw() else { return nil }
@@ -252,6 +285,7 @@ extension SessionView {
     indices[key] = index
     bytes += cost
     smallBytes += smallCost
+    scheduleTrim()
     return image
   }
 }

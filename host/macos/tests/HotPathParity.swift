@@ -469,7 +469,7 @@ enum MacParagraph {
 
 struct MacEditorIdle { mutating func activity() {} }
 struct MacScrollGeometry { func schedule(_ h: SessionView, node: UInt32) {} }
-final class MacRowImages {}
+final class MacRowImages { var active = false }
 
 class MacChoiceBox: SceneBoxView {}
 final class AppSceneControl: SceneControlView {}

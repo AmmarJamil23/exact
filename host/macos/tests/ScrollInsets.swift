@@ -1,7 +1,7 @@
 let macosHasSnap = true
 
 let macosHasVisualEffects = false
-final class MacRowImages {}
+final class MacRowImages { var active = false }
 final class SceneTextView: NSView {}
 struct MacPointerTarget {
   let listens = false

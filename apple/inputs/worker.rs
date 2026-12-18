@@ -155,6 +155,8 @@ struct WorkerCore {
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
     pending_shown: Arc<Mutex<VecDeque<ShownIdentity>>>,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
+    #[cfg(target_os = "macos")]
+    idle_relief: boot::IdleRelief,
     #[cfg(all(exact_host_appkit, exact_native))]
     requests: mac::WindowRequests,
     #[cfg(any(exact_host_appkit, test))]
@@ -171,6 +173,8 @@ impl WorkerCore {
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
         self.recovery.resume();
+        #[cfg(target_os = "macos")]
+        self.idle_relief.postpone();
     }
 
     fn quiet_intervals(&self) -> BTreeMap<u32, (f64, f64)> {
@@ -378,7 +382,12 @@ impl Engine for WorkerCore {
         self.advance_loader_clock();
         #[cfg(exact_mac_modules)]
         if let Some(answer) = capability.module {
-            return self.deliver_module(answer, reply);
+            let v = self.deliver_module(answer, reply);
+            #[cfg(target_os = "macos")]
+            if v != Verdict::Dropped {
+                self.idle_relief.arm();
+            }
+            return v;
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
@@ -387,11 +396,17 @@ impl Engine for WorkerCore {
             self.loaded.settle(now);
             self.loaded.forget_turns(self.loaded.next_turn_index());
             self.refresh_meta();
+            #[cfg(target_os = "macos")]
+            if verdict != Verdict::Dropped {
+                self.idle_relief.arm();
+            }
             return verdict;
         }
         let Some(exchange) = self.live_exchanges.remove(&capability.ticket) else {
             return Verdict::Dropped;
         };
+        #[cfg(target_os = "macos")]
+        self.idle_relief.arm();
         let v = self.loaded.deliver(&exchange, reply);
         self.loaded.settle(self.loaded.now());
         self.refresh_meta();
@@ -407,6 +422,10 @@ impl Engine for WorkerCore {
         self.requests.geometry(v);
         self.loaded.settle(self.loaded.now());
         self.refresh_meta();
+        #[cfg(target_os = "macos")]
+        if matches!(v, Verdict::Accepted | Verdict::Queued) {
+            self.idle_relief.arm();
+        }
         v
     }
 
@@ -416,6 +435,8 @@ impl Engine for WorkerCore {
         #[cfg(not(all(exact_host_appkit, exact_native)))]
         let v = self.loaded.acknowledge(a);
         self.refresh_meta();
+        #[cfg(target_os = "macos")]
+        self.idle_relief.postpone();
         v
     }
 
@@ -442,6 +463,10 @@ impl Engine for WorkerCore {
             self.loaded.forget_turns(self.loaded.next_turn_index());
         }
         self.refresh_meta();
+        #[cfg(target_os = "macos")]
+        if res.is_ok() {
+            self.idle_relief.arm();
+        }
         res
     }
 
@@ -459,6 +484,8 @@ impl Engine for WorkerCore {
             .map_err(|v| format!("initial list measurement: {v:?}"))?;
         let rev = self.loaded.take_revision()?;
         if let Some(ref r) = rev {
+            #[cfg(target_os = "macos")]
+            self.idle_relief.arm();
             let _scrolls_changed = Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
             #[cfg(any(exact_host_appkit, test))]
             self.prepare_frame(r, _scrolls_changed);
@@ -655,6 +682,8 @@ impl WorkerSession {
                     pending_signals: signals_construct,
                     pending_shown: shown_construct,
                     pending_kept_seed: kept_construct,
+                    #[cfg(target_os = "macos")]
+                    idle_relief: boot::IdleRelief::new(),
                     #[cfg(all(exact_host_appkit, exact_native))]
                     requests: mac::WindowRequests::default(),
                     #[cfg(any(exact_host_appkit, test))]
@@ -667,6 +696,8 @@ impl WorkerSession {
                     live_exchanges: BTreeMap::new(),
                 };
                 core.refresh_meta();
+                #[cfg(target_os = "macos")]
+                core.idle_relief.arm();
                 {
                     let mut m = meta_construct.0.lock().unwrap();
                     m.ready_cond = true;
@@ -1431,6 +1462,9 @@ pub unsafe extern "C" fn exact_worker_button_metrics(
         .is_ok()
 }
 
+#[cfg(target_os = "macos")]
+#[path = "worker_boot.rs"]
+mod boot;
 #[path = "worker_commands.rs"]
 mod commands;
 #[cfg(any(test, feature = "worker-haptics"))]
