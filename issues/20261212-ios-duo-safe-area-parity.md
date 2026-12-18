@@ -19,7 +19,9 @@ The source snapshot for this inventory is exact2
 `3ff4608c9ec9538a639d0df5b39ff49fbf5367ad`. Native hosts switched to content
 roots in `1131a8318a`. The safe-area smoke suite arrived in `89fa14b886`.
 The design reference is LLP 1123 at `c7d8e9962a28d2ca92757d7063f445793e6cd57b`
-in its design repository. The local LLP 1123 is a stub. The [commit index](20261212-duo-commit-index.md) lists the focused checks and the remaining work. Full screen comparisons are pending.
+in its design repository. The local LLP 1123 is a stub. The
+[commit index](closed/20261212-duo-commit-index.md) lists the focused checks
+and the remaining work. Full screen comparisons are pending.
 
 ## Coverage in the shipping app
 
