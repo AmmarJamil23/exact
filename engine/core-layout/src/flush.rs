@@ -284,7 +284,8 @@ impl CoreLayoutDriver {
             if i % 32 == 0 {
                 slices.charge().await;
             }
-            let Some(meta) = self.nodes.find(&slot_key(slot)) else {
+            let key = slot_key(slot);
+            let Some(meta) = self.nodes.find(&key) else {
                 continue;
             };
             let delta = if meta.participates {
@@ -316,7 +317,7 @@ impl CoreLayoutDriver {
                 if !saved.contains(&i) {
                     self.save_meta(slot);
                 }
-                self.nodes.find_mut(&slot_key(slot)).unwrap().last_delta = Some(delta);
+                self.nodes.find_mut(&key).unwrap().last_delta = Some(delta);
                 emit(delta)?;
             }
         }

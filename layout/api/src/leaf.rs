@@ -60,6 +60,12 @@ pub trait MeasureLeaf {
     fn natural_block_is_final(&self) -> bool {
         false
     }
+    /// Minimum inline width from which the most recent constrained measurement is guaranteed
+    /// width-invariant (e.g. `Some(ZERO)` for `white-space: nowrap|pre`, or an unwrapped line's
+    /// intrinsic width), allowing `LeafMemo` to reuse it across wider or equal offers.
+    fn width_invariant_from(&self) -> Option<U> {
+        None
+    }
     fn measure(&self, known: [Option<U>; 2]) -> Result<LeafMetrics, LeafFailure>;
 }
 
@@ -429,6 +435,25 @@ fn memo_baseline(baseline: i32, h: U) -> Option<U> {
 }
 
 #[inline]
+fn memo_definite_hit(
+    memo: &crate::fragment::LeafMemo,
+    w: U,
+    block: Option<U>,
+) -> Option<(i32, i32)> {
+    use crate::fragment::NO_LEAF_UNIT;
+    if memo.last_w == w.raw() && baseline_safe(memo.last_baseline, memo.last_block_cap, block) {
+        Some((memo.last_h, memo.last_baseline))
+    } else if memo.max_w != NO_LEAF_UNIT
+        && w.raw() >= memo.max_w
+        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, block)
+    {
+        Some((memo.nat_h, memo.nat_baseline))
+    } else {
+        None
+    }
+}
+
+#[inline]
 fn lookup_memo(
     memo: &crate::fragment::LeafMemo,
     known: [Option<U>; 2],
@@ -457,27 +482,11 @@ fn lookup_memo(
             }
         }
         Some(w) => {
-            if memo.last_w == w.raw()
-                && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
-            {
-                let nat_h = U::from_raw(memo.last_h);
+            if let Some((nat_h, bl)) = memo_definite_hit(memo, w, known[1]) {
+                let nat_h = U::from_raw(nat_h);
                 let h = known[1].unwrap_or(nat_h);
                 let mut out = LeafMetrics::fixed([w, h]);
-                out.baseline = memo_baseline(memo.last_baseline, h);
-                out.contributions[1] = MinMaxSizes {
-                    min_content: nat_h,
-                    max_content: nat_h,
-                };
-                return Some(out);
-            }
-            if memo.min_w != NO_LEAF_UNIT
-                && w.raw() >= memo.max_w
-                && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-            {
-                let nat_h = U::from_raw(memo.nat_h);
-                let h = known[1].unwrap_or(nat_h);
-                let mut out = LeafMetrics::fixed([w, h]);
-                out.baseline = memo_baseline(memo.nat_baseline, h);
+                out.baseline = memo_baseline(bl, h);
                 out.contributions[1] = MinMaxSizes {
                     min_content: nat_h,
                     max_content: nat_h,
@@ -499,7 +508,12 @@ fn lookup_memo(
 }
 
 #[inline]
-fn record_memo(memo: &mut crate::fragment::LeafMemo, known: [Option<U>; 2], m: &LeafMetrics) {
+fn record_memo(
+    memo: &mut crate::fragment::LeafMemo,
+    known: [Option<U>; 2],
+    m: &LeafMetrics,
+    invariant_from: Option<U>,
+) {
     use crate::fragment::NO_LEAF_UNIT;
     if m.ratio.is_some()
         || !m.has_natural_size
@@ -526,6 +540,14 @@ fn record_memo(memo: &mut crate::fragment::LeafMemo, known: [Option<U>; 2], m: &
             memo.last_h = m.contributions[1].max_content.raw();
             memo.last_baseline = baseline;
             memo.last_block_cap = cap;
+            if let Some(floor) = invariant_from {
+                if memo.min_w == NO_LEAF_UNIT && floor <= w && cap == NO_LEAF_UNIT {
+                    memo.max_w = floor.raw();
+                    memo.nat_h = m.contributions[1].max_content.raw();
+                    memo.nat_baseline = baseline;
+                    memo.nat_block_cap = cap;
+                }
+            }
         }
     }
 }
@@ -540,11 +562,12 @@ fn read_memoized_miss(
     memos: &mut crate::pages::Pages<crate::fragment::LeafMemo>,
 ) -> Result<LeafMetrics, LayoutRefusal> {
     let m = read(source, ctx, known)?;
+    let invariant_from = known[0].and_then(|_| source.and_then(|s| s.width_invariant_from()));
     let entry = memos.get_or_insert_with(ctx.node, || crate::fragment::LeafMemo::empty(epoch, env));
     if entry.epoch != epoch || entry.env != env {
         *entry = crate::fragment::LeafMemo::empty(epoch, env);
     }
-    record_memo(entry, known, &m);
+    record_memo(entry, known, &m, invariant_from);
     Ok(m)
 }
 
@@ -579,20 +602,9 @@ pub fn measure_leaf_cached(
                     }
                 }
                 Some(w) => {
-                    if memo.last_w == w.raw()
-                        && baseline_safe(memo.last_baseline, memo.last_block_cap, known[1])
-                    {
-                        let bl = (memo.last_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.last_baseline));
-                        return Some((w, w, U::from_raw(memo.last_h), bl));
-                    }
-                    if memo.min_w != NO_LEAF_UNIT
-                        && w.raw() >= memo.max_w
-                        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-                    {
-                        let bl = (memo.nat_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.nat_baseline));
-                        return Some((w, w, U::from_raw(memo.nat_h), bl));
+                    if let Some((h, bl)) = memo_definite_hit(memo, w, known[1]) {
+                        let bl = (bl != NO_LEAF_UNIT).then(|| U::from_raw(bl));
+                        return Some((w, w, U::from_raw(h), bl));
                     }
                 }
             }
@@ -611,31 +623,20 @@ pub fn measure_leaf_cached(
     if entry.epoch != epoch || entry.env != env {
         *entry = crate::fragment::LeafMemo::empty(epoch, env);
     }
-    let bl_raw = m.baseline.map_or(NO_LEAF_UNIT, |u| u.raw());
-    let cap_raw = known[1].map_or(NO_LEAF_UNIT, |u| u.raw());
+    record_memo(
+        entry,
+        known,
+        &m,
+        known[0].and_then(|_| src.width_invariant_from()),
+    );
     match known[0] {
-        None => {
-            if entry.min_w == NO_LEAF_UNIT || cap_raw == NO_LEAF_UNIT {
-                entry.min_w = m.contributions[0].min_content.raw();
-                entry.max_w = m.contributions[0].max_content.raw();
-                entry.nat_h = m.contributions[1].max_content.raw();
-                entry.nat_baseline = bl_raw;
-                entry.nat_block_cap = cap_raw;
-            }
-            Some((
-                m.contributions[0].min_content,
-                m.contributions[0].max_content,
-                m.contributions[1].max_content,
-                m.baseline,
-            ))
-        }
-        Some(w) => {
-            entry.last_w = w.raw();
-            entry.last_h = m.contributions[1].max_content.raw();
-            entry.last_baseline = bl_raw;
-            entry.last_block_cap = cap_raw;
-            Some((w, w, m.contributions[1].max_content, m.baseline))
-        }
+        None => Some((
+            m.contributions[0].min_content,
+            m.contributions[0].max_content,
+            m.contributions[1].max_content,
+            m.baseline,
+        )),
+        Some(w) => Some((w, w, m.contributions[1].max_content, m.baseline)),
     }
 }
 

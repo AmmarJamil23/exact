@@ -300,7 +300,12 @@ where
                 }
             }
             (Some(change), Some(last), _) if !structural => {
-                let keep = self.view.sites.keeps_stacking(core, last, &change.updated);
+                let kept = self.view.sites.check_stacking_updates(
+                    core,
+                    Some(&numbers),
+                    last,
+                    &change.updated,
+                );
                 let mut next = self.view.sites.update(
                     core,
                     &mut numbers,
@@ -308,7 +313,11 @@ where
                     change.updated,
                     &self.view.entries,
                 )?;
-                if !keep {
+                if let Some(changed) = kept {
+                    self.view
+                        .sites
+                        .update_stacking_inputs(&mut next, &[], changed);
+                } else {
                     self.view.sites.restack(core, &numbers, &mut next)?;
                 }
                 next
@@ -533,7 +542,11 @@ where
                 let held =
                     (self.tests.check.is_some()).then(|| (last.tables.clone(), before.clone()));
                 let last = self.view.last.as_mut().expect("the last projection");
+                let stacking_updates = core::mem::take(&mut staged.stacking_updates);
                 staged.install(last, rows, &removals_copy);
+                self.view
+                    .sites
+                    .update_stacking_inputs(last, &[], stacking_updates);
                 #[cfg(test)]
                 if let Some((held, before)) = held {
                     let updated = self.view.last.as_ref().unwrap().tables.clone();

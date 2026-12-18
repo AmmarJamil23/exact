@@ -993,7 +993,7 @@ pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides)
 }
 
 /// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Returns the number of side tables compared.
+/// and removals in `removals`. Returns the tables compared.
 pub(super) fn diff_node_sides(
     key: u64,
     keep_order: bool,
@@ -1002,48 +1002,39 @@ pub(super) fn diff_node_sides(
     rows: &mut exact_scene::Sides,
     removals: &mut Vec<exact_scene::Removal>,
 ) -> u64 {
-    struct Changed<'a> {
-        key: u64,
-        keep_order: bool,
-        held: &'a exact_scene::Sides,
-        now: &'a exact_scene::Sides,
-        rows: &'a mut exact_scene::Sides,
-        removals: &'a mut Vec<exact_scene::Removal>,
-        compared: u64,
-    }
+    struct Changed<'a>(
+        u64,
+        bool,
+        &'a exact_scene::Sides,
+        &'a exact_scene::Sides,
+        &'a mut exact_scene::Sides,
+        &'a mut Vec<exact_scene::Removal>,
+        u64,
+    );
     impl exact_scene::Visit for Changed<'_> {
         fn side<R: exact_scene::Side>(&mut self) {
-            if !R::BY_NODE || self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
+            if !R::BY_NODE || self.1 && R::TABLE == exact_scene::Table::PaintOrder {
                 return;
             }
-            let (held_map, now_map) = (R::of(self.held), R::of(self.now));
+            let (held_map, now_map) = (R::of(self.2), R::of(self.3));
             if held_map.is_empty() && now_map.is_empty() {
                 return;
             }
-            self.compared += 1;
-            let (held, now) = (held_map.get(&self.key), now_map.get(&self.key));
-            match (held, now) {
-                (_, Some(row)) if held != Some(row) => {
-                    R::of_mut(self.rows).insert(self.key, row.clone());
+            self.6 += 1;
+            match (held_map.get(&self.0), now_map.get(&self.0)) {
+                (held, Some(row)) if held != Some(row) => {
+                    R::of_mut(self.4).insert(self.0, row.clone());
                 }
                 (Some(_), None) => self
-                    .removals
-                    .push(exact_scene::Removal::new(self.key, R::TABLE as u32)),
+                    .5
+                    .push(exact_scene::Removal::new(self.0, R::TABLE as u32)),
                 _ => {}
             }
         }
     }
-    let mut diff = Changed {
-        key,
-        keep_order,
-        held,
-        now,
-        rows,
-        removals,
-        compared: 0,
-    };
+    let mut diff = Changed(key, keep_order, held, now, rows, removals, 0);
     exact_scene::each_side(&mut diff);
-    diff.compared
+    diff.6
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
