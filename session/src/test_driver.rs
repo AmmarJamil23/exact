@@ -912,11 +912,18 @@ fn post(client: &Client, step: &Step, event: Event) -> Result<(), String> {
             )),
         };
     }
-    let refused = || match step {
-        Step::Pick { target, .. } => format!("file input {target:?} refused the selection"),
+    let refused = || match (step, &answer) {
+        (Step::Pick { target, .. }, Answer::Verdict(Verdict::Dropped)) => {
+            format!("pick {target:?} needs a visible, enabled file input")
+        }
+        (Step::Pick { target, paths, .. }, Answer::Verdict(Verdict::AppRefused))
+            if paths.len() > 1 =>
+        {
+            format!("picking several files on {target:?} requires multiple=true")
+        }
         _ => format!("the Contract test's {} was refused", step.kind()),
     };
-    let since = match (answer, before) {
+    let since = match (&answer, before) {
         (Answer::Verdict(Verdict::Accepted), _) => return Ok(()),
         (Answer::Verdict(Verdict::CommitRefused), Some(id)) => Range::Since(Some(id)),
         _ => return Err(refused()),

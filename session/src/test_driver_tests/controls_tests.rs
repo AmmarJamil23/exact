@@ -563,7 +563,10 @@ fn seeded_pick_delivers_fixture_metadata_only_to_a_live_file_input() {
         dir.0.join("app.contract"),
         r#"component App:
   state selected: Picked[] = []
+  state live = true
   state log = ""
+  action hide(files: Picked[]):
+    live = false
   action preview(files: Picked[]):
     log = log + "input "
   action picked(files: Picked[]):
@@ -579,6 +582,8 @@ fn seeded_pick_delivers_fixture_metadata_only_to_a_live_file_input() {
       column display="none":
         input aria-label="Hidden" type="file" testId="hidden"
       input aria-label="Title" testId="title"
+      if live:
+        input aria-label="Once" type="file" testId="once" input=hide change=picked
 "#,
     )
     .unwrap();
@@ -605,6 +610,9 @@ fn seeded_pick_delivers_fixture_metadata_only_to_a_live_file_input() {
   pick "album" cancel
   expect state log == "input change cancel"
   expect state selected.length == 2
+  pick "once" "photo.jpg"
+  expect state live == false
+  expect state log == "input change cancel"
 test "missing":
   pick "album" "photo.jpg" "missing.jpg"
 test "outside":
@@ -631,9 +639,9 @@ test "unsupported":
     for (row, detail) in rows[1..].iter().zip([
         "missing.jpg",
         "../outside.jpg",
-        "title",
-        "disabled",
-        "photo-picker",
+        r#""title" needs a visible, enabled file input"#,
+        r#""disabled" needs a visible, enabled file input"#,
+        r#""photo-picker" requires multiple"#,
         "hidden",
         "empty.jpg",
         "other.txt",
