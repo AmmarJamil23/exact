@@ -184,10 +184,25 @@ extension ExactMacAppDelegate {
     let searchKey = MacKeyChord.parse("Meta+B")!
     let searchID = find("search")!
     precondition(menus.shortcutIndex[searchKey] == [searchID])
+    let search = host.views[searchID] as! SceneControlView
+    let frame = search.frame
+    func checkSearch(_ active: Bool) {
+      precondition(host.views[searchID] === search && search.frame == frame)
+      precondition(
+        search.isAccessibilityElement() == active && search.isAccessibilityEnabled() == active)
+      precondition(search.acceptsFirstResponder == active)
+      let center = NSPoint(x: frame.midX, y: frame.midY)
+      precondition((search.hitTest(center) === search) == active)
+      // Pausing changes input and accessibility, but none of the 80 tick frames.
+      guard host.lastApplyPlacementCount < 80 else {
+        fatalError("placed \(host.lastApplyPlacementCount) views including unchanged ticks")
+      }
+    }
     checkElements(true)
     checkMessages(0)
     precondition(window.makeFirstResponder(strip))
     press("pause", "enabled", "Resume")
+    checkSearch(false)
     precondition(menus.shortcutIndex[searchKey] == nil)
     checkElements(false)
     guard window.firstResponder === strip else { fatalError("hiding Period moved keyboard focus") }
@@ -205,6 +220,7 @@ extension ExactMacAppDelegate {
     send("I")
     checkElements(false)
     press("pause", "enabled", "Pause")
+    checkSearch(true)
     precondition(menus.shortcutIndex[searchKey] == [searchID])
     checkElements(true)
     precondition(strip.selectedSegment == 1)
