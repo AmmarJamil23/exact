@@ -58,6 +58,23 @@ mod field;
 pub mod live_time;
 mod panels;
 pub use panels::{native_bar, tabs};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextMethod {
+    Select,
+    SelectionRange,
+    RangeText,
+}
+
+pub fn text_method(name: &str) -> Option<TextMethod> {
+    match name {
+        "selectText" => Some(TextMethod::Select),
+        "setSelectionRange" => Some(TextMethod::SelectionRange),
+        "setRangeText" => Some(TextMethod::RangeText),
+        _ => None,
+    }
+}
+
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
     matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
@@ -157,10 +174,11 @@ pub use links::{
     RegionRender, RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink,
     BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
     COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
-    HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS,
-    MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS,
-    REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL,
-    STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    HOST_COMMANDS, HTTP_SENDS, IMAGES, IMAGE_ERRORS, KEYED_REGIONS, LAUNCH_ROOTED, LISTS,
+    LITERAL_COLOURS, MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER,
+    PROPERTY_WORDS, READS, REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS,
+    SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS,
+    VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -351,6 +369,10 @@ impl Links {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
+        let image_errors = uikit
+            || appkit
+            || host == AdmissionHost::Gtk
+            || (host == AdmissionHost::Portable && self.property_mask & IMAGE_ERRORS != 0);
         move |key| {
             // Only the authored runner installs UIKIT_TEST. A native presenter
             // still needs its own source of resize events.
@@ -384,8 +406,9 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| self.wake_lookup(host, key))
-                .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && (support::APPKIT_EVENTS.contains(&key) || key == "timers.wait.2"))

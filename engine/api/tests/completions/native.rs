@@ -82,7 +82,7 @@ fn request(target: Target, kind: NativeEvent, request: u64) -> Event {
         kind,
         request,
         value: match kind {
-            NativeEvent::Activate => "1,2,0".into(),
+            NativeEvent::Activate => "1,2,0,1".into(),
             _ => "/".into(),
         },
     }

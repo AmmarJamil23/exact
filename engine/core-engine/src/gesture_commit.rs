@@ -38,16 +38,19 @@ fn parse_n(s: &str, expected: usize) -> Option<Vec<f64>> {
 }
 
 pub(super) fn mouse(value: &str) -> Option<Value> {
-    let nums = parse_n(value, 3)?;
-    let [x, y, flags] = nums[..] else { return None };
+    let [x, y, flags, detail] = parse_n(value, 4)?[..] else {
+        return None;
+    };
     if !(x as f32).is_finite()
         || !(y as f32).is_finite()
         || !(0.0..=15.0).contains(&flags)
         || flags.fract() != 0.0
+        || detail < 1.0
+        || detail != detail as u32 as f64
     {
         return None;
     }
-    Some(exact_core_plan::mouse_record(flags as u8, x, y))
+    Some(exact_core_plan::mouse_record(flags as u8, x, y, detail))
 }
 
 pub(super) fn parse_core_gesture_commit(

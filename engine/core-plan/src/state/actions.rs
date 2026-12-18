@@ -12,7 +12,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> Result<(ActionsId, Vec<Value>, Context<Value>), ActionError> {
         let (action, mut args, context) = self.invocation(target, EventKind::Press, None)?;
         if args.len() < self.plan.action(action).params.len as usize {
-            args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0.)));
+            args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
         }
         Ok((action, args, context))
     }

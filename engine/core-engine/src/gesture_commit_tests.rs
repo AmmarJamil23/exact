@@ -2,22 +2,19 @@ use super::*;
 use exact_scene::NativeEvent;
 
 #[test]
-fn press_records_preserve_coordinates_and_only_four_modifier_bits() {
-    for value in [
-        "", "1,2", "1,2,3,4", "1,2,-1", "1,2,16", "1,2,1.5", "1,NaN,0", "1e80,2,1",
-    ] {
+fn press_records_require_four_modifier_bits_and_a_positive_click_count() {
+    for value in ["", "1,2", "1,2,3", "1,2,3,4,5", "1,2,16,1", "1,2,0,0"] {
         assert!(mouse(value).is_none(), "{value}");
     }
+    for invalid in ["-1", "1.5", "NaN", "1e80"] {
+        assert!(mouse(&format!("1,2,{invalid},1")).is_none());
+        assert!(mouse(&format!("1,2,0,{invalid}")).is_none());
+    }
+    assert!(mouse("1,NaN,0,1").is_none());
+    assert!(mouse("1e80,2,1,1").is_none());
     assert_eq!(
-        mouse("-17,2.5,6"),
-        Some(Value::record(vec![
-            Value::Bool(false),
-            Value::Bool(true),
-            Value::Bool(true),
-            Value::Bool(false),
-            Value::Number(-17.),
-            Value::Number(2.5),
-        ]))
+        mouse("-17,2.5,6,2"),
+        Some(exact_core_plan::mouse_record(6, -17., 2.5, 2.))
     );
 }
 

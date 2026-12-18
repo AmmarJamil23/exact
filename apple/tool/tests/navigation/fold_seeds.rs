@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 26] {
+) -> [(PathBuf, &'static str, bool); 28] {
     [
         (
             "clipped_title",
@@ -46,6 +46,18 @@ pub fn viewport_seeds(
             "shift.x == 0 ? after.left : before.left",
             "before.left",
             "credited inset exchange moved",
+        ),
+        (
+            "missing_side_unit",
+            "(value * 64).rounded() == (edge * 64).rounded()",
+            "abs(value - edge) <= 1.0 / 64",
+            "a missing layout unit counted as full clearance",
+        ),
+        (
+            "repeated_list_credit",
+            "let paid = listCredits[id]",
+            "let paid = scrollPaddingHook(self, snapshot!.header.revision, id)?.credit",
+            "repeated gallery clearance reads",
         ),
         (
             "short_list_strip",

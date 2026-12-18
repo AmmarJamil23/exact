@@ -31,6 +31,11 @@ impl Collecting {
         self.engine.take_revision_with_terminal(previous)
     }
 
+    /// Editor commands belong to the current collection, even when the scene is unchanged.
+    pub fn take_editor_commands(&mut self) -> Vec<(String, exact_core_engine::EditorCommand)> {
+        self.engine.take_editor_commands()
+    }
+
     /// Has a committed action replaced the displayed modal scope?
     pub fn take_terminal_dialog_change(&mut self) -> bool {
         self.engine.take_terminal_dialog_change()

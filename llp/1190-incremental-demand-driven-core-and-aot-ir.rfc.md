@@ -602,6 +602,12 @@ When a design edit renumbers strings, the running session applies the new token 
 
 A change can reach every site that actually depends on it. No global restyle walk discovers those sites. Precompile finite string alternatives. Before Slice 3, audit every corpus plan for arbitrary dynamic style strings and record the app, source site, accepted domain and disposition, including an explicit empty result if none exist. Type the input, enumerate alternatives or leave the app on interim with a source diagnostic. A shipped app never parses free-form CSS text.
 
+A `width` guard may read a list or string length. The product compiles both
+widths before mount because the length only selects between them. In
+`list_length_selects_a_calculated_width_on_mount_and_update`, a 390-point
+viewport gives two rows 294 points each. Removing one widens the other
+to 342 points.
+
 A display binding can match an optional root state slot outside a region. The `some` arm discards its payload and the `none` arm discards the empty option. Each arm leaves a distinct literal at the same return. Admission checks both jumps and parses both keywords before selecting the layout solver. Only a product with such a match selects `OPTIONAL_DISPLAY`. An ordinary comparison with `none` needs no such link (`engine/core-products/tests/selection.rs`).
 
 A plain view may bind `display` to a closed choice of `block` and `none`. No reachable keyword may name a theme entry, since a theme substitution can change the layout. A local string slot must support both keywords. The binding may test a boolean, compare a string or match an option to choose between literal arms. It must read the slot directly so admission can check its scope. Terminal reload can carry a different string from a previous plan, so a terminal panel must choose literal results. A product selects the block checks only when a binding can choose `block`. The checks include option matching only when the product selects `OPTIONAL_DISPLAY` (`only_a_bound_block_selects_the_flow_checks`). A product can rely on host controls only when it selects them. Even then, computed display and grid choices need their style links (`bound_block_display_needs_styles_even_with_host_controls`).
@@ -1208,9 +1214,12 @@ AppKit admits a layout `pan` without a gesture program or pointer handler. The t
 A press may take a trailing `MouseEvent`. Resolve the mounted component
 action and its bound arguments before checking whether the action needs
 this record. Two uses of one row can have different signatures. Fill an
-unsupplied record with false modifiers and zero client coordinates for
-keyboard or assistive activation. An AppKit mouse activation carries
-finite client x and y followed by the four integral modifier bits. Check
+unsupplied record with false modifiers, zero client coordinates and a
+zero click count for keyboard or assistive activation without a pointer.
+On web and AppKit, `detail` is the platform click count. Refuse reads at
+check time on hosts that cannot distinguish these activations. An AppKit
+mouse activation carries finite client x and y, the four integral
+modifier bits and a positive integer click count, in that order. Check
 the payload before action delivery. Bind the fields in declaration order
 and retain the original input for replay.
 

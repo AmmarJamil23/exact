@@ -640,6 +640,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [10, "Match UIKit and layout edges at fractional insets and share list clearance across galleries in one update (LLP 1245.000 S3)."],
   [19, "Apply UIKit list clearance before sizing nested galleries as the list gains or loses travel (LLP 1245.000 S3)."],
   [6, "Select both ordinary UIKit label classes for scroll row translations (LLP 1245.000 S3)."],
   [19, "Reuse unchanged UIKit row content when an inset moves direct scroll children (LLP 1245.000 S3)."],
@@ -1460,6 +1461,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
   [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
   [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
   [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
@@ -3726,6 +3728,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [406, "Apply text commands to mounted GTK fields and publish each changed value once (LLP 1231.000 D22)."],
   [61, "Share delayed opening status and paint checks across device and account collections, including explicit Retry (LLP 1231.000 D10)."],
   [10, "Post crossings on listening collection controls through the ordered writer (LLP 1231.000 D10)."],
   [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
@@ -3942,6 +3945,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [21, "Select and verify a Linux presenter that can apply text commands (LLP 1231.000 D22)."],
   [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],
   [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
   [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],

@@ -1482,7 +1482,7 @@ mod settings_tests;
 mod update_wait_tests;
 
 /// Contract MouseEvent fields in declaration order. A non-pointer press uses zeroes.
-pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
+pub fn mouse_record(flags: u8, x: f64, y: f64, detail: f64) -> Value {
     Value::record(vec![
         Value::Bool(flags & 1 != 0),
         Value::Bool(flags & 2 != 0),
@@ -1490,5 +1490,6 @@ pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
         Value::Bool(flags & 8 != 0),
         Value::Number(x),
         Value::Number(y),
+        Value::Number(detail),
     ])
 }

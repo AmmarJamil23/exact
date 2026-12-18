@@ -449,9 +449,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       private func hasScrollInsetBar(_ route: UInt32?) -> Bool { false }
     #endif
     private func stripSides(
-      _ strip: ViewportScroll, _ revision: UInt64, _ credit: ExactSafeAreaInsets
+      _ strip: ViewportScroll, _ listCredits: [UInt32: ExactSafeAreaInsets]
     ) -> UIEdgeInsets {
-      guard credit.left == 0, credit.right == 0, strip.contentSize.height <= strip.bounds.height,
+      guard !listCredits.isEmpty,
         strip.contentInsetAdjustmentBehavior == .automatic, strip.transform.isIdentity
       else { return .zero }
       let rect = strip.frame.inset(by: strip.stripInsets)
@@ -463,16 +463,22 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       while let view = ancestor, view !== self {
         guard view.transform.isIdentity, view.layer.mask == nil else { return .zero }
         if let parent = view as? UIScrollView {
+          // Compare the snapped frame and UIKit's insets in the credit's layout units.
+          func matches(_ value: CGFloat, _ edge: CGFloat) -> Bool {
+            (value * 64).rounded() == (edge * 64).rounded()
+          }
           guard let id = UInt32(exactly: parent.tag), views[id] === parent,
             parent.contentSize.width <= parent.bounds.width,
-            parent.adjustedContentInset.left == 0, parent.adjustedContentInset.right == 0
+            matches(parent.adjustedContentInset.left, 0),
+            matches(parent.adjustedContentInset.right, 0),
+            let paid = listCredits[id]
           else { return .zero }
           let safe = parent.safeAreaInsets
           guard safe.left > 0 || safe.right > 0 else { return .zero }
           let local = group.convert(rect, to: parent)
-          guard local.minX == safe.left, local.maxX == parent.bounds.width - safe.right,
-            let paid = scrollPaddingHook(self, revision, id)?.credit,
-            CGFloat(paid.left) == safe.left, CGFloat(paid.right) == safe.right
+          guard matches(local.minX, safe.left),
+            matches(parent.bounds.width - local.maxX, safe.right),
+            matches(CGFloat(paid.left), safe.left), matches(CGFloat(paid.right), safe.right)
           else { return .zero }
           return UIEdgeInsets(top: 0, left: safe.left, bottom: 0, right: safe.right)
         }
@@ -491,29 +497,33 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       guard let revision = snapshot?.header.revision, revision != 0 else { return }
       // A strip reads its parent's adjusted insets. Apply the list's side credit
       // first, even when UIKit has just withdrawn its own horizontal adjustment.
-      var strips: [(UInt32, UInt32?, UIScrollView, ExactScrollClearance)] = []
+      var listCredits: [UInt32: ExactSafeAreaInsets] = [:]
+      var strips: [(UInt32, UInt32?, ViewportScroll, ExactScrollClearance)] = []
       for (id, registered) in scrollInsets.routes {
         guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
         // A pane can move a mounted group without remounting its scroll views.
         if let owner, !scroll.isDescendant(of: owner) { continue }
         let measured = usesScrollPadding(self) ? scrollPaddingHook(self, revision, id) : nil
         if usesScrollPadding(self) && measured == nil { continue }
-        if let measured, scrollInsets.routes.count > 1,
-          measured.credit.left == 0, measured.credit.right == 0,
-          let strip = scroll as? ViewportScroll, strip.contentSize.height <= strip.bounds.height,
-          strip.stripInsets != .zero || strip.contentSize.width > strip.bounds.width
-        {
-          strips.append((id, registered, strip, measured))
-        } else {
-          apply(id, registered, scroll, measured)
+        if let measured, scrollInsets.routes.count > 1 {
+          if measured.credit.left > 0 || measured.credit.right > 0 {
+            listCredits[id] = measured.credit
+          } else if let strip = scroll as? ViewportScroll,
+            strip.contentSize.height <= strip.bounds.height,
+            strip.stripInsets != .zero || strip.contentSize.width > strip.bounds.width
+          {
+            strips.append((id, registered, strip, measured))
+            continue
+          }
         }
+        apply(id, registered, scroll, measured)
       }
       for (id, registered, strip, measured) in strips {
-        apply(id, registered, strip, measured)
+        apply(id, registered, strip, measured, lists: listCredits)
       }
       func apply(
         _ id: UInt32, _ registered: UInt32?, _ scroll: UIScrollView,
-        _ measured: ExactScrollClearance?
+        _ measured: ExactScrollClearance?, lists: [UInt32: ExactSafeAreaInsets] = [:]
       ) {
         #if NAV_CHROME
           let route = reconcileScrollRoute(id, scroll, registered)
@@ -582,8 +592,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
             restoreScrollOrigin(scroll, returning, rebase: true)
           }
         }
-        if let paid = measured?.credit, let port = scroll as? ViewportScroll {
-          let sides = stripSides(port, revision, paid)
+        if measured != nil, let port = scroll as? ViewportScroll {
+          let sides = stripSides(port, lists)
           let changing = sides != port.stripInsets
           if changing {
             returning =

@@ -72,6 +72,10 @@ pub fn test_with_builder(request: &Request, build: AppBuilder) -> Outcome {
     run_tests(request, Some(build))
 }
 
+fn offline_images() -> bool {
+    std::env::var_os("EXACT_TEST_OFFLINE_IMAGES").is_some_and(|v| v == "1")
+}
+
 fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     let raw_target = request.target.as_deref().unwrap_or("app.test.contract");
     let raw_path = request.cwd.join(raw_target);
@@ -129,7 +133,7 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         Err(why) => return refused(why),
     };
     let shared = tests.len() > 1 || tests.iter().any(crate::test_driver::reloads);
-    let suite = crate::startup::SuitePlan::new(shared, build);
+    let suite = crate::startup::SuitePlan::new(shared, build).with_offline_images(offline_images());
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
     let mut unknown = 0;
@@ -1335,11 +1339,12 @@ const VERIFY_WAIT_MS: u64 = 5_000;
 /// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
 pub fn verify(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
-        let op = Op::StartVerify {
+        let op = Op::StartVerify(api::VerifyRequest {
             depth: request.integer("depth").map(|d| d as u32),
             states: request.integer("states").map(|n| n as u64),
             merge: request.string("merge").map(String::from),
-        };
+            offline_images: offline_images(),
+        });
         let info = ask(client, op, pick!(Answer::Handle, h => h))?;
         if request.flag("handle") {
             return Ok(handle_outcome(info, client.checkpoint()));

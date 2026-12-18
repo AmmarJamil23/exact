@@ -121,6 +121,8 @@ pub mod drag;
 pub mod forms;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
+#[cfg(not(exact_core_no_std))]
+pub use host_commands::EditorCommand;
 mod input;
 mod journal;
 #[cfg(not(exact_core_no_std))]

@@ -572,7 +572,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             | Op::StartOpen { .. }
             | Op::WaitHandle { .. }
             | Op::Handles
-            | Op::StartVerify { .. }
+            | Op::StartVerify(_)
             | Op::Close
             | Op::Host { .. }
             | Op::ReopenHost { .. }

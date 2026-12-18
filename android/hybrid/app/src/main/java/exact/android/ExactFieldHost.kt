@@ -26,6 +26,17 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 
+internal fun interface FieldDispatch<T> {
+    operator fun invoke(
+        nodeId: Int,
+        rev: Long,
+        gen: Int,
+        value: T,
+        secure: Boolean,
+        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
+    )
+}
+
 /**
  * Session-owned native Android `EditText` host (`LLP 1172.015` E8–E9, `LLP 1246.000` D4).
  *
@@ -41,22 +52,8 @@ internal class ExactFieldHost(
     private val canvasView: ExactCanvasView?,
     private val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
     private val fonts: ExactFontRegistry? = null,
-    private val onDispatchText: (
-        nodeId: Int,
-        rev: Long,
-        gen: Int,
-        value: String,
-        secure: Boolean,
-        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
-    ) -> Unit,
-    private val onDispatchSubmit: (
-        nodeId: Int,
-        rev: Long,
-        gen: Int,
-        flushText: String?,
-        secure: Boolean,
-        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
-    ) -> Unit,
+    private val onDispatchText: FieldDispatch<String>,
+    private val onDispatchSubmit: FieldDispatch<String?>,
     private val onDispatchFocus: (
         nodeId: Int,
         rev: Long,
@@ -1149,13 +1146,17 @@ internal class ExactFieldHost(
         }
     }
 
-    private fun applyEngineText(binding: FieldBinding, value: String) {
+    private fun recordEngineText(binding: FieldBinding, value: String) {
         binding.lastAppliedEngineText = value
         binding.lastDispatchedText = value
         binding.changeDraftOriginal = value
         binding.changeDraftDirty = false
         binding.hasPendingEngineText = false
         binding.pendingEngineText = null
+    }
+
+    private fun applyEngineText(binding: FieldBinding, value: String) {
+        recordEngineText(binding, value)
         if ((binding.view.text?.toString() ?: "") != value) {
             setEditTextSafely(binding, value, preserveCursor = binding.view.hasFocus())
         }
@@ -1284,9 +1285,17 @@ internal class ExactFieldHost(
                 context.getSystemService(InputMethodManager::class.java)
                     ?.hideSoftInputFromWindow(edit.windowToken, 0)
             }
-            if (binding.isSecure) setEditTextSafely(binding, "", preserveCursor = false)
             edit.autofocusOnWindowFocus = null
             edit.onCompositionChanged = null
+            if (binding.isSecure) {
+                if (edit.isFocused && binding.changeOnlyMode && binding.changeDraftDirty &&
+                    scene.nodes[id]?.generation == binding.generation
+                ) {
+                    flushChangeDraft(id, binding)
+                }
+                recordEngineText(binding, "")
+                setEditTextSafely(binding, "", preserveCursor = false)
+            }
             rootLayout.removeView(edit)
             true
         }
