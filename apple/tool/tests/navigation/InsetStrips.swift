@@ -405,16 +405,21 @@ extension SessionView {
 extension FoldHostProbeMain {
   // The old reader is at the end. Only the list can request following
   // appended rows. Clearance alone still keeps the last row in view.
+  private static func insetHost(_ list: UIScrollView, size: CGSize) -> SessionView {
+    let host = SessionView(frame: list.bounds)
+    host.snapshot?.header.revision = 9
+    list.contentSize = size
+    host.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    return host
+  }
+
   private static func appendedRows() {
     for growth: CGFloat in [0, 80] {
       for (top, bottom): (CGFloat, CGFloat) in [(0, 32), (16, 16), (32, 0)] {
-        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
-        host.snapshot?.header.revision = 9
-        let list = UIScrollView(frame: host.bounds)
-        host.addSubview(list)
-        host.views[11] = list
-        host.locateScrollInset(11, under: host)
-        list.contentSize = CGSize(width: 320, height: 1000)
+        let list = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let host = insetHost(list, size: CGSize(width: 320, height: 1000))
         list.contentOffset.y = 600
         let saved = ViewportScrollInsets.Position(list)
         host.terms.overlap.top = Float(top)
@@ -435,17 +440,13 @@ extension FoldHostProbeMain {
   private static func appendedCards() {
     for growth: CGFloat in [0, 80] {
       for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
-        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
-        host.snapshot?.header.revision = 9
-        let strip = UIScrollView(frame: host.bounds)
+        let strip = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
+        let host = insetHost(strip, size: CGSize(width: 920, height: 140))
         let native = UIScrollView(frame: host.bounds)
-        for port in [strip, native] {
-          host.addSubview(port)
-          port.contentSize = CGSize(width: 920, height: 140)
-          port.contentOffset.x = 600
-        }
-        host.views[11] = strip
-        host.locateScrollInset(11, under: host)
+        host.addSubview(native)
+        native.contentSize = strip.contentSize
+        strip.contentOffset.x = 600
+        native.contentOffset = strip.contentOffset
         let saved = ViewportScrollInsets.Position(strip)
         native.contentSize.width += growth
         strip.contentSize.width += left + right + growth
@@ -466,17 +467,18 @@ extension FoldHostProbeMain {
   }
 
   private static func changedLeadingInsets() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
-    host.snapshot?.header.revision = 9
-    let list = MovingList(frame: host.bounds)
-    list.contentSize = CGSize(width: 1200, height: 1800)
-    host.addSubview(list)
-    host.views[11] = list
-    host.locateScrollInset(11, under: host)
+    let list = MovingList(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    let host = insetHost(list, size: CGSize(width: 1200, height: 1800))
+    host.terms.overlap.top = 24
     host.applyReportedInsets()
-    list.contentInset.top = 24
     list.contentOffset = CGPoint(x: 90, y: 206)
-    for top: CGFloat in [82, 24, 0, 24] {
+    var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+    host.recordScrollFrame(11, list, &positions)
+    list.frame.origin.y = 24
+    host.terms.overlap.top = 0
+    host.applyReportedInsets(positions)
+    check(list.contentOffset.y == 230, "moving below the bar lost the reader")
+    for top: CGFloat in [24, 82, 24, 0, 24] {
       let saved = ViewportScrollInsets.Position(list)
       // Model UIKit moving the reader with the bar before the new extent arrives.
       list.contentInset.top = top
@@ -517,13 +519,8 @@ extension FoldHostProbeMain {
   }
 
   private static func returningBar() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
-    host.snapshot?.header.revision = 9
-    let list = StripScroll(frame: host.bounds)
-    list.contentSize = CGSize(width: 320, height: 1000)
-    host.addSubview(list)
-    host.views[11] = list
-    host.locateScrollInset(11, under: host)
+    let list = StripScroll(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    let host = insetHost(list, size: CGSize(width: 320, height: 1000))
     list.contentOffset.y = 240
     let prior = ViewportScrollInsets.Position(list)
     // UIKit moved the origin before the document gained the same padding.
