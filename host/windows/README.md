@@ -544,6 +544,11 @@ close the block and change the meaning of everything below it. In
 ordinary text, keep blank lines between paragraphs to limit how far
 the editor looks for a missing link bracket or emphasis marker.
 
+In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
+on one line and `the museum*` on the next. The words on both lines
+are italic. Start the second line with `- [ ] ` to make a separate
+task. The stars no longer pair. Undo to restore the continuation.
+
 ## Compare hardware and software field painting
 
 To try hardware Direct2D for ordinary editable fields, run
