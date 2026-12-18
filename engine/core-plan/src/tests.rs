@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, path::Path};
 mod admission_tests;
 #[path = "code_pool_tests.rs"]
 mod code_pool_tests;
+#[path = "computed_tests.rs"]
+mod computed_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]

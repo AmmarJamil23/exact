@@ -19,6 +19,8 @@ enum SceneTable: UInt32 {
   case label = 13
   case slop = 14
   case site = 16
+  case transform = 17
+  case boxshadow = 18
 }
 
 enum SceneKind: UInt32 {
@@ -202,6 +204,8 @@ struct MacTextStyleExtra {
 }
 
 final class Revision {
+  var entries: [ExactSceneEntry] = []
+  var transforms: [ExactSceneTransform] = []
   var header = ExactSceneHeader()
   var nodes: [ExactSceneNode] = []
   var children: [UInt32] = []
@@ -212,10 +216,14 @@ final class Revision {
   var dialogs: [ExactSceneDialog] = []
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var presented: [UInt32] = []
-  var raising: [UInt32] = []
+  var raising: [UInt32] { transforms.map(\.node) }
 }
 
 final class Snapshot {
+  let raw = 0
+  var entries: [ExactSceneEntry] = []
+  var transforms: [UInt32: ExactSceneTransform] = [:]
+  var shadows = Set<UInt32>()
   var header = ExactSceneHeader()
   var nodes: [UInt32: ExactSceneNode] = [:]
   var childMap: [UInt32: [UInt32]] = [:]
@@ -227,6 +235,7 @@ final class Snapshot {
   var dialogs: [UInt32: ExactSceneDialog] = [:]
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var inertSet: Set<UInt32> = []
+  var authored: [UInt32: ExactSceneAuthored] = [:]
   var all: [UInt32] = []
   var hasHiddenRoots = false
   var scrollExtentCallCount = 0
@@ -272,6 +281,9 @@ final class Snapshot {
 
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .transform: return transforms[id] as? T
+    case .boxshadow: return shadows.contains(id) ? ExactSceneBoxShadow() as? T : nil
+    case .authored: return authored[id] as? T
     case .paint: return paints[id] as? T
     case .cliprect: return clips[id] as? T
     case .paintorder: return paintorders[id] as? T
@@ -331,6 +343,8 @@ final class Snapshot {
 
   func apply(_ rev: Revision) throws -> [UInt32] {
     header = rev.header
+    if header.whole != 0 || !rev.entries.isEmpty { entries = rev.entries }
+    for row in rev.transforms { transforms[row.node] = row }
     if rev.header.whole != 0 {
       nodes.removeAll(keepingCapacity: true)
       childMap.removeAll(keepingCapacity: true)
@@ -394,7 +408,6 @@ let macosHasScroll = true
 let macosHasDialogs = false
 let macosHasTestIdentifiers = false
 let macosHasMaterial = false
-let macosHasRouter = false
 let macosHasNavChrome = false
 let macosHasSceneAdmission = false
 let macosHasVisualEffects = false
@@ -403,6 +416,7 @@ let macCoreOffMain = false
 let macHasTabRanks = false
 let macGroupedLineInset: CGFloat = 10
 let macValuedMask: UInt32 = 1
+let macDisplayNoneMask: UInt32 = 2
 
 struct MacBackground {
   var active = false
@@ -425,6 +439,7 @@ struct NativeGradient {
 }
 
 struct MacTransitions {
+  static func settleScale(_ view: NSView) {}
   static func reset(_ view: NSView) {}
   init(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
   mutating func placing(_ h: SessionView, _ s: Snapshot, _ id: UInt32) {}
@@ -436,12 +451,55 @@ struct MacFades {
   func apply(_ h: SessionView, _ s: Snapshot, _ u: [UInt32]) {}
 }
 
-struct MacRouteRoots {
-  func update(_ h: SessionView, _ s: Snapshot, _ r: Revision) -> [UInt32] { [] }
-  func contains(_ id: UInt32) -> Bool { false }
+struct ExactSceneEntry {
+  var node: UInt32
+  var outlet: UInt32 = 1
+  var column: UInt32 = 0
+  var modal_group: UInt32 = 0
+  var presentation: UInt32 = 0
+}
+
+struct ExactSceneTransform {
+  var node: UInt32
+  var scale: Float
+  var axis_z: Float = 1
+  var angle: Float = 0
+  var tx: Float = 0
+  var ty: Float = 0
+  var tx_pct: Float = 0
+  var ty_pct: Float = 0
+}
+
+enum ScenePresentation: UInt32 { case fullscreen = 1 }
+struct AppRouteSheets {
+  let transitioning = false
+  func prepare(_ groups: [[ExactSceneEntry]]) -> UInt32? { nil }
+}
+extension AppRouteRoots {
+  @MainActor func update(
+    _ host: SessionView, _ snapshot: Snapshot, entriesChanged: Bool, removals: [ExactSceneRemoval]
+  ) -> Set<UInt32> {
+    removals.withUnsafeBufferPointer {
+      update(host, snapshot, entriesChanged: entriesChanged, removals: $0)
+    }
+  }
+}
+func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }
+func waitingForDialog(_ host: SessionView) -> Bool { false }
+func macInputWindow(_ host: SessionView) -> NSWindow? { nil }
+func appToolbarBack(_ host: SessionView) -> (id: UInt32, enabled: Bool)? { nil }
+func prepareAppBackEdit(_ host: SessionView) -> Bool { false }
+func finishAppFieldComposition(_ host: SessionView) -> Bool { false }
+func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }
+
+struct ExactSceneBoxShadow {}
+func stringBytes(_ body: (Int) -> String) -> String { body(0) }
+func exact_snapshot_side_text(_ raw: Int, _ table: UInt32, _ id: UInt64, _ target: Int) -> String {
+  shadowWire
 }
 
 struct MacRouteOwners {
+  func retainMounted(_ snapshot: Snapshot) {}
   var hasMounts = false
   func pane(_ id: UInt32, _ gen: UInt32) -> NSView? { nil }
   func localOrigin(_ id: UInt32, _ gen: UInt32, _ o: CGPoint) -> CGPoint { o }
@@ -502,12 +560,18 @@ final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: NSView] = [:]
+  var displayNoneHidden: Set<UInt32> = []
   var hoveredNode: UInt32?
   var fieldFocus: (node: UInt32, generation: UInt32)?
   var placementScale: CGFloat = 2.0
   var textScale: CGFloat = 2.0
   var fades = MacFades()
-  var routeRoots = MacRouteRoots()
+  let routeRoots = AppRouteRoots()
+  let routeSheets = AppRouteSheets()
+  let retired = false
+  let isDarkAppearance = false
+  let shadows = MacBoxShadowHost()
+  func activeFocusedMacNodeId() -> UInt32? { nil }
   var routeOwners = MacRouteOwners()
   var fieldMaterials = MacFieldMaterials()
   var identifierCursor: UInt64 = 0
@@ -571,7 +635,6 @@ func postAppNativeEvent(
 ) -> Bool { false }
 func macTabRanksChanged(_ r: Revision) -> Bool { false }
 func restoreMacCovers(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ i: inout [UInt32]) {}
-func restoreMacScaleVisibility(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func refreshShownAuthority(_ s: UnsafeMutableRawPointer, _ snap: Snapshot) {}
 func syncAppDialogs(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func collectTestIdentifiers(
@@ -579,7 +642,7 @@ func collectTestIdentifiers(
   _ ids: inout [UInt32: String]
 ) {}
 func revisitAppScrollOrder(_ h: SessionView, _ p: inout [ObjectIdentifier: NSView]) {}
-func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) {}
+@MainActor func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) { h.shadows.retire(id) }
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}
 func addVectorTouched(_ set: inout Set<UInt32>, _ r: Revision, _ s: Snapshot) {}
 func isAppToolbarChromeNode(_ s: Snapshot, _ id: UInt32) -> Bool { false }
@@ -592,14 +655,16 @@ func appDialogRowsChanged(_ r: Revision) -> Bool { !r.dialogs.isEmpty }
 func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.sheet.rawValue }
 func isExternallyHostedAppDialog(_ h: SessionView, _ id: UInt32) -> Bool { false }
 func placeNewMacNativeView(_ v: NSView, _ f: CGRect, _ id: UInt32, _ s: Snapshot) -> Bool { false }
-func applyAppBoxShadow(_ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: SessionView) {}
+@MainActor func applyAppBoxShadow(_ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: SessionView)
+{
+  h.shadows.sync(b, id, s, h)
+}
 @MainActor func macScrollDocumentContainer(_ v: NSView) -> NSView? {
   (v as? SceneScrollView)?.flippedDoc
 }
 @MainActor func macScrollDocumentNode(_ v: NSView) -> UInt32? {
   (v as? FlippedDocumentView)?.scrollOwner?.nodeId
 }
-func syncEntryVisibility(in s: Snapshot) {}
 func syncAppMenuCommands(
   _ h: SessionView, _ s: Snapshot, _ r: Revision, whole: Bool, changed: Set<UInt32>,
   removed: [UInt32], reordered: Bool
@@ -704,7 +769,9 @@ func applyAppMaterialOnBox(
 func configureMacButtonSymbol(
   _ f: MacButtonFace, _ sym: UInt32?, leading: Bool, _ s: Snapshot, _ h: SessionView
 ) {}
-func appOuterShadowCarriers(_ h: SessionView, _ id: UInt32) -> [NSView] { [] }
+@MainActor func appOuterShadowCarriers(_ h: SessionView, _ id: UInt32) -> [NSView] {
+  h.shadows.outerCarriers(for: id)
+}
 func deferAppScrollOrder(_ p: NSView, _ desired: [NSView]) -> Bool { false }
 func refreshAppMaterialAppearance(_ b: SceneBoxView, _ ap: NSAppearance?) {}
 func textAlignment(_ raw: UInt32) -> NSTextAlignment { .natural }
@@ -731,11 +798,6 @@ func postAppScrolled(
   _ s: UnsafeMutableRawPointer, _ sid: UInt64, _ gen: UInt32,
   _ target: UnsafeMutablePointer<ExactSceneTarget>, _ offset: Double, _ max: Double, _ done: Bool
 ) -> Bool { false }
-func placeMacView(_ view: NSView, _ layout: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
-  guard view.frame != layout else { return false }
-  view.frame = layout
-  return true
-}
 
 @MainActor
 private func captureRGBA(_ view: NSView) -> [UInt8] {
@@ -1237,9 +1299,91 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(row.convert(row.bounds, to: list).minY == 118)
 }
 
+@MainActor
+private func checkDisplayNoneOwnership() {
+  let host = SessionView(frame: .zero)
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  var number: UInt64 = 0
+  func update(_ state: UInt32) {
+    host.snapshot?.authored = [
+      1: ExactSceneAuthored(state: state), 2: ExactSceneAuthored(state: state),
+    ]
+    try! host.apply(
+      makeRevision(&number, whole: number == 0, roots: [1, 2]) { _, add in
+        add(1, .text, 0, 0, 0, 50, 20, [])
+        add(2, .text, 0, 0, 20, 50, 20, [])
+      })
+  }
+  update(0)
+  let first = host.views[1]!
+  let second = host.views[2]!
+  second.isHidden = true
+  update(macDisplayNoneMask)
+  update(macDisplayNoneMask)
+  precondition(first.isHidden && second.isHidden)
+  update(0)
+  precondition(!first.isHidden && second.isHidden)
+}
+
+@MainActor
+private func checkRouteVisibility() {
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 240, height: 120))
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  host.snapshot = Snapshot()
+  host.snapshot!.shadows = [1, 2]
+  var number: UInt64 = 0
+  func update(_ order: [UInt32], display: UInt32? = nil, scale: Float? = nil) {
+    let whole = number == 0
+    let revision = makeRevision(&number, whole: whole, roots: [1, 2]) { rev, add in
+      rev.entries = order.map { ExactSceneEntry(node: $0) }
+      if let display {
+        host.snapshot!.authored[1] = ExactSceneAuthored(state: display)
+        rev.presented.append(1)
+      }
+      if let scale {
+        rev.transforms = [ExactSceneTransform(node: 1, scale: scale)]
+      }
+      if whole {
+        add(1, .box, 0, 0, 0, 240, 120, [])
+        add(2, .box, 0, 0, 0, 240, 120, [])
+      }
+    }
+    try! host.apply(revision)
+  }
+  func check(_ visible: UInt32?) {
+    for id: UInt32 in [1, 2] {
+      let view = host.views[id]!
+      let mounted = appOuterShadowCarriers(host, id).filter { $0.superview === host }
+      precondition(view.isHidden == (id != visible), "revision \(number), root \(id)")
+      precondition(
+        mounted.count == (id == visible ? 1 : 0), "shadow at revision \(number), root \(id)")
+    }
+  }
+  update([2, 1], display: macDisplayNoneMask)
+  check(nil)
+  update([], display: 0)
+  check(1)
+  update([1, 2])
+  check(2)
+  update([], display: macDisplayNoneMask)
+  check(2)
+  update([2, 1])
+  check(nil)
+  update([], display: 0)
+  check(1)
+  update([], scale: 0)
+  check(nil)
+  update([], display: macDisplayNoneMask, scale: 1)
+  check(nil)
+  update([], display: 0)
+  check(1)
+}
+
 MainActor.assumeIsolated {
   let app = NSApplication.shared
   app.setActivationPolicy(.prohibited)
+  checkDisplayNoneOwnership()
+  checkRouteVisibility()
   checkBoxLayerPixelParity()
   checkKeyListenersFocusPlacementAndScrollExtent()
 }

@@ -113,6 +113,10 @@ Only an open border, background, pressed background or text colour links the sRG
 
 On each border side, an `includes()` condition can choose between two literal colours. Whether the condition appears inline or in a `derive`, UIKit and AppKit links carry both colours without the runtime parser. Android needs no dynamic palette for that choice. If either branch uses `currentcolor`, a visible solid border needs a literal text colour or a host that supports colour roles (`includes_keeps_border_colour_choices_closed_on_every_side`).
 
+AppKit selects the dynamic paint reader for an open placeholder colour even when the field has no other paint. It also reads open fill, stroke, caret colour and colour scheme. These use literal colour pairs and fixed theme entries where a colour is required. An open shadow can have up to eight layers with offsets, blur, spread, inset and a colour pair. Commas inside a colour function stay in that layer.
+
+The scalar literal reader accepts signed letter spacing in pixels, em and rem. Line height keeps a numeric factor distinct from a fixed pixel length and from normal leading. After matching linked declarations, open bindings use the selected line-height reader. It checks pixel precision, accepts explicit `em` factors and requires a number for a unitless factor (LLP 1172.004).
+
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
 A grouped button can test a trimmed string for emptiness by comparison, `isEmpty()` or `length`. The test selects between fixed text and symbol colours. UIKit links the tertiary label for the disabled state and the action or destructive colour for the enabled state. The mounted row uses the selected light and dark pair at launch and after each edit (`grouped_button_uses_both_colours_when_disabled_depends_on_trim`, `grouped_button_with_bound_disabled_links_both_ink_choices_on_ios`).

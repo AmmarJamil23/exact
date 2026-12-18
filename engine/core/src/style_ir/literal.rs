@@ -244,7 +244,9 @@ pub fn value_in(
         {
             Some(V::Factor((n as f32).to_bits()))
         }
-        (P::LINE_HEIGHT, Literal::Str(s)) => (names?.rem_line_height)(s.strip_suffix("rem")?),
+        (P::LINE_HEIGHT, Literal::Str(s)) if s.ends_with("rem") => {
+            (names?.rem_line_height)(s.strip_suffix("rem")?)
+        }
         (
             P::WIDTH
             | P::HEIGHT
@@ -348,6 +350,32 @@ pub fn value_in(
             | P::BORDER,
             Literal::Str(s),
         ) => length(property, s.strip_suffix("px")?.parse().ok()?, false),
+        (P::LINE_HEIGHT, Literal::Str("normal")) => Some(V::Auto),
+        (P::LINE_HEIGHT, Literal::Number(n)) if (n as f32).is_finite() && n >= 0. => {
+            Some(V::Factor((n as f32).to_bits()))
+        }
+        (P::LINE_HEIGHT, Literal::Str(s)) => {
+            if let Some(px) = s.strip_suffix("px") {
+                return pixel_line_height(px.parse().ok()?);
+            }
+            let factor = s.strip_suffix("em").unwrap_or(s).parse::<f32>().ok()?;
+            (factor.is_finite() && factor >= 0.).then(|| V::Factor(factor.to_bits()))
+        }
+        (P::LETTER_SPACING, Literal::Str("normal")) => Some(V::Factor(0.0f32.to_bits())),
+        (P::LETTER_SPACING, Literal::Number(n)) if (n as f32).is_finite() => {
+            Some(V::Factor((n as f32).to_bits()))
+        }
+        (P::LETTER_SPACING, Literal::Str(s)) => {
+            let (n, unit): (_, fn(u32) -> V) = match s.strip_suffix("rem") {
+                Some(n) => (n, V::Rem),
+                None => match s.strip_suffix("em") {
+                    Some(n) => (n, V::Em),
+                    None => (s.strip_suffix("px")?, V::Factor),
+                },
+            };
+            let n: f32 = n.parse().ok()?;
+            n.is_finite().then(|| unit(n.to_bits()))
+        }
         (P::COLOR, Literal::Str(s)) => {
             if let Some(c) = literal_colour(s) {
                 return Some(V::Color(c));

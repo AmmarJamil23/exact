@@ -100,7 +100,7 @@ final class MacBoxShadowHost {
 
     // Outer shadow carriers live as sibling `NSView`s directly behind `view` inside `parentView`
     // so `overflow="hidden"` (`masksToBounds = true`) on `view` never clips outer shadows.
-    if let targetLayer, let parentView, !outerSpecs.isEmpty {
+    if !view.isHidden, let targetLayer, let parentView, !outerSpecs.isEmpty {
       let frame = view.frame
       for (idx, spec) in outerSpecs.reversed().enumerated() {
         let carrier = entry.outer[idx]
