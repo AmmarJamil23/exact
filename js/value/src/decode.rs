@@ -1,7 +1,7 @@
 //! Decode the answer directly into runner values. Shape errors are values here,
 //! not parse errors: parsing must finish before reporting them, and a later
 //! duplicate object key can replace an earlier wrong-shaped value.
-use crate::json::{self, Json, Object};
+use crate::json::{self, Json};
 use crate::parse::{Error, Items, Members, Parser, Tree, Visit};
 use crate::{describe, from_lean, Shape};
 use exact_plan::Value;
@@ -105,9 +105,16 @@ impl Rows {
     }
 
     fn key(shape: &Shape, bytes: &[u8]) -> (usize, u64) {
-        // FNV-1a over the first 64 bytes: a record's leading field (an id) tells most apart.
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &b in &bytes[..bytes.len().min(64)] {
+        // Fast 64-bit word hash over the first 64 bytes: a record's leading field (an id) tells most apart.
+        let prefix = &bytes[..bytes.len().min(64)];
+        let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (prefix.len() as u64);
+        let mut i = 0;
+        while i + 8 <= prefix.len() {
+            let word = u64::from_ne_bytes(prefix[i..i + 8].try_into().unwrap());
+            hash = (hash ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+            i += 8;
+        }
+        for &b in &prefix[i..] {
             hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
         #[cfg(test)]
@@ -149,9 +156,12 @@ impl Rows {
     /// The reply decoded: what it kept replaces the last reply's (a failed
     /// decode keeps nothing of its own and drops the last reply's too).
     fn settle(&mut self, ok: bool) {
-        self.held = std::mem::take(&mut self.next);
-        if !ok {
+        if ok {
+            std::mem::swap(&mut self.held, &mut self.next);
+            self.next.clear();
+        } else {
             self.held.clear();
+            self.next.clear();
         }
     }
 }
@@ -172,19 +182,41 @@ impl json::Reply {
 // at most one node/name comparison per input byte, capped at 4,096. Tiny answers
 // must not scan huge unused shapes. Exhaustion retains the tree decoder.
 fn unique_records(shape: &Shape, bytes: usize) -> bool {
-    fn visit(
-        shape: &Shape,
-        depth: usize,
-        work: &mut usize,
-        checked: &mut std::collections::HashSet<usize>,
-    ) -> bool {
+    struct Checked {
+        small: [usize; 16],
+        len: usize,
+        spill: Option<std::collections::HashSet<usize>>,
+    }
+    impl Checked {
+        fn contains(&self, ptr: usize) -> bool {
+            if let Some(set) = &self.spill {
+                set.contains(&ptr)
+            } else {
+                self.small[..self.len].contains(&ptr)
+            }
+        }
+        fn insert(&mut self, ptr: usize) {
+            if let Some(set) = &mut self.spill {
+                set.insert(ptr);
+            } else if self.len < self.small.len() {
+                self.small[self.len] = ptr;
+                self.len += 1;
+            } else {
+                let mut set = std::collections::HashSet::with_capacity(32);
+                set.extend(self.small);
+                set.insert(ptr);
+                self.spill = Some(set);
+            }
+        }
+    }
+    fn visit(shape: &Shape, depth: usize, work: &mut usize, checked: &mut Checked) -> bool {
         if depth > crate::MAX_DEPTH || *work == 0 {
             return false;
         }
         *work -= 1;
         match shape {
             Shape::Record(fields) => {
-                if checked.contains(&(fields.as_ptr() as usize)) {
+                if checked.contains(fields.as_ptr() as usize) {
                     return true;
                 }
                 let unique = fields.iter().enumerate().all(|(i, (name, inner))| {
@@ -204,7 +236,11 @@ fn unique_records(shape: &Shape, bytes: usize) -> bool {
             _ => true,
         }
     }
-    let mut checked = std::collections::HashSet::new();
+    let mut checked = Checked {
+        small: [0; 16],
+        len: 0,
+        spill: None,
+    };
     visit(shape, 0, &mut bytes.min(4096), &mut checked)
 }
 
@@ -306,7 +342,7 @@ impl Visit for Node<'_> {
             Some(Shape::List(inner)) => Some(&**inner),
             _ => None,
         };
-        let mut values = Vec::new();
+        let base = items.value_scratch_len();
         let mut error = None;
         // An element of a record shape is looked up by its bytes; one decoded
         // is kept for the next reply, and decoded without the rows, so what it
@@ -320,8 +356,13 @@ impl Visit for Node<'_> {
         };
         loop {
             let item = if let Some((rows, shape)) = rows {
-                let Some(start) = items.next_start()? else {
-                    break;
+                let start = match items.next_start() {
+                    Ok(Some(start)) => start,
+                    Ok(None) => break,
+                    Err(e) => {
+                        items.truncate_values(base);
+                        return Err(e);
+                    }
                 };
                 let hit = rows.borrow_mut().get(shape, items.rest(start));
                 match hit {
@@ -330,7 +371,13 @@ impl Visit for Node<'_> {
                         Ok(value)
                     }
                     None => {
-                        let item = items.visit_at(start, node)?;
+                        let item = match items.visit_at(start, node) {
+                            Ok(item) => item,
+                            Err(e) => {
+                                items.truncate_values(base);
+                                return Err(e);
+                            }
+                        };
                         if let Ok(value) = &item {
                             let end = items.at();
                             rows.borrow_mut()
@@ -340,26 +387,35 @@ impl Visit for Node<'_> {
                     }
                 }
             } else if node.needs_tree() {
-                match items.next(Tree)? {
-                    Some(tree) => from_lean(&tree, node.0.unwrap_or(&Shape::Unit)),
-                    None => break,
+                match items.next(Tree) {
+                    Ok(Some(tree)) => from_lean(&tree, node.0.unwrap_or(&Shape::Unit)),
+                    Ok(None) => break,
+                    Err(e) => {
+                        items.truncate_values(base);
+                        return Err(e);
+                    }
                 }
             } else {
-                match items.next(node)? {
-                    Some(item) => item,
-                    None => break,
+                match items.next(node) {
+                    Ok(Some(item)) => item,
+                    Ok(None) => break,
+                    Err(e) => {
+                        items.truncate_values(base);
+                        return Err(e);
+                    }
                 }
             };
             if inner.is_some() && error.is_none() {
                 match item {
-                    Ok(value) => values.push(value),
+                    Ok(value) => items.push_value(value),
                     Err(e) => {
-                        values.clear();
+                        items.truncate_values(base);
                         error = Some(e);
                     }
                 }
             }
         }
+        let values = items.finish_value_array(base);
         Ok(self.nonnull(|node| match node.0 {
             Some(Shape::List(_)) => error.map_or_else(|| Ok(Value::list(values)), Err),
             _ => node.mismatch("an array"),
@@ -370,10 +426,29 @@ impl Visit for Node<'_> {
             Some(Shape::Record(fields)) => &fields[..],
             _ => &[],
         };
-        let mut slots: Vec<Option<Answer>> = (0..fields.len()).map(|_| None).collect();
+        let mut stack_slots: [Option<Answer>; 16] = [const { None }; 16];
+        let mut heap_slots: Vec<Option<Answer>> = Vec::new();
+        let slots: &mut [Option<Answer>] = if fields.len() <= stack_slots.len() {
+            &mut stack_slots[..fields.len()]
+        } else {
+            heap_slots.resize_with(fields.len(), || None);
+            &mut heap_slots
+        };
         let mut extra: Option<String> = None;
+        let mut cursor = 0usize;
         while let Some(key) = members.key()? {
-            match fields.iter().position(|(name, _)| name == key) {
+            let found = if fields.get(cursor).is_some_and(|(name, _)| name == key) {
+                let i = cursor;
+                cursor += 1;
+                Some(i)
+            } else {
+                let pos = fields.iter().position(|(name, _)| name == key);
+                if let Some(i) = pos {
+                    cursor = i + 1;
+                }
+                pos
+            };
+            match found {
                 Some(i) => {
                     let node = Node(Some(&fields[i].1), self.1, self.2);
                     slots[i] = Some(node_value(members, node)?);
@@ -392,8 +467,10 @@ impl Visit for Node<'_> {
                 return node.mismatch("an object");
             }
             let mut values = Vec::with_capacity(fields.len());
-            for (slot, (name, _)) in slots.into_iter().zip(fields) {
-                let value = slot.ok_or_else(|| format!("field `{name}` is missing"))?;
+            for (slot, (name, _)) in slots.iter_mut().zip(fields) {
+                let value = slot
+                    .take()
+                    .ok_or_else(|| format!("field `{name}` is missing"))?;
                 values.push(value.map_err(|e| format!("field `{name}`: {e}"))?);
             }
             if let Some(name) = extra {
@@ -447,18 +524,33 @@ impl Visit for Envelope<'_> {
         Ok(self.other(Json::Array(values)))
     }
     fn object(self, members: &mut Members<'_, '_>) -> Result<json::Reply, Error> {
-        let mut fields = Vec::new();
+        let base = members.member_scratch_len();
         let mut value = None;
         while let Some(key) = members.key()? {
             if key == "value" {
-                value = Some(node_value(members, Node(Some(self.0), self.1, self.2))?);
+                value = Some(
+                    match node_value(members, Node(Some(self.0), self.1, self.2)) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            members.truncate_members(base);
+                            return Err(e);
+                        }
+                    },
+                );
             } else {
-                let key = key.to_owned();
-                fields.push((key, members.value(Tree)?));
+                let key = std::sync::Arc::new(key.to_owned());
+                let v = match members.value(Tree) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        members.truncate_members(base);
+                        return Err(e);
+                    }
+                };
+                members.push_member(key, v);
             }
         }
         Ok(json::Reply {
-            fields: Json::Object(Object::of(fields)),
+            fields: Json::Object(members.finish_object(base)),
             value,
         })
     }
