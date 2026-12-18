@@ -1001,7 +1001,6 @@ impl LayoutJob {
             if w.pending_ask.is_some() {
                 let mut w = self.state.current.take().unwrap();
                 let q = w.pending_ask.take().unwrap();
-                w.clear_answer(&self.state.arena);
                 if let Err(e) = self.ask(&mut w, q, Some(budget)) {
                     self.state.retire(w);
                     return Err(e);
@@ -1052,31 +1051,11 @@ impl LayoutJob {
                         counts.measured_leaf_questions +=
                             u32::from(self.tree.has_measured_leaf(q.node));
                     }
-                    let mut w = self.state.current.take().unwrap();
+                    // Consume the previous answer now, even if the next question
+                    // has to wait for a fresh budget.
+                    let w = self.state.current.as_mut().unwrap();
                     w.clear_answer(&self.state.arena);
-                    if budget.remaining == 0 {
-                        w.pending_ask = Some(q);
-                        self.state.current = Some(w);
-                        return Ok(None);
-                    }
-                    if let Err(e) = self.ask(&mut w, q, Some(budget)) {
-                        self.state.retire(w);
-                        return Err(e);
-                    }
-                    let (cold_q, cold_leaf) = w.cold_obs.take_counts();
-                    if cold_q != 0 {
-                        counts.child_questions = counts.child_questions.saturating_add(cold_q);
-                        #[cfg(debug_assertions)]
-                        {
-                            budget.layout_work.child_questions =
-                                budget.layout_work.child_questions.saturating_add(cold_q);
-                            counts.measured_leaf_questions =
-                                counts.measured_leaf_questions.saturating_add(cold_leaf);
-                        }
-                        #[cfg(not(debug_assertions))]
-                        let _ = cold_leaf;
-                    }
-                    self.state.current = Some(w);
+                    w.pending_ask = Some(q);
                 }
                 FrameStep::Refuse(error) => {
                     let w = self.state.current.take().unwrap();

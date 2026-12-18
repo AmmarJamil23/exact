@@ -151,6 +151,8 @@ fn binding_in<const SELECT: u32>(
                     },
                     false,
                 )),
+                #[cfg(not(exact_core_no_std))]
+                crate::Declaration::Transition(_) => Some(Binding::NoLayout),
                 crate::Declaration::EmptyShadow
                 | crate::Declaration::EmptyAnim(_)
                 | crate::Declaration::Clear => Some(Binding::NoLayout),

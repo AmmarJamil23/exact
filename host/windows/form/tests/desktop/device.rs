@@ -9,6 +9,9 @@ use exact_windows_editor::{
 
 #[path = "../../../tests/field/window.rs"]
 mod desktop;
+#[cfg(feature = "markdown")]
+#[path = "../../../tests/field/layout.rs"]
+mod layout;
 #[path = "../../../tests/field/readback.rs"]
 mod readback;
 
@@ -179,6 +182,85 @@ fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_hidden_markdown_waits_only_when_exposed() -> Result<()> {
+    use exact_windows_editor::tsf::{Binding, Motion};
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let create =
+        |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
+    let paragraph = "Latin עברית كتب ".repeat(4096);
+    for (dpi, pitch) in [(96, 22), (120, 28), (144, 33), (192, 44)] {
+        let hidden = RECT {
+            bottom: AREA.top + pitch,
+            ..AREA
+        };
+        let edge = RECT {
+            bottom: hidden.bottom + 1,
+            ..AREA
+        };
+        let visible = RECT {
+            bottom: hidden.bottom + pitch,
+            ..AREA
+        };
+        let store = create(&format!("~~\r\n*Lake* {paragraph}"));
+        let _binding = Binding::focus(&store)?;
+        let line = Line::interactive(hwnd)?;
+        store.select_span(2..2)?;
+        line.paint_for_navigation(&store, visible, dpi, Motion::Down)?;
+        let (_, _, before) = read_area(hwnd, &store, visible)?;
+        let compare = |area| -> Result<Vec<u32>> {
+            let (caret, bounds, ink) = read_area(hwnd, &store, area)?;
+            let fresh = create(&store.value()?);
+            fresh.select_span(store.selection())?;
+            Line::new()?.paint(&fresh, area, dpi)?;
+            let (cursor, expected, pixels) = read_area(hwnd, &fresh, area)?;
+            assert_eq!(caret, cursor);
+            assert_eq!(bounds, expected);
+            assert!(ink == pixels, "{dpi} DPI");
+            assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
+            Ok(ink)
+        };
+        // Editing the marker changes the next paragraph's style, but
+        // none of its letters. Only the marker is visible now.
+        store.insert("~")?;
+        assert_eq!(line.draw(&store, hidden, dpi, 0)?, 1);
+        compare(hidden)?;
+        assert_eq!(
+            line.paint(&store, edge, dpi).unwrap_err().code(),
+            TS_E_NOLAYOUT
+        );
+        assert!(store.owned_caret()?.is_none());
+        layout::finish(hwnd, &line, &store, edge, dpi)?;
+        compare(edge)?;
+        assert_eq!(line.draw(&store, visible, dpi, 0)?, 0);
+        let after = compare(visible)?;
+        let split = ((hidden.right - hidden.left) * pitch) as usize;
+        assert!(
+            before[split..] != after[split..],
+            "stale code ink at {dpi} DPI"
+        );
+        // The new info string keeps the paragraph in code. Preserve
+        // the matching layout across the next edit and reveal.
+        store.insert("rust")?;
+        assert_eq!(line.draw(&store, hidden, dpi, 0)?, 1);
+        assert_eq!(line.draw(&store, visible, dpi, 0)?, 0);
+        compare(visible)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
 fn check_fence(hwnd: HWND, prefix: &str, paragraph: &str) -> Result<()> {
     use exact_windows_editor::tsf::Binding;
     use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
@@ -210,23 +292,7 @@ fn check_fence(hwnd: HWND, prefix: &str, paragraph: &str) -> Result<()> {
         store.insert("~")?;
         let compare = |at: usize| -> Result<()> {
             store.select_span(at..at)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while let Err(e) = request() {
-                assert_eq!(e.code(), TS_E_NOLAYOUT);
-                unsafe {
-                    let left = || {
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis() as u32
-                    };
-                    assert!(left() > 0, "Markdown layout did not settle");
-                    while !GetUpdateRect(hwnd, None, false).as_bool() {
-                        assert!(left() > 0, "missing repaint");
-                        MsgWaitForMultipleObjectsEx(None, left(), QS_PAINT, MWMO_INPUTAVAILABLE);
-                    }
-                    ValidateRect(Some(hwnd), None).ok()?;
-                }
-            }
+            layout::draw_at(hwnd, &line, &store, AREA, dpi)?;
             let fresh = create(&store.value()?);
             let full = Line::new()?;
             // Read the first accepted paint before a second request

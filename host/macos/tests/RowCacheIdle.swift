@@ -3,53 +3,30 @@ import CoreText
 import Foundation
 
 struct ExactSceneMetrics {
-  var width: Float
-  var height: Float
-  var baseline: Float
+  var width, height, baseline: Float
 }
 struct ExactSceneMeasureStyle {
-  var family: UInt32 = 0
-  var size: Float = 14
-  var weight: UInt32 = 400
-  var slant: UInt32 = 0
-  var numeric: UInt32 = 0
-  var spacing: Float = 0
-  var line_height: Float = 0
+  var family: UInt32 = 0, weight: UInt32 = 400, slant: UInt32 = 0, numeric: UInt32 = 0
   var line_height_set: UInt32 = 0
+  var size: Float = 14, spacing: Float = 0, line_height: Float = 0
 }
 struct ExactSceneMeasureRun {
   var style = ExactSceneMeasureStyle()
-  var text_offset: UInt32 = 0
-  var text_count: UInt32 = 0
+  var text_offset: UInt32 = 0, text_count: UInt32 = 0
 }
 struct ExactSceneMeasureParagraph {
   var strut = ExactSceneMeasureStyle()
-  var whitespace: UInt32 = 0
-  var clamp: UInt32 = 0
+  var whitespace: UInt32 = 0, clamp: UInt32 = 0
 }
 struct ExactScenePaint {
-  var background_light: UInt32 = 0
-  var background_dark: UInt32 = 0
-  var top: Float = 0
-  var right: Float = 0
-  var bottom: Float = 0
-  var left: Float = 0
-  var top_light: UInt32 = 0
-  var right_light: UInt32 = 0
-  var bottom_light: UInt32 = 0
-  var left_light: UInt32 = 0
-  var top_dark: UInt32 = 0
-  var right_dark: UInt32 = 0
-  var bottom_dark: UInt32 = 0
-  var left_dark: UInt32 = 0
-  var top_left_x: Float = 0
-  var top_left_y: Float = 0
-  var top_right_x: Float = 0
-  var top_right_y: Float = 0
-  var bottom_right_x: Float = 0
-  var bottom_right_y: Float = 0
-  var bottom_left_x: Float = 0
-  var bottom_left_y: Float = 0
+  var background_light: UInt32 = 0, background_dark: UInt32 = 0
+  var top: Float = 0, right: Float = 0, bottom: Float = 0, left: Float = 0
+  var top_light: UInt32 = 0, right_light: UInt32 = 0, bottom_light: UInt32 = 0
+  var left_light: UInt32 = 0, top_dark: UInt32 = 0, right_dark: UInt32 = 0
+  var bottom_dark: UInt32 = 0, left_dark: UInt32 = 0
+  var top_left_x: Float = 0, top_left_y: Float = 0, top_right_x: Float = 0, top_right_y: Float = 0
+  var bottom_right_x: Float = 0, bottom_right_y: Float = 0
+  var bottom_left_x: Float = 0, bottom_left_y: Float = 0
 }
 
 let macosHasTypography = false
@@ -72,6 +49,9 @@ struct MacInlineRuns: Hashable {
   func attributed(_ style: NSParagraphStyle, _ color: Any, _ dark: Bool) -> NSAttributedString? {
     nil
   }
+}
+struct MacInlineHits {
+  func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
 }
 enum MacParagraph {
   static func reader(_ view: SceneTextView) -> NSTextView? { nil }
@@ -212,13 +192,16 @@ private func imageBytes(_ img: CGImage) -> Data {
   window.scale = 1
 
   let text = SceneTextView(frame: NSRect(x: 0, y: 0, width: 140, height: 28))
+  func configureText(_ paint: ExactScenePaint? = nil) {
+    text.configure(
+      text: "Exact Idle RAM", font: .systemFont(ofSize: 14),
+      lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true,
+      alignment: .left, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: false,
+      whitespace: 0, paint: paint)
+    text.updateLayer()
+  }
   doc.addSubview(text)
-  text.configure(
-    text: "Exact Idle RAM", font: .systemFont(ofSize: 14),
-    lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true,
-    alignment: .left, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: false,
-    whitespace: 0)
-  text.updateLayer()
+  configureText()
   let img1x = text.layer!.contents as! CGImage
   let pixels1x = imageBytes(img1x)
   precondition(pixels1x.contains { $0 != 0 }, "1x text must render visible glyphs")
@@ -232,30 +215,15 @@ private func imageBytes(_ img: CGImage) -> Data {
   paint.bottom = 1
   paint.bottom_light = 0xff00_00ff
   paint.bottom_dark = 0xff00_00ff
-  text.configure(
-    text: "Exact Idle RAM", font: .systemFont(ofSize: 14),
-    lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true,
-    alignment: .left, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: false,
-    whitespace: 0, paint: paint)
-  text.updateLayer()
+  configureText(paint)
   let paintedGlyphs = text.layer!.contents as! CGImage
   paint.bottom_light = 0x00ff_00ff
-  text.configure(
-    text: "Exact Idle RAM", font: .systemFont(ofSize: 14),
-    lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true,
-    alignment: .left, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: false,
-    whitespace: 0, paint: paint)
-  text.updateLayer()
+  configureText(paint)
   precondition(
     text.layer!.contents as AnyObject? === paintedGlyphs, "paint-only update replaced glyphs")
 
   // Backing scale change 1x -> 2x produces a 2x-wide CGImage.
-  text.configure(
-    text: "Exact Idle RAM", font: .systemFont(ofSize: 14),
-    lightInk: 0x1122_33ff, darkInk: 0xeeee_eeff, hasInk: true,
-    alignment: .left, decoration: 0, spacing: 0, lineHeight: nil, clamp: 1, ellipsis: false,
-    whitespace: 0)
-  text.updateLayer()
+  configureText()
   let light1x = text.layer!.contents as! CGImage
   window.scale = 2
   text.viewDidChangeBackingProperties()
