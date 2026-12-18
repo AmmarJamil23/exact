@@ -87,6 +87,8 @@ pub use exact_scroll_placement::{
 };
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
+#[cfg(exact_host_appkit)]
+pub use state::HistoryStep;
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
     geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,

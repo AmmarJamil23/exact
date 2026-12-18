@@ -692,6 +692,9 @@ loop that would wait for physical input on a Mac with a graphical login.
 
 Use the active window hit to find wheel handlers. Publish an unconditional
 `preventDefault()` with the target and refuse a conditional veto at admission.
+A plain text listener participates in wheel hit testing while leaving other
+hits to text selection. Apply the veto at dispatch and consume that wheel
+action's command once, preserving other pending commands.
 Post observations after window dispatch returns. Report the wheel phase and
 momentum separately so a passive observation leaves native scrolling intact.
 Consecutive changes share a wheel request number for worker admission
@@ -703,7 +706,13 @@ Only a horizontal gesture that no enclosing scroller can take may start
 history tracking in the key window. Respect the system swipe preference.
 AppKit decides the direction, distance and release. Report distinct progress
 on the navigation root and one end or cancellation, omitting settling frames.
-Core checks the offered direction and visit before stepping. Each session
+Core checks the offered direction, visit and mounted target before stepping.
+Reserve the terminal report in queue order (LLP 1250.001 D2). A replacement
+tracker starts fresh when the old target retires. A publication that makes
+the root inert or disabled cancels tracking even if its final sample cannot
+reach Core. Commit the release handler and its navigation together.
+A router write by the handler owns the step.
+A refusal leaves both actions' writes and effects uncommitted. Each session
 keeps the locations removed by Back until a new branch or tab replaces them
 (LLP 1115.000 D5.5, LLP 1010).
 

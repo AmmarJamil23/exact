@@ -1,10 +1,10 @@
 use super::*;
+use crate::failure_tests::{Host, Op};
+use exact_engine_api::{Engine, Event};
 use NativeEvent::{HistorySwipe, Wheel};
 
 #[test]
 fn history_steps_once_after_reporting_and_rechecks_the_presented_visit() {
-    use crate::failure_tests::{Host, Op};
-    use exact_engine_api::{Engine, Event};
     let source = r#"routes nav:
   home "/"
   page "/page"
@@ -170,4 +170,266 @@ fn rejects_invalid_samples_before_action_dispatch() {
     ] {
         assert!(parse(kind, value).is_none(), "{value}");
     }
+}
+
+fn mounted(source: &str) -> (Host, Target, u64) {
+    let plan = contract::compile(source).unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    assert_eq!(host.engine.go("/page", &mut vec![]), Verdict::Accepted);
+    host.apply(&Op::Present);
+    let (target, visit) = swipe_target(&mut host);
+    (host, target, visit)
+}
+
+fn swipe_target(host: &mut Host) -> (Target, u64) {
+    let node = host.node("root");
+    let target = Target::new(
+        host.scene.header.revision,
+        node,
+        host.scene.item(node).unwrap().node.generation,
+    );
+    let visit = host
+        .scene
+        .row::<exact_scene::PointerTarget>(node)
+        .unwrap()
+        .0
+        .history_visit;
+    (target, visit)
+}
+
+const SWIPE: &str = r#"routes nav:
+  home "/"
+  page "/page"
+component App:
+  state count = 0
+  state bad = "/page?a=1&a=2"
+  action navigate(url: string):
+    nav = go(nav, url)
+  action swipe(e: HistorySwipeEvent):
+    if e.phase == "ended":
+      count = count + 1
+  view:
+    main navigationKey="root" navigate=navigate historyswipe=swipe testId="root":
+      text `${count}`
+"#;
+
+fn refused(source: &str) {
+    let (mut host, target, visit) = mounted(source);
+    let mut writes = Vec::new();
+    let mut post = |phase| {
+        host.engine
+            .history_swipe(target, visit, &format!("1,2,0.4,{phase},back"), &mut writes)
+    };
+    assert_eq!(post("began"), Verdict::Accepted);
+    assert_eq!(post("ended"), Verdict::CommitRefused);
+    assert_eq!(post("cancelled"), Verdict::Accepted);
+    assert_eq!(post("began"), Verdict::Accepted);
+    assert!(writes.is_empty(), "{writes:?}");
+    assert_eq!(host.engine.url(), "/page");
+}
+
+#[test]
+fn refused_swipe_does_not_navigate() {
+    refused(&SWIPE.replace("count = count + 1", "nav = go(nav, bad)"));
+}
+
+#[test]
+fn refused_navigation_does_not_commit_the_swipe() {
+    refused(&SWIPE.replace("go(nav, url)", "go(nav, bad)"));
+}
+
+#[test]
+fn explicit_none_with_a_navigate_handler_offers_no_history() {
+    let (host, target, _) = mounted(&SWIPE.replace("main ", "main navigationHistory=\"none\" "));
+    assert_eq!(
+        host.scene
+            .row::<exact_scene::PointerTarget>(target.node)
+            .unwrap()
+            .0
+            .history,
+        0
+    );
+}
+
+#[test]
+fn consumed_wheel_leaves_no_commands_on_plain_text() {
+    let (mut host, target, visit) = mounted(
+        r#"routes nav:
+  home "/"
+  page "/page"
+component App:
+  action turn(e: WheelEvent):
+    preventDefault()
+  view:
+    text "turn" wheel=turn testId="root"
+"#,
+    );
+    assert_eq!(
+        host.scene
+            .row::<exact_scene::PointerTarget>(target.node)
+            .unwrap()
+            .0
+            .wheel,
+        2
+    );
+    let earlier = vec![("preventDefault".into(), vec![]), ("other".into(), vec![])];
+    host.engine
+        .session
+        .as_mut()
+        .unwrap()
+        .restore_commands(earlier.clone());
+    for _ in 0..32 {
+        assert_eq!(
+            host.engine.post(Event::Native {
+                target,
+                kind: Wheel,
+                request: visit,
+                value: "1,2,3,4,0,0,changed,0".into()
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(host.engine.run(), Verdict::Accepted);
+    }
+    assert_eq!(host.engine.session.as_ref().unwrap().commands(), earlier);
+}
+
+#[test]
+fn refused_begin_cannot_authorize_a_release() {
+    let source = SWIPE
+        .replace("ended", "began")
+        .replace("count = count + 1", "nav = go(nav, bad)");
+    let (mut host, target, visit) = mounted(&source);
+    let mut writes = vec![];
+    for (phase, expected) in [
+        ("began", Verdict::CommitRefused),
+        ("ended", Verdict::Dropped),
+    ] {
+        assert_eq!(
+            host.engine
+                .history_swipe(target, visit, &format!("1,2,0.4,{phase},back"), &mut writes),
+            expected
+        );
+    }
+    assert_eq!(host.engine.url(), "/page");
+    assert!(writes.is_empty());
+}
+
+#[test]
+fn refused_replacement_cannot_release_back() {
+    refused_replacement("back", "/page", "/");
+}
+
+#[test]
+fn refused_replacement_cannot_release_forward() {
+    refused_replacement("forward", "/", "/page");
+}
+
+fn refused_replacement(direction: &str, start: &str, destination: &str) {
+    let source = SWIPE.replace(
+        "count = count + 1",
+        "count = count + 1\n    if e.amount == 0.5:\n      nav = go(nav, bad)",
+    );
+    let (mut host, _, _) = mounted(&source);
+    if direction == "forward" {
+        assert_eq!(host.engine.back(&mut vec![]), Verdict::Accepted);
+        host.apply(&Op::Present);
+    }
+    let (target, visit) = swipe_target(&mut host);
+    let mut writes = vec![];
+    for (phase, amount, expected) in [
+        ("began", 0.0, Verdict::Accepted),
+        ("ended", 0.5, Verdict::CommitRefused),
+        ("began", 0.5, Verdict::CommitRefused),
+        ("ended", 0.8, Verdict::Dropped),
+        ("changed", 0.2, Verdict::Dropped),
+        ("cancelled", 0.0, Verdict::Dropped),
+        ("began", 0.0, Verdict::Accepted),
+    ] {
+        let value = format!("1,2,{amount},{phase},{direction}");
+        let result = host
+            .engine
+            .history_swipe(target, visit, &value, &mut writes);
+        assert_eq!(
+            (result, host.engine.url().as_str(), writes.len()),
+            (expected, start, 0),
+            "{value}"
+        );
+    }
+    let end = format!("1,2,0.8,ended,{direction}");
+    assert_eq!(
+        host.engine.history_swipe(target, visit, &end, &mut writes),
+        Verdict::Accepted
+    );
+    assert_eq!(host.engine.url(), destination);
+    assert_eq!(writes.len(), 2);
+    assert!(writes.iter().any(|w| w.slot == "count" && w.value == "1"));
+}
+
+#[test]
+fn a_retired_target_cannot_end_a_fresh_tracker() {
+    let (mut host, target, visit) = mounted(SWIPE);
+    let mut stale = target;
+    stale.generation += 1;
+    let mut writes = vec![];
+    for (node, phase, expected) in [
+        (target, "began", Verdict::Accepted),
+        (stale, "cancelled", Verdict::Dropped),
+        (target, "began", Verdict::Accepted),
+        (stale, "began", Verdict::Dropped),
+        (stale, "ended", Verdict::Dropped),
+        (target, "cancelled", Verdict::Accepted),
+    ] {
+        assert_eq!(
+            host.engine
+                .history_swipe(node, visit, &format!("1,2,0.4,{phase},back"), &mut writes),
+            expected
+        );
+    }
+    assert_eq!(host.engine.url(), "/page");
+    assert!(writes.is_empty());
+}
+
+#[test]
+fn navigation_reads_the_report_before_the_shared_commit() {
+    let source = SWIPE.replace(
+        "nav = go(nav, url)",
+        "if count == 1:\n      nav = go(nav, url)",
+    );
+    let (mut host, target, visit) = mounted(&source);
+    let mut writes = vec![];
+    for phase in ["began", "ended"] {
+        assert_eq!(
+            host.engine
+                .history_swipe(target, visit, &format!("1,2,0.4,{phase},back"), &mut writes),
+            Verdict::Accepted
+        );
+    }
+    assert_eq!(host.engine.url(), "/");
+    assert_eq!(writes.len(), 2);
+}
+
+#[test]
+fn publishing_an_inert_root_retires_the_tracker_without_a_terminal() {
+    let source = SWIPE
+        .replace("ended", "began")
+        .replace("main ", "main inert=(count == 1) ");
+    let (mut host, target, visit) = mounted(&source);
+    assert_eq!(
+        host.engine
+            .history_swipe(target, visit, "1,2,0.2,began,back", &mut vec![]),
+        Verdict::Accepted
+    );
+    host.apply(&Op::Present);
+    assert!(host.scene.inert(target.node));
+    assert!(host
+        .engine
+        .view
+        .entries
+        .history
+        .as_ref()
+        .unwrap()
+        .active
+        .is_none());
 }

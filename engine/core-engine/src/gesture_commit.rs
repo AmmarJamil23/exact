@@ -56,7 +56,13 @@ pub(super) fn parse_core_gesture_commit(
 ) -> Option<(exact_plan::EventKind, Vec<Value>)> {
     use exact_plan::EventKind;
     use exact_scene::NativeEvent;
-    let pixel = |v: f64| v.is_finite() && (v as f32).is_finite();
+    fn pixel(v: f64) -> bool {
+        (v as f32).is_finite()
+    }
+    let numbers = |event, count, valid: fn(&[f64]) -> bool| {
+        let nums = parse_n(value, count)?;
+        valid(&nums).then(|| (event, nums.into_iter().map(Value::Number).collect()))
+    };
     match kind {
         NativeEvent::SwipeRight => value
             .is_empty()
@@ -105,59 +111,18 @@ pub(super) fn parse_core_gesture_commit(
             Some((event, vec![record]))
         }
         NativeEvent::PanCancel => value.is_empty().then(|| (EventKind::Pancancel, Vec::new())),
-        NativeEvent::Pan | NativeEvent::PanRelease => {
-            let nums = parse_n(value, 2)?;
-            let event = if kind == NativeEvent::Pan {
-                if !nums.iter().copied().all(pixel) {
-                    return None;
-                }
-                EventKind::Pan
-            } else {
-                EventKind::Panrelease
-            };
-            Some((event, vec![Value::Number(nums[0]), Value::Number(nums[1])]))
-        }
-        NativeEvent::DetentRelease => {
-            let nums = parse_n(value, 2)?;
-            pixel(nums[0]).then(|| {
-                (
-                    EventKind::Detentrelease,
-                    vec![Value::Number(nums[0]), Value::Number(nums[1])],
-                )
-            })
-        }
-        NativeEvent::HeightRelease => {
-            let nums = parse_n(value, 2)?;
-            (pixel(nums[0]) && nums[0] >= 0.0 && nums[0] <= f32::MAX as f64).then(|| {
-                (
-                    EventKind::Heightrelease,
-                    vec![Value::Number(nums[0]), Value::Number(nums[1])],
-                )
-            })
-        }
-        NativeEvent::TransformGeometry => {
-            let nums = parse_n(value, 4)?;
-            nums.iter().all(|&n| pixel(n) && n >= 0.0).then(|| {
-                (
-                    EventKind::Transformgeometry,
-                    nums.into_iter().map(Value::Number).collect(),
-                )
-            })
-        }
-        NativeEvent::TransformRelease => {
-            let nums = parse_n(value, 6)?;
-            (pixel(nums[0])
-                && pixel(nums[1])
-                && pixel(nums[2])
-                && nums[2] > 0.0
-                && (nums[2] as f32) > 0.0)
-                .then(|| {
-                    (
-                        EventKind::Transformrelease,
-                        nums.into_iter().map(Value::Number).collect(),
-                    )
-                })
-        }
+        NativeEvent::Pan => numbers(EventKind::Pan, 2, |n| n.iter().copied().all(pixel)),
+        NativeEvent::PanRelease => numbers(EventKind::Panrelease, 2, |_| true),
+        NativeEvent::DetentRelease => numbers(EventKind::Detentrelease, 2, |n| pixel(n[0])),
+        NativeEvent::HeightRelease => numbers(EventKind::Heightrelease, 2, |n| {
+            (0.0..=f32::MAX as f64).contains(&n[0])
+        }),
+        NativeEvent::TransformGeometry => numbers(EventKind::Transformgeometry, 4, |n| {
+            n.iter().all(|&v| pixel(v) && v >= 0.0)
+        }),
+        NativeEvent::TransformRelease => numbers(EventKind::Transformrelease, 6, |n| {
+            n[..3].iter().copied().all(pixel) && n[2] as f32 > 0.0
+        }),
         _ => None,
     }
 }

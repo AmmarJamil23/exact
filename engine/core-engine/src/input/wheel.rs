@@ -55,7 +55,7 @@ const FORWARD: u32 = 2;
 pub(crate) struct History {
     stack: Vec<(u64, String)>,
     ahead: Vec<String>,
-    active: Option<u32>,
+    active: Option<(Target, u32)>,
 }
 
 impl History {
@@ -148,6 +148,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    pub(crate) fn retire_swipe(&mut self) {
+        if let Some((target, _)) = self.view.entries.history.as_ref().and_then(|h| h.active) {
+            if self.live_native_slot(target, true).is_none() {
+                self.view.entries.history.as_mut().unwrap().active = None;
+            }
+        }
+    }
+
     pub(super) fn history_swipe(
         &mut self,
         target: Target,
@@ -161,8 +169,10 @@ where
         let Some(id) = self.live_native_slot(target, true) else {
             return Verdict::Dropped;
         };
+        use super::back_guard::BackGuard;
+        use exact_core_plan::HistoryStep;
         let session = self.session.as_ref().expect("mounted root");
-        let Some(history) = &mut self.view.entries.history else {
+        let Some(history) = &self.view.entries.history else {
             return Verdict::Dropped;
         };
         if session.handler(id, event).is_none() || history.stack.last().map(|e| e.0) != Some(visit)
@@ -172,48 +182,68 @@ where
         let Value::Record(fields) = &args[0] else {
             unreachable!()
         };
-        let direction = if fields[1].as_str() == Some("back") {
-            BACK
-        } else {
-            FORWARD
-        };
+        let back = fields[1].as_str() == Some("back");
+        let direction = if back { BACK } else { FORWARD };
         let phase = fields[0].as_str().unwrap();
         let offered = history.offered(&session.reader(), id) & direction != 0;
-        match phase {
-            "began" if offered && history.active.is_none() => history.active = Some(direction),
-            "changed" if history.active == Some(direction) => {}
-            "cancelled" | "ended" if history.active == Some(direction) => history.active = None,
+        // A surviving view can report the next phase on a newer revision.
+        let owner = Some((Target::new(0, target.node, target.generation), direction));
+        let active = match phase {
+            "began" => owner,
+            "changed" if history.active == owner => owner,
+            "cancelled" | "ended" if history.active == owner => None,
             _ => return Verdict::Dropped,
-        }
-        let navigate = session.handler(id, EventKind::Navigate).is_some();
-        let result = self.deliver_action_args(id, event, &args, writes);
-        if phase != "ended" || !offered {
-            return result;
-        }
-        // A reporting action may itself have left the original visit.
-        let Some(history) = &self.view.entries.history else {
-            return result;
         };
-        if history.stack.last().map(|e| e.0) != Some(visit) {
-            return result;
-        }
-        if direction == BACK && !navigate {
-            return self.dispatch_back_guard(writes);
-        }
-        let location = if direction == BACK {
-            &history.stack[history.stack.len() - 2].1
-        } else {
-            let Some(url) = history.ahead.last() else {
-                return result;
+        let result = if phase == "ended" && offered {
+            let url = if back {
+                &history.stack[history.stack.len() - 2].1
+            } else {
+                history.ahead.last().unwrap()
             };
-            url
-        }
-        .clone();
-        if navigate {
-            self.deliver_action(id, EventKind::Navigate, Some(Value::str(&location)), writes)
+            let step = if session.handler(id, EventKind::Navigate).is_some() {
+                HistoryStep::Navigate(Value::str(url))
+            } else if let Some(guard) = back.then(|| self.find_active_back_guard()).flatten() {
+                match guard {
+                    BackGuard::Disabled => return Verdict::Dropped,
+                    BackGuard::Press(slot) => HistoryStep::Guard(slot),
+                }
+            } else {
+                let (routes, current) = session.route().unwrap();
+                let router = routes.router(current).unwrap();
+                let next = if back {
+                    self.back_step()(&routes.table, router)
+                } else {
+                    exact_route::go(&routes.table, router, &routes.resolve_redirect(url)).0
+                };
+                HistoryStep::Route(routes.value(&next))
+            };
+            let sample = self.prepare_input();
+            let result = self.session.as_mut().unwrap().dispatch_history(
+                id,
+                args.into_iter().next().unwrap(),
+                step,
+                sample,
+            );
+            self.finish_input(id, event, result, writes)
         } else {
-            self.go(&location, writes)
+            // A refused release can still be cancelled until the next begin,
+            // even when that replacement also fails.
+            if phase == "began" {
+                self.view.entries.history.as_mut().unwrap().active = None;
+                if !offered {
+                    return Verdict::Dropped;
+                }
+            }
+            self.deliver_action_args(id, event, &args, writes)
+        };
+        if result == Verdict::Accepted {
+            if let Some(history) = &mut self.view.entries.history {
+                if history.stack.last().map(|e| e.0) == Some(visit) {
+                    history.active = active;
+                }
+            }
         }
+        result
     }
 }
 

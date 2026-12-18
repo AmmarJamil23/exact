@@ -189,6 +189,8 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
 pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError, Trap>;
 
 mod actions;
+#[cfg(exact_host_appkit)]
+pub use actions::HistoryStep;
 mod columns;
 mod data;
 pub(crate) mod geometry;
@@ -564,17 +566,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
-            // A component can bind more arguments on the way to its caller.
-            // Only the resolved action determines whether a press takes a record.
-            let (bound, mouse) = if kind == EventKind::Press {
-                (None, payload)
+            let (action, args, context) = if kind == EventKind::Press {
+                s.press_invocation(target, payload)?
             } else {
-                (payload, None)
+                s.invocation(target, kind, payload)?
             };
-            let (action, mut args, context) = s.invocation(target, kind, bound)?;
-            if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
-                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0.)));
-            }
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
@@ -595,7 +591,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             {
                 args.extend_from_slice(extra_args);
             }
-            s.invoke(action, &args, context, |_, _| Ok(()))
+            #[cfg(exact_host_appkit)]
+            let before = s.commands().len();
+            let changed = s.invoke(action, &args, context, |_, _| Ok(()))?;
+            #[cfg(exact_host_appkit)]
+            if kind == EventKind::Wheel {
+                // AppKit applied the veto at hit testing. Only this turn's veto is spent.
+                s.state
+                    .as_mut()
+                    .unwrap()
+                    .commands
+                    .extract_if(before.., |(name, _)| name == "preventDefault")
+                    .for_each(drop);
+            }
+            Ok(changed)
         })
     }
 

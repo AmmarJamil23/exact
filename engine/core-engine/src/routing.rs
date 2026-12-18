@@ -615,22 +615,27 @@ where
         if self.tests.seed == Seed::InertBack {
             return Verdict::Accepted;
         }
+        let step = self.back_step();
+        self.navigate(|table, _, _, router| step(table, router), writes)
+    }
+
+    pub(super) fn back_step(
+        &self,
+    ) -> impl FnOnce(&exact_route::Table, exact_route::Router) -> exact_route::Router
+           + use<DATA, EDITS, ROUTES, SELECT> {
         let inspector = self.live_inspector();
         let tab = self.tab_return().map(|(_, name)| String::from(name));
-        self.navigate(
-            |table, _, _, router| {
-                if let Some(i) =
-                    inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
-                {
-                    return exact_route::dismiss_group(table, router, i.detail).0;
-                }
-                if let Some(name) = tab {
-                    return exact_route::select(table, router, &name).0;
-                }
-                exact_route::back(table, router).0
-            },
-            writes,
-        )
+        move |table, router| {
+            if let Some(i) =
+                inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
+            {
+                return exact_route::dismiss_group(table, router, i.detail).0;
+            }
+            if let Some(name) = tab {
+                return exact_route::select(table, router, &name).0;
+            }
+            exact_route::back(table, router).0
+        }
     }
 
     /// Atomically dismiss a modal presentation group rooted at `modal_root_visit`,

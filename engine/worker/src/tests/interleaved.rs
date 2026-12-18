@@ -327,10 +327,83 @@ fn scroll_coalesce_checks_one_wheel_run_across_deliveries() {
         (3, Call::Deliver(1u64, reply())),
         (4, Call::Post(listener(8), None)),
     ]);
-    assert!(Call::motion_tail(&mut queue, &record));
+    assert!(Call::motion_tail(
+        &mut queue,
+        &mut (record, WheelRun::default())
+    ));
     queue[2].1 = Call::Post(wheel(Target::new(4, 8, 1), 4, TICK), None);
-    assert!(!Call::motion_tail(&mut queue, &record));
+    assert!(!Call::motion_tail(
+        &mut queue,
+        &mut (record, WheelRun::default())
+    ));
     queue[2].1 = Call::Post(listener(8), None);
     record.phase = Phase::Completed as u32;
-    assert!(!Call::motion_tail(&mut queue, &record));
+    assert!(!Call::motion_tail(
+        &mut queue,
+        &mut (record, WheelRun::default())
+    ));
+}
+
+#[test]
+fn history_terminals_keep_their_order_under_pressure() {
+    for phase in ["ended", "cancelled"] {
+        let (worker, release, log, _frames) = stepped_worker();
+        let post = |amount, phase| {
+            let value = format!("1,2,{amount},{phase},back");
+            worker.post_pointer_coalesced(native(
+                Target::new(4, 7, 1),
+                NativeEvent::HistorySwipe,
+                3,
+                &value,
+            ))
+        };
+        assert_eq!(post(0., "began"), Ok((1, false)));
+        assert!(log
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .contains("began"));
+        for i in 1..=62 {
+            assert_eq!(post(i as f64 / 100., "changed"), Ok((i + 1, false)));
+        }
+        assert_eq!(post(0.8, "changed"), Err(Verdict::QueueFull));
+        let terminal = post(0.8, phase);
+        for _ in 0..64 {
+            release.send(()).unwrap();
+        }
+        barrier(&worker);
+        assert_eq!(terminal, Ok((64, false)), "{phase}");
+        let events = log.try_iter().collect::<Vec<_>>();
+        assert_eq!(events.len(), 63);
+        assert!(events.last().unwrap().contains(phase));
+        assert_eq!(post(0., "began"), Ok((65, false)));
+        release.send(()).unwrap();
+        barrier(&worker);
+        assert!(log.try_recv().unwrap().contains("began"));
+    }
+}
+
+#[test]
+fn executed_wheel_and_queued_tail_must_share_one_live_run() {
+    let Event::Observed { record, .. } = motion(1, 4, 10.) else {
+        unreachable!()
+    };
+    let mut run = WheelRun::bounded(2);
+    let mut tick: Call<u64> = Call::Post(listener(8), None);
+    assert!(tick.continues(&record, &mut run));
+    let mut active = (record, run);
+    for stale in [
+        wheel(Target::new(4, 8, 2), 3, TICK),
+        wheel(Target::new(3, 8, 1), 3, TICK),
+        wheel(Target::new(4, 7, 2), 3, TICK),
+        wheel(Target::new(4, 8, 1), 4, TICK),
+        wheel(Target::new(4, 8, 1), 3, "1,2,0,-3,0,0,ended,0"),
+    ] {
+        let mut tail = VecDeque::<(_, Call<u64>)>::from([(5, Call::Post(stale, None))]);
+        assert!(!Call::motion_tail(&mut tail, &mut active));
+        assert!(!tail[0].1.continues(&record, &mut active.1));
+    }
+    for node in 9..20 {
+        let mut tail = VecDeque::<(_, Call<u64>)>::from([(5, Call::Post(listener(node), None))]);
+        assert!(Call::motion_tail(&mut tail, &mut active));
+    }
 }

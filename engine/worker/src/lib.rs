@@ -77,7 +77,7 @@ pub enum WindowEvent {
 }
 enum Call<C> {
     Post(Event, Option<Arrival>),
-    ReservedScrollEnd(Event, Option<Arrival>),
+    ReservedEnd(Event, Option<Arrival>),
     Deliver(C, Reply),
     Resize(Viewport),
     Window(WindowEvent),
@@ -97,11 +97,25 @@ enum Admission {
     CoalescePointer,
 }
 
+#[cfg(not(exact_native))]
+type WheelRun = ();
+type Motion = (Observation, WheelRun);
+
+#[cfg(all(exact_native, exact_host_appkit))]
+fn swipe_end(event: &Event) -> bool {
+    use exact_scene::wheel_payload::HistorySwipePayload;
+    let Event::Shown { input, .. } = event else {
+        return false;
+    };
+    matches!(&**input, Event::Native { kind: NativeEvent::HistorySwipe, value, .. }
+        if HistorySwipePayload::parse(value).is_some_and(|p| matches!(p.phase, "ended" | "cancelled")))
+}
+
 impl<C> Call<C> {
     fn scroll(&self) -> Option<&Observation> {
         match self {
             Self::Post(Event::Observed { record, .. }, _)
-            | Self::ReservedScrollEnd(Event::Observed { record, .. }, _)
+            | Self::ReservedEnd(Event::Observed { record, .. }, _)
                 if record.kind == Observed::Scroll as u32
                     && (record.phase == Phase::Changed as u32
                         || record.phase == Phase::Completed as u32) =>
@@ -117,7 +131,13 @@ impl<C> Call<C> {
     }
 
     #[cfg(exact_host_appkit)]
-    fn motion_observer(&self) -> bool {
+    fn continues(&mut self, scroll: &Observation, run: &mut WheelRun) -> bool {
+        #[cfg(exact_native)]
+        if let Some((target, kind, _)) = self.pointer(run) {
+            return run.follows(scroll, target, kind);
+        }
+        #[cfg(not(exact_native))]
+        let _ = (scroll, run);
         match self {
             Self::Deliver(..)
             | Self::Window(
@@ -132,23 +152,19 @@ impl<C> Call<C> {
             }
             #[cfg(exact_native)]
             Self::Post(event, _) => {
-                let input = match event {
-                    Event::Shown { input, .. } => &**input,
-                    other => other,
-                };
-                let Event::Native { kind, target, .. } = input else {
-                    return false;
-                };
-                match kind {
-                    NativeEvent::HoverEnter | NativeEvent::HoverLeave => true,
-                    NativeEvent::PointerMove => match event {
-                        Event::Shown {
-                            revision,
-                            generation,
+                use NativeEvent::{HoverEnter, HoverLeave, PointerMove};
+                match event {
+                    Event::Shown { input, .. } => matches!(
+                        **input,
+                        Event::Native {
+                            kind: HoverEnter | HoverLeave,
                             ..
-                        } => *revision == target.revision && *generation == target.generation,
-                        _ => true,
-                    },
+                        }
+                    ),
+                    Event::Native {
+                        kind: HoverEnter | HoverLeave | PointerMove,
+                        ..
+                    } => true,
                     _ => false,
                 }
             }
@@ -201,32 +217,20 @@ impl<C> Call<C> {
     }
 
     #[cfg(exact_host_appkit)]
-    fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, scroll: &Observation) -> bool {
+    fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, (scroll, run): &mut Motion) -> bool {
+        let check = move |run: &mut WheelRun| {
+            queue.iter_mut().all(|(_, call)| {
+                (scroll.phase == Phase::Changed as u32 && call.follows_scroll(scroll))
+                    || call.continues(scroll, run)
+            })
+        };
         #[cfg(exact_native)]
-        let mut run = WheelRun::default();
-        let changing = scroll.phase == Phase::Changed as u32;
-        (0..queue.len()).all(|i| {
-            let call = &mut queue[i].1;
-            #[cfg(exact_native)]
-            if let Some((target, kind, _)) = call.pointer(&mut run) {
-                if target.revision < scroll.revision || (!changing && kind == NativeEvent::Wheel) {
-                    return false;
-                }
-                if target.node == scroll.node {
-                    return target.generation == scroll.node_generation;
-                }
-                // Other listeners have independent node generations. Compare
-                // only occurrences of the same listener, without allocating.
-                return queue.range(..i).all(|(_, earlier)| {
-                    let Self::Post(Event::Shown { generation, input, .. }, _) = earlier else {
-                        return true;
-                    };
-                    *generation == target.generation
-                        || !matches!(input.as_ref(), Event::Native { target: t, .. } if t.node == target.node)
-                });
-            }
-            (changing && call.follows_scroll(scroll)) || call.motion_observer()
-        })
+        return run.preview(check);
+        #[cfg(not(exact_native))]
+        {
+            let mut check = check;
+            check(run)
+        }
     }
 
     // The first non-motion call or incompatible wheel ends the search.
@@ -290,6 +294,7 @@ struct State<C> {
     queue: VecDeque<(Sequence, Call<C>)>,
     capacity: usize,
     reserved_ends: usize,
+    reserved_swipes: usize,
     next: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
@@ -303,9 +308,17 @@ struct State<C> {
     seed: tests::Seed,
 }
 impl<C> State<C> {
+    fn reserve_count(&mut self, call: &Call<C>) -> &mut usize {
+        match call {
+            Call::ReservedEnd(Event::Shown { .. }, _) => &mut self.reserved_swipes,
+            _ => &mut self.reserved_ends,
+        }
+    }
+
     fn full(&self, reserve: bool) -> bool {
         let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
-        let full = self.queue.len() - self.reserved_ends + reserved >= self.capacity;
+        let full = self.queue.len() - self.reserved_ends - self.reserved_swipes + reserved
+            >= self.capacity;
         #[cfg(test)]
         let full = full && self.seed != tests::Seed::Unbounded;
         full
@@ -498,6 +511,7 @@ where
                 queue: VecDeque::new(),
                 capacity,
                 reserved_ends: 0,
+                reserved_swipes: 0,
                 next: 0,
                 active: None,
                 in_turn: true,
@@ -520,12 +534,12 @@ where
                     let mut e = construct(Mailbox {
                         shared: thread.clone(),
                     });
-                    let publish = |e: &mut E, notification, motion: Option<&Observation>| {
+                    let publish = |e: &mut E, notification, motion: Option<&mut Motion>| {
                         publish(&thread, e, notification, motion, &wake, &output)
                     };
                     publish(&mut e, None, None);
                     #[cfg(exact_host_appkit)]
-                    let mut active_scroll: Option<Observation> = None;
+                    let mut active_scroll: Option<Motion> = None;
                     loop {
                         let next = {
                             let mut s = thread.state.lock().unwrap();
@@ -540,8 +554,8 @@ where
                             }
                             s.in_turn = true;
                             if let Some(item) = s.queue.pop_front() {
-                                if matches!(item.1, Call::ReservedScrollEnd(..)) {
-                                    s.reserved_ends -= 1;
+                                if matches!(item.1, Call::ReservedEnd(..)) {
+                                    *s.reserve_count(&item.1) -= 1;
                                 }
                                 s.active = (item.0 != 0).then_some(item.0);
                                 thread.ready.notify_all();
@@ -556,25 +570,27 @@ where
                             continue;
                         };
                         #[cfg(exact_host_appkit)]
-                        let motion = {
-                            let ack = matches!(call, Call::Acknowledge(_));
-                            if !ack && !call.motion_observer() {
-                                active_scroll = call.scroll().copied();
-                            }
-                            // A completion can still owe a refill behind the previous frame.
-                            if ack
-                                && active_scroll.is_some_and(|r| r.phase == Phase::Completed as u32)
-                            {
-                                active_scroll.take()
-                            } else {
-                                active_scroll
-                            }
-                        };
+                        let mut call = call;
+                        #[cfg(exact_host_appkit)]
+                        let ack = matches!(call, Call::Acknowledge(_));
+                        #[cfg(exact_host_appkit)]
+                        if !ack
+                            && !active_scroll
+                                .as_mut()
+                                .is_some_and(|(r, run)| call.continues(r, run))
+                        {
+                            active_scroll = call.scroll().copied().map(|r| {
+                                #[cfg(exact_native)]
+                                let run = WheelRun::bounded(capacity);
+                                #[cfg(not(exact_native))]
+                                let run = ();
+                                (r, run)
+                            });
+                        }
                         #[cfg(not(exact_host_appkit))]
-                        let motion: Option<Observation> = None;
+                        let mut active_scroll: Option<Motion> = None;
                         let verdict = match call {
-                            Call::Post(event, arrival)
-                            | Call::ReservedScrollEnd(event, arrival) => {
+                            Call::Post(event, arrival) | Call::ReservedEnd(event, arrival) => {
                                 let v =
                                     e.post_worker(event, arrival).unwrap_or_else(|event| {
                                         match (arrival, post_at) {
@@ -620,8 +636,16 @@ where
                         publish(
                             &mut e,
                             Some(Notification::Verdict { sequence, verdict }),
-                            motion.as_ref(),
+                            active_scroll.as_mut(),
                         );
+                        #[cfg(exact_host_appkit)]
+                        if ack
+                            && active_scroll
+                                .as_ref()
+                                .is_some_and(|(r, _)| r.phase == Phase::Completed as u32)
+                        {
+                            active_scroll = None;
+                        }
                     }
                     while !e.retire_step() {
                         std::thread::yield_now();
@@ -676,17 +700,22 @@ where
         }
         let replace = call.replacement(&admission, &mut s.queue);
         if !synchronous && replace.is_none() && s.full(reserve) {
-            // A resting offset cannot be superseded. Keep its sequence here so
-            // later presses and acknowledgements cannot pass it during a drain.
-            // The reserve is bounded to one queue's worth of completions.
+            // An accepted swipe owes one terminal even when scroll completions
+            // fill their reserve. Both remain bounded and keep their FIFO order.
             call = match call {
+                #[cfg(all(exact_native, exact_host_appkit))]
+                Call::Post(event, arrival)
+                    if reserve && s.reserved_swipes < s.capacity && swipe_end(&event) =>
+                {
+                    Call::ReservedEnd(event, arrival)
+                }
                 Call::Post(event @ Event::Observed { record, .. }, arrival)
                     if reserve
                         && s.reserved_ends < s.capacity
                         && record.kind == Observed::Scroll as u32
                         && record.phase == Phase::Completed as u32 =>
                 {
-                    Call::ReservedScrollEnd(event, arrival)
+                    Call::ReservedEnd(event, arrival)
                 }
                 _ => {
                     if admission == Admission::ReserveOrWake && s.capacity > 1 {
@@ -696,7 +725,7 @@ where
                 }
             };
         }
-        if let Call::Post(_, arrival) | Call::ReservedScrollEnd(_, arrival) = &mut call {
+        if let Call::Post(_, arrival) | Call::ReservedEnd(_, arrival) = &mut call {
             if let Some(sample) = &self.sample {
                 *arrival = Some(Arrival::try_from(sample()).map_err(|_| Verdict::AppRefused)?);
             }
@@ -709,8 +738,8 @@ where
         }
         #[cfg(test)]
         let seed = s.seed;
-        if matches!(call, Call::ReservedScrollEnd(..)) {
-            s.reserved_ends += 1;
+        if matches!(call, Call::ReservedEnd(..)) {
+            *s.reserve_count(&call) += 1;
         }
         let sequence = s.push(call, synchronous);
         self.mailbox.shared.ready.notify_one();
@@ -901,7 +930,7 @@ fn publish<E: Engine>(
     shared: &Shared<E::Capability>,
     e: &mut E,
     notification: Option<Notification>,
-    motion: Option<&Observation>,
+    motion: Option<&mut Motion>,
     wake: &impl Fn(),
     output: &impl Fn(&mut E) -> bool,
 ) {

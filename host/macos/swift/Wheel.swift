@@ -27,8 +27,7 @@ struct MacWheelSample {
 // Choose once, before AppKit starts moving any clip. A phase-less mouse
 // turn is independent of the drag and its subsequent momentum.
 struct MacWheelRoute {
-  enum Owner { case native, handler, history }
-  private var owner: Owner?
+  private var consumed: Bool?
   private var released = false
 
   mutating func prepare(_ sample: MacWheelSample) -> Bool {
@@ -36,7 +35,7 @@ struct MacWheelRoute {
     if sample.phase == "began" || (released && sample.phase == "changed") {
       self = MacWheelRoute()
     }
-    return owner == nil && !released
+    return consumed == nil && !released
   }
 
   mutating func consume(
@@ -44,17 +43,15 @@ struct MacWheelRoute {
     canScroll: Bool, startHistory: () -> Bool
   ) -> Bool {
     if sample.discrete { return veto }
-    if sample.phase == "ended" || sample.phase == "cancelled" {
-      released = true
-    }
-    if !sample.momentum && !released && owner == nil {
+    if sample.phase == "ended" || sample.phase == "cancelled" { released = true }
+    if !sample.momentum && !released && consumed == nil {
       if veto {
-        owner = .handler
+        consumed = true
       } else if abs(dx) > 0.001 || abs(dy) > 0.001 {
-        owner = !canScroll && abs(dx) > abs(dy) * 1.5 && startHistory() ? .history : .native
+        consumed = !canScroll && abs(dx) > abs(dy) * 1.5 && startHistory()
       }
     }
-    return owner.map { $0 != .native } ?? false
+    return consumed ?? false
   }
 }
 
@@ -100,8 +97,9 @@ struct MacWheelRoute {
       let (scroll, movable) = macWheelScroll(view, dx, dy, choosing && !canScroll)
       canScroll = canScroll || movable
       let box = view as? SceneBoxView
+      let scene = box?.nodeId ?? scroll ?? (view as? SceneTextView)?.wheelNode
       guard box?.pointerEventsNone != true,
-        let id = box?.nodeId ?? scroll ?? macFieldNodeId(view) ?? macFormControlNodeId(view),
+        let id = scene ?? macFieldNodeId(view) ?? macFormControlNodeId(view),
         host.views[id] === view, let node = snapshot.node(id),
         node.flags & SceneFlag.disabled == 0, !snapshot.inert(id),
         let row: ExactScenePointerTarget = snapshot.row(id, .pointertarget)

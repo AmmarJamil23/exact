@@ -54,6 +54,10 @@ enum SceneFlag { static let disabled = 1 }
   let pointerEventsNone = false
 }
 
+@MainActor final class SceneTextView: NSView {
+  var wheelNode: UInt32? = 2
+}
+
 @MainActor final class Clip: NSView {
   var movable = false
 }
@@ -85,7 +89,8 @@ final class Snapshot {
   let inner = Clip()
   let box = SceneBoxView()
   let snapshot: Snapshot? = Snapshot()
-  var views: [UInt32: NSView] { [1: box] }
+  let label = SceneTextView()
+  var views: [UInt32: NSView] { [1: box, 2: label] }
   var session: SessionView? { self }
   var retired = false
   var wheel: [String] = []
@@ -97,7 +102,7 @@ final class Snapshot {
     outer.addSubview(inner)
   }
   func activePointerRoot(in window: WheelWindow) -> NSView? { root }
-  func contentHit(at point: NSPoint) -> NSView? { inner }
+  func contentHit(at point: NSPoint) -> NSView? { label.superview == nil ? inner : label }
   func flushPendingFocusOut() {}
   func take() {}
 }
@@ -184,6 +189,11 @@ final class Snapshot {
     event.phase = phase
     precondition(!input.route(ticks, event, window))
   }
+  let plain = SessionView()
+  plain.root.addSubview(plain.label)
+  plain.snapshot!.target.wheel = 2
+  event.phase = []
+  precondition(input.route(plain, event, window), "plain text must veto its wheel")
   let mouse = SessionView()
   event.hasPreciseScrollingDeltas = false
   event.phase = []
@@ -208,6 +218,7 @@ final class Snapshot {
         ])
     precondition(b.history.count == 2 && b.history.last!.hasSuffix("0.5,ended,forward"))
     precondition(stale.wheel.isEmpty)
+    precondition(plain.wheel.count == 1)
     precondition(ticks.runs.count == 8)
     precondition(ticks.runs[0] == ticks.runs[1])
     precondition(Set(ticks.runs.dropFirst()).count == 7)

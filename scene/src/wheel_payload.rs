@@ -1,5 +1,5 @@
 //! Native wheel samples shared by worker admission and Contract delivery.
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 
 fn number(field: &str) -> Option<f64> {
     let n = field.parse::<f64>().ok()?;
@@ -100,12 +100,58 @@ struct WheelKind {
 
 /// All listeners for a physical tick share the same run and wheel settings.
 #[derive(Default)]
-pub struct WheelRun(Option<(u64, WheelKind)>);
+pub struct WheelRun {
+    key: Option<(u64, WheelKind)>,
+    listeners: Vec<(u32, u32)>,
+    limit: Option<usize>,
+}
 
 impl WheelRun {
+    /// Bound remembered identities even if a pending frame sees a succession
+    /// of different hit targets. A longer run waits for ordinary publication.
+    pub fn bounded(capacity: usize) -> Self {
+        Self { limit: Some(capacity), ..Self::default() }
+    }
+
     pub fn include(&mut self, request: u64, value: &str) -> Option<()> {
         let key = (request, WheelPayload::parse(value)?.repeatable()?);
-        (*self.0.get_or_insert(key) == key).then_some(())
+        (*self.key.get_or_insert(key) == key).then_some(())
+    }
+
+    /// A listener can differ from the scroll owner, but it cannot be replaced
+    /// between an executed tick and the queued tail that releases the refill.
+    pub fn follows(
+        &mut self,
+        scroll: &crate::Observation,
+        target: crate::Target,
+        kind: crate::NativeEvent,
+    ) -> bool {
+        if target.revision < scroll.revision
+            || (kind == crate::NativeEvent::Wheel && scroll.phase != crate::Phase::Changed as u32)
+        {
+            return false;
+        }
+        if target.node == scroll.node {
+            return target.generation == scroll.node_generation;
+        }
+        if let Some((_, generation)) = self.listeners.iter().find(|(node, _)| *node == target.node)
+        {
+            return *generation == target.generation;
+        }
+        if self.limit == Some(self.listeners.len()) {
+            return false;
+        }
+        self.listeners.push((target.node, target.generation));
+        true
+    }
+
+    /// A look ahead must not turn a queued sample into an executed one.
+    pub fn preview(&mut self, check: impl FnOnce(&mut Self) -> bool) -> bool {
+        let saved = (self.key, self.listeners.len());
+        let result = check(self);
+        self.key = saved.0;
+        self.listeners.truncate(saved.1);
+        result
     }
 }
 

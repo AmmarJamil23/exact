@@ -697,51 +697,10 @@ where
                 {
                     return Err(Verdict::AppRefused);
                 }
-                let allowed = matches!(
-                    kind,
-                    exact_scene::NativeEvent::Navigate
-                        | exact_scene::NativeEvent::Activate
-                        | exact_scene::NativeEvent::Close
-                        | exact_scene::NativeEvent::RequestClose
-                        | exact_scene::NativeEvent::Focus
-                        | exact_scene::NativeEvent::Blur
-                        | exact_scene::NativeEvent::Key
-                        | exact_scene::NativeEvent::HoverEnter
-                        | exact_scene::NativeEvent::HoverLeave
-                        | exact_scene::NativeEvent::SwipeRight
-                        | exact_scene::NativeEvent::SwipeLeft
-                        | exact_scene::NativeEvent::PointerDown
-                        | exact_scene::NativeEvent::PointerMove
-                        | exact_scene::NativeEvent::PointerUp
-                        | exact_scene::NativeEvent::Wheel
-                        | exact_scene::NativeEvent::HistorySwipe
-                        | exact_scene::NativeEvent::DetentRelease
-                        | exact_scene::NativeEvent::HeightRelease
-                        | exact_scene::NativeEvent::TransformRelease
-                        | exact_scene::NativeEvent::TransformGeometry
-                        | exact_scene::NativeEvent::DoubleTap
-                        | exact_scene::NativeEvent::LongPress
-                        | exact_scene::NativeEvent::Pan
-                        | exact_scene::NativeEvent::PanCancel
-                        | exact_scene::NativeEvent::PanRelease
-                        | exact_scene::NativeEvent::ReorderDrop
-                        | exact_scene::NativeEvent::Contextmenu
-                        | exact_scene::NativeEvent::DragStart
-                        | exact_scene::NativeEvent::DragEnd
-                        | exact_scene::NativeEvent::LocalDrop
-                        | exact_scene::NativeEvent::LocalDropPreviewed
-                        | exact_scene::NativeEvent::LocalEnter
-                        | exact_scene::NativeEvent::LocalOver
-                        | exact_scene::NativeEvent::LocalLeave
-                        | exact_scene::NativeEvent::ControlInput
-                        | exact_scene::NativeEvent::ControlChange
-                        | exact_scene::NativeEvent::Load
-                        | exact_scene::NativeEvent::ImageError
-                        | exact_scene::NativeEvent::Message
-                        | exact_scene::NativeEvent::Submit
-                        | exact_scene::NativeEvent::Refresh
-                ) || field_event(kind);
-                if revision != target.revision || generation != target.generation || !allowed {
+                if revision != target.revision
+                    || generation != target.generation
+                    || native_handler(kind).is_none()
+                {
                     return Err(Verdict::Dropped);
                 }
                 if self.navigable(target, kind).is_some() {
@@ -870,13 +829,51 @@ where
     }
 }
 
+/// Shown input admission and development diagnostics use the same exhaustive
+/// mapping. A size measurement has no handler and is admitted separately.
 #[cfg(exact_native)]
-fn field_event(_kind: exact_scene::NativeEvent) -> bool {
-    #[cfg(exact_canvas_field_events)]
-    return matches!(
-        _kind,
-        exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur
-    );
-    #[cfg(not(exact_canvas_field_events))]
-    false
+pub(super) fn native_handler(kind: exact_scene::NativeEvent) -> Option<EventKind> {
+    use exact_scene::NativeEvent;
+    Some(match kind {
+        NativeEvent::Activate => EventKind::Press,
+        NativeEvent::Close => EventKind::Close,
+        NativeEvent::RequestClose => EventKind::Cancel,
+        NativeEvent::Navigate => EventKind::Navigate,
+        NativeEvent::Key => EventKind::Key,
+        NativeEvent::HoverEnter | NativeEvent::HoverLeave => EventKind::Hover,
+        NativeEvent::PointerDown => EventKind::Pointerdown,
+        NativeEvent::PointerMove => EventKind::Pointermove,
+        NativeEvent::PointerUp => EventKind::Pointerup,
+        NativeEvent::Wheel => EventKind::Wheel,
+        NativeEvent::HistorySwipe => EventKind::Historyswipe,
+        NativeEvent::SwipeRight => EventKind::Swiperight,
+        NativeEvent::SwipeLeft => EventKind::Swipeleft,
+        NativeEvent::DetentRelease => EventKind::Detentrelease,
+        NativeEvent::HeightRelease => EventKind::Heightrelease,
+        NativeEvent::TransformRelease => EventKind::Transformrelease,
+        NativeEvent::TransformGeometry => EventKind::Transformgeometry,
+        NativeEvent::DoubleTap => EventKind::Dblclick,
+        NativeEvent::LongPress => EventKind::Longpress,
+        NativeEvent::Pan => EventKind::Pan,
+        NativeEvent::PanCancel => EventKind::Pancancel,
+        NativeEvent::PanRelease => EventKind::Panrelease,
+        NativeEvent::ReorderDrop => EventKind::Reorderdrop,
+        NativeEvent::Focus => EventKind::Focus,
+        NativeEvent::Blur => EventKind::Blur,
+        NativeEvent::Contextmenu => EventKind::Contextmenu,
+        NativeEvent::DragStart => EventKind::Dragstart,
+        NativeEvent::DragEnd => EventKind::Dragend,
+        NativeEvent::LocalDrop | NativeEvent::LocalDropPreviewed => EventKind::Drop,
+        NativeEvent::LocalEnter => EventKind::Dragenter,
+        NativeEvent::LocalOver => EventKind::Dragover,
+        NativeEvent::LocalLeave => EventKind::Dragleave,
+        NativeEvent::ControlInput => EventKind::Input,
+        NativeEvent::ControlChange => EventKind::Change,
+        NativeEvent::Load => EventKind::Load,
+        NativeEvent::ImageError => EventKind::Error,
+        NativeEvent::Message => EventKind::Message,
+        NativeEvent::IntrinsicSize => return None,
+        NativeEvent::Submit => EventKind::Submit,
+        NativeEvent::Refresh => EventKind::Refresh,
+    })
 }

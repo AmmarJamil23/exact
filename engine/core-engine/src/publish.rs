@@ -438,6 +438,8 @@ where
         self.view.last = Some(projection);
         self.freeze_revision(next.as_ref())?;
         self.receiver.retire(retired);
+        #[cfg(all(exact_native, exact_host_appkit))]
+        self.retire_swipe();
         Ok(next)
     }
 
