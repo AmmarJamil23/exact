@@ -157,3 +157,98 @@ fn seeded_desktop_roles_reuse_clears_stale_semantics() {
     native.apply(item, 0, &mut Default::default());
     assert!(!gtk4::test_accessible_has_state(&native.widget, expanded));
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_keyboard_focus_clears_pinned_controls_without_pulling_pointer_focus() {
+    let owner = directory()[0].target;
+    let (tx, _) = mpsc::channel();
+    let scroll = scroll::Scroll::new(owner, tx.clone());
+    scroll.apply(&Port {
+        extent: (320, 640),
+        hide_bars: true,
+        quiet: None,
+        rows: None,
+        snap: Default::default(),
+    });
+    let reserve = Button::with_label("Reserve");
+    reserve.set_size_request(148, 48);
+    let next = Button::with_label("Later");
+    let heading = Button::with_label("Agenda");
+    heading.set_size_request(192, 68);
+    scroll.content.put(&reserve, 48., 224.);
+    scroll.content.put(&next, 48., 320.);
+    scroll.content.put(&heading, 112., 0.);
+    scroll.pin(
+        heading.upcast_ref(),
+        Rect {
+            x: 112,
+            y: 0,
+            w: 192,
+            h: 68,
+        },
+        scroll::Sticky {
+            owner,
+            top: 0.,
+            travel: 420.,
+        },
+    );
+    let window = Window::builder()
+        .child(&scroll.window)
+        .default_width(320)
+        .default_height(174)
+        .build();
+    let _editors = native::Editors::watch(&window, tx);
+    window.present();
+    let axis = scroll.window.vadjustment();
+    let settle = || {
+        while glib::MainContext::default().iteration(false) {}
+        scroll.window.allocate(320, 174, -1, None);
+    };
+    let cover = || {
+        axis.set_value(210.);
+        settle();
+        assert_eq!(axis.value(), 210.);
+    };
+    next.grab_focus();
+    settle();
+    cover();
+    window.set_focus_visible(true);
+    reserve.grab_focus();
+    settle();
+    let bounds = || reserve.compute_bounds(&scroll.window).unwrap();
+    let bottom = || {
+        let b = heading.compute_bounds(&scroll.window).unwrap();
+        b.y() + b.height()
+    };
+    assert!(reserve.has_visible_focus());
+    assert!(
+        bounds().y() >= bottom() - 1.,
+        "focused button at {:?}, heading ends at {}",
+        bounds(),
+        bottom()
+    );
+    assert!(bounds().y() < bottom() + 2., "moved farther than needed");
+
+    // Scrolling away, changing focus again before idle, and clicking a
+    // partially covered control must leave the user's scroll position alone.
+    cover();
+    next.grab_focus();
+    reserve.grab_focus();
+    next.grab_focus();
+    settle();
+    assert_eq!(axis.value(), 210.);
+    window.set_focus_visible(false);
+    reserve.grab_focus();
+    settle();
+    assert_eq!(axis.value(), 210.);
+    // The first Tab after a click can show the focus ring on key release.
+    window.set_focus_visible(true);
+    settle();
+    assert!(bounds().y() >= bottom() - 1., "late keyboard indication");
+    cover();
+    heading.grab_focus();
+    settle();
+    assert_eq!(axis.value(), 210.);
+    window.close();
+}

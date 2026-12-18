@@ -87,6 +87,41 @@ pub(crate) fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<S
     boot_selected(plan, session_id, space, "/", 0.0, DYNAMIC)
 }
 
+#[test]
+fn mounted_handlers_keep_distinct_programs_across_slot_pages() {
+    use exact_plan::{EventKind, SlotsId};
+    let mut source = String::from(
+        r#"component App
+  state total = 0
+  action set(n: number)
+    total = n
+  action add(n: number)
+    total = total + n
+  view
+    column
+      button "Set" press=set(5) testId="set"
+"#,
+    );
+    for _ in 0..exact_core::slot::PAGE_SIZE {
+        source.push_str("      text \"gap\"\n");
+    }
+    source.push_str("      button \"Add\" press=add(total + 2) testId=\"add\"\n");
+    let plan = contract::compile(&source).unwrap();
+    let mut session = boot(&plan, 1, Constraints::new(20480, 40960)).unwrap();
+    let set = session.target("set").unwrap();
+    let add = session.target("add").unwrap();
+    assert!(add.slot - set.slot >= exact_core::slot::PAGE_SIZE as u32);
+    let stale = exact_core::SlotId {
+        generation: add.generation + 1,
+        ..add
+    };
+    assert_eq!(session.node_site(stale), None);
+    for (site, want) in [(set, 5.), (add, 12.), (add, 26.), (set, 5.)] {
+        session.dispatch(site, EventKind::Press, None).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(want)));
+    }
+}
+
 fn hello() -> Plan {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract");
     Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap()

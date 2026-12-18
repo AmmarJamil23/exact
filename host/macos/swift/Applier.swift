@@ -194,7 +194,6 @@ extension SessionView {
       addGlyphTextTouched(&set, revision)
       addVectorTouched(&set, revision, snapshot)
       includeMacOwners(&set, &placementSet, parent: snapshot.parent, node: snapshot.node)
-      // `O(changed)` incremental touched list — never scan `snapshot.all` (`LLP 1253.000` D1).
       // Inert is published on the ancestor, even when only its children have native views.
       if !inertRoots.isEmpty {
         set.formUnion(snapshot.subtree(inertRoots))
@@ -328,8 +327,9 @@ extension SessionView {
     }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
+    // Reparented subtrees can inherit new command eligibility without changing their own rows.
     syncAppMenuCommands(
-      self, snapshot, revision, whole: whole, changed: touched, removed: removed,
+      self, snapshot, revision, whole: whole, changed: touched.union(resnapRoots), removed: removed,
       reordered: !reorderedParents.isEmpty)
     if macosHasNavChrome {
       syncAppToolbarChrome(
@@ -637,7 +637,6 @@ extension SessionView {
         spacing: clampInfo.spacing, lineHeight: lh, clamp: effectiveClamp,
         ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace, paint: paint)
       linkText.paint = nil
-      linkText.hasAuthoredPaint = false
       linkText.pointerEventsNone = pointerNone
       linkText.isDisabled = disabled || inert
       linkText.isPressable = pressable
@@ -713,7 +712,6 @@ extension SessionView {
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       box.headerFace = MacHeaderFace()
       box.paint = paint
-      box.hasAuthoredPaint = paint != nil
       box.pointerEventsNone = pointerNone
       box.isDisabled = disabled || inert
       box.isPressable = pressable
