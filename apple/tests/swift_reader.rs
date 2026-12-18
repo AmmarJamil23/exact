@@ -17,7 +17,7 @@ type RowsOf = unsafe extern "C" fn(*const c_void, u32, *mut usize) -> *const c_v
 type Read = unsafe extern "C" fn(*const c_void, HeaderOf, RowsOf, *mut u8, usize) -> usize;
 
 /// The reader library, built into a directory of its own.
-fn reader() -> Read {
+fn reader_fns() -> (Read, Read) {
     let dir = std::env::temp_dir().join(format!("exact-swift-reader-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("Scene.h"), C_HEADER).unwrap();
@@ -47,16 +47,25 @@ fn reader() -> Read {
         String::from_utf8_lossy(&out.stderr)
     );
     let library = CString::new(path(&library)).unwrap();
-    let name = CString::new("exact_read_revision").unwrap();
-    // SAFETY: the library was just built from the sources above and exports this symbol with
+    let read_name = CString::new("exact_read_revision").unwrap();
+    let parity_name = CString::new("exact_check_revision_parity").unwrap();
+    // SAFETY: the library was just built from the sources above and exports these symbols with
     // the signature `Read` names.
     unsafe {
         let handle = dlopen(library.as_ptr(), 2);
         assert!(!handle.is_null(), "the reader library loads");
-        let read = dlsym(handle, name.as_ptr());
+        let read = dlsym(handle, read_name.as_ptr());
+        let parity = dlsym(handle, parity_name.as_ptr());
         assert!(!read.is_null(), "the reader exports exact_read_revision");
+        assert!(
+            !parity.is_null(),
+            "the reader exports exact_check_revision_parity"
+        );
         fs::remove_dir_all(&dir).unwrap();
-        std::mem::transmute::<*mut c_void, Read>(read)
+        (
+            std::mem::transmute::<*mut c_void, Read>(read),
+            std::mem::transmute::<*mut c_void, Read>(parity),
+        )
     }
 }
 
@@ -114,9 +123,10 @@ fn tables(with_three: bool, text: &str) -> Tables {
 
 #[test]
 fn a_swift_reader_walks_a_tree_and_reads_a_removal() {
-    let (reader, mut producer) = (reader(), Producer::new(1, 1).unwrap());
+    let ((reader, parity), mut producer) = (reader_fns(), Producer::new(1, 1).unwrap());
     let whole = producer.next(tables(true, "deep")).unwrap().unwrap();
     assert_eq!(read(reader, &whole), "1 \n  2 \n    4 deep\n  3 ");
+    assert_eq!(read(parity, &whole), "ok presented=1 raising=0");
     producer
         .acknowledge(&Acknowledgement::new(1, 1, 1))
         .unwrap();
@@ -128,4 +138,49 @@ fn a_swift_reader_walks_a_tree_and_reads_a_removal() {
             3u64 | 1 << 32
         )
     );
+    assert_eq!(read(parity, &change), "ok presented=0 raising=0");
+    producer
+        .acknowledge(&Acknowledgement::new(1, 2, 1))
+        .unwrap();
+
+    // Single raising table upsert (1-bit fast path): Paint on node 2.
+    let mut painted = tables(false, "deep");
+    painted.sides.paints.insert(
+        2,
+        (
+            Paint {
+                node: 2,
+                background_light: 0x1122_33ff,
+                ..Paint::default()
+            },
+            String::new(),
+        ),
+    );
+    let paint_delta = producer.next(painted.clone()).unwrap().unwrap();
+    assert_eq!(read(parity, &paint_delta), "ok presented=1 raising=1");
+    assert_eq!(paint_delta.raising(), vec![2]);
+    producer
+        .acknowledge(&Acknowledgement::new(1, paint_delta.header.revision, 1))
+        .unwrap();
+
+    // Multi-table upsert (Text + PaintOrder + Paint removal).
+    painted.sides.paints.remove(&2);
+    painted
+        .sides
+        .texts
+        .insert(4, (Text::new(4), "updated".into()));
+    painted.sides.stacking.insert(
+        2,
+        (
+            PaintOrder {
+                node: 2,
+                rank: 4,
+                isolated: 0,
+                policy: 0,
+            },
+            String::new(),
+        ),
+    );
+    let multi = producer.next(painted).unwrap().unwrap();
+    assert_eq!(read(parity, &multi), "ok presented=2 raising=2");
 }

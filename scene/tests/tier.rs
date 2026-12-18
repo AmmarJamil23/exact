@@ -264,3 +264,27 @@ fn seeded_a_tier_that_ignores_paint_order_leaves_z_index_box_viewless() {
     // Seed: reading only Kind::tier ignores PaintOrder and returns Tier::Nothing.
     assert_eq!(Kind::Box.tier(Host::Uikit, 0), Tier::Nothing);
 }
+
+#[test]
+fn swift_codegen_emits_table_mask_tier_fast_paths_and_switch_control() {
+    for swift in [SWIFT, TYPOGRAPHY_SWIFT] {
+        assert!(swift.contains("var tableMask: UInt64 { get }"));
+        assert!(swift.contains("func sceneTableMask(_ tables: UInt64) -> UInt64"));
+        assert!(swift.contains("func sceneLiveTables(_ header: UnsafePointer<ExactSceneHeader>)"));
+        assert!(swift.contains("func sceneApplyHiddenRoots<R: SceneRevision>("));
+        assert!(swift.contains("func tier(activeTables: UInt64, row:"));
+        assert!(swift.contains("static let authoredBit: UInt64 ="));
+        assert!(swift.contains("static let advisoryTitleBit: UInt64 ="));
+        assert!(swift.contains("static let contextMenuBit: UInt64 ="));
+        assert!(swift.contains("static let pointerTargetBit: UInt64 ="));
+        assert!(swift.contains("guard count > 0 else { return \"\" }"));
+    }
+    assert!(
+        ACCESSIBILITY_SWIFT.contains("var control: Bool { switch self { case "),
+        "SceneRole.control must compile as a switch without array allocation"
+    );
+    assert!(
+        !ACCESSIBILITY_SWIFT.contains("].contains(self)"),
+        "SceneRole.control must not allocate an array per lookup"
+    );
+}
