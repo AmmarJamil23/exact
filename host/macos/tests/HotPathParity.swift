@@ -523,10 +523,8 @@ final class SessionView: NSView {
   func flushPendingFocusOut() {}
   func performAccessiblePress(_ id: UInt32, mouse: NSEvent? = nil) -> Bool { false }
   func sequentialKeyView(_ id: UInt32, kind: UInt32) -> NSView? { views[id] }
-  func focusMacNodeById(_ id: UInt32, notifyEngine: Bool) -> Bool {
-    guard let view = views[id], view.acceptsFirstResponder else { return false }
-    return window?.makeFirstResponder(view) == true
-  }
+  func activeFocusedMacNodeId() -> UInt32? { nil }
+  func deliverMacNodeFocus(_ id: UInt32, focused: Bool) {}
   func restoreRootResponder() {}
   func presentRefusal(_ msg: String) { preconditionFailure(msg) }
   func refreshPointerTarget() {}
@@ -676,6 +674,10 @@ func configureMacFormControlView(
   _ d: Bool, _ i: Bool, _ idStr: String?
 ) -> Bool { false }
 func macFocusTargetView(_ v: NSView) -> NSView { v }
+func macTabKeyView(_ v: NSView?) -> NSView? { nil }
+@MainActor func macInputWindow(_ host: SessionView) -> NSWindow? { host.window }
+func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }
+func focusAppSearchField(_ host: SessionView, _ id: UInt32, _ notify: Bool) -> Bool? { nil }
 func snapshotTextStyleExtra(_ r: ExactSceneTextStyle) -> MacTextStyleExtra { MacTextStyleExtra() }
 func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { false }
 @MainActor func configureMacScrollView(
