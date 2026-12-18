@@ -438,14 +438,6 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
 typealias ViewportScrollBase = UIScrollView
 struct ReorderClearance: Equatable { let edges: UIEdgeInsets }
 final class SessionView: UIView {
-  // This controller owns a fold region and never presents a navigation sheet.
-  struct Sheets {
-    let navigation = [UInt32: UINavigationController]()
-    let dismissalOwners = [UInt32: (UInt64, UInt32, UInt32)]()
-    func group(of nav: UINavigationController) -> UInt32? { nil }
-  }
-  let modals = Sheets()
-  func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {}
   var observed: CGRect?
   var scrollInsets = ViewportScrollInsets()
   var policy: ViewportScrollInsets.Policy?
@@ -459,6 +451,14 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var snapshot: ProbeSnapshot? = ProbeSnapshot()
   var entryByNode: [UInt32: ProbeEntry] = [7: ProbeEntry()]
+  // This controller owns a fold region and never presents a navigation sheet.
+  struct Sheets {
+    let navigation = [UInt32: UINavigationController]()
+    let dismissalOwners = [UInt32: (UInt64, UInt32, UInt32)]()
+    func group(of nav: UINavigationController) -> UInt32? { nil }
+  }
+  let modals = Sheets()
+  func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {}
   var controllers: [UInt64: UIViewController] = [:]
   var top: CGFloat = 106
   func accessibleContent(_ id: UInt32?) -> [Any] { [] }
