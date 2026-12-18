@@ -45,8 +45,8 @@ pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
     guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
-    parse_scalar_open, solvers, themed_line_height, BoundStyle, Declaration, GridLink, LineHeights,
-    StyleLink, StyleUnit, SCALAR_STYLES,
+    parse_scalar_open, parse_scalar_open_with, solvers, themed_line_height, BoundStyle,
+    Declaration, GridLink, LineHeights, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -89,9 +89,9 @@ pub use exact_scroll_placement::{
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
-    geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,
-    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
+    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
+    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -137,7 +137,7 @@ pub use links::{
     HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS,
     MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS,
     REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL,
-    STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -329,6 +329,15 @@ impl Links {
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         move |key| {
+            // Only the authored runner installs UIKIT_TEST. A native presenter
+            // still needs its own source of resize events.
+            #[cfg(not(exact_native))]
+            if host == AdmissionHost::UIKit
+                && key == "handlers.event.resize"
+                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
