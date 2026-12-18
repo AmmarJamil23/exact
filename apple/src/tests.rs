@@ -1371,4 +1371,22 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
     assert!(core::ptr::eq(bytes, BUNDLE));
     assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
     assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
+    assert!(core::ptr::eq(&*BootBytes::from(BUNDLE), BUNDLE));
+    for input in [&BUNDLE[..BUNDLE.len() - 1], &BUNDLE.to_vec()] {
+        let plan = BootBytes::from(input);
+        assert_eq!(&*plan, input);
+        assert_ne!(plan.as_ptr(), input.as_ptr());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_large_transient_plans_use_a_private_mapping() {
+    use crate::boot_bytes::Storage;
+    let input = vec![42; 1024 * 1024];
+    let small = BootBytes::from(&input[..input.len() - 1]);
+    assert!(matches!(small.0, Storage::Heap(_)));
+    let large = BootBytes::from(input.as_slice());
+    assert!(matches!(large.0, Storage::Mapped(..)));
+    assert_eq!(&*large, input);
 }

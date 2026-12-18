@@ -3,6 +3,9 @@
 #[cfg(all(exact_core_product, exact_apple_canvas))]
 compile_error!("exact_core_product does not admit exact_apple_canvas");
 extern crate alloc;
+mod boot_bytes;
+#[doc(hidden)]
+pub use boot_bytes::BootBytes;
 #[cfg(feature = "clipboard-writer")]
 extern crate exact_pkg_clipboard;
 #[cfg(exact_core_no_std)]
@@ -160,17 +163,6 @@ impl<E: Engine> SessionState<E> {
 
     #[doc(hidden)]
     pub fn prepare_with_url(engine: E, open_url: Option<&str>) -> Result<Self, String> {
-        #[cfg(not(exact_core_no_std))]
-        let clock_origin = {
-            #[cfg(feature = "ibex-carrier")]
-            {
-                Some(std::time::Instant::now())
-            }
-            #[cfg(not(feature = "ibex-carrier"))]
-            {
-                None
-            }
-        };
         let mut engine: SessionLoader<E> =
             Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
                 engine.next_turn_index() as usize
@@ -178,25 +170,13 @@ impl<E: Engine> SessionState<E> {
         if let Some(url) = open_url {
             engine.open(url).map_err(|e| format!("{e:?}"))?;
         }
-        Ok(Self {
-            engine: Some(engine),
-            error: String::new(),
-            #[cfg(not(exact_core_no_std))]
-            carried: BTreeMap::new(),
-            #[cfg(feature = "app-modules")]
-            modules: None,
-            #[cfg(not(exact_core_no_std))]
-            window_io: window::WindowIo::default(),
-            #[cfg(not(exact_core_no_std))]
-            clock_origin,
-            #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
-            uptime_at_zero: None,
-            output: String::new(),
-            settle: |_| {},
-            turns: TurnRetention::Forgetting,
-            #[cfg(exact_apple_canvas)]
-            canvas: None,
-        })
+        let mut session = Self::failed(String::new());
+        session.engine = Some(engine);
+        #[cfg(all(feature = "ibex-carrier", not(exact_core_no_std)))]
+        {
+            session.clock_origin = Some(std::time::Instant::now());
+        }
+        Ok(session)
     }
 
     #[doc(hidden)]
