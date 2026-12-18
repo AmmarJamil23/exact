@@ -117,7 +117,7 @@ fn a_lowering_that_reaches_untouched_apps_moves_the_pinned_plan_bytes() {
     let pinned = include_str!("fixtures/plan-bytes.txt");
     assert_eq!(corpus_rows(&|_| {}), pinned, "the unseeded corpus");
     let early = corpus_rows(&|plan| {
-        for slot in &mut plan.slots {
+        for slot in plan.slots.to_mut() {
             slot.late = false;
         }
     });

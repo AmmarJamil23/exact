@@ -1,0 +1,412 @@
+//! Zero-copy mapped lending for fixed-width plan tables: allocation bounds,
+//! value parity with owned decoding, identical error precedence on malformed
+//! and truncated wire bytes, and copy-on-write detachment on edit.
+
+use exact_plan::asm::Asm;
+use exact_plan::builder::PlanBuilder;
+use exact_plan::input::PlanInput;
+use exact_plan::table_id::ALL_MASK;
+use exact_plan::{
+    ActionsId, ArgsId, ArmsId, BindingKind, BindingsRow, ComponentDefFramesId, ComponentDefsId,
+    ComponentSlotsId, ComponentSlotsRow, ComponentUseActionsId, ComponentUseFramesId,
+    ComponentUsesId, ComponentUsesRow, DerivesId, EventKind, HandlersId, LooksId, NodesId,
+    ParamsId, Plan, PlanError, RegionKind, RegionsId, SlotsId, SlotsRange, TypeKind, Value,
+    WritesId,
+};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+struct CountingAlloc;
+
+thread_local! {
+    static THRESHOLD: Cell<usize> = const { Cell::new(0) };
+    static LARGE_BYTES: Cell<usize> = const { Cell::new(0) };
+    static LARGE_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        THRESHOLD.with(|t| {
+            let min = t.get();
+            if min != 0 && layout.size() >= min {
+                LARGE_BYTES.with(|b| b.set(b.get() + layout.size()));
+                LARGE_COUNT.with(|c| c.set(c.get() + 1));
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
+
+fn build_populated_plan(scale: usize) -> Plan {
+    let mut b = PlanBuilder::new(0x1234, 0x5678);
+    let num = b.primitive(TypeKind::Number);
+    let str_ty = b.primitive(TypeKind::String);
+    let bool_ty = b.primitive(TypeKind::Bool);
+    let list_num = b.list(num);
+
+    let c_true = b.constant(&Value::Bool(true));
+    let c_zero = b.constant(&Value::Number(0.0));
+    let c_unit = b.constant(&Value::Unit);
+    let c_list = {
+        let mut a = Asm::new();
+        a.number(1.0).list(1);
+        b.code(a)
+    };
+    let c_key = {
+        let mut a = Asm::new();
+        a.load_item(0);
+        b.code(a)
+    };
+
+    let mut slots = Vec::with_capacity(scale);
+    for i in 0..scale {
+        let s = b.slot(&format!("s{i}"), num, c_zero);
+        if i % 3 == 0 {
+            b.set_slot_persist(s, true);
+        }
+        slots.push(s);
+    }
+
+    let mut derives = Vec::with_capacity(scale);
+    for i in 0..scale {
+        let d = b.derive(&format!("d{i}"), num, c_zero);
+        if i % 2 == 1 {
+            b.set_derive_unsettled(d, None);
+        }
+        derives.push(d);
+    }
+
+    let mut resources = Vec::with_capacity(8);
+    for i in 0..8 {
+        let r = b.resource(&format!("r{i}"), "src", &[c_zero], str_ty, None);
+        if i % 2 == 0 {
+            b.set_resource_transient(r);
+        }
+        resources.push(r);
+    }
+
+    let mut actions = Vec::with_capacity(scale);
+    for i in 0..scale {
+        let a = b.action(
+            &format!("a{i}"),
+            &[("p", num)],
+            &[slots[i % slots.len()]],
+            c_unit,
+        );
+        actions.push(a);
+    }
+
+    let root = b.node(0, None, None, 0, &[], &[], None);
+    let events = [
+        EventKind::Press,
+        EventKind::Change,
+        EventKind::Input,
+        EventKind::Focus,
+        EventKind::Blur,
+    ];
+    let binding = BindingsRow {
+        kind: BindingKind::Prop,
+        id: 1,
+        expr: c_true,
+        written: true,
+    };
+
+    let mut first_arm = None;
+    for i in 0..scale {
+        let (kind, subj, key, arm_count) = match i % 3 {
+            0 => (RegionKind::When, c_true, c_unit, 2),
+            1 => (RegionKind::Each, c_list, c_key, 1),
+            _ => (RegionKind::Match, c_true, c_unit, 2),
+        };
+        let (_, arms) = b.region(kind, Some(root), None, i as u32, subj, key, arm_count);
+        if first_arm.is_none() {
+            first_arm = Some(arms[0]);
+        }
+        let ev = events[i % events.len()];
+        let act = actions[i % actions.len()];
+        let node = b.node(
+            1,
+            None,
+            Some(arms[0]),
+            i as u32,
+            &[binding],
+            &[(ev, act, &[c_zero, c_true])],
+            None,
+        );
+        b.set_looks(node, &[(1, vec![binding])]);
+    }
+
+    // Populate component extension tables.
+    let (_, def_arms) = b.region(RegionKind::Each, None, None, 0, c_unit, c_unit, 1);
+    let def_arm = def_arms[0];
+    let local_slot = b.slot("local", bool_ty, c_true);
+    b.set_slot_owner(local_slot, def_arm);
+    let prop_derive = b.derive("prop", list_num, c_list);
+    b.set_derive_unsettled(prop_derive, Some(def_arm));
+    let def_id = b.component_def(
+        "Card",
+        def_arm,
+        exact_plan::DerivesRange {
+            start: prop_derive.0,
+            len: 1,
+        },
+    );
+    let act_prop = b.action("onTap", &[], &[], c_unit);
+    b.component_def_frame(
+        def_id,
+        SlotsRange {
+            start: local_slot.0,
+            len: 1,
+        },
+        exact_plan::ActionsRange {
+            start: act_prop.0,
+            len: 1,
+        },
+    );
+    b.component_slot(ComponentSlotsRow {
+        def: def_id,
+        parent: None,
+        arm: Some(def_arm),
+        order: 0,
+    });
+    for i in 0..(scale / 2 + 1) {
+        let (_, fill_arms) = b.region(RegionKind::Each, None, None, 0, c_unit, c_unit, 1);
+        let use_id = b.component_use(
+            ComponentUsesRow {
+                def: def_id,
+                parent: Some(root),
+                arm: None,
+                order: (scale + i) as u32,
+                args: exact_plan::ArgsRange::default(),
+            },
+            &[c_list],
+        );
+        b.component_use_frame(use_id, &[(actions[0], &[c_zero])], Some(fill_arms[0]));
+    }
+
+    b.finish().unwrap()
+}
+
+fn assert_all_lent_tables_lent(p: &Plan, expect_bindings_lent: bool) {
+    assert_eq!(p.bindings.is_lent(), expect_bindings_lent);
+    assert!(p.nodes.is_lent());
+    assert!(p.derives.is_lent());
+    assert!(p.regions.is_lent());
+    assert!(p.arms.is_lent());
+    assert!(p.args.is_lent());
+    assert!(p.actions.is_lent());
+    assert!(p.handlers.is_lent());
+    assert!(p.slots.is_lent());
+    assert!(p.component_uses.is_lent());
+    assert!(p.writes.is_lent());
+    assert!(p.params.is_lent());
+    assert!(p.looks.is_lent());
+    assert!(p.component_defs.is_lent());
+    assert!(p.component_use_actions.is_lent());
+    assert!(p.component_use_frames.is_lent());
+    assert!(p.component_def_frames.is_lent());
+    assert!(p.component_slots.is_lent());
+}
+
+fn assert_all_lent_tables_owned(p: &Plan) {
+    assert!(!p.bindings.is_lent());
+    assert!(!p.nodes.is_lent());
+    assert!(!p.derives.is_lent());
+    assert!(!p.regions.is_lent());
+    assert!(!p.arms.is_lent());
+    assert!(!p.args.is_lent());
+    assert!(!p.actions.is_lent());
+    assert!(!p.handlers.is_lent());
+    assert!(!p.slots.is_lent());
+    assert!(!p.component_uses.is_lent());
+    assert!(!p.writes.is_lent());
+    assert!(!p.params.is_lent());
+    assert!(!p.looks.is_lent());
+    assert!(!p.component_defs.is_lent());
+    assert!(!p.component_use_actions.is_lent());
+    assert!(!p.component_use_frames.is_lent());
+    assert!(!p.component_def_frames.is_lent());
+    assert!(!p.component_slots.is_lent());
+}
+
+#[test]
+fn mapped_decode_lends_fixed_width_tables_without_allocating_table_vecs() {
+    let plan = build_populated_plan(2048);
+    let bytes: &'static [u8] = plan.encode().leak();
+
+    // Every big table is >= 40 KiB; threshold of 32 KiB catches any owned Vec allocation
+    // for derives (57 KiB), regions (98 KiB), nodes (67 KiB), actions (57 KiB),
+    // handlers (32 KiB+), slots (57 KiB), or component_uses (32 KiB+).
+    THRESHOLD.with(|t| t.set(32 * 1024));
+    LARGE_BYTES.with(|b| b.set(0));
+    LARGE_COUNT.with(|c| c.set(0));
+    let mapped_input = PlanInput::decode_mapped::<ALL_MASK>(bytes).unwrap();
+    let large_bytes = LARGE_BYTES.with(Cell::get);
+    let large_count = LARGE_COUNT.with(Cell::get);
+    THRESHOLD.with(|t| t.set(0));
+
+    let mapped = mapped_input.plan();
+    let owned_input = PlanInput::decode::<ALL_MASK>(bytes).unwrap();
+    let owned = owned_input.plan();
+    let static_plan = Plan::decode_static(bytes).unwrap();
+
+    // Only string ends / validation scratch (if any) may allocate; zero table Vecs are allocated.
+    // Specifically, strings ends is ~8 KiB (< 32 KiB), bindings has ~2048 rows (< 4096 -> ~24 KiB < 32 KiB),
+    // and depth scratch in validate_site_depth is (2049 + 3075) * 4 B = ~20 KiB (< 32 KiB).
+    assert_eq!(
+        (large_count, large_bytes),
+        (0, 0),
+        "decode_mapped allocated {large_count} large buffers totaling {large_bytes} B"
+    );
+
+    assert_all_lent_tables_lent(mapped, false);
+    assert_all_lent_tables_lent(&static_plan, true);
+    assert_all_lent_tables_owned(owned);
+
+    // Full structural equality and canonical Format-7 round-trip.
+    assert_eq!(**mapped, **owned);
+    assert_eq!(*mapped.as_ref(), static_plan);
+    assert_eq!(mapped.encode(), bytes);
+    assert_eq!(owned.encode(), bytes);
+    assert_eq!(static_plan.encode(), bytes);
+    assert_eq!(mapped.structure(), owned.structure());
+
+    // Verify random access, reverse iteration, nth, and singular accessors on every lent table.
+    assert_eq!(mapped.node(NodesId(17)), owned.node(NodesId(17)));
+    assert_eq!(mapped.derive(DerivesId(17)), owned.derive(DerivesId(17)));
+    assert_eq!(mapped.region(RegionsId(17)), owned.region(RegionsId(17)));
+    assert_eq!(mapped.arm(ArmsId(17)), owned.arm(ArmsId(17)));
+    assert_eq!(mapped.arg(ArgsId(1)), owned.arg(ArgsId(1)));
+    assert_eq!(mapped.action(ActionsId(17)), owned.action(ActionsId(17)));
+    assert_eq!(
+        mapped.handler(HandlersId(17)),
+        owned.handler(HandlersId(17))
+    );
+    assert_eq!(mapped.slot(SlotsId(17)), owned.slot(SlotsId(17)));
+    assert_eq!(
+        mapped.component_use(ComponentUsesId(17)),
+        owned.component_use(ComponentUsesId(17))
+    );
+    assert_eq!(mapped.write(WritesId(17)), owned.write(WritesId(17)));
+    assert_eq!(mapped.param(ParamsId(0)), owned.param(ParamsId(0)));
+    assert_eq!(mapped.look(LooksId(17)), owned.look(LooksId(17)));
+    assert_eq!(
+        mapped.component_def(ComponentDefsId(0)),
+        owned.component_def(ComponentDefsId(0))
+    );
+    assert_eq!(
+        mapped.component_use_action(ComponentUseActionsId(0)),
+        owned.component_use_action(ComponentUseActionsId(0))
+    );
+    assert_eq!(
+        mapped.component_use_frame(ComponentUseFramesId(0)),
+        owned.component_use_frame(ComponentUseFramesId(0))
+    );
+    assert_eq!(
+        mapped.component_def_frame(ComponentDefFramesId(0)),
+        owned.component_def_frame(ComponentDefFramesId(0))
+    );
+    assert_eq!(
+        mapped.component_slot(ComponentSlotsId(0)),
+        owned.component_slot(ComponentSlotsId(0))
+    );
+
+    assert!(mapped.derives.iter().rev().eq(owned.derives.iter().rev()));
+    assert!(mapped.regions.iter().rev().eq(owned.regions.iter().rev()));
+    assert_eq!(
+        mapped.handlers.iter().nth(500),
+        owned.handlers.iter().nth(500)
+    );
+    assert_eq!(mapped.derives.get(mapped.derives.len()), None);
+    assert_eq!(mapped.regions.get(usize::MAX), None);
+
+    // Copy-on-write mutation detaches only the edited table.
+    let mut edited = (**mapped).clone();
+    assert!(edited.derives.is_lent() && edited.regions.is_lent());
+    edited.derives.to_mut()[0].unsettled = !edited.derives.at(0).unsettled;
+    assert!(!edited.derives.is_lent());
+    assert!(edited.regions.is_lent());
+    assert!(mapped.derives.is_lent());
+    assert_ne!(edited.derive(DerivesId(0)), mapped.derive(DerivesId(0)));
+    assert_eq!(Plan::decode(&edited.encode()).unwrap(), edited);
+}
+
+#[test]
+fn mapped_and_owned_decoders_agree_on_every_truncation_and_corrupt_lent_row() {
+    let plan = build_populated_plan(8);
+    let bytes: &'static [u8] = plan.encode().leak();
+
+    // Every single byte prefix produces the exact same PlanError.
+    for end in 0..bytes.len() {
+        let owned_err = PlanInput::decode::<ALL_MASK>(&bytes[..end]).err().unwrap();
+        assert_eq!(
+            PlanInput::decode_mapped::<ALL_MASK>(&bytes[..end]).err(),
+            Some(owned_err.clone()),
+            "mapped mismatch at truncation offset {end}"
+        );
+        assert_eq!(
+            Plan::decode_static(&bytes[..end]).err(),
+            Some(owned_err),
+            "static mismatch at truncation offset {end}"
+        );
+    }
+
+    // Flip discriminant / bool fields in derives, regions, handlers, slots
+    // and check both full-length and truncated-after-corruption error parity.
+    let mut alt = plan.clone();
+    alt.derives.to_mut()[1].unsettled = !alt.derives.at(1).unsettled;
+    alt.regions.to_mut()[1].kind = RegionKind::Match;
+    alt.handlers.to_mut()[1].event = EventKind::Submit;
+    alt.slots.to_mut()[1].persist = !alt.slots.at(1).persist;
+    let alt_bytes = alt.encode();
+    let diff_positions: Vec<usize> = bytes
+        .iter()
+        .zip(&alt_bytes)
+        .enumerate()
+        .filter_map(|(i, (a, b))| (a != b).then_some(i))
+        .collect();
+    assert!(diff_positions.len() >= 4);
+
+    for at in diff_positions {
+        let mut bad = bytes.to_vec();
+        bad[at] = 0xfe;
+        let leaked: &'static [u8] = bad.clone().leak();
+        let owned_err = PlanInput::decode::<ALL_MASK>(&bad).err().unwrap();
+        assert!(
+            matches!(owned_err, PlanError::UnknownEnum { .. }),
+            "expected UnknownEnum at {at}, got {owned_err:?}"
+        );
+        assert_eq!(
+            PlanInput::decode_mapped::<ALL_MASK>(leaked).err(),
+            Some(owned_err.clone()),
+            "mapped mismatch for corrupt discriminant at {at}"
+        );
+        assert_eq!(
+            Plan::decode_static(leaked).err(),
+            Some(owned_err.clone()),
+            "static mismatch for corrupt discriminant at {at}"
+        );
+
+        // Truncate right after the corrupted byte: earlier UnknownEnum must still beat Truncated.
+        let cut = (at + 1).min(leaked.len() - 1);
+        let trunc_owned = PlanInput::decode::<ALL_MASK>(&leaked[..cut]).err().unwrap();
+        assert_eq!(
+            PlanInput::decode_mapped::<ALL_MASK>(&leaked[..cut]).err(),
+            Some(trunc_owned.clone()),
+            "mapped truncation-after-corrupt mismatch at {at}"
+        );
+        assert_eq!(
+            Plan::decode_static(&leaked[..cut]).err(),
+            Some(trunc_owned),
+            "static truncation-after-corrupt mismatch at {at}"
+        );
+    }
+}

@@ -36,6 +36,13 @@ mod rows {
         }
     }
 
+    impl<R> From<Vec<R>> for Rows<R> {
+        #[inline]
+        fn from(rows: Vec<R>) -> Self {
+            Self { storage: Storage::Owned(rows) }
+        }
+    }
+
     // Build the dictionary directly. Allocating the full table first can
     // leave its dirty pages in the allocator even after it is freed.
     pub(super) struct Bindings {
@@ -150,6 +157,10 @@ mod rows {
     }
 
     impl<R: Row> Rows<R> {
+        pub(super) fn owned(rows: Vec<R>) -> Self {
+            Self { storage: Storage::Owned(rows) }
+        }
+
         // Only the validating decoder may lend bytes to a table.
         pub(super) fn lent(bytes: &'static [u8]) -> Self {
             Self { storage: Storage::Encoded(Cow::Borrowed(bytes)) }
@@ -157,6 +168,14 @@ mod rows {
 
         pub(super) fn copied(bytes: &[u8]) -> Self {
             Self { storage: Storage::Encoded(Cow::Owned(bytes.to_vec())) }
+        }
+
+        #[inline]
+        pub(super) fn encoded_bytes(&self) -> Option<&[u8]> {
+            match &self.storage {
+                Storage::Encoded(bytes) => Some(bytes),
+                _ => None,
+            }
         }
 
         /// Number of rows.
@@ -186,6 +205,26 @@ mod rows {
                     bytes.get(start..start.checked_add(R::WIDTH)?).map(R::read)
                 }
             }
+        }
+
+        /// Read one row by index, panicking if out of bounds.
+        #[inline]
+        pub fn at(&self, i: usize) -> R {
+            self.get(i).unwrap_or_else(|| {
+                panic!("row index {i} out of bounds for length {}", self.len())
+            })
+        }
+
+        /// First row, if any.
+        #[inline]
+        pub fn first(&self) -> Option<R> {
+            self.get(0)
+        }
+
+        /// Last row, if any.
+        #[inline]
+        pub fn last(&self) -> Option<R> {
+            self.len().checked_sub(1).and_then(|i| self.get(i))
         }
 
         /// Read rows in table order.
@@ -235,6 +274,25 @@ mod rows {
             }
         }
         #[inline]
+        fn nth(&mut self, n: usize) -> Option<R> {
+            match self {
+                RowsIter::Owned(rows) => rows.nth(n).copied(),
+                RowsIter::Lent(rows) => rows.nth(n).map(R::read),
+                RowsIter::Indexed(rows, ids) => ids.nth(n).map(|&id| rows[id as usize]),
+            }
+        }
+        #[inline]
+        fn fold<B, F>(self, init: B, mut f: F) -> B
+        where
+            F: FnMut(B, R) -> B,
+        {
+            match self {
+                RowsIter::Owned(rows) => rows.copied().fold(init, f),
+                RowsIter::Lent(rows) => rows.fold(init, |acc, b| f(acc, R::read(b))),
+                RowsIter::Indexed(rows, ids) => ids.fold(init, |acc, &id| f(acc, rows[id as usize])),
+            }
+        }
+        #[inline]
         fn size_hint(&self) -> (usize, Option<usize>) {
             match self {
                 RowsIter::Owned(rows) => rows.size_hint(),
@@ -256,6 +314,15 @@ mod rows {
     }
 
     impl<R: Row> ExactSizeIterator for RowsIter<'_, R> {}
+
+    impl<'a, R: Row> IntoIterator for &'a Rows<R> {
+        type Item = R;
+        type IntoIter = RowsIter<'a, R>;
+        #[inline]
+        fn into_iter(self) -> Self::IntoIter {
+            self.iter()
+        }
+    }
 
     impl<R: Row + core::fmt::Debug> core::fmt::Debug for Rows<R> {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

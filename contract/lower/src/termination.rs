@@ -279,7 +279,7 @@ impl<'a> Pass<'a> {
         let panels = inputs::carried_panels(plan, &mut pass.graph);
         for (i, row) in plan.slots.iter().enumerate() {
             let id = SlotsId(i as u32);
-            let external = Self::external_slot(plan, id, row, &panels);
+            let external = Self::external_slot(plan, id, &row, &panels);
             let input = external.unwrap_or(Input::Slot(id));
             let value = pass.unknown(Form::Typed(row.ty), input);
             if let Some(owner) = row
@@ -335,7 +335,7 @@ impl<'a> Pass<'a> {
             .enumerate()
             .filter(|(_, row)| row.owner.is_none())
         {
-            self.read_derive(i, row);
+            self.read_derive(i, &row);
         }
         self.render();
         self.requests();
@@ -346,7 +346,7 @@ impl<'a> Pass<'a> {
             .enumerate()
             .filter(|(_, row)| row.owner.is_some())
         {
-            self.read_derive(i, row);
+            self.read_derive(i, &row);
         }
         for (i, _) in plan.actions.iter().enumerate() {
             let action = ActionsId(i as u32);
@@ -814,7 +814,7 @@ impl<'a> Pass<'a> {
             let mut scope = Scope::default();
             let mut steps = ZERO;
             let mut instances = ONE;
-            if let Some((subject, key)) = plan.resource_each(row) {
+            if let Some((subject, key)) = plan.resource_each(&row) {
                 for arg in row.each.iter().take(2) {
                     self.visit_body(Kind::Argument, arg.0);
                 }

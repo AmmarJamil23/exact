@@ -1111,7 +1111,7 @@ component Leaf
     assert_eq!(text_of(&r, "last"), "Panel a");
     // Even a sibling that passes no captures supplies the binding scope.
     let idle = contract::compile(&src.replace("press=go", "press=idle")).unwrap();
-    assert_eq!(idle.handlers[0].args.len, 0);
+    assert_eq!(idle.handlers.at(0).args.len, 0);
     let forwarded = src.replace(
         "    button \"Go\" press=go testId=\"go\"",
         r#"    Button(run=idle)
@@ -1124,7 +1124,7 @@ component Button
     button "Go" press=invoke"#,
     );
     let plan = contract::compile(&forwarded).unwrap();
-    assert_eq!(plan.handlers[0].args.len, 0);
+    assert_eq!(plan.handlers.at(0).args.len, 0);
     let then = src
         .replace(
             "  state n = 0",

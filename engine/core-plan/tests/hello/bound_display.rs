@@ -127,7 +127,7 @@ fn bound_block_display_checks_slot_and_option_alternatives() {
     }
     let mut plan =
         compile("component App:\n  state mode = \"block\"\n  view:\n    view display=mode\n");
-    plan.slots[0].persist = true;
+    plan.slots.to_mut()[0].persist = true;
     let missing = admit(&plan).unwrap().missing;
     assert_eq!(missing.get("style-binding.computed"), Some(&1));
 }
@@ -170,8 +170,8 @@ component Panel(mode: string, custom: bool, wide: bool):
         .iter()
         .position(|row| plan.str(row.name).ends_with("::mode"))
         .unwrap();
-    assert!(plan.derives[mode].unsettled);
-    plan.derives[mode].body = plan.bindings.get(display).unwrap().expr;
+    assert!(plan.derives.at(mode).unsettled);
+    plan.derives.to_mut()[mode].body = plan.bindings.get(display).unwrap().expr;
     plan.bindings.to_mut()[display].expr = nested;
     let wire = Plan::decode(&plan.encode()).unwrap();
     let missing = admit(&wire).unwrap().missing;
@@ -273,7 +273,7 @@ fn bound_block_display_checks_the_guard_in_the_binding_itself() {
     view display=placement
 "#,
     );
-    assert!(!plan.derives[0].unsettled);
+    assert!(!plan.derives.at(0).unsettled);
     let missing = admit(&plan).unwrap().missing;
     assert_eq!(
         missing.get("style-binding.computed"),
@@ -289,7 +289,7 @@ fn bound_block_display_slot_must_hold_both_keywords() {
     let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
     let only_block = builder.string_enum(&["block".into()]);
     let mut plan = builder.finish().unwrap();
-    plan.slots[0].ty = only_block;
+    plan.slots.to_mut()[0].ty = only_block;
     let wire = Plan::decode(&plan.encode()).unwrap();
     let missing = admit(&wire).unwrap().missing;
     assert_eq!(
@@ -389,8 +389,8 @@ component Panel:
     let missing = admit(&plan).unwrap().missing;
     assert!(missing.is_empty(), "{missing:?}");
     for parent in [
-        plan.component_uses[0].parent,
-        plan.component_slots[0].parent,
+        plan.component_uses.at(0).parent,
+        plan.component_slots.at(0).parent,
     ] {
         let mut wire = plan.clone();
         wire.nodes.to_mut()[parent.unwrap().0 as usize].bindings = panel.bindings;
@@ -442,7 +442,7 @@ component NotFound:
             .iter()
             .position(|s| plan.str(s.name).starts_with("hidden"))
             .unwrap();
-        plan.slots[hidden].owner = None;
+        plan.slots.to_mut()[hidden].owner = None;
         Plan::decode(&plan.encode()).unwrap()
     };
     let missing = admit(&wire(source)).unwrap().missing;

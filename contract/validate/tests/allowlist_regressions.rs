@@ -33,7 +33,7 @@ component App:
         fields: exact_plan::FieldsRange { start: 0, len: 0 },
         name: s_empty,
     });
-    plan.slots.push(exact_plan::SlotsRow {
+    plan.slots.to_mut().push(exact_plan::SlotsRow {
         name: s_count,
         ty: num_ty,
         init: exact_plan::Code { offset: 0, len: 0 },
@@ -57,7 +57,7 @@ component App:
     };
 
     // Derive body that illicitly executes `StoreSlot(0)`.
-    plan.derives.push(exact_plan::DerivesRow {
+    plan.derives.to_mut().push(exact_plan::DerivesRow {
         name: s_doubled,
         ty: num_ty,
         body: evil_code,
@@ -66,7 +66,7 @@ component App:
     });
 
     // Read-only action (`writes = []`) that illicitly executes `StoreSlot(0)`.
-    plan.actions.push(exact_plan::ActionsRow {
+    plan.actions.to_mut().push(exact_plan::ActionsRow {
         name: s_noop,
         params: exact_plan::ParamsRange { start: 0, len: 0 },
         writes: exact_plan::WritesRange { start: 0, len: 0 },

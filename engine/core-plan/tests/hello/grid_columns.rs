@@ -24,7 +24,7 @@ fn grid_column_choices_require_every_template() {
     let mut plan = compile(include_str!("../fixtures/grid-columns.contract"));
     let missing = admit(&plan).unwrap().missing;
     assert!(missing.is_empty(), "{missing:?}");
-    plan.derives[0].unsettled = true;
+    plan.derives.to_mut()[0].unsettled = true;
     let missing = admit(&plan).unwrap().missing;
     assert_eq!(
         missing.get("style-binding.computed"),
@@ -94,7 +94,7 @@ fn grid_column_choices_require_the_guard_in_scope() {
     assert!(exact_core_link::emit(&plan)
         .unwrap()
         .contains("grid_guard_in_scope::<false>"));
-    plan.slots[0].owner = Some(plan.regions[0].arms.iter().next().unwrap());
+    plan.slots.to_mut()[0].owner = Some(plan.regions.at(0).arms.iter().next().unwrap());
     let wire = Plan::decode(&plan.encode()).unwrap();
     let missing = admit(&wire).unwrap().missing;
     // Only the direct binding in the owning arm can read the slot.
@@ -108,7 +108,7 @@ fn grid_column_choices_require_the_guard_in_scope() {
 #[test]
 fn grid_column_choices_read_an_initialized_slot() {
     let mut plan = compile(include_str!("../fixtures/grid-columns.contract"));
-    plan.slots[0].late = true;
+    plan.slots.to_mut()[0].late = true;
     let wire = Plan::decode(&plan.encode()).unwrap();
     let missing = admit(&wire).unwrap().missing;
     assert_eq!(
@@ -136,7 +136,7 @@ fn grid_column_choices_compare_strings_in_either_order() {
         ));
         let missing = admit(&plan).unwrap().missing;
         assert!(missing.is_empty(), "{guard}: {missing:?}");
-        plan.slots[0].ty = plan.slots[1].ty;
+        plan.slots.to_mut()[0].ty = plan.slots.at(1).ty;
         let wire = Plan::decode(&plan.encode()).unwrap();
         let missing = admit(&wire).unwrap().missing;
         assert_eq!(
@@ -154,8 +154,8 @@ fn grid_column_choices_check_the_derive_type() {
     let first = builder.string_enum(&["40px 120px".into()]);
     let second = builder.string_enum(&["100px 60px".into()]);
     let mut plan = builder.finish().unwrap();
-    for ty in [plan.slots[0].ty, first, second] {
-        plan.derives[0].ty = ty;
+    for ty in [plan.slots.at(0).ty, first, second] {
+        plan.derives.to_mut()[0].ty = ty;
         let wire = Plan::decode(&plan.encode()).unwrap();
         let missing = admit(&wire).unwrap().missing;
         assert_eq!(
@@ -199,8 +199,8 @@ component Tracks(columns: string, custom: bool, wide: bool):
         .iter()
         .position(|row| plan.str(row.name).ends_with("::columns"))
         .unwrap();
-    assert!(plan.derives[columns].unsettled);
-    plan.derives[columns].body = plan.bindings.get(grid).unwrap().expr;
+    assert!(plan.derives.at(columns).unsettled);
+    plan.derives.to_mut()[columns].body = plan.bindings.get(grid).unwrap().expr;
     plan.bindings.to_mut()[grid].expr = nested;
     let wire = Plan::decode(&plan.encode()).unwrap();
     let missing = admit(&wire).unwrap().missing;
@@ -273,8 +273,8 @@ component Wrapper:
         .iter()
         .find_map(|row| row.slot_arm)
         .unwrap();
-    assert_ne!(wire.slots[0].owner, Some(fill));
-    assert!(wire.slots[0].owner.is_some());
+    assert_ne!(wire.slots.at(0).owner, Some(fill));
+    assert!(wire.slots.at(0).owner.is_some());
     let original = admit(&wire).unwrap().missing;
     assert!(original.is_empty(), "{original:?}");
     assert!(exact_core_link::emit(&wire)
@@ -300,8 +300,8 @@ component Wrapper:
     caller.arm = None;
     caller.order = 1;
     frame.use_id = exact_plan::ComponentUsesId(shared.component_uses.len() as u32);
-    shared.component_uses.push(caller);
-    shared.component_use_frames.push(frame);
+    shared.component_uses.to_mut().push(caller);
+    shared.component_use_frames.to_mut().push(frame);
     let shared = Plan::decode(&shared.encode()).unwrap();
     let missing = admit(&shared).unwrap().missing;
     assert_eq!(
@@ -311,7 +311,7 @@ component Wrapper:
     );
 
     assert_refused_with_controls(&shared);
-    wire.slots[0].owner = Some(fill);
+    wire.slots.to_mut()[0].owner = Some(fill);
     let changed = admit(&Plan::decode(&wire.encode()).unwrap())
         .unwrap()
         .missing;
@@ -339,9 +339,9 @@ component Panel:
     )
     .unwrap();
     assert!(admit(&plan).unwrap().missing.is_empty());
-    assert!(plan.slots[0].owner.is_some());
-    plan.component_def_frames.clear();
-    plan.component_use_frames.clear();
+    assert!(plan.slots.at(0).owner.is_some());
+    plan.component_def_frames.to_mut().clear();
+    plan.component_use_frames.to_mut().clear();
     let wire = Plan::decode(&plan.encode()).unwrap();
     let missing = admit(&wire).unwrap().missing;
     assert_eq!(

@@ -56,7 +56,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default()
     };
-    let row = &plan.regions[region];
+    let row = &plan.regions.at(region);
     let test = ops(row.subject);
     let [entry @ .., (O::Str, name), (O::Eq, _), (O::Return, _)] = test.as_slice() else {
         return None;
@@ -75,7 +75,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
             *slot == router && *f == Stdlib::Top as u64
         }
         [(O::LoadDerive, d), (O::Field, 1)] => {
-            let d = &plan.derives[*d as usize];
+            let d = &plan.derives.at(*d as usize);
             d.owner.is_none() && ops(d.body) == read(Stdlib::Top)
         }
         [(O::LoadItem, depth), (O::Field, 1)] => {
@@ -85,7 +85,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
             }
             frame(plan, row.parent, row.arm, *depth).is_some_and(|arm| {
                 let region_id = plan.arm(arm).region;
-                let each = &plan.regions[region_id.0 as usize];
+                let each = &plan.regions.at(region_id.0 as usize);
                 each.kind == RegionKind::Each
                     && (ops(each.subject) == read(Stdlib::Stack)
                         || crate::route_scroll::entry_tabs(plan, region_id).is_some())
@@ -110,7 +110,7 @@ fn frame(
             Some(id) if depth == 0 => return Some(id),
             Some(id) => {
                 depth -= 1;
-                let region = &plan.regions[plan.arm(id).region.0 as usize];
+                let region = &plan.regions.at(plan.arm(id).region.0 as usize);
                 (parent, arm) = (region.parent, region.arm);
             }
             None => {

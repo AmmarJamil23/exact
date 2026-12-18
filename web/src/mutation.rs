@@ -96,7 +96,7 @@ pub(crate) fn script(
                 cap_plan
                     .slots
                     .iter()
-                    .any(|s| s.owner.is_some() && crate::resource::sources::delayed(cap_plan, s))
+                    .any(|s| s.owner.is_some() && crate::resource::sources::delayed(cap_plan, &s))
             },
             crate::routes::expanded,
         );
@@ -1214,7 +1214,7 @@ pub(crate) fn script(
         ]);
         let held = reached
             .iter()
-            .map(|id| plan.str(plan.slots[*id as usize].name))
+            .map(|id| plan.str(plan.slots.at(*id as usize).name))
             .collect::<Vec<_>>();
         let state_schema = exact_plan_observe::state_schema(plan)?;
         let (sites, styles) = if census.edit_only {

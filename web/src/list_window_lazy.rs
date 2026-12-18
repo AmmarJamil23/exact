@@ -365,7 +365,7 @@ component App:
             let plan = Plan::new(&compiled);
             plan.facts.flat_view.set(true);
             let mut census = crate::census::Census::default();
-            let region = &plan.regions[0];
+            let region = &plan.regions.at(0);
             let rows =
                 crate::resource::children(&plan, region.parent, region.arm, &mut census).unwrap();
             assert_eq!(

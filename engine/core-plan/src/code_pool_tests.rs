@@ -13,7 +13,7 @@ fn large_action_plan(action_count: usize, body_target_bytes: usize) -> Plan {
 "#,
     )
     .unwrap();
-    let template = plan.actions[0].clone();
+    let template = plan.actions.at(0).clone();
     let mut base_body = Vec::with_capacity(body_target_bytes + 32);
     // Repeated valid no-op arithmetic followed by `total = total + k`, ending in Return.
     let mut make_body = |delta: f64| {
@@ -34,7 +34,7 @@ fn large_action_plan(action_count: usize, body_target_bytes: usize) -> Plan {
         base_body.clone()
     };
 
-    plan.actions.clear();
+    plan.actions.to_mut().clear();
     let mut code = plan.code.to_vec();
     for i in 0..action_count {
         let body = make_body((i + 1) as f64);
@@ -45,7 +45,7 @@ fn large_action_plan(action_count: usize, body_target_bytes: usize) -> Plan {
             offset,
             len: body.len() as u32,
         };
-        plan.actions.push(row);
+        plan.actions.to_mut().push(row);
     }
     plan.code = code.into();
     plan.validate().unwrap();
@@ -110,7 +110,7 @@ fn owned_decode_compresses_cold_bytecode_while_mapped_stays_borrowed() {
             scope.spawn(move || {
                 for step in 0..orig.actions.len() {
                     let idx = (step * 7 + tid * 11) % orig.actions.len();
-                    let range = orig.actions[idx].body;
+                    let range = orig.actions.at(idx).body;
                     assert_eq!(&*shared.code_at(range), orig.code(range));
                 }
             });
@@ -144,10 +144,10 @@ fn owned_decode_compresses_cold_bytecode_while_mapped_stays_borrowed() {
     assert!(!wide_admitted.plan().is_code_materialized());
 
     // 4. Malformed bytecode in a >64 KiB plan fails identically across all three decoders.
-    let pc = plan.actions[50].body.offset as usize;
+    let pc = plan.actions.at(50).body.offset as usize;
     plan.code.to_mut()[pc] = u8::MAX;
     for offset in [pc as u32, plan.code.len() as u32, u32::MAX] {
-        plan.actions[50].body.offset = offset;
+        plan.actions.to_mut()[50].body.offset = offset;
         let bad: &'static [u8] = plan.encode().leak();
         let expected_err = Plan::decode(bad).err().unwrap();
         assert_eq!(

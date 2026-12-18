@@ -172,7 +172,7 @@ impl<G: Gate> Walk<'_, '_, G> {
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
         let i = region as usize;
-        let Some(arm) = self.p.regions[i].arms.iter().nth(branch) else {
+        let Some(arm) = self.p.regions.at(i).arms.iter().nth(branch) else {
             return Ok(());
         };
         let prefix = format!("{path}:{}:{key}", key.len());
@@ -348,7 +348,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                     )?;
                 }
                 Site::Slot(slot_idx) => {
-                    let sl = &self.p.component_slots[slot_idx as usize];
+                    let sl = self.p.component_slots.at(slot_idx as usize);
                     if let Some((context, fill_arm, caller_path)) =
                         slots.fill(sl.def.0, self.keep.as_deref())
                     {
@@ -383,7 +383,7 @@ impl<G: Gate> Walk<'_, '_, G> {
         rows: &mut Vec<Node<Value>>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        if self.p.regions[region as usize].kind == RegionKind::Each {
+        if self.p.regions.at(region as usize).kind == RegionKind::Each {
             let row = self.forest.region_exec(self.p, region)?;
             if let Some(key) = &row.key {
                 // Every key is charged to the shared budget before any item renders, as
@@ -411,7 +411,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             pc: subject_pc,
             op: Opcode::Return,
         };
-        let (branch, value) = match self.p.regions[region as usize].kind {
+        let (branch, value) = match self.p.regions.at(region as usize).kind {
             RegionKind::Match => match &subject {
                 Value::Option(some) => (usize::from(some.is_none()), some.as_deref().cloned()),
                 _ => return Err(mismatch),

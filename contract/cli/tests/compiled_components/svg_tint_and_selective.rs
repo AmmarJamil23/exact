@@ -333,9 +333,9 @@ component ShellIcon(size: number, color: string):
     let mut mutated = framed.unwrap();
     let inline = inline.unwrap();
     // Seeded mutation (TESTING.md W1): swap the tint arg of use 0 with use 1's tint arg.
-    let u0_color = mutated.component_uses[0].args.start as usize + 1;
-    let u1_color = mutated.component_uses[1].args.start as usize + 1;
-    mutated.args.swap(u0_color, u1_color);
+    let u0_color = mutated.component_uses.at(0).args.start as usize + 1;
+    let u1_color = mutated.component_uses.at(1).args.start as usize + 1;
+    mutated.args.to_mut().swap(u0_color, u1_color);
 
     let r_m = boot(mutated.redecode().unwrap()).unwrap();
     let r_i = boot(inline.redecode().unwrap()).unwrap();

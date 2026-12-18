@@ -175,7 +175,7 @@ impl<'a> TreeBuilder<'a> {
                     frames.pop();
                 }
                 ChildItem::Slot(slot_idx) => {
-                    let sl = &self.plan.component_slots[slot_idx as usize];
+                    let sl = self.plan.component_slots.at(slot_idx as usize);
                     let found = frames
                         .iter()
                         .enumerate()

@@ -221,8 +221,8 @@ fn fragment_link_tracks_page_failure_messages() {
     )
     .unwrap();
     let plan = Plan::new(&compiled);
-    assert!(fragment_link(&plan, plan.derives[0].body));
-    assert!(!fragment_link(&plan, plan.derives[1].body));
+    assert!(fragment_link(&plan, plan.derives.at(0).body));
+    assert!(!fragment_link(&plan, plan.derives.at(1).body));
 }
 
 #[test]

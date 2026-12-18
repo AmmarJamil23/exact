@@ -444,7 +444,7 @@ fn inspect(
     let index = base.args[0] as usize;
     match base.op {
         Opcode::LoadSlot => Err("list comes from state".into()),
-        Opcode::LoadDerive => Err(derive_refusal(plan.str(plan.derives[index].name))),
+        Opcode::LoadDerive => Err(derive_refusal(plan.str(plan.derives.at(index).name))),
         Opcode::LoadBound => Err("list comes from a match binding".into()),
         Opcode::LoadResource if !authored.live && !plan.resources[index].gate.is_empty() => {
             Err("resource has a gate".into())
@@ -490,7 +490,7 @@ fn fields(steps: &mut std::iter::Peekable<impl Iterator<Item = Instruction>>) ->
 fn list_path(plan: &Plan, code: Code, forward: bool) -> Option<(Instruction, Vec<usize>)> {
     let (mut base, mut fields) = path(plan, code)?;
     while forward && base.op == Opcode::LoadDerive {
-        let derive = &plan.derives[base.args[0] as usize];
+        let derive = &plan.derives.at(base.args[0] as usize);
         if !plan.str(derive.name).starts_with("@argument:") {
             break;
         }
@@ -506,7 +506,7 @@ fn answer(plan: &Plan, reader: &Reader) -> Option<(exact_plan::StrId, Vec<usize>
     if base.op != Opcode::LoadDerive {
         return None;
     }
-    let derive = &plan.derives[base.args[0] as usize];
+    let derive = &plan.derives.at(base.args[0] as usize);
     (derive.name == reader.resource).then_some((derive.name, fields))
 }
 

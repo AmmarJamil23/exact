@@ -1005,7 +1005,7 @@ pub(super) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
             } else {
                 exact_core_eval::ValueError::Type
             };
-            ActionError::write(cause, plan.str(plan.slots[slot].name))
+            ActionError::write(cause, plan.str(plan.slots.at(slot).name))
         }
         e => ActionError::Trap(e),
     }

@@ -26,7 +26,7 @@ const _: () = assert!((crate::UNREAD_ROWS | crate::LISTS) & DELIVERED == 0);
 #[inline]
 pub fn delivered_regions(p: &Plan) -> Vec<(u32, u32)> {
     let fed = |region: u32| {
-        let row = &p.regions[region as usize];
+        let row = p.regions.at(region as usize);
         let resource = delivered::resource(&p.code_at(row.subject))?;
         let fed = p.resources.get(resource as usize).is_some_and(|r| {
             r.each.len == 0
@@ -58,25 +58,26 @@ pub fn delivers(p: &Plan) -> bool {
 /// occurrence that holds the panel, or not at all while the panel waits.
 #[inline]
 fn kept(p: &Plan) -> Vec<u32> {
-    let keyed = |r: u32| p.regions[r as usize].kind == RegionKind::Each;
+    let keyed = |r: u32| p.regions.at(r as usize).kind == RegionKind::Each;
     if p.component_uses.iter().any(|u| u.arm.is_none()) {
         return Vec::new();
     }
     let skip = p.component_regions();
     let outer: Vec<u32> = (0..p.regions.len() as u32)
-        .filter(|&r| p.regions[r as usize].arm.is_none() && !skip[r as usize])
+        .filter(|&r| p.regions.at(r as usize).arm.is_none() && !skip[r as usize])
         .collect();
     let &[root] = &outer[..] else {
         return Vec::new();
     };
-    let around = |r: u32| Some(p.arm(p.regions[r as usize].arm?).region.0);
+    let around = |r: u32| Some(p.arm(p.regions.at(r as usize).arm?).region.0);
     let panels = match crate::needs_columns(p) {
         true => crate::tabs::panel_sites(p),
         false => Vec::new(),
     };
     // A panel's contents are one arm or a list's rows, so a region of either has it for parent.
     let panel = |r: u32| {
-        p.regions[r as usize]
+        p.regions
+            .at(r as usize)
             .parent
             .is_some_and(|at| panels.contains(&at.0))
     };
@@ -85,7 +86,7 @@ fn kept(p: &Plan) -> Vec<u32> {
         return Vec::new();
     }
     let sole = |r: u32| {
-        let at = p.regions[r as usize].parent;
+        let at = p.regions.at(r as usize).parent;
         at.is_some()
             && keyed(r)
             && p.nodes.iter().all(|n| n.parent != at)

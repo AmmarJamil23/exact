@@ -63,7 +63,7 @@ fn independent_turns(plan: &Plan) -> bool {
         || !plan.list_maxima.is_empty()
             && crate::active::writable(plan)
                 .iter()
-                .any(|&id| crate::list_maximum::contains(plan, plan.slots[id as usize].ty))
+                .any(|&id| crate::list_maximum::contains(plan, plan.slots.at(id as usize).ty))
         || active::changing_regions(plan)
 }
 pub(crate) fn ordinary_live(plan: &Plan) -> bool {
@@ -109,7 +109,7 @@ fn transactional_fact(plan: &Plan) -> bool {
         || plan
             .slots
             .iter()
-            .any(|s| s.owner.is_some() && sources::delayed(plan, s))
+            .any(|s| s.owner.is_some() && sources::delayed(plan, &s))
         || plan.view_handlers().any(|h| {
             matches!(
                 h.event,
@@ -152,7 +152,7 @@ pub(crate) fn repeat_keys_qualified(plan: &Plan, instances: bool, session_select
             || plan
                 .slots
                 .iter()
-                .any(|s| s.owner.is_some() && (joined || sources::delayed(plan, s)))
+                .any(|s| s.owner.is_some() && (joined || sources::delayed(plan, &s)))
     }
 }
 
@@ -1046,8 +1046,8 @@ fn nested(
         .shared_region_url
         .then(|| crate::regions::route_candidates(plan, parent, arm))
         .flatten();
-    let regions: Box<dyn Iterator<Item = (usize, &exact_plan::RegionsRow)>> = match &candidates {
-        Some(ids) => Box::new(ids.iter().map(|&id| (id, &plan.regions[id]))),
+    let regions: Box<dyn Iterator<Item = (usize, exact_plan::RegionsRow)>> = match &candidates {
+        Some(ids) => Box::new(ids.iter().map(|&id| (id, plan.regions.at(id)))),
         None => Box::new(plan.regions_at(parent, arm)),
     };
     let lazy_window = scope
@@ -1279,14 +1279,14 @@ fn nested(
         let dynamic = plan
             .slots
             .iter()
-            .any(|s| s.owner == Some(owner) && sources::delayed(plan, s));
+            .any(|s| s.owner == Some(owner) && sources::delayed(plan, &s));
         let framed_owner = plan
             .component_def_frames
             .iter()
             .any(|df| df.slots.len > 0 && plan.component_def(df.def).arm == owner);
         if dynamic || scope.instances || framed_owner {
             for (i, id) in slots(plan).iter().enumerate() {
-                let slot = &plan.slots[*id as usize];
+                let slot = &plan.slots.at(*id as usize);
                 if slot.owner == Some(owner) {
                     initializers.push(if sources::delayed(plan, slot) {
                         let value = crate::list_maximum::admit(
@@ -1306,7 +1306,7 @@ fn nested(
         && plan
             .slots
             .iter()
-            .any(|s| s.owner.is_none() && sources::delayed(plan, s))
+            .any(|s| s.owner.is_none() && sources::delayed(plan, &s))
     {
         initializers.push("initialize()".into());
     }
@@ -1364,7 +1364,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     js.push_str("const resources=[");
     for (id, r) in plan.resources.iter().enumerate() {
-        let initial = sources::resource(plan, r)?;
+        let initial = sources::resource(plan, &r)?;
         let fetch = plan
             .fetches
             .iter()
@@ -1374,7 +1374,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
             if fetch.params.len != r.args.len {
                 return Err("resource source argument count".into());
             }
-            let args = sources::arguments(plan, r)?;
+            let args = sources::arguments(plan, &r)?;
             format!("({})([{args}])", sources::request(plan, fetch)?)
         } else {
             let mut url = plan.str(fetch.url).to_string();

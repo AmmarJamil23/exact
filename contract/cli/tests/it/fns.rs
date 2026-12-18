@@ -259,7 +259,7 @@ fn run_forwarded(source: &str, bindings: usize) -> Runner<NoData> {
     use exact_plan::Opcode;
     let plan = contract::compile(source).unwrap();
     let plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
-    let ops: Vec<_> = crate::exact_runner::vm::instructions(plan.code(plan.actions[0].body))
+    let ops: Vec<_> = crate::exact_runner::vm::instructions(plan.code(plan.actions.at(0).body))
         .map(|i| i.unwrap().op)
         .collect();
     let count = |op| ops.iter().filter(|&&o| o == op).count();

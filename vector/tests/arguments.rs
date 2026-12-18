@@ -51,7 +51,7 @@ fn state_owning_constant_conditions_lower_but_refuse_vector_baking() {
         );
         let plan = contract::compile(&source).unwrap();
         assert_eq!(plan.regions.len(), 1);
-        assert!(plan.slots[0].owner.is_some());
+        assert!(plan.slots.at(0).owner.is_some());
         let (records, refused) = exact_vector::lower::lower_plan(&plan, None);
         assert!(records.is_empty());
         assert_eq!(refused.len(), 1);

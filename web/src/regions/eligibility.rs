@@ -134,7 +134,7 @@ fn route_addressed(plan: &Plan) -> bool {
     let inputs = plan
         .resources
         .iter()
-        .flat_map(|r| active::resource_inputs(plan, r))
+        .flat_map(|r| active::resource_inputs(plan, &r))
         .collect();
     active::walk(plan, inputs)
         .iter()
@@ -236,7 +236,7 @@ pub(super) fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
                             from.pc < op.pc
                                 && (from.op == Opcode::Call && from.args[0] == Stdlib::Top as u64
                                     || from.op == Opcode::LoadDerive
-                                        && plan.derives[from.args[0] as usize].ty.0 as usize
+                                        && plan.derives.at(from.args[0] as usize).ty.0 as usize
                                             == entry)
                         }))
         })

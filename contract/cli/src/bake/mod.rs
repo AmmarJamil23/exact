@@ -199,7 +199,7 @@ impl BakeEval {
         if let Some(Some(v)) = self.cached_derives.borrow().get(index) {
             return Ok(v.clone());
         }
-        let d = &plan.derives[index];
+        let d = plan.derives.at(index);
         let steps = self
             .derives
             .get(index)
@@ -1151,7 +1151,7 @@ fn resource_reads_store_dep(plan: &Plan, index: usize, reads_store: &[bool]) -> 
                 Opcode::LoadDerive => {
                     let d = inst.args[0] as usize;
                     if d < plan.derives.len() && visited_derives.insert(d) {
-                        stack.push(plan.derives[d].body);
+                        stack.push(plan.derives.at(d).body);
                     }
                 }
                 _ => {}
@@ -1191,7 +1191,7 @@ fn resource_deps_ready(plan: &Plan, row: &exact_plan::ResourcesRow, settled: &[b
                 Opcode::LoadDerive => {
                     let d = inst.args[0] as usize;
                     if d < plan.derives.len() && visited_derives.insert(d) {
-                        stack.push(plan.derives[d].body);
+                        stack.push(plan.derives.at(d).body);
                     }
                 }
                 _ => {}

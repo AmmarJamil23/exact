@@ -17,13 +17,13 @@ pub(crate) fn fragment_link(plan: &Plan, code: exact_plan::Code) -> bool {
             return true;
         }
         for id in sources.derives {
-            pending.push((None, plan.derives[id as usize].body));
+            pending.push((None, plan.derives.at(id as usize).body));
         }
         for id in sources.slots {
             if !slots.insert(id) {
                 continue;
             }
-            let slot = &plan.slots[id as usize];
+            let slot = &plan.slots.at(id as usize);
             if plan.router == Some(SlotsId(id))
                 || slot.persist
                 || plan.mutations.iter().any(|m| m.slot == SlotsId(id))

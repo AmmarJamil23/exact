@@ -365,7 +365,7 @@ component Panel(query: string, mode: string):
         .iter()
         .position(|d| plan.str(d.name).ends_with("::mode"))
         .unwrap();
-    assert!(plan.derives[mode].unsettled);
+    assert!(plan.derives.at(mode).unsettled);
     let text: Vec<_> = plan
         .bindings
         .iter()
@@ -376,11 +376,11 @@ component Panel(query: string, mode: string):
     };
     let closed = plan.bindings.get(display).unwrap().expr;
     // A caller can supply grid even when the body of the prop only returns supported keywords.
-    plan.derives[mode].body = none.expr;
+    plan.derives.to_mut()[mode].body = none.expr;
     let wire = Plan::decode(&plan.encode()).unwrap();
     assert!(!exact_core_plan::closed_words(&wire, prop, |_| {}));
     for (expr, body) in [(prop.expr, closed), (choice.expr, none.expr)] {
-        plan.derives[mode].body = body;
+        plan.derives.to_mut()[mode].body = body;
         plan.bindings.to_mut()[display].expr = expr;
         let wire = Plan::decode(&plan.encode()).unwrap();
         reject_display(&wire);
@@ -416,7 +416,7 @@ fn display_length_guard_checks_the_frame_of_each_read() {
     );
     let column = StyleColumn::Web;
     super::boot(&plan, 1, Default::default(), column).unwrap();
-    plan.slots[0].owner = Some(plan.regions[0].arms.iter().next().unwrap());
+    plan.slots.to_mut()[0].owner = Some(plan.regions.at(0).arms.iter().next().unwrap());
     let (index, outside) = plan
         .nodes
         .iter()
@@ -495,12 +495,12 @@ fn display_length_guard_checks_derived_inputs_in_their_own_frame() {
     );
     assert!(admit(&plan).unwrap().missing.is_empty());
     let mut late = plan.clone();
-    late.slots[0].late = true;
+    late.slots.to_mut()[0].late = true;
     for at_read in [false, true] {
-        late.derives[0].unsettled = at_read;
+        late.derives.to_mut()[0].unsettled = at_read;
         reject_display(&exact_plan::Plan::decode(&late.encode()).unwrap());
     }
-    late.derives[1].unsettled = true;
+    late.derives.to_mut()[1].unsettled = true;
     super::boot(
         &late,
         1,
@@ -510,7 +510,7 @@ fn display_length_guard_checks_derived_inputs_in_their_own_frame() {
     .unwrap();
 
     // The view runs inside the arm, but both derives run at the root.
-    plan.slots[0].owner = Some(plan.regions[0].arms.iter().next().unwrap());
+    plan.slots.to_mut()[0].owner = Some(plan.regions.at(0).arms.iter().next().unwrap());
     let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
     reject_display(&wire);
     assert!(exact_core_link::emit(&wire).is_err());
@@ -544,8 +544,8 @@ component Wrapper:
         .iter()
         .find_map(|u| u.slot_arm)
         .unwrap();
-    assert!(plan.slots[0].owner.is_some());
-    assert_ne!(plan.slots[0].owner, Some(fill));
+    assert!(plan.slots.at(0).owner.is_some());
+    assert_ne!(plan.slots.at(0).owner, Some(fill));
     super::boot(
         &plan,
         1,
@@ -565,7 +565,7 @@ component Wrapper:
         "{missing:?}"
     );
     assert!(exact_core_link::emit(&conflict).is_err());
-    plan.slots[0].owner = Some(fill);
+    plan.slots.to_mut()[0].owner = Some(fill);
     reject_display(&exact_plan::Plan::decode(&plan.encode()).unwrap());
 }
 
@@ -585,12 +585,12 @@ component Panel:
         contract::ComponentTier::Frames,
     )
     .unwrap();
-    assert!(plan.slots[0].owner.is_some());
+    assert!(plan.slots.at(0).owner.is_some());
     assert!(admit(&plan).unwrap().missing.is_empty());
     let gaps = component_free_links().admit(&plan).unwrap().missing;
     assert_eq!(gaps.get("style-binding.computed"), Some(&1), "{gaps:?}");
-    plan.component_def_frames.clear();
-    plan.component_use_frames.clear();
+    plan.component_def_frames.to_mut().clear();
+    plan.component_use_frames.to_mut().clear();
     let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
     reject_display(&wire);
 }
@@ -609,7 +609,7 @@ fn display_length_guard_reads_a_late_slot_through_a_direct_alias() {
         );
         let late = |s: &str| {
             let mut plan = compile(s);
-            plan.slots[0].late = true;
+            plan.slots.to_mut()[0].late = true;
             exact_plan::Plan::decode(&plan.encode()).unwrap()
         };
         let alias = late(&source);
@@ -745,7 +745,7 @@ component Panel(query: string):
         )
         .unwrap();
         exact_core_link::emit(&plan).unwrap();
-        plan.slots[0].owner = Some(plan.component_defs[0].arm);
+        plan.slots.to_mut()[0].owner = Some(plan.component_defs.at(0).arm);
         let wire = Plan::decode(&plan.encode()).unwrap();
         reject_display(&wire);
         assert!(exact_core_link::emit(&wire).is_err());
@@ -799,7 +799,7 @@ component Wrapper:
                 .iter()
                 .position(|d| plan.str(d.name) == "nested")
                 .unwrap();
-            plan.derives[i].owner = Some(arm);
+            plan.derives.to_mut()[i].owner = Some(arm);
         }
         let mut plan = exact_plan::Plan::decode(&plan.encode()).unwrap();
         super::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
@@ -811,8 +811,12 @@ component Wrapper:
             .find(|u| u.args.len != 0)
             .unwrap()
             .def;
-        plan.component_def_frames.retain(|f| f.def != caller);
-        plan.component_use_frames.retain(|f| f.slot_arm.is_some());
+        plan.component_def_frames
+            .to_mut()
+            .retain(|f| f.def != caller);
+        plan.component_use_frames
+            .to_mut()
+            .retain(|f| f.slot_arm.is_some());
         let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
         if needs_frame {
             reject_display(&wire);
@@ -850,50 +854,52 @@ component Panel(flag: bool):
         .iter()
         .position(|d| plan.str(d.name) == "shown")
         .unwrap();
-    assert!(!plan.derives[shown].unsettled);
-    plan.slots[0].late = true;
+    assert!(!plan.derives.at(shown).unsettled);
+    plan.slots.to_mut()[0].late = true;
     let wire = Plan::decode(&plan.encode()).unwrap();
     reject_display(&wire);
     assert!(exact_core_link::emit(&wire).is_err());
 
     // Only the supplied argument runs. The placeholder would require an unrelated loop.
-    plan.derives[shown].unsettled = true;
-    let prop = plan.component_defs[0].props.start as usize;
-    let placeholder = plan.derives[prop].body;
-    plan.derives[prop].body = plan
+    plan.derives.to_mut()[shown].unsettled = true;
+    let prop = plan.component_defs.at(0).props.start as usize;
+    let placeholder = plan.derives.at(prop).body;
+    let subject = plan
         .regions
         .iter()
         .find(|r| plan.code(r.subject)[0] == Opcode::LoadItem as u8)
         .unwrap()
         .subject;
+    plan.derives.to_mut()[prop].body = subject;
     let wire = Plan::decode(&plan.encode()).unwrap();
     super::boot(&wire, 1, Default::default(), StyleColumn::Web).unwrap();
     exact_core_link::emit(&wire).unwrap();
 
     // A second definition can reuse the body. Its caller must also supply the prop.
     assert_eq!(plan.component_defs.len(), 1);
-    plan.component_defs.push(plan.component_defs[0].clone());
-    plan.component_uses[1].def = exact_plan::ComponentDefsId(1);
+    let def0 = plan.component_defs.at(0);
+    plan.component_defs.to_mut().push(def0);
+    plan.component_uses.to_mut()[1].def = exact_plan::ComponentDefsId(1);
     let wire = Plan::decode(&plan.encode()).unwrap();
     super::boot(&wire, 1, Default::default(), StyleColumn::Web).unwrap();
     exact_core_link::emit(&wire).unwrap();
-    plan.component_defs[1].props.len = 0;
-    plan.component_uses[1].args.len = 0;
+    plan.component_defs.to_mut()[1].props.len = 0;
+    plan.component_uses.to_mut()[1].args.len = 0;
     let wire = Plan::decode(&plan.encode()).unwrap();
     reject_display(&wire);
     assert!(exact_core_link::emit(&wire).is_err());
 
     // When every call omits the prop, its declared placeholder is still not a value.
-    plan.derives[prop].body = placeholder;
-    plan.component_uses[0].def = exact_plan::ComponentDefsId(1);
-    plan.component_uses[0].args.len = 0;
+    plan.derives.to_mut()[prop].body = placeholder;
+    plan.component_uses.to_mut()[0].def = exact_plan::ComponentDefsId(1);
+    plan.component_uses.to_mut()[0].args.len = 0;
     let wire = Plan::decode(&plan.encode()).unwrap();
     assert!(super::boot(&wire, 1, Default::default(), StyleColumn::Web).is_err());
     reject_display(&wire);
     assert!(exact_core_link::emit(&wire).is_err());
 
     // A body with no calls still cannot use the placeholder to prove a guard.
-    plan.component_uses.clear();
+    plan.component_uses.to_mut().clear();
     let wire = Plan::decode(&plan.encode()).unwrap();
     reject_display(&wire);
     assert!(exact_core_link::emit(&wire).is_err());
@@ -932,9 +938,12 @@ component Wrapper:
         .find(|u| u.arm.is_none())
         .unwrap()
         .def;
-    plan.component_def_frames.retain(|f| f.def != panel);
+    plan.component_def_frames
+        .to_mut()
+        .retain(|f| f.def != panel);
     plan.component_use_frames
-        .retain(|f| plan.component_uses[f.use_id.0 as usize].def != panel);
+        .to_mut()
+        .retain(|f| plan.component_uses.at(f.use_id.0 as usize).def != panel);
     let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
     super::boot(
         &wire,

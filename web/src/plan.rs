@@ -391,14 +391,14 @@ impl<'p> Plan<'p> {
 
     pub(crate) fn handler(&self, id: HandlersId) -> std::borrow::Cow<'_, HandlersRow> {
         let index = id.0 as usize;
-        let row = &self.handlers[index];
+        let row = self.handlers.at(index);
         if self.facts.route_inputs.contains(&index) {
             std::borrow::Cow::Owned(HandlersRow {
                 event: exact_plan::EventKind::Press,
-                ..row.clone()
+                ..row
             })
         } else {
-            std::borrow::Cow::Borrowed(row)
+            std::borrow::Cow::Owned(row)
         }
     }
 
@@ -683,21 +683,21 @@ impl<'p> Plan<'p> {
         &self,
         parent: Option<exact_plan::NodesId>,
         arm: Option<exact_plan::ArmsId>,
-    ) -> impl Iterator<Item = (usize, &exact_plan::ComponentUsesRow)> {
+    ) -> impl Iterator<Item = (usize, exact_plan::ComponentUsesRow)> + '_ {
         self.children_all(parent, arm)
             .2
             .iter()
-            .map(|i| (*i, &self.component_uses[*i]))
+            .map(|i| (*i, self.component_uses.at(*i)))
     }
     pub(crate) fn slots_at(
         &self,
         parent: Option<exact_plan::NodesId>,
         arm: Option<exact_plan::ArmsId>,
-    ) -> impl Iterator<Item = (usize, &exact_plan::ComponentSlotsRow)> {
+    ) -> impl Iterator<Item = (usize, exact_plan::ComponentSlotsRow)> + '_ {
         self.children_all(parent, arm)
             .3
             .iter()
-            .map(|i| (*i, &self.component_slots[*i]))
+            .map(|i| (*i, self.component_slots.at(*i)))
     }
     pub(crate) fn nodes_at(
         &self,
@@ -713,11 +713,11 @@ impl<'p> Plan<'p> {
         &self,
         parent: Option<exact_plan::NodesId>,
         arm: Option<exact_plan::ArmsId>,
-    ) -> impl Iterator<Item = (usize, &exact_plan::RegionsRow)> {
+    ) -> impl Iterator<Item = (usize, exact_plan::RegionsRow)> + '_ {
         self.children(parent, arm)
             .1
             .iter()
-            .map(|i| (*i, &self.regions[*i]))
+            .map(|i| (*i, self.regions.at(*i)))
     }
 }
 

@@ -316,7 +316,7 @@ fn live_mount_refuses_busy_stale_and_migrating_replacements() {
             .open_asset("checkout.plan")?
             .read_to_end(&mut bytes)?;
         let plan = exact_plan::Plan::decode(&bytes).map_err(|e| Error::Envelope(e.to_string()))?;
-        Ok((plan.str(plan.slots[0].name).to_owned(), old.1))
+        Ok((plan.str(plan.slots.at(0).name).to_owned(), old.1))
     };
     host.mark_first_pixel(0).unwrap();
     host.mark_healthy(30_100).unwrap();

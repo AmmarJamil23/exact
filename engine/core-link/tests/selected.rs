@@ -741,7 +741,7 @@ fn an_incompatible_data_link_refuses_a_send_before_the_action_can_run() {
 #[test]
 fn a_send_refuses_a_mismatched_wire_signature() {
     let plan = contract::compile(include_str!("fixtures/products/send.contract")).unwrap();
-    let wrong = plan.slots[0].ty;
+    let wrong = plan.slots.at(0).ty;
     assert_ne!(plan.sources[0].ty, wrong);
     for change_result in [true, false] {
         let mut p = plan.clone();

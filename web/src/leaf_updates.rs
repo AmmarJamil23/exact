@@ -78,7 +78,7 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
             .iter()
             .copied()
             .filter(|id| {
-                let slot = &plan.slots[*id as usize];
+                let slot = &plan.slots.at(*id as usize);
                 slot.owner.is_none()
                     && (plan.type_(slot.ty).kind == TypeKind::String
                         || flat
@@ -121,7 +121,7 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                 } else if flat {
                     observed.extend(reads.iter().copied().filter(|id| {
                         matches!(
-                            plan.type_(plan.slots[*id as usize].ty).kind,
+                            plan.type_(plan.slots.at(*id as usize).ty).kind,
                             TypeKind::Bool | TypeKind::Number
                         )
                     }));

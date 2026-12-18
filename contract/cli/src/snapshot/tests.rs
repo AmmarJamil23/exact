@@ -74,7 +74,7 @@ fn entry_shares_route_urls_and_only_reachable_types_and_helpers() {
         .unwrap();
     assert_ne!(plan.router.unwrap().0 as usize, props);
     assert_eq!(
-        plan.str(plan.slots[plan.router.unwrap().0 as usize].name),
+        plan.str(plan.slots.at(plan.router.unwrap().0 as usize).name),
         "nav"
     );
     assert!(plan.resources.is_empty() && plan.actions.is_empty());

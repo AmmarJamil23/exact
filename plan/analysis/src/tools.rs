@@ -67,7 +67,7 @@ fn describe(shape: &Shape) -> &'static str {
 /// send. A `reads` tool that sends is not read-only, since what a source
 /// does with a send is the module's.
 pub fn sends(plan: &exact_plan::Plan, tool: usize) -> bool {
-    let body = plan.code(plan.actions[plan.tools[tool].action.0 as usize].body);
+    let body = plan.code(plan.action(plan.tools[tool].action).body);
     exact_plan::bytecode::instructions(plan.read_code(body).0)
         .flatten()
         .any(|i| i.op == exact_plan::Opcode::Send)

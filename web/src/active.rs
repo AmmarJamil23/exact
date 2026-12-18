@@ -433,7 +433,7 @@ impl Active {
 
     fn keep(&mut self, plan: &Plan, ids: &BTreeSet<u32>) -> Result<(), String> {
         for id in ids {
-            let slot = &plan.slots[*id as usize];
+            let slot = &plan.slots.at(*id as usize);
             let body = lower(plan, slot.init)?;
             if slot.persist
                 || !matches!(body.value, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_))
@@ -675,7 +675,7 @@ impl Active {
                     js.push_str(&finite(
                         &mut helpers,
                         temp,
-                        plan.str(plan.slots[*id as usize].name),
+                        plan.str(plan.slots.at(*id as usize).name),
                     ));
                 }
                 for guard in derives() {
@@ -690,7 +690,7 @@ impl Active {
                         js.push_str(&finite(
                             &mut helpers,
                             &guard.value.js_at(&proposed),
-                            plan.str(plan.derives[id].name),
+                            plan.str(plan.derives.at(id).name),
                         ));
                     }
                     if !guard.staging.is_empty() {
@@ -871,7 +871,7 @@ fn visit(
             let mut inputs = vec![];
             for i in &ops {
                 if i.op == Opcode::LoadDerive {
-                    inputs.push(plan.derives[i.args[0] as usize].body);
+                    inputs.push(plan.derives.at(i.args[0] as usize).body);
                 }
                 for (operand, id) in i.op.operands().iter().zip(i.args) {
                     if matches!(operand, Operand::Idx("resources")) {
@@ -953,7 +953,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
             .map(|d| d.body),
     );
     for r in &plan.resources {
-        codes.extend(resource_inputs(plan, r));
+        codes.extend(resource_inputs(plan, &r));
     }
     codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, &h)));
     reached.extend(
@@ -969,12 +969,12 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
     // Follow initializers only for reached slots. A slot already seeded by a
     // write, mutation or component frame still needs its initializer visited.
-    codes.extend(reached.iter().map(|&id| plan.slots[id as usize].init));
+    codes.extend(reached.iter().map(|&id| plan.slots.at(id as usize).init));
     visit(plan, codes, |ops, pending| {
         for i in ops.iter().filter(|i| i.op == Opcode::LoadSlot) {
             let id = i.args[0] as u32;
             if reached.insert(id) {
-                pending.push(plan.slots[id as usize].init);
+                pending.push(plan.slots.at(id as usize).init);
             }
         }
     });
@@ -985,7 +985,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
 }
 pub(crate) fn resource_inputs<'a>(
     plan: &'a Plan,
-    r: &'a exact_plan::ResourcesRow,
+    r: &exact_plan::ResourcesRow,
 ) -> impl Iterator<Item = Code> + 'a {
     let pages = plan
         .resource_pages

@@ -67,10 +67,10 @@ impl Plan {
         })
     }
 
-    fn declaration_parent<'p>(
-        &'p self,
+    fn declaration_parent(
+        &self,
         node: &NodesRow,
-        caller: impl Fn(ArmsId) -> Option<&'p ComponentUsesRow>,
+        caller: impl Fn(ArmsId) -> Option<ComponentUsesRow>,
     ) -> Option<NodesId> {
         let (mut parent, mut arm) = (node.parent, node.arm);
         while parent.is_none() {
@@ -97,12 +97,12 @@ impl Plan {
     }
 
     /// Look up the [`ComponentDefFramesRow`] for `def`, if `def` is framed.
-    pub fn def_frame(&self, def: ComponentDefsId) -> Option<&ComponentDefFramesRow> {
+    pub fn def_frame(&self, def: ComponentDefsId) -> Option<ComponentDefFramesRow> {
         self.component_def_frames.iter().find(|df| df.def == def)
     }
 
     /// Look up the [`ComponentUseFramesRow`] for `use_id`, if any.
-    pub fn use_frame(&self, use_id: ComponentUsesId) -> Option<&ComponentUseFramesRow> {
+    pub fn use_frame(&self, use_id: ComponentUsesId) -> Option<ComponentUseFramesRow> {
         self.component_use_frames
             .iter()
             .find(|uf| uf.use_id == use_id)

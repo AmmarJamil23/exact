@@ -399,7 +399,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                                 state: &mut State,
                                 questions: &BTreeMap<usize, exact_core_data::Question>|
      -> Result<(), String> {
-        let row = &p.derives[index];
+        let row = p.derives.at(index);
         if row.unsettled {
             return Ok(());
         }
@@ -501,7 +501,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 }
                 continue;
             }
-            let row = &p.derives[index];
+            let row = p.derives.at(index);
             let bytes = p.code_at(row.body);
             let mut reader = exact_plan::bytes::Reader::new(&bytes);
             let mut depends_post_guard = false;
@@ -1003,7 +1003,7 @@ pub(super) fn windowed_parent<const SELECT: u32>(plan: &Plan, parent: exact_plan
 fn restored_setting(plan: &Plan, state: &State, index: usize) -> Option<Value> {
     #[cfg(not(exact_core_no_std))]
     if let Some(store) = &state.settings {
-        let row = &plan.slots[index];
+        let row = plan.slots.at(index);
         if row.persist && row.owner.is_none() {
             return store
                 .load(plan, SlotsId(index as u32))

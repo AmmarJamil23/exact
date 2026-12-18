@@ -229,7 +229,7 @@ fn known_at_entry(plan: &web_plan::Plan, row: &exact_plan::ResourcesRow) -> bool
             let index = op.args[0] as usize;
             match op.op {
                 Opcode::LoadSlot => {
-                    let slot = &plan.slots[index];
+                    let slot = plan.slots.at(index);
                     if slot.persist
                         || slot.owner.is_some()
                         || slot.late
@@ -251,7 +251,7 @@ fn known_at_entry(plan: &web_plan::Plan, row: &exact_plan::ResourcesRow) -> bool
                         return false;
                     }
                 }
-                Opcode::LoadDerive if plan.derives[index].owner.is_some() => return false,
+                Opcode::LoadDerive if plan.derives.at(index).owner.is_some() => return false,
                 Opcode::LoadParam
                 | Opcode::LoadBound
                 | Opcode::LoadItem

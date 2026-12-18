@@ -173,8 +173,8 @@ fn arm_programs_share_storage_and_preserve_initializer_order() {
 #[test]
 fn invalid_initializer_on_a_closed_arm_is_refused_at_validation_and_mount() {
     let mut p = plan();
-    let owner = p.slots[1].owner.unwrap().0;
-    let offset = p.slots[1].init.offset;
+    let owner = p.slots.at(1).owner.unwrap().0;
+    let offset = p.slots.at(1).init.offset;
     p.code.to_mut()[offset as usize] = 0xff;
     assert!(p.validate().is_err());
     let program = (TAB_REGIONS.lower)(&p, lower, None, None, None).unwrap();

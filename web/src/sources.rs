@@ -402,9 +402,9 @@ pub(crate) const GATES_END: &str = "/*resource.gates.end*/";
 pub(crate) fn request_mount(template: &str, plan: &Plan) -> Checked<String> {
     let requests = !plan.mutations.is_empty()
         || plan.resources.iter().any(|row| {
-            !platform(plan, row)
-                && !crate::world::resource(plan, row)
-                && !crate::app_data::esm::resource(plan, row)
+            !platform(plan, &row)
+                && !crate::world::resource(plan, &row)
+                && !crate::app_data::esm::resource(plan, &row)
         });
     let admission = if requests {
         "if(!r.isConnected)return 'OwnerGone';"
@@ -513,7 +513,7 @@ pub(crate) fn wire(
             pages::members(&mut gates, app_families)?;
         } else if plan.resources.iter().any(|row| {
             row.each.is_empty()
-                && !crate::app_data::esm::resource(plan, row)
+                && !crate::app_data::esm::resource(plan, &row)
                 && row
                     .args
                     .iter()
@@ -944,8 +944,8 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
         let allowed = match i.op {
             LoadSlot => {
                 ((slot.late || slot.owner.is_some())
-                    && plan.slots[i.args[0] as usize].owner.is_none()
-                    && !plan.slots[i.args[0] as usize].late)
+                    && plan.slots.at(i.args[0] as usize).owner.is_none()
+                    && !plan.slots.at(i.args[0] as usize).late)
                     || i.args[0] < index as u64
                     || plan.router.is_some_and(|r| r.0 as u64 == i.args[0])
             }
@@ -968,7 +968,7 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
             let read = match i.op {
                 LoadSlot => format!(
                     "reads state `{}`",
-                    plan.str(plan.slots[i.args[0] as usize].name)
+                    plan.str(plan.slots.at(i.args[0] as usize).name)
                 ),
                 LoadResource => format!(
                     "reads source `{}`",
@@ -982,7 +982,7 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
     Ok(())
 }
 pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) -> String {
-    let slot = &plan.slots[id as usize];
+    let slot = &plan.slots.at(id as usize);
     let site = format!("slot:{id}");
     match state(plan, slot) {
         Err(why) => {
@@ -1003,7 +1003,7 @@ pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census)
         .iter()
         .enumerate()
         .filter_map(|(i, id)| {
-            let slot = &plan.slots[*id as usize];
+            let slot = &plan.slots.at(*id as usize);
             (slot.owner.is_none() && delayed(plan, slot)).then(|| {
                 let value = census.expression(
                     plan,
@@ -1231,11 +1231,11 @@ pub(crate) fn subscription_only(plan: &Plan) -> bool {
         && plan.mutations.is_empty()
         && plan.timers.is_empty()
         && !plan.resources.is_empty()
-        && plan.resources.iter().all(|r| platform(plan, r))
+        && plan.resources.iter().all(|r| platform(plan, &r))
 }
 
 pub(crate) fn platforms(plan: &Plan) -> bool {
-    plan.resources.iter().any(|r| platform(plan, r))
+    plan.resources.iter().any(|r| platform(plan, &r))
 }
 
 /// Native and browser names share the runner's field inventory. An unavailable
@@ -1290,7 +1290,7 @@ pub(crate) fn omit_unread_viewport(plan: &mut exact_plan::Plan) {
         .iter()
         .enumerate()
         .map(|(id, row)| {
-            if read.contains(&id) || !platform(plan, row) {
+            if read.contains(&id) || !platform(plan, &row) {
                 let index = next;
                 next += 1;
                 Some(index)

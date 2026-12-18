@@ -504,7 +504,7 @@ impl PlanBuilder {
     /// A state slot.
     pub fn slot(&mut self, name: &str, ty: TypesId, init: Code) -> SlotsId {
         let name = self.str(name);
-        self.plan.slots.push(SlotsRow {
+        self.plan.slots.to_mut().push(SlotsRow {
             name,
             ty,
             init,
@@ -772,7 +772,7 @@ impl PlanBuilder {
     /// A derive.
     pub fn derive(&mut self, name: &str, ty: TypesId, body: Code) -> DerivesId {
         let name = self.str(name);
-        self.plan.derives.push(DerivesRow {
+        self.plan.derives.to_mut().push(DerivesRow {
             name,
             ty,
             body,
@@ -784,7 +784,7 @@ impl PlanBuilder {
 
     /// Mark an executable derive row that evaluates at each read in its owner's frame.
     pub fn set_derive_unsettled(&mut self, id: DerivesId, owner: Option<ArmsId>) {
-        let row = &mut self.plan.derives[id.0 as usize];
+        let row = &mut self.plan.derives.to_mut()[id.0 as usize];
         row.unsettled = true;
         row.owner = owner;
     }
@@ -812,6 +812,7 @@ impl PlanBuilder {
         };
         let name = self.str(name);
         let source = self.str(source);
+        let placeholder_value = self.no_data();
         self.plan.resources.push(ResourcesRow {
             name,
             source,
@@ -822,7 +823,7 @@ impl PlanBuilder {
             initial_args,
             reader: false,
             placeholder: None,
-            placeholder_value: self.no_data(),
+            placeholder_value,
             each: ArgsRange { start: 0, len: 0 },
             transient: false,
             keep: false,
@@ -1021,7 +1022,7 @@ impl PlanBuilder {
     pub fn args(&mut self, exprs: &[Code]) -> ArgsRange {
         let run = exprs.iter().map(|&expr| ArgsRow { expr }).collect();
         let word = |r: &ArgsRow| u64::from(r.expr.offset) << 32 | u64::from(r.expr.len);
-        let start = self.args_by.share(&mut self.plan.args, run, word);
+        let start = self.args_by.share(self.plan.args.to_mut(), run, word);
         ArgsRange {
             start,
             len: exprs.len() as u32,
@@ -1043,13 +1044,13 @@ impl PlanBuilder {
             })
             .collect();
         let word = |r: &ParamsRow| u64::from(r.name.0) << 32 | u64::from(r.ty.0);
-        let pstart = self.params_by.share(&mut self.plan.params, run, word);
+        let pstart = self.params_by.share(self.plan.params.to_mut(), run, word);
         let wstart = self.plan.writes.len() as u32;
         for slot in writes {
-            self.plan.writes.push(WritesRow { slot: *slot });
+            self.plan.writes.to_mut().push(WritesRow { slot: *slot });
         }
         let name = self.str(name);
-        self.plan.actions.push(ActionsRow {
+        self.plan.actions.to_mut().push(ActionsRow {
             name,
             params: ParamsRange {
                 start: pstart,
@@ -1165,10 +1166,10 @@ impl PlanBuilder {
         let start = self.plan.arms.len() as u32;
         let mut arms = Vec::with_capacity(arm_count as usize);
         for _ in 0..arm_count {
-            self.plan.arms.push(ArmsRow { region });
+            self.plan.arms.to_mut().push(ArmsRow { region });
             arms.push(ArmsId(self.plan.arms.len() as u32 - 1));
         }
-        self.plan.regions.push(RegionsRow {
+        self.plan.regions.to_mut().push(RegionsRow {
             kind,
             parent,
             arm,
@@ -1229,7 +1230,7 @@ impl PlanBuilder {
         let hstart = self.plan.handlers.len() as u32;
         for (event, action, args) in handlers {
             let args = self.args(args);
-            self.plan.handlers.push(HandlersRow {
+            self.plan.handlers.to_mut().push(HandlersRow {
                 event: *event,
                 action: *action,
                 args,
@@ -1262,7 +1263,7 @@ impl PlanBuilder {
         for (state, bindings) in looks {
             let bstart = self.plan.bindings.len() as u32;
             self.plan.bindings.to_mut().extend_from_slice(bindings);
-            self.plan.looks.push(LooksRow {
+            self.plan.looks.to_mut().push(LooksRow {
                 node: id,
                 state: *state,
                 bindings: BindingsRange {
@@ -1275,30 +1276,30 @@ impl PlanBuilder {
 
     /// Replace a slot's initializer (declared first, filled once every id exists).
     pub fn set_slot_init(&mut self, id: SlotsId, init: Code) {
-        self.plan.slots[id.0 as usize].init = init;
+        self.plan.slots.to_mut()[id.0 as usize].init = init;
     }
 
     /// Make a slot owned by an arm's instance — a `for` row, an `if` or
     /// `match` arm: one value per instance, created with it, read and
     /// written through its frame (LLP 1017 P4c).
     pub fn set_slot_owner(&mut self, id: SlotsId, arm: ArmsId) {
-        self.plan.slots[id.0 as usize].owner = Some(arm);
+        self.plan.slots.to_mut()[id.0 as usize].owner = Some(arm);
     }
 
     /// Make a root slot initialized at the boot render, after boot
     /// settlement: a child's state used outside every region.
     pub fn set_slot_late(&mut self, id: SlotsId) {
-        self.plan.slots[id.0 as usize].late = true;
+        self.plan.slots.to_mut()[id.0 as usize].late = true;
     }
 
     /// Mark a root slot persisted (LLP 1116 D5), or not.
     pub fn set_slot_persist(&mut self, id: SlotsId, persist: bool) {
-        self.plan.slots[id.0 as usize].persist = persist;
+        self.plan.slots.to_mut()[id.0 as usize].persist = persist;
     }
 
     /// Replace a derive's body.
     pub fn set_derive_body(&mut self, id: DerivesId, body: Code) {
-        self.plan.derives[id.0 as usize].body = body;
+        self.plan.derives.to_mut()[id.0 as usize].body = body;
     }
 
     /// Replace a resource's arguments.
@@ -1396,7 +1397,7 @@ impl PlanBuilder {
 
     /// Replace an action's body.
     pub fn set_action_body(&mut self, id: ActionsId, body: Code) {
-        self.plan.actions[id.0 as usize].body = body;
+        self.plan.actions.to_mut()[id.0 as usize].body = body;
     }
 
     /// A compiled-once component declaration (LLP 1191 S4a).
@@ -1409,6 +1410,7 @@ impl PlanBuilder {
         let name = self.str(name);
         self.plan
             .component_defs
+            .to_mut()
             .push(ComponentDefsRow { name, arm, props });
         ComponentDefsId(self.plan.component_defs.len() as u32 - 1)
     }
@@ -1416,7 +1418,7 @@ impl PlanBuilder {
     /// One use site of a compiled component declaration.
     pub fn component_use(&mut self, mut row: ComponentUsesRow, args: &[Code]) -> ComponentUsesId {
         row.args = self.args(args);
-        self.plan.component_uses.push(row);
+        self.plan.component_uses.to_mut().push(row);
         ComponentUsesId(self.plan.component_uses.len() as u32 - 1)
     }
 
@@ -1427,11 +1429,14 @@ impl PlanBuilder {
         slots: SlotsRange,
         action_props: ActionsRange,
     ) -> ComponentDefFramesId {
-        self.plan.component_def_frames.push(ComponentDefFramesRow {
-            def,
-            slots,
-            action_props,
-        });
+        self.plan
+            .component_def_frames
+            .to_mut()
+            .push(ComponentDefFramesRow {
+                def,
+                slots,
+                action_props,
+            });
         ComponentDefFramesId(self.plan.component_def_frames.len() as u32 - 1)
     }
 
@@ -1447,20 +1452,24 @@ impl PlanBuilder {
             let curried = self.args(curried);
             self.plan
                 .component_use_actions
+                .to_mut()
                 .push(ComponentUseActionsRow { target, curried });
         }
         let len = self.plan.component_use_actions.len() as u32 - start;
-        self.plan.component_use_frames.push(ComponentUseFramesRow {
-            use_id,
-            action_args: ComponentUseActionsRange { start, len },
-            slot_arm,
-        });
+        self.plan
+            .component_use_frames
+            .to_mut()
+            .push(ComponentUseFramesRow {
+                use_id,
+                action_args: ComponentUseActionsRange { start, len },
+                slot_arm,
+            });
         ComponentUseFramesId(self.plan.component_use_frames.len() as u32 - 1)
     }
 
     /// One slot yield site inside a compiled component body (`LLP 1243.002` D1).
     pub fn component_slot(&mut self, row: ComponentSlotsRow) -> ComponentSlotsId {
-        self.plan.component_slots.push(row);
+        self.plan.component_slots.to_mut().push(row);
         ComponentSlotsId(self.plan.component_slots.len() as u32 - 1)
     }
 

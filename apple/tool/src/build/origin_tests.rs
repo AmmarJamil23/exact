@@ -784,7 +784,7 @@ fn duo_lab_validates_arrangement_menus_when_the_guard_can_select_them() {
     asm.load_derive(guard);
     let code = builder.code(asm);
     let mut inactive = builder.finish().unwrap();
-    for row in &mut inactive.regions {
+    for row in inactive.regions.to_mut() {
         if fixed.code(row.subject) == fixed.code(region.subject) {
             row.subject = code;
         }

@@ -187,7 +187,7 @@ fn read_case_with(
                             ..
                         }) => {
                             turn_refusal["name"] =
-                                json!(plan.str(plan.derives[id.0 as usize].name));
+                                json!(plan.str(plan.derives.at(id.0 as usize).name));
                         }
                         _ => {}
                     }
@@ -950,7 +950,7 @@ component App:
     let record = read_case_with(scratch.path(), case, |plan| {
         use exact_plan::{DerivesId, Value};
         let mut builder = PlanBuilder::from_plan(plan);
-        let arm = builder.plan().regions[0].arms.iter().next().unwrap();
+        let arm = builder.plan().regions.at(0).arms.iter().next().unwrap();
         builder.set_derive_unsettled(DerivesId(0), Some(arm));
         let plan = builder.finish().unwrap();
         let entry = crate::RustBakeEntry::new(&plan).unwrap();
@@ -966,7 +966,7 @@ component App:
         folded.sources.clear();
         let plan = crate::plan::Plan::new(&folded);
         assert!(!plan.baked_arm(arm));
-        assert_eq!(plan.derives[0].owner, Some(arm));
+        assert_eq!(plan.derives.at(0).owner, Some(arm));
         assert!(crate::active::form(&plan), "keep the compact form writer");
         assert!(!crate::resource::live(&plan, false));
         folded

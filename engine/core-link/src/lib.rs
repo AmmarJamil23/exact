@@ -630,7 +630,7 @@ fn emit_for_with_sites(
                 .collect::<String>();
             let own = (delivered.iter())
                 .map(|(region, _)| {
-                    let row = &p.regions[*region as usize];
+                    let row = p.regions.at(*region as usize);
                     let (subject, key) = (p.code_at(row.subject), p.code_at(row.key));
                     format!("({region}, &{subject:?}, &{key:?}), ")
                 })
@@ -716,7 +716,7 @@ fn emit_for_with_sites(
         false => "exact_core_fetch::FETCHES",
     };
     let link = if p.resource_pages.iter().any(|page| {
-        p.fetch_named(p.str(p.resources[page.resource.0 as usize].source))
+        p.fetch_named(p.str(p.resource(page.resource).source))
             .is_some()
     }) {
         format!("exact_core_fetch::with_pages({link})")

@@ -291,7 +291,7 @@ pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
         .or_else(|| {
             plan.mutations
                 .first()
-                .map(|row| plan.slots[row.slot.0 as usize].name)
+                .map(|row| plan.slots.at(row.slot.0 as usize).name)
         });
     if let Some(name) = source {
         return Err(format!(

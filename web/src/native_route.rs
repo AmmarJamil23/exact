@@ -270,7 +270,7 @@ fn expr_may_change_post_boot(
             .into_iter()
             .filter(|&id| plan.router != Some(exact_plan::SlotsId(id)))
             .any(|slot| {
-                let row = &plan.slots[slot as usize];
+                let row = &plan.slots.at(slot as usize);
                 row.owner.is_some()
                     || row.persist
                     || persisted.contains(&slot)
@@ -303,7 +303,7 @@ fn post_boot_written_slots(
         let before = (actions.len(), written.len(), sent_mutations.len());
         let current_actions: Vec<u32> = actions.iter().copied().collect();
         for aid in current_actions {
-            let action = &plan.actions[aid as usize];
+            let action = &plan.actions.at(aid as usize);
             for w in action.writes.iter() {
                 written.insert(plan.write(w).slot.0);
             }
@@ -375,7 +375,7 @@ fn check_expr_reason_inner(
                 mutation: authored_name(plan.str(mutation.name)),
             });
         }
-        let row = &plan.slots[slot as usize];
+        let row = &plan.slots.at(slot as usize);
         if row.owner.is_some() {
             return Some(Reason::Slot {
                 slot: authored_name(plan.str(row.name)),
@@ -544,13 +544,13 @@ pub(crate) fn prove(
     }
     if !persisted.is_empty() {
         for r in &plan.resources {
-            for code in crate::active::resource_inputs(plan, r) {
+            for code in crate::active::resource_inputs(plan, &r) {
                 if let Some(slot) = crate::active::access(plan, code, Opcode::LoadSlot)
                     .into_iter()
                     .find(|id| persisted.contains(id))
                 {
                     return Proof::Refused(Reason::Slot {
-                        slot: authored_name(plan.str(plan.slots[slot as usize].name)),
+                        slot: authored_name(plan.str(plan.slots.at(slot as usize).name)),
                         why: SlotReason::Persist,
                     });
                 }
@@ -563,7 +563,7 @@ pub(crate) fn prove(
                     .find(|id| persisted.contains(id))
                 {
                     return Proof::Refused(Reason::Slot {
-                        slot: authored_name(plan.str(plan.slots[slot as usize].name)),
+                        slot: authored_name(plan.str(plan.slots.at(slot as usize).name)),
                         why: SlotReason::Persist,
                     });
                 }
@@ -663,7 +663,7 @@ pub(crate) fn prove(
             && region.arm.is_none_or(|arm| active_arms.contains(&arm))
         {
             let location = region.parent.map(|site| node_location(site, map, app));
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = crate::projection::enclosing_region_arm(plan, &region);
             for code in [region.subject, region.key] {
                 if let Some(reason) =
                     check_expr_reason(plan, code, arm, &persisted, &written, location.clone())

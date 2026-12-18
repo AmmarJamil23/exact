@@ -311,13 +311,13 @@ pub fn sites(
                         .flat_map(|b| &b.stores)
                         .any(|(slot, rd)| *slot == n && carried(rd, &holds, &derived)))
             {
-                holds[n] = Some(json!({"slot": plan.str(plan.slots[n].name)}));
+                holds[n] = Some(json!({"slot": plan.str(plan.slots.at(n).name)}));
                 moved = true;
             }
         }
         for (n, rd) in derive_reads.iter().enumerate() {
             if derived[n].is_none() && carried(rd, &holds, &derived) {
-                derived[n] = Some(json!({"derive": plan.str(plan.derives[n].name)}));
+                derived[n] = Some(json!({"derive": plan.str(plan.derives.at(n).name)}));
                 moved = true;
             }
         }

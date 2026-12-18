@@ -251,7 +251,7 @@ fn eager_keyed_width_requires_local_minimum_values() {
 "#,
         ))
         .unwrap();
-        plan.slots[0].persist = true;
+        plan.slots.to_mut()[0].persist = true;
         let wire = Plan::decode(&plan.encode()).unwrap();
         let gaps = admit(&wire).unwrap().missing;
         assert_eq!(
@@ -295,7 +295,7 @@ fn eager_keyed_width_checks_the_scope_of_each_guard_slot() {
         .next()
         .unwrap();
     for owner in [enclosing, arm, child] {
-        plan.slots[0].owner = Some(owner);
+        plan.slots.to_mut()[0].owner = Some(owner);
         let wire = Plan::decode(&plan.encode()).unwrap();
         let gaps = admit(&wire).unwrap().missing;
         let session = boot(
@@ -332,9 +332,9 @@ fn eager_keyed_width_needs_an_initialized_guard_at_mount() {
         let gaps = admit(&wire).unwrap().missing;
         assert_eq!(gaps.get("list.eager-cross-size"), Some(&1), "{gaps:?}");
     };
-    plan.slots[0].late = true;
+    plan.slots.to_mut()[0].late = true;
     reject(&plan);
-    plan.slots[0].late = false;
+    plan.slots.to_mut()[0].late = false;
     let minimum = plan
         .bindings
         .iter()
@@ -638,7 +638,7 @@ component Panel:
         contract::ComponentTier::Frames,
     )
     .unwrap();
-    let port = plan.component_slots[0].parent.unwrap();
+    let port = plan.component_slots.at(0).parent.unwrap();
     assert!(plan
         .regions
         .iter()
@@ -921,8 +921,8 @@ fn an_at_read_derive_uses_its_own_row_frame_after_reorder() {
             .position(|r| r.kind == TypeKind::String)
             .unwrap() as u32,
     );
-    p.derives.push(DerivesRow {
-        name: p.slots[0].name,
+    p.derives.to_mut().push(DerivesRow {
+        name: p.slots.at(0).name,
         ty,
         body: expr,
         owner: row.arm,
@@ -963,7 +963,7 @@ fn an_at_read_derive_uses_its_own_row_frame_after_reorder() {
     s.action(ActionsId(0), &[]).unwrap();
     assert_eq!(visible(&s), ["cc", "aa", "newnew"]);
     let mut bad = p.clone();
-    bad.derives[0].owner = None;
+    bad.derives.to_mut()[0].owner = None;
     assert!(!admit(&bad).unwrap().missing.is_empty());
 }
 
@@ -994,10 +994,10 @@ fn derived_row_estimate_requires_a_positive_exact_literal() {
         assert_eq!(missing.get(reason), Some(&1), "{declaration}: {missing:?}");
     }
     let mut p = contract::compile(source).unwrap();
-    p.derives[0].unsettled = true;
+    p.derives.to_mut()[0].unsettled = true;
     assert_eq!(gaps(&p).get("list.estimate"), Some(&1));
-    p.derives[0].unsettled = false;
-    p.derives[0].ty = p.slot(exact_plan::SlotsId(0)).ty;
+    p.derives.to_mut()[0].unsettled = false;
+    p.derives.to_mut()[0].ty = p.slot(exact_plan::SlotsId(0)).ty;
     assert_eq!(gaps(&p).get("list.estimate"), Some(&1));
 }
 
@@ -1173,10 +1173,11 @@ fn a_nested_row_reads_a_derive_at_its_declared_depth() {
             .position(|t| t.kind == TypeKind::String)
             .unwrap() as u32,
     );
-    p.derives.push(DerivesRow {
-        name: p.slots[0].name,
+    let (name, body) = (p.slots.at(0).name, p.binding(original).expr);
+    p.derives.to_mut().push(DerivesRow {
+        name,
         ty,
-        body: p.binding(original).expr,
+        body,
         owner: Some(outer),
         unsettled: true,
     });
@@ -1199,7 +1200,7 @@ fn a_nested_row_reads_a_derive_at_its_declared_depth() {
         )
     };
     assert_eq!(render(&p), ["a", "a", "b", "b"]);
-    p.derives[0].owner = Some(inner);
+    p.derives.to_mut()[0].owner = Some(inner);
     assert_eq!(
         render(&p),
         ["a", "x", "b", "x"],

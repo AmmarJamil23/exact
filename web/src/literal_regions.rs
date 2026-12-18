@@ -81,7 +81,7 @@ pub(crate) fn admitted(
                     parts.split('/').next() != Some("regions") && parts.split('/').all(path_segment)
                 }))
     };
-    let alias = |d: &exact_plan::DerivesRow| {
+    let alias = |d: exact_plan::DerivesRow| {
         d.owner.is_none()
             && !d.unsettled
             && matches!(code(plan, d.body).as_slice(),
@@ -301,7 +301,7 @@ pub(crate) fn admitted(
                     })
                 }))
     };
-    let region = |r: &exact_plan::RegionsRow| {
+    let region = |r: exact_plan::RegionsRow| {
         let ops = code(plan, r.subject);
         match r.kind {
             RegionKind::When => {
@@ -337,9 +337,9 @@ pub(crate) fn admitted(
                 && literal(s.init)
         })),
         ("derives", plan.derives.iter().all(alias)),
-        ("actions", plan.actions.iter().all(|row| action(row, None))),
+        ("actions", plan.actions.iter().all(|row| action(&row, None))),
         ("handlers", plan.handlers.iter().all(|h| h.args.is_empty()
-            && action(plan.action(h.action), Some(h.event)))),
+            && action(&plan.action(h.action), Some(h.event)))),
         ("nodes", plan.nodes.iter().all(|n| n.surface.is_none()
             && matches!(n.node_type, t if [NodeType::View, NodeType::Text, NodeType::TextInput,
                 NodeType::Pressable, NodeType::Control, NodeType::Head].iter().any(|kind| *kind as u8 == t)))),

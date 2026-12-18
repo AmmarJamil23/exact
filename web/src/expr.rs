@@ -247,7 +247,7 @@ impl Scope {
     }
     pub(crate) fn slot(&self, plan: &Plan, id: u32, index: usize) -> String {
         if (self.instances || self.component_def.is_some())
-            && plan.slots[id as usize].owner.is_some()
+            && plan.slots.at(id as usize).owner.is_some()
         {
             format!("(routeLocal({index},k).value)")
         } else {
@@ -819,7 +819,7 @@ fn lower_checked(
                 }
                 Opcode::LoadSlot => {
                     if scope.string_choices && crate::bindings::fixed_slot(plan, id) {
-                        let init = plan.slots[id as usize].init;
+                        let init = plan.slots.at(id as usize).init;
                         if let Some(value) = constant(plan, init, &Scope::default()).and_then(known)
                         {
                             return Ok(Some(value));
@@ -848,7 +848,7 @@ fn lower_checked(
                     let (_, start, _, _) = scope.component_def.unwrap();
                     let prop_idx = id - start;
                     Some(Entry {
-                        option: typed(Some(plan.derives[id as usize].ty)),
+                        option: typed(Some(plan.derives.at(id as usize).ty)),
                         ..entry(format!("$p[{prop_idx}]"), false)
                     })
                 }
@@ -857,9 +857,9 @@ fn lower_checked(
                     if plan.facts.derive_cache.get()
                         && !scope.alternatives
                         && scope.component_def.is_none()
-                        && !capture_thunk(plan, &plan.derives[id as usize]) =>
+                        && !capture_thunk(plan, &plan.derives.at(id as usize)) =>
                 {
-                    let d = &plan.derives[id as usize];
+                    let d = &plan.derives.at(id as usize);
                     let option = typed(Some(d.ty));
                     let mut read = crate::derive::call(plan, id, scope)?;
                     // The root cannot change during a derive. Wait for the
@@ -881,13 +881,13 @@ fn lower_checked(
                     })
                 }
                 Opcode::LoadDerive => {
-                    let option = typed(Some(plan.derives[id as usize].ty));
+                    let option = typed(Some(plan.derives.at(id as usize).ty));
                     if let Some(lazy) =
                         finite_eval::lazy_derive_entry(plan, id, scope, traps, option)?
                     {
                         return Ok(Some(lazy));
                     }
-                    let d = &plan.derives[id as usize];
+                    let d = &plan.derives.at(id as usize);
                     let mut value = lower_checked(
                         plan,
                         d.body,
@@ -1313,7 +1313,7 @@ fn lower_checked(
                     None
                 }
                 Opcode::StoreSlot => {
-                    let slot = &plan.slots[id as usize];
+                    let slot = &plan.slots.at(id as usize);
                     let mut value = pop(&mut stack)?;
                     if defer_writes {
                         materialize(format!("$s{}", i.pc), &mut value, &mut statements);

@@ -10,7 +10,7 @@ pub(crate) fn release_single_session(
     census: &crate::census::Census,
     tx_split: bool,
 ) -> bool {
-    let large_range = |r: &exact_plan::RegionsRow| {
+    let large_range = |r: exact_plan::RegionsRow| {
         crate::list_hint::literal_range_count(plan, r.subject) >= Some(48)
     };
     let large = || plan.nodes.len() >= 48 || plan.regions.iter().any(large_range);
@@ -488,7 +488,7 @@ fn only_reads_route_name(plan: &Plan, code: exact_plan::Code, router: u64) -> bo
                 return false;
             }
             if op.op == Opcode::LoadDerive {
-                let dbody = plan.derives[op.args[0] as usize].body;
+                let dbody = plan.derives.at(op.args[0] as usize).body;
                 let Ok(dlist) = instructions(plan.code(dbody)).collect::<Result<Vec<_>, _>>()
                 else {
                     return false;
@@ -574,7 +574,7 @@ pub(crate) fn expr_pure_static(
 }
 
 fn region_static_pure(plan: &Plan, reg_idx: usize, allow_local_item: bool) -> bool {
-    let region = &plan.regions[reg_idx];
+    let region = &plan.regions.at(reg_idx);
     if let Some(selected_arm_idx) = plan.route_arm(reg_idx as u32) {
         let Some(arm) = region.arms.iter().nth(selected_arm_idx) else {
             return true;
@@ -1109,7 +1109,7 @@ pub(crate) fn prune_constant_record_fields(
             .map(|a| plan.action(a).body),
     );
     for r in &plan.resources {
-        queue.extend(crate::active::resource_inputs(plan, r));
+        queue.extend(crate::active::resource_inputs(plan, &r));
     }
     for t in &plan.timers {
         queue.extend([t.gate, t.key, plan.action(t.action).body]);
@@ -1169,7 +1169,7 @@ pub(crate) fn prune_constant_record_fields(
         if used.is_empty() {
             continue;
         }
-        let name = plan.str(plan.derives[did as usize].name);
+        let name = plan.str(plan.derives.at(did as usize).name);
         let Some(exact_plan::Value::Record(fields)) = runner.derive(name) else {
             continue;
         };
@@ -1291,17 +1291,17 @@ pub(crate) fn emit_source_tables(
     js.push_str("],resources=[");
     for (i, row) in plan.resources.iter().enumerate() {
         let special = if let Some(page) = plan.pagination(exact_plan::ResourcesId(i as u32)) {
-            reply_source |= !crate::app_data::esm::resource(plan, row);
+            reply_source |= !crate::app_data::esm::resource(plan, &row);
             Some(crate::resource::sources::paginated_row(plan, page)?)
-        } else if crate::resource::sources::platform(plan, row) {
-            Some(crate::resource::sources::platform_row(plan, row)?)
-        } else if crate::world::resource(plan, row) {
-            Some(crate::world::resource_row(plan, row)?)
-        } else if crate::modules::resource(plan, row) {
+        } else if crate::resource::sources::platform(plan, &row) {
+            Some(crate::resource::sources::platform_row(plan, &row)?)
+        } else if crate::world::resource(plan, &row) {
+            Some(crate::world::resource_row(plan, &row)?)
+        } else if crate::modules::resource(plan, &row) {
             reply_source = true;
-            Some(crate::modules::local::resource_row(plan, row)?)
-        } else if crate::app_data::esm::resource(plan, row) {
-            Some(crate::app_data::esm::resource_row(plan, row)?)
+            Some(crate::modules::local::resource_row(plan, &row)?)
+        } else if crate::app_data::esm::resource(plan, &row) {
+            Some(crate::app_data::esm::resource_row(plan, &row)?)
         } else {
             None
         };
@@ -1316,31 +1316,31 @@ pub(crate) fn emit_source_tables(
         if crate::resource::sources::keyed(plan)
             && (plan.resource_pages.is_empty() || !row.each.is_empty())
         {
-            js.push_str(&crate::resource::sources::keyed_row(plan, row)?);
+            js.push_str(&crate::resource::sources::keyed_row(plan, &row)?);
             js.push(',');
             census.record(format!("resource {i}"), "script");
             continue;
         }
-        let initial = crate::resource::sources::resource(plan, row)?;
+        let initial = crate::resource::sources::resource(plan, &row)?;
         let source = plan
             .fetches
             .iter()
             .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == plan.str(row.source))
             .ok_or("mutation refresh needs a declared source")?;
-        let args = crate::resource::sources::arguments(plan, row)?;
+        let args = crate::resource::sources::arguments(plan, &row)?;
         let request = if !plan.resource_pages.is_empty() {
             format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
         } else {
             format!("request:()=>requestFor({source},[{args}])")
         };
-        let gates = crate::resource::sources::gates(plan, row)?;
+        let gates = crate::resource::sources::gates(plan, &row)?;
         js.push_str(&format!(
             "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}},",
             initial,
             crate::mutation::resource_gate(&gates, &initial),
             crate::admission::auth::seen(
                 plan,
-                row,
+                &row,
                 crate::resource::decode(
                     plan,
                     row.ty,

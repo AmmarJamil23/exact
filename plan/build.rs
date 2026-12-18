@@ -25,7 +25,26 @@ mod rows_code;
 use account_origin::{generate_account_origin, AccountOrigin};
 
 const SCHEMA_PATH: &str = "tables/format.json";
-const LENT_TABLES: &[&str] = &["bindings", "nodes"];
+const LENT_TABLES: &[&str] = &[
+    "bindings",
+    "nodes",
+    "derives",
+    "regions",
+    "arms",
+    "args",
+    "actions",
+    "handlers",
+    "slots",
+    "component_uses",
+    "writes",
+    "params",
+    "looks",
+    "component_defs",
+    "component_use_actions",
+    "component_use_frames",
+    "component_def_frames",
+    "component_slots",
+];
 
 #[derive(Deserialize)]
 struct Schema {
@@ -522,7 +541,7 @@ fn main() {
         let _ = writeln!(w, "    /// From the wire ordinal.");
         let _ = writeln!(
             w,
-            "    pub fn from_wire(v: u8) -> Option<Self> {{ Self::ALL.get(v as usize).copied() }}"
+            "    #[inline] pub fn from_wire(v: u8) -> Option<Self> {{ Self::ALL.get(v as usize).copied() }}"
         );
         let _ = writeln!(w, "    /// The declared name.");
         let _ = writeln!(w, "    pub fn name(self) -> &'static str {{ match self {{");
@@ -775,7 +794,10 @@ fn main() {
                 w,
                 "impl rows::Row for {p}Row {{ const WIDTH: usize = {width};"
             );
-            let _ = writeln!(w, "    #[inline] fn read(bytes: &[u8]) -> Self {{ Self {{");
+            let _ = writeln!(
+                w,
+                "    #[inline] fn read(bytes: &[u8]) -> Self {{ let bytes = &bytes[..{width}]; Self {{"
+            );
             let mut offset = 0;
             for f in &t.fields {
                 let codec = parse_codec(&f.codec);

@@ -199,10 +199,10 @@ fn admission_checks_page_inputs_and_the_derives_they_read() {
     for derive in [false, true] {
         let mut bad = plan.clone();
         if derive {
-            bad.derives[sample].unsettled = true;
-            bad.derives[sample].owner = owner;
+            bad.derives.to_mut()[sample].unsettled = true;
+            bad.derives.to_mut()[sample].owner = owner;
         } else {
-            bad.slots[0].owner = owner;
+            bad.slots.to_mut()[0].owner = owner;
         }
         assert_eq!(
             Plan::decode(&bad.encode()).err(),
@@ -232,9 +232,9 @@ fn admission_checks_page_inputs_and_the_derives_they_read() {
             let code = builder.code(body);
             let mut bad = builder.plan().clone();
             if indirect {
-                bad.derives[sample].body = code;
+                bad.derives.to_mut()[sample].body = code;
             } else {
-                bad.args[arg].expr = code;
+                bad.args.to_mut()[arg].expr = code;
             }
             assert_eq!(
                 Plan::decode(&bad.encode()).err(),
@@ -273,7 +273,7 @@ component App:
     body.load_param(0);
     let code = builder.code(body);
     let mut bad = builder.plan().clone();
-    bad.derives[0].body = code;
+    bad.derives.to_mut()[0].body = code;
     assert_eq!(
         Plan::decode(&bad.encode()).err(),
         Some(PlanError::BadReference {
@@ -325,7 +325,7 @@ fn plain_plans_keep_their_wire_image() {
 fn plain_retry_is_a_failure_guarded_refresh_with_no_extension() {
     let p = contract::compile("component App:\n  resource r = fetch() as shape string\n  action again:\n    retry r\n  view:\n    text r\n").unwrap();
     let p = Plan::decode_admitted::<{ exact_plan::table_id::BASE_MASK }>(&p.encode()).unwrap();
-    let body = ops(&p, p.actions[0].body);
+    let body = ops(&p, p.actions.at(0).body);
     assert!(matches!(
         body.as_slice(),
         [

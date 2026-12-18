@@ -158,7 +158,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
                     call(plan, id, scope)?
                 }
                 Opcode::LoadDerive => {
-                    let body = plan.derives[id as usize].body;
+                    let body = plan.derives.at(id as usize).body;
                     if effects(plan, body).nonliteral {
                         pending.push(body);
                     }
@@ -190,7 +190,7 @@ pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<Strin
 // A refusing input stays at the body read. Its declared dependencies still
 // determine when the parent's cached value can be reused.
 fn lazy_input(plan: &Plan, id: u32) -> bool {
-    let derive = &plan.derives[id as usize];
+    let derive = &plan.derives.at(id as usize);
     crate::expr::capture_thunk(plan, derive) || read_may_refuse(plan, id)
 }
 
@@ -221,7 +221,7 @@ pub(crate) fn read_may_refuse(plan: &Plan, id: u32) -> bool {
 }
 
 fn check_read(plan: &Plan, id: u32) -> bool {
-    let derive = &plan.derives[id as usize];
+    let derive = &plan.derives.at(id as usize);
     let body = derive.body;
     let ops = crate::active::walk(plan, vec![body]);
     // Publication has already settled literal root values. They have no input
@@ -278,7 +278,7 @@ fn projected(ops: &[exact_plan::bytecode::Instruction], mut value: String) -> St
 }
 
 pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String> {
-    let d = &plan.derives[id as usize];
+    let d = &plan.derives.at(id as usize);
     if let Some(flat) = page_derive(plan, id as usize) {
         return Ok(format!("{}.value", field_view(flat)));
     }
@@ -389,7 +389,7 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
             let locals = crate::active::access(plan, d.body, Opcode::LoadSlot)
                 .into_iter()
                 .filter_map(|slot| {
-                    plan.slots[slot as usize].owner?;
+                    plan.slots.at(slot as usize).owner?;
                     let index = slots(plan).binary_search(&slot).ok()?;
                     Some(format!("const s{index}=routeLocal({index},k).value;"))
                 })
@@ -445,7 +445,7 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
     // Validation keys are settlement ranks; dN and work counters still use authored IDs.
     let ids = reply_order(plan, false)?;
     for (rank, &id) in ids.iter().enumerate() {
-        let derive = &plan.derives[id];
+        let derive = &plan.derives.at(id);
         if derive.owner.is_some() || derive.unsettled {
             continue;
         }
@@ -570,7 +570,7 @@ fn indexed_range(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
 
 /// True when validation root `id` is provably invariant on the currently selected route.
 pub(crate) fn validator_disjoint_on_route(plan: &Plan, id: u32) -> bool {
-    let d = &plan.derives[id as usize];
+    let d = &plan.derives.at(id as usize);
     let ops = crate::active::walk(plan, vec![d.body]);
     if ops.iter().any(|i| {
         matches!(
@@ -625,7 +625,7 @@ pub(crate) fn validator_disjoint_on_route(plan: &Plan, id: u32) -> bool {
 pub(crate) fn route_validators(plan: &Plan) -> Vec<u32> {
     (0..plan.derives.len() as u32)
         .filter(|&id| {
-            let d = &plan.derives[id as usize];
+            let d = &plan.derives.at(id as usize);
             d.owner.is_none()
                 && !d.unsettled
                 && page_derive(plan, id as usize).is_none()
@@ -638,7 +638,7 @@ pub(crate) fn route_validators(plan: &Plan) -> Vec<u32> {
 // Root refusal checks have run before view preparation, so their equal values
 // can cut off an enclosing subtree without entering its retained instances.
 pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
-    let d = &plan.derives[id as usize];
+    let d = &plan.derives.at(id as usize);
     // The page transaction validates the projected list before exposing the new version.
     if d.owner.is_some() || d.unsettled || page_derive(plan, id as usize).is_some() {
         return false;
@@ -667,7 +667,7 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
 fn candidate(plan: &Plan, id: u32) -> bool {
     *checks(plan, id)
         .candidate
-        .get_or_init(|| validation_candidate(plan, plan.derives[id as usize].body))
+        .get_or_init(|| validation_candidate(plan, plan.derives.at(id as usize).body))
 }
 
 /// Reachable refusal triggers. Route-specific decisions stay with the caller.
@@ -758,7 +758,7 @@ fn range_may_refuse(plan: &Plan, body: Code, actions: impl Iterator<Item = Code>
         return !range_literal(count);
     }
     let slot = count.args[0];
-    let mut initial = instructions(plan.code(plan.slots[slot as usize].init));
+    let mut initial = instructions(plan.code(plan.slots.at(slot as usize).init));
     let known = initial
         .next()
         .is_some_and(|op| op.is_ok_and(|op| range_literal(&op)))

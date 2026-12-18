@@ -1332,11 +1332,11 @@ mod wide_record_tests {
                 }
                 nums
             };
-            let ctor_nums = extract_nums(decoded.slots[0].init);
+            let ctor_nums = extract_nums(decoded.slots.at(0).init);
             let expected_ctor: Vec<f64> = (0..field_count).map(|i| i as f64).collect();
             assert_eq!(ctor_nums, expected_ctor);
 
-            let update_nums = extract_nums(decoded.derives[0].body);
+            let update_nums = extract_nums(decoded.derives.at(0).body);
             let expected_update: Vec<f64> = (0..field_count).map(|i| (i + 1000) as f64).collect();
             assert_eq!(update_nums, expected_update);
         }
@@ -1349,7 +1349,7 @@ mod wide_record_tests {
         let analysis = contract_analyze::check(&checked).unwrap();
         let plan = crate::lower(&checked, &analysis, None).unwrap();
         let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
-        let mut reader = exact_plan::bytes::Reader::new(decoded.code(decoded.derives[0].body));
+        let mut reader = exact_plan::bytes::Reader::new(decoded.code(decoded.derives.at(0).body));
         let mut fields_read = Vec::new();
         let mut nums = Vec::new();
         while !reader.is_empty() {

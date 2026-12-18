@@ -364,7 +364,7 @@ fn a_collection_status_slot_cannot_be_shared() {
 #[test]
 fn an_opening_slot_starts_pending() {
     assert_refused(Refusal::StatusSlot, |plan, decl| {
-        plan.slots[decl.pending.0 as usize].init = plan.slot(decl.current).init;
+        plan.slots.to_mut()[decl.pending.0 as usize].init = plan.slot(decl.current).init;
     });
 }
 
@@ -372,28 +372,28 @@ fn an_opening_slot_starts_pending() {
 fn a_write_pending_slot_starts_clear() {
     assert_refused(Refusal::ResultSlot, |plan, decl| {
         let id = decl.sites[1].pending.unwrap();
-        plan.slots[id.0 as usize].init = plan.slot(decl.pending).init;
+        plan.slots.to_mut()[id.0 as usize].init = plan.slot(decl.pending).init;
     });
 }
 
 #[test]
 fn a_collection_repeat_uses_the_port_window() {
     assert_refused(Refusal::Region, |plan, decl| {
-        plan.regions[decl.region.0 as usize].subject = plan.region(RegionsId(0)).subject;
+        plan.regions.to_mut()[decl.region.0 as usize].subject = plan.region(RegionsId(0)).subject;
     });
 }
 
 #[test]
 fn result_slot_cannot_be_owned_by_an_arm() {
     assert_refused(Refusal::ResultSlot, |plan, decl| {
-        plan.slots[decl.sites[1].result.unwrap().0 as usize].owner = Some(ArmsId(0));
+        plan.slots.to_mut()[decl.sites[1].result.unwrap().0 as usize].owner = Some(ArmsId(0));
     });
 }
 
 #[test]
 fn result_slot_requires_an_optional_failure() {
     assert_refused(Refusal::ResultSlot, |plan, decl| {
-        plan.slots[decl.sites[1].result.unwrap().0 as usize].ty = decl.shape;
+        plan.slots.to_mut()[decl.sites[1].result.unwrap().0 as usize].ty = decl.shape;
     });
 }
 
@@ -443,7 +443,7 @@ fn collection_key_excludes_string_enums() {
 fn collection_region_inherits_its_list_arm() {
     // A site with a parent is refused at plan validation if its arm disagrees with its parent's.
     let (mut plan, decl) = notes(false);
-    plan.regions[decl.region.0 as usize].arm = Some(ArmsId(0));
+    plan.regions.to_mut()[decl.region.0 as usize].arm = Some(ArmsId(0));
     assert_eq!(
         plan.validate().err(),
         Some(PlanError::BadReference {
@@ -477,7 +477,7 @@ fn a_mutation_cannot_write_a_collection_result_slot() {
 #[test]
 fn an_action_cannot_write_a_collection_pending_slot() {
     assert_refused(Refusal::ResultSlot, |plan, decl| {
-        plan.writes[0].slot = decl.sites[1].pending.unwrap();
+        plan.writes.to_mut()[0].slot = decl.sites[1].pending.unwrap();
     });
 }
 
@@ -542,7 +542,7 @@ fn argument_parameter_bounds_match_the_ordinary_action_validator() {
     let action = decl.sites[2].action;
     let mut ordinary = plan.clone();
     assert_eq!(ordinary.action(action).params.len, 0);
-    ordinary.actions[action.0 as usize].body = code;
+    ordinary.actions.to_mut()[action.0 as usize].body = code;
     assert_eq!(Plan::decode(&ordinary.encode()), Ok(ordinary));
 
     decl.sites[2].argument = code;
@@ -866,7 +866,7 @@ fn site_count_is_independent_of_the_turn_limit() {
     for mut site in decl.sites.clone().into_iter().cycle().take(6) {
         let action = plan.action(site.action).clone();
         site.action = ActionsId(plan.actions.len() as u32);
-        plan.actions.push(action);
+        plan.actions.to_mut().push(action);
         decl.sites.push(site);
     }
     assert_eq!(decl.sites.len(), 9);
@@ -934,7 +934,7 @@ fn set_in(
             // The window's repeat keys each row by the declared key's field.
             let mut asm = Asm::new();
             asm.load_item(0).field(key as u16);
-            plan.regions[decl.region.0 as usize].key = append_code(plan, asm);
+            plan.regions.to_mut()[decl.region.0 as usize].key = append_code(plan, asm);
         }
         let mut asm = Asm::new();
         for _ in 0..count {
@@ -1193,7 +1193,7 @@ fn sharing(sites: usize, shared: bool) -> CollectionPlan {
         let action = plan.action(set.action).clone();
         let mut site = set.clone();
         site.action = ActionsId(plan.actions.len() as u32);
-        plan.actions.push(action);
+        plan.actions.to_mut().push(action);
         site.argument = match shared {
             true => shared_argument,
             false => argument(&mut plan),

@@ -133,7 +133,7 @@ fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     plan.facts.derive_cache.set(true);
     plan.facts.joined.set(true).unwrap();
     plan.facts.indexed.set(true).unwrap();
-    let mut scope = Scope::at_arm(&plan, plan.derives[1].owner.unwrap());
+    let mut scope = Scope::at_arm(&plan, plan.derives.at(1).owner.unwrap());
     scope.turns = true;
     let expr = call(&plan, 1, &scope).unwrap();
     let script = format!(
@@ -211,7 +211,7 @@ component App:
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     let scope = Scope::default();
-    let code = plan.derives[1].body;
+    let code = plan.derives.at(1).body;
     let deps = inputs(&plan, code, &scope).unwrap();
     let body = crate::expr::lower(&plan, code, &scope).unwrap();
     let script = format!(

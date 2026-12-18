@@ -72,7 +72,7 @@ pub fn compile(source: &str) -> exact_plan::Plan {
             .rev()
             .find(|n| n.handlers.len > 0)
             .unwrap();
-        let first = plan.handlers[node.handlers.start as usize].clone();
+        let first = plan.handlers.at(node.handlers.start as usize).clone();
         let mut second = first.clone();
         second.action = exact_plan::ActionsId(
             plan.actions
@@ -84,7 +84,7 @@ pub fn compile(source: &str) -> exact_plan::Plan {
             start: plan.handlers.len() as u32,
             len: 2,
         };
-        plan.handlers.extend([first, second]);
+        plan.handlers.to_mut().extend([first, second]);
     }
     plan
 }

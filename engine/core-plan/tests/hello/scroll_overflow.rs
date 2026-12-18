@@ -67,7 +67,7 @@ fn bound_scroll_overflow_requires_a_clipped_horizontal_port() {
         );
     }
     let mut late = compile(PORT);
-    late.slots[0].late = true;
+    late.slots.to_mut()[0].late = true;
     let missing = admit(&late).unwrap().missing;
     assert_eq!(
         missing.get("style-binding.computed"),
@@ -82,7 +82,7 @@ fn bound_scroll_overflow_requires_a_clipped_horizontal_port() {
         .replace("      view width", "        view width");
     let mut scoped = compile(&format!("{sibling}      if true:\n        view\n"));
     assert!(admit(&scoped).unwrap().missing.is_empty());
-    scoped.slots[0].owner = Some(scoped.regions[0].arms.iter().next().unwrap());
+    scoped.slots.to_mut()[0].owner = Some(scoped.regions.at(0).arms.iter().next().unwrap());
     let wire = exact_plan::Plan::decode(&scoped.encode()).unwrap();
     let mut refused_ids = Vec::new();
     let missing = exact_core_link::DYNAMIC
@@ -174,7 +174,7 @@ fn bound_scroll_overflow_requires_a_proven_eager_list_even_with_host_controls() 
     assert!(admit(&plan).unwrap().missing.is_empty());
     assert!(controls.admit(&plan).unwrap().missing.is_empty());
     // The compiler rejects computed overflow-x on a virtual list. Exercise the wire boundary too.
-    for expr in [plan.slots[0].init, plan.slots[1].init, computed] {
+    for expr in [plan.slots.at(0).init, plan.slots.at(1).init, computed] {
         plan.bindings.to_mut()[flag].expr = expr;
         let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
         let missing = controls.admit(&wire).unwrap().missing;
@@ -493,7 +493,7 @@ fn bound_scroll_overflow_ignores_unused_wire_bindings() {
                 && b.id == exact_kernel_style::StyleId::OverflowX as u16
         })
         .unwrap();
-    x.expr = plan.slots[1].init;
+    x.expr = plan.slots.at(1).init;
     plan.nodes.to_mut()[0].bindings.start = plan.bindings.len() as u32;
     plan.bindings.to_mut().extend(rows);
     let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();

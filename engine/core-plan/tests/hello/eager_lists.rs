@@ -317,7 +317,7 @@ component Panel(size: string, custom: bool, wide: bool):
         .iter()
         .position(|row| plan.str(row.name).ends_with("::size"))
         .unwrap();
-    assert!(plan.derives[size].unsettled);
+    assert!(plan.derives.at(size).unsettled);
     let height = plan
         .bindings
         .iter()
@@ -326,7 +326,7 @@ component Panel(size: string, custom: bool, wide: bool):
     let control = Plan::decode(&plan.encode()).unwrap();
     assert!(admit(&control).unwrap().missing.is_empty());
     // The caller supplies 50% where the stored prop body promises 100%.
-    plan.derives[size].body = plan.bindings.get(height).unwrap().expr;
+    plan.derives.to_mut()[size].body = plan.bindings.get(height).unwrap().expr;
     plan.bindings.to_mut()[height].expr = plan
         .bindings
         .iter()
@@ -356,7 +356,7 @@ component Panel(on: bool):
         view height=(on ? "100%" : "0%")
 "#,
     );
-    let arm = plan.component_defs[0].arm;
+    let arm = plan.component_defs.at(0).arm;
     let carrier = plan.arm(arm).region;
     let port = plan
         .nodes
@@ -364,7 +364,7 @@ component Panel(on: bool):
         .position(|n| n.arm == Some(arm) && n.parent.is_none())
         .unwrap();
     plan.nodes.to_mut()[port].node_type = NodeType::List as u8;
-    plan.regions[carrier.0 as usize].kind = RegionKind::Match;
+    plan.regions.to_mut()[carrier.0 as usize].kind = RegionKind::Match;
     let expr = plan
         .bindings
         .iter()
@@ -423,7 +423,7 @@ fn eager_percentage_height_cannot_trust_restored_state() {
 "#
         ));
         assert!(admit(&plan).unwrap().missing.is_empty());
-        plan.slots[0].persist = true;
+        plan.slots.to_mut()[0].persist = true;
         let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
         let gaps = admit(&wire).unwrap().missing;
         assert_eq!(gaps.get("list.row-percentage-height"), Some(&1), "{gaps:?}");
@@ -454,10 +454,10 @@ fn eager_percentage_height_checks_the_guard_at_each_site() {
 "#
         ));
         assert!(admit(&plan).unwrap().missing.is_empty());
-        let sibling = plan.regions[0].arms.iter().next().unwrap();
+        let sibling = plan.regions.at(0).arms.iter().next().unwrap();
         for (owner, late) in [(Some(sibling), false), (None, true)] {
-            plan.slots[0].owner = owner;
-            plan.slots[0].late = late;
+            plan.slots.to_mut()[0].owner = owner;
+            plan.slots.to_mut()[0].late = late;
             let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
             let gaps = admit(&wire).unwrap().missing;
             let selected = links

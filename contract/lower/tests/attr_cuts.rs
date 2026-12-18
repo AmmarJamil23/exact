@@ -237,7 +237,7 @@ fn authatt2_retired_spellings_are_refused_with_replacements() {
         );
         let plan = compile(key_new, mapped).unwrap();
         assert_eq!(plan.handlers.len(), 1);
-        assert_eq!(plan.handlers[0].event, exact_plan::EventKind::Key);
+        assert_eq!(plan.handlers.at(0).event, exact_plan::EventKind::Key);
 
         // `:active { scale=... }` replaces `-exact-press-scale`.
         refused("button \"OK\" -exact-press-scale=0.97", ":active", mapped);

@@ -188,8 +188,11 @@ fn native_core_components_match_inline_and_decouple_decoder_from_execution() {
     // W1 seed: swapping prop arguments on use 0 breaks parity with inline.
     let pair_src = "component App:\n  view:\n    column:\n      Pair(a=\"alpha\", b=\"beta\")\n      Pair(a=\"gamma\", b=\"delta\")\ncomponent Pair(a: string, b: string):\n  view:\n    row:\n      text a\n      text b\n";
     let mut pair_c = contract::compile(pair_src).unwrap();
-    let r = pair_c.component_uses[0].args;
-    pair_c.args.swap(r.start as usize, r.start as usize + 1);
+    let r = pair_c.component_uses.at(0).args;
+    pair_c
+        .args
+        .to_mut()
+        .swap(r.start as usize, r.start as usize + 1);
     let s_seeded = exact_core_link::boot(
         pair_c,
         3,

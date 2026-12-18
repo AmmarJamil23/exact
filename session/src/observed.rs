@@ -15,7 +15,7 @@ pub fn paths(bytes: &[u8], names: &[String]) -> Result<Vec<String>, String> {
     let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
     let mut todo = names
         .iter()
-        .map(|name| derive(&plan, name).map(|i| plan.derives[i].body))
+        .map(|name| derive(&plan, name).map(|i| plan.derives.at(i).body))
         .collect::<Result<Vec<_>, _>>()?;
     let (mut out, mut seen) = (BTreeSet::new(), BTreeSet::new());
     while let Some(code) = todo.pop() {
@@ -26,11 +26,11 @@ pub fn paths(bytes: &[u8], names: &[String]) -> Result<Vec<String>, String> {
             let at = i.args[0] as usize;
             let refused = match i.op {
                 Opcode::LoadSlot => {
-                    out.insert(plan.str(plan.slots[at].name).to_string());
+                    out.insert(plan.str(plan.slots.at(at).name).to_string());
                     None
                 }
                 Opcode::LoadDerive if seen.insert(at) => {
-                    todo.push(plan.derives[at].body);
+                    todo.push(plan.derives.at(at).body);
                     None
                 }
                 Opcode::LoadResource
@@ -102,7 +102,7 @@ pub fn observed(
         ));
     }
     // Every derive is read at evaluation, from the host's state, never from a cache.
-    for row in plan.derives.iter_mut() {
+    for row in plan.derives.to_mut().iter_mut() {
         row.unsettled = true;
     }
     let slots = plan
@@ -145,7 +145,7 @@ pub fn observed(
         if out.is_empty() && !matches!(value, Value::Bool(_)) {
             return Err(format!(
                 "state expression must be boolean; has {:?}",
-                plan.type_(plan.derives[i].ty).kind
+                plan.type_(plan.derives.at(i).ty).kind
             ));
         }
         let mut text = String::new();

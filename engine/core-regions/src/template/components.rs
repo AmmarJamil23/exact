@@ -95,7 +95,7 @@ fn reachable_outlets(p: &Plan, uses: &[ComponentScope]) -> Vec<bool> {
 /// Only the first frame of a call can supply its children.
 pub fn component_fills(
     p: &Plan,
-) -> impl Iterator<Item = (&exact_plan::ComponentUsesRow, exact_plan::ArmsId)> {
+) -> impl Iterator<Item = (exact_plan::ComponentUsesRow, exact_plan::ArmsId)> + '_ {
     let frames = if !p.component_slots.is_empty()
         && p.component_use_frames.iter().any(|f| f.slot_arm.is_some())
     {

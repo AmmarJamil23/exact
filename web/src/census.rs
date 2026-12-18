@@ -438,7 +438,7 @@ impl Census {
                                 .flatten()
                             }),
                             "slot" => {
-                                crate::provenance::declared(map, plan.str(plan.slots[i].name), app)
+                                crate::provenance::declared(map, plan.str(plan.slots.at(i).name), app)
                                     .ok()
                                     .flatten()
                             }

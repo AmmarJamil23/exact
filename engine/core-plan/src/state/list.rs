@@ -484,7 +484,8 @@ impl List {
     ) -> Result<(Vec<Node<Value>>, Self), Trap> {
         let options = Options::read(
             p,
-            p.regions[site.region as usize]
+            p.regions
+                .at(site.region as usize)
                 .parent
                 .ok_or(Trap::Malformed { pc: 0 })?,
             crate::AdmissionHost::CURRENT,

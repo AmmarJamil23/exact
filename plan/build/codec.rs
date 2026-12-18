@@ -276,6 +276,13 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
     }
     for t in &schema.tables {
         let _ = writeln!(w, "        if !self.{}.is_empty() {{", t.name);
+        if LENT_TABLES.contains(&t.name.as_str()) {
+            let _ = writeln!(
+                w,
+                "        if let Some(raw) = self.{}.encoded_bytes() {{ w.bytes(raw); }} else {{",
+                t.name
+            );
+        }
         let _ = writeln!(w, "        for r in self.{}.iter() {{", t.name);
         for f in &t.fields {
             let stmt = match parse_codec(&f.codec) {
@@ -297,6 +304,9 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
             let _ = writeln!(w, "            {stmt}");
         }
         let _ = writeln!(w, "        }}");
+        if LENT_TABLES.contains(&t.name.as_str()) {
+            let _ = writeln!(w, "        }}");
+        }
         let _ = writeln!(w, "        }}");
     }
     let _ = writeln!(w, "        w.into_vec()");
@@ -601,8 +611,10 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
 
     w.push_str(
-        r#"    /// Borrow the byte and validated string pools while keeping the same hot
-    /// lookups as an owned plan. The mapping must live for the whole process.
+        r#"    /// Borrow the byte pools, validated string spans, and fixed-width lent
+    /// tables directly from a permanent mapping while keeping dictionary-indexed
+    /// bindings for admission fact deduplication. The mapping must live for the
+    /// whole process.
     pub(crate) fn decode_admitted_mapped<const ADMITTED: u128>(bytes: &'static [u8]) -> Result<Plan, PlanError> {
         Self::decode_from_admitted::<ADMITTED>(bytes, Some(crate::input::Lending::Pools(bytes)), None, false, false)
     }
@@ -818,10 +830,12 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     let _ = writeln!(w, "        }}");
     let _ = writeln!(w, "        if dir_opt_tables != ext_opt_tables_declared {{ return Err(PlanError::BadReference {{ table: \"header\", row: 0, field: \"ext_features\" }}); }}");
 
-    // Initialize every table container (empty lent tables stay lent on static decode).
+    // Initialize every table container (empty lent tables stay lent on static/mapped decode).
     for t in &schema.tables {
-        let init = if LENT_TABLES.contains(&t.name.as_str()) {
+        let init = if t.name == "bindings" {
             "if lent.is_some() { Rows::lent(&[]) } else { Rows::default() }"
+        } else if LENT_TABLES.contains(&t.name.as_str()) {
+            "if pools.is_some() { Rows::lent(&[]) } else { Rows::default() }"
         } else {
             "Vec::new()"
         };
@@ -838,6 +852,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         let p = pascal(&t.name);
         let row = row_width(t);
         let lent = LENT_TABLES.contains(&t.name.as_str());
+        let is_bindings = t.name == "bindings";
+        let is_nodes = t.name == "nodes";
         let _ = writeln!(
             w,
             "                {i} if (ADMITTED & (1u128 << {i})) != 0 => {{"
@@ -851,9 +867,9 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         if lent {
             let _ = writeln!(w, "                    let at = s.position();");
         }
-        if t.name == "bindings" {
+        if is_bindings {
             let _ = writeln!(w, "                    let mut decoded = rows::Bindings::new(if lent.is_none() {{ s.reserve(n, {row}) }} else {{ 0 }});");
-        } else if lent {
+        } else if is_nodes {
             // Only rows with no invalid scalar encodings can skip field decoding.
             // References and ranges are checked by validate_rows in either storage.
             assert!(t.fields.iter().all(|f| !matches!(
@@ -862,20 +878,17 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             )));
             let _ = writeln!(w, "                    if s.skip_rows(n, {row}) {{");
             let _ = writeln!(w, "                        let range = at..s.position();");
-            let _ = writeln!(w, "                        {} = match lent {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
+            let _ = writeln!(w, "                        {} = match pools {{ Some(data) => Rows::lent(&data[range]), None => Rows::copied(&bytes[range]) }};", t.name);
             let _ = writeln!(w, "                        continue;");
             let _ = writeln!(w, "                    }}");
-        } else {
+        } else if !lent {
             let _ = writeln!(
                 w,
                 "                    {}.reserve_exact(s.reserve(n, {row}));",
                 t.name
             );
         }
-        const FAST_TABLES: &[&str] = &[
-            "regions", "arms", "handlers", "args", "actions", "derives", "slots",
-        ];
-        let fast = (lent && t.name == "bindings") || FAST_TABLES.contains(&t.name.as_str());
+        let fast = lent && !is_nodes;
         // Check discriminants up front on complete wire rows, avoiding per-field Sticky overhead.
         if fast {
             let mut checks = Vec::new();
@@ -896,12 +909,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 w,
                 "                    if let Some(table) = s.table(n, {row}) {{"
             );
-            if lent {
-                let dst = if t.name == "bindings" {
-                    "decoded".to_owned()
-                } else {
-                    format!("{}.to_mut()", t.name)
-                };
+            if is_bindings {
                 let _ = writeln!(w, "                        if lent.is_none() {{");
                 let _ = writeln!(
                     w,
@@ -912,7 +920,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 }
                 let _ = writeln!(
                     w,
-                    "                                {dst}.push(<{p}Row as rows::Row>::read(bytes));"
+                    "                                decoded.push(<{p}Row as rows::Row>::read(bytes));"
                 );
                 let _ = writeln!(w, "                            }}");
                 if !checks.is_empty() {
@@ -928,25 +936,44 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
                 }
                 let _ = writeln!(w, "                        }}");
             } else {
+                let _ = writeln!(w, "                        if let Some(data) = pools {{");
+                if !checks.is_empty() {
+                    let _ = writeln!(
+                        w,
+                        "                            for bytes in table.chunks_exact({row}) {{"
+                    );
+                    for (fname, off, test) in &checks {
+                        let _ = writeln!(w, "                                if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);
+                    }
+                    let _ = writeln!(w, "                            }}");
+                }
                 let _ = writeln!(
                     w,
-                    "                        for bytes in table.chunks_exact({row}) {{"
+                    "                            {} = Rows::lent(&data[at..s.position()]);",
+                    t.name
+                );
+                let _ = writeln!(w, "                        }} else {{");
+                let _ = writeln!(
+                    w,
+                    "                            let mut rows = Vec::with_capacity(n);"
+                );
+                let _ = writeln!(
+                    w,
+                    "                            for bytes in table.chunks_exact({row}) {{"
                 );
                 for (fname, off, test) in &checks {
-                    let _ = writeln!(w, "                            if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);
+                    let _ = writeln!(w, "                                if {test} {{ return Err(PlanError::UnknownEnum {{ table: \"{}\", field: \"{fname}\", value: bytes[{off}] }}); }}", t.name);
                 }
-                let _ = writeln!(w, "                            {}.push({p}Row {{", t.name);
-                let mut offset = 0;
-                for f in &t.fields {
-                    let codec = parse_codec(&f.codec);
-                    let read = match icon_path(&t.name, &f.name) {
-                        true => super::read_at(&codec, offset).replacen("StrId(", "IconPathId(", 1),
-                        false => super::read_at(&codec, offset),
-                    };
-                    let _ = writeln!(w, "                                {}: {read},", f.name);
-                    offset += super::codec_width(&codec);
-                }
-                let _ = writeln!(w, "                            }});");
+                let _ = writeln!(
+                    w,
+                    "                                rows.push(<{p}Row as rows::Row>::read(bytes));"
+                );
+                let _ = writeln!(w, "                            }}");
+                let _ = writeln!(
+                    w,
+                    "                            {} = Rows::owned(rows);",
+                    t.name
+                );
                 let _ = writeln!(w, "                        }}");
             }
             let _ = writeln!(w, "                    }} else {{");
@@ -974,13 +1001,13 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         }
         let _ = writeln!(w, "                        }};");
         let _ = writeln!(w, "                        if s.failed() {{ break; }}");
-        if t.name == "bindings" {
+        if is_bindings {
             let _ = writeln!(
                 w,
                 "                        if lent.is_none() {{ decoded.push(row); }}"
             );
         } else if lent {
-            // A truncated final row reaches here only to report its first short field.
+            // A truncated table reaches here only to report its first invalid enum or short field.
             let _ = writeln!(w, "                        let _ = row;");
         } else {
             let _ = writeln!(w, "                        {}.push(row);", t.name);
@@ -989,7 +1016,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         if fast {
             let _ = writeln!(w, "                    }}");
         }
-        if t.name == "bindings" {
+        if is_bindings {
             let _ = writeln!(
                 w,
                 "                    if lent.is_none() {{ bindings = decoded.finish(); }}"

@@ -167,7 +167,7 @@ impl Descriptor {
             return Err(format!("the HUD record does not match {}", self.world));
         }
         for (index, action) in p.actions.iter().enumerate() {
-            self.action(p, index, action)?;
+            self.action(p, index, &action)?;
         }
         Ok(())
     }

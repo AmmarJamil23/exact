@@ -21,11 +21,11 @@ pub(crate) fn viewport_admit(
 ) -> Result<(), (exact_plan::StrId, String)> {
     for row in plan.resources.iter().filter(|r| platform(plan, r)) {
         if matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
-            geometry_platform(plan, row).map_err(|why| (row.name, why))?;
+            geometry_platform(plan, &row).map_err(|why| (row.name, why))?;
             continue;
         }
         if plan.str(row.source) == exact_plan_analysis::page::SOURCE {
-            page_platform(plan, row).map_err(|why| (row.name, why))?;
+            page_platform(plan, &row).map_err(|why| (row.name, why))?;
             continue;
         }
         if embedded && plan.str(row.source) == crate::wall_time::SOURCE {
@@ -38,10 +38,10 @@ pub(crate) fn viewport_admit(
             return Err((row.name, "an embedded mount does not measure itself yet; publish a standalone document to read viewport width and height".into()));
         }
         if plan.str(row.source) == crate::wall_time::SOURCE {
-            crate::wall_time::admit(plan, row).map_err(|why| (row.name, why))?;
+            crate::wall_time::admit(plan, &row).map_err(|why| (row.name, why))?;
             continue;
         }
-        if viewport_placeholder(row) {
+        if viewport_placeholder(&row) {
             return Err((row.name, VIEWPORT_PLACEHOLDER_REFUSAL.into()));
         }
         for field in plan.type_(row.ty).fields.iter() {
@@ -606,7 +606,7 @@ const PLATFORM_SAMPLE_COUNT: &str = "$work.viewportSamples=($work.viewportSample
 fn gated_viewport(plan: &Plan) -> bool {
     plan.resources
         .iter()
-        .any(|row| platform(plan, row) && !row.gate.is_empty())
+        .any(|row| platform(plan, &row) && !row.gate.is_empty())
         || plan
             .mutation_refreshes
             .iter()

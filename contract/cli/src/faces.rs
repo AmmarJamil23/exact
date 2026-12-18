@@ -18,9 +18,7 @@ pub fn tool_signature(plan: &Plan, i: usize) -> Value {
             json!([plan.str(p.name), type_text(plan, p.ty)])
         })
         .collect();
-    let returns = t
-        .returns
-        .map(|d| type_text(plan, plan.derives[d.0 as usize].ty));
+    let returns = t.returns.map(|d| type_text(plan, plan.derive(d).ty));
     json!({
         "name": plan.str(t.name),
         "description": plan.str(t.description),

@@ -338,7 +338,7 @@ pub(crate) fn parameters(plan: &Plan, code: Code, args: &[Expr]) -> Checked<Body
 }
 
 fn scalar_slot(plan: &Plan, id: u32) -> bool {
-    let slot = &plan.slots[id as usize];
+    let slot = &plan.slots.at(id as usize);
     !slot.persist
         && matches!(
             plan.type_(slot.ty).kind,
@@ -585,7 +585,7 @@ fn lower_at(
                     frame.stack.push(Rc::new(value.clone()));
                     continue;
                 }
-                let derive = &plan.derives[id as usize];
+                let derive = &plan.derives.at(id as usize);
                 let body = lower_at(plan, derive.body, args, depth + 1, ctx)?;
                 if !body.writes.is_empty() {
                     return Err("derive writes state".into());

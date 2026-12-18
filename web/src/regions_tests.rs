@@ -88,7 +88,7 @@ fn typed_navigate_handlers_publish_the_selected_route() {
                 let parent = nodes[owner].parent.unwrap().0 as usize;
                 assert_eq!(nodes[parent].handlers.len, 0);
                 nodes[parent].handlers = std::mem::take(&mut nodes[owner].handlers);
-                plan.handlers[second].event = EventKind::Navigate;
+                plan.handlers.to_mut()[second].event = EventKind::Navigate;
                 if shape.starts_with("filter") {
                     let id = plan
                         .handlers
@@ -118,7 +118,7 @@ fn typed_navigate_handlers_publish_the_selected_route() {
                         .place(end)
                         .simple(Opcode::Pop);
                     let bytes = asm.finish();
-                    plan.actions[id.0 as usize].body = Code {
+                    plan.actions.to_mut()[id.0 as usize].body = Code {
                         offset: plan.code.len() as u32,
                         len: bytes.len() as u32,
                     };

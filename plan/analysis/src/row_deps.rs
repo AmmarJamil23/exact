@@ -72,7 +72,7 @@ pub fn row_dependencies(plan: &Plan, region: RegionsId) -> RowDependencies {
                     Opcode::LoadDerive => {
                         if plan.unsettled_body(idx as u32).is_some() {
                             if seen_derives.insert(idx) {
-                                bodies.push(plan.derives[idx].body);
+                                bodies.push(plan.derives.at(idx).body);
                             }
                         } else {
                             inputs.insert(Input::Derive(idx));

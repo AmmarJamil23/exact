@@ -167,5 +167,5 @@ fn a_literal_condition_in_the_root_keeps_its_child_state_region() {
     let analysis = contract_analyze::check(&checked).unwrap();
     let plan = contract_lower::lower(&checked, &analysis, None).unwrap();
     assert_eq!(plan.regions.len(), 1);
-    assert!(plan.slots[0].owner.is_some());
+    assert!(plan.slots.at(0).owner.is_some());
 }

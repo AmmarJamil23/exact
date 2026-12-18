@@ -87,7 +87,7 @@ fn display_derive_cannot_jump_past_its_return_without_locals() {
         asm.bool(false).place(end);
         let mut plan = derive(asm);
         toggle(&plan, true);
-        let body = plan.derives[0].body;
+        let body = plan.derives.at(0).body;
         let pc = instruction_offset(&plan, body, op);
         plan.code.to_mut()[pc + 1..pc + 5].copy_from_slice(&body.len.to_le_bytes());
         let wire = Plan::decode(&plan.encode()).unwrap();
@@ -186,7 +186,7 @@ fn display_length_guard_balances_callback_locals() {
         let (plan, expr) = if guard.contains(".map(") {
             let source = row.replace("  view:", &format!("  derive shown = {guard}\n  view:"));
             let plan = compile(&source.replace("name.length > 0", "shown"));
-            let body = plan.derives[0].body;
+            let body = plan.derives.at(0).body;
             (plan, body)
         } else {
             let plan = compile(&row.replace("name.length > 0", guard));
@@ -234,7 +234,7 @@ fn display_length_guard_requires_callbacks_to_finish_even_without_parameter_read
         ));
         exact_core_link::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
         exact_core_link::emit(&plan).unwrap();
-        let body = plan.derives[0].body;
+        let body = plan.derives.at(0).body;
         let callback = instruction_offset(&plan, body, op);
         let pc = instruction_offset(&plan, body, Opcode::Not);
         plan.code.to_mut()[pc] = Opcode::Return as u8;
@@ -245,7 +245,7 @@ fn display_length_guard_requires_callbacks_to_finish_even_without_parameter_read
         // Both an empty list and a completed iteration skip the final return.
         let end = (pc + 6) as u32 - body.offset;
         assert!(end <= body.len);
-        plan.derives[0].body.len = end;
+        plan.derives.to_mut()[0].body.len = end;
         let code = plan.code.to_mut();
         code[callback + 1..callback + 5].copy_from_slice(&end.to_le_bytes());
         code[pc] = Opcode::Jump as u8;
@@ -289,9 +289,9 @@ fn display_depends_only_on_the_initializers_it_reads() {
 "#
         ));
         assert_eq!(plan.slots.len(), 3);
-        let owner = plan.regions[0].arms.iter().next().unwrap();
-        plan.slots[1].owner = Some(owner);
-        plan.slots[2].owner = Some(owner);
+        let owner = plan.regions.at(0).arms.iter().next().unwrap();
+        plan.slots.to_mut()[1].owner = Some(owner);
+        plan.slots.to_mut()[2].owner = Some(owner);
         let wire = Plan::decode(&plan.encode()).unwrap();
         exact_core_link::emit(&wire).unwrap();
 

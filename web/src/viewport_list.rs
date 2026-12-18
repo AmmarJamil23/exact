@@ -11,7 +11,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             .any(|(id, _)| retained_region(plan, id))
 }
 fn retained_region(plan: &Plan, id: usize) -> bool {
-    plan.regions[id].kind == RegionKind::Each
+    plan.regions.at(id).kind == RegionKind::Each
         && !crate::list_window::contains_region(plan, id)
         && !crate::resource::range_rows::viewport_text(plan, id)
 }
@@ -36,7 +36,7 @@ pub(crate) fn region(
     if !retained(plan, id) {
         return Ok(value);
     }
-    let r = &plan.regions[id];
+    let r = &plan.regions.at(id);
     let mut codes = vec![r.subject, r.key];
     let mut navigation = false;
     for arm in r.arms.iter() {

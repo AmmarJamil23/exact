@@ -118,7 +118,7 @@ impl<'a> Builder<'a> {
                     frames.pop();
                 }
                 ChildItem::Slot(slot_id) => {
-                    let sl = &self.plan.component_slots[slot_id.0 as usize];
+                    let sl = self.plan.component_slot(slot_id);
                     if let Some(pos) = slot_links.iter().rposition(|l| l.def == sl.def) {
                         if let Some(slot_arm) = slot_links[pos].slot_arm {
                             let mut caller_frames = slot_links[pos].caller_frames.clone();

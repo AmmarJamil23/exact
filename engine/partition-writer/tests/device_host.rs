@@ -644,7 +644,7 @@ fn a_maximum_stamp_refuses_save_by_name_and_keeps_the_head() {
         .and_then(|site| site.result)
         .expect("Save names a result");
     let plan = plan.plan();
-    let name = plan.str(plan.slots[result.0 as usize].name);
+    let name = plan.str(plan.slots.at(result.0 as usize).name);
     assert_eq!(
         host.engine.slot(name),
         Some(&Value::some(Value::record(vec![

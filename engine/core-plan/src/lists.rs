@@ -792,7 +792,7 @@ pub(super) fn window_arms(
     filled: &mut alloc::collections::BTreeSet<exact_plan::ComponentDefsId>,
 ) -> Vec<Option<NodesId>> {
     let mut pending: Vec<_> = window_regions(p, contextual)
-        .flat_map(|(i, list)| p.regions[i as usize].arms.iter().map(move |a| (a, list)))
+        .flat_map(|(i, list)| p.regions.at(i as usize).arms.iter().map(move |a| (a, list)))
         .collect();
     if pending.is_empty() {
         return Vec::new();

@@ -98,7 +98,7 @@ fn filtered_strings(plan: &Plan, subject: &[Instruction]) -> Option<()> {
     if load.op != Opcode::LoadDerive || end.op != Opcode::Return {
         return None;
     }
-    let derive = &plan.derives[load.args[0] as usize];
+    let derive = &plan.derives.at(load.args[0] as usize);
     let body = ops(plan, derive.body)?;
     let n = body.iter().take_while(|i| i.op == Opcode::Str).count();
     let [list, filter, .., done] = &body[n..] else {
@@ -118,14 +118,14 @@ fn filtered_strings(plan: &Plan, subject: &[Instruction]) -> Option<()> {
 // original array without pulling a derive from an untaken branch.
 pub(crate) fn filter_source(plan: &Plan, id: usize) -> Option<u32> {
     use Opcode::{Filter, Jump, JumpIfFalse, LoadDerive, Return};
-    let subject = ops(plan, plan.regions[id].subject)?;
+    let subject = ops(plan, plan.regions.at(id).subject)?;
     let [read, end] = subject.as_slice() else {
         return None;
     };
     if read.op != LoadDerive || end.op != Return {
         return None;
     }
-    let list = &plan.derives[read.args[0] as usize];
+    let list = &plan.derives.at(read.args[0] as usize);
     let body = ops(plan, list.body)?;
     let (last, body) = body.split_last()?;
     if list.owner.is_some() || last.op != Return {
@@ -151,13 +151,13 @@ pub(crate) fn filter_source(plan: &Plan, id: usize) -> Option<u32> {
         && a.args[0] == b.args[0]
         && filter.op == Filter
         && filter.args[0] == done as u64
-        && plan.derives[source as usize].owner.is_none())
+        && plan.derives.at(source as usize).owner.is_none())
     .then_some(source)
 }
 
 // The parent can retain the array itself only when no other row shares it.
 pub(crate) fn viewport_text(plan: &Plan, id: usize) -> bool {
-    let r = &plan.regions[id];
+    let r = &plan.regions.at(id);
     super::sources::subscription_only(plan)
         && plan.regions.len() == 1
         && plan.facts.flat_view.get()
@@ -204,7 +204,7 @@ fn compared(plan: &Plan, arm: ArmsId) -> Option<Rows> {
         let mut selected = None;
         dependencies(plan, code, &mut selected)?;
         if let Some(slot) = selected {
-            let source = &plan.slots[slot as usize];
+            let source = &plan.slots.at(slot as usize);
             if source.owner.is_some() || plan.type_(source.ty).kind != exact_plan::TypeKind::Number
             {
                 return None;
@@ -379,7 +379,7 @@ fn display(plan: &Plan, arm: ArmsId, subject: &[Instruction]) -> Option<Rows> {
 // no other loop, branch or index to capture.
 pub(super) fn root_text(plan: &Plan) -> bool {
     plan.regions.len() == 1
-        && plan.regions[0].arm.is_none()
+        && plan.regions.at(0).arm.is_none()
         && crate::routes::joined(plan)
         && !crate::expr::indexed(plan)
         && crate::routes::standalone(plan)
@@ -411,7 +411,7 @@ fn eligible(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
 }
 
 fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
-    let r = &plan.regions[id];
+    let r = &plan.regions.at(id);
     let parent = r.parent?;
     let arm = r.arms.iter().next()?;
     if r.kind != RegionKind::Each
@@ -517,7 +517,7 @@ fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
         dependencies(plan, code, &mut selected)?;
     }
     let slot = selected?;
-    let source = &plan.slots[slot as usize];
+    let source = &plan.slots.at(slot as usize);
     if source.owner.is_some() || plan.type_(source.ty).kind != exact_plan::TypeKind::Number {
         return None;
     }
@@ -686,7 +686,7 @@ pub(super) fn emit(
                     .borrow_mut()
                     .insert(id, selectors.clone());
             }
-            let region = &plan.regions[id];
+            let region = &plan.regions.at(id);
             let rows = super::view_arms::emit(
                 plan,
                 census,

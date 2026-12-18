@@ -102,7 +102,7 @@ fn sensitive(plan: &Plan, node: &NodesRow) -> bool {
 
 fn visit_frame(plan: &Plan, slot: usize) -> Option<RegionsId> {
     let router = u64::from(plan.router?.0);
-    let mut owner = plan.slots[slot].owner;
+    let mut owner = plan.slots.at(slot).owner;
     let mut frames = vec![];
     while let Some(arm) = owner {
         let id = plan.arm(arm).region;

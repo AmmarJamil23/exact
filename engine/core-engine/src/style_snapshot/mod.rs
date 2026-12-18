@@ -801,7 +801,7 @@ impl DevStyleSnapshot {
         if let Some(Some(v)) = self.eval.cached_derives.borrow().get(idx) {
             return Some(v.clone());
         }
-        let body = self.plan.derives[idx].body;
+        let body = self.plan.derives.at(idx).body;
         self.eval.eval_in(&self.plan, body, &[]).ok()
     }
 
@@ -1016,7 +1016,7 @@ where
                 failed_resources.push(None);
             } else {
                 let placeholder =
-                    exact_plan_analysis::resource_placeholder(&authored, r, &resources, false);
+                    exact_plan_analysis::resource_placeholder(&authored, &r, &resources, false);
                 let has_placeholder = placeholder.is_some();
                 resources.push(placeholder);
                 resource_is_placeholder.push(has_placeholder);

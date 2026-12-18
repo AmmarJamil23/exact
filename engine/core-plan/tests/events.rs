@@ -59,9 +59,9 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
         .flat_map(|seed| payloads.iter().map(move |payload| (seed, payload.clone())))
     {
         let mut p = plan.clone();
-        assert_eq!(p.str(p.actions[0].name), "change");
+        assert_eq!(p.str(p.actions.at(0).name), "change");
         if seed {
-            let body = p.actions[0].body;
+            let body = p.actions.at(0).body;
             let mut bytes = p.code(body).to_vec();
             let at = bytes
                 .iter()
@@ -72,7 +72,7 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
             let old = bytes[..5].to_vec();
             assert_eq!(old[0], exact_plan::Opcode::Str as u8);
             bytes.splice(at - 9..at, old);
-            p.actions[0].body = exact_plan::Code {
+            p.actions.to_mut()[0].body = exact_plan::Code {
                 offset: p.code.len() as u32,
                 len: bytes.len() as u32,
             };

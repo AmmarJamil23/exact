@@ -678,10 +678,11 @@ component Pair
     assert_eq!(compiled.component_uses.len(), 2);
     let both = |c: &Plan, i: &Plan| (Outcome::Accepted(c.clone()), Outcome::Accepted(i.clone()));
     compare("unseeded", both(&compiled, &inline), &[]).expect("unseeded matches");
-    let range = compiled.component_uses[0].args;
+    let range = compiled.component_uses.at(0).args;
     assert_eq!(range.len, 2);
     compiled
         .args
+        .to_mut()
         .swap(range.start as usize, range.start as usize + 1);
     let err = compare("seeded-frame-offset", both(&compiled, &inline), &[])
         .expect_err("seeded frame-offset mutation must fail oracle parity");
@@ -756,6 +757,7 @@ fn hello_plan_bytes_are_unchanged_and_components_link_is_optional() {
     let mut framed = comp_plan.clone();
     framed
         .component_def_frames
+        .to_mut()
         .push(exact_plan::ComponentDefFramesRow {
             def: exact_plan::ComponentDefsId(0),
             slots: exact_plan::SlotsRange { start: 0, len: 0 },
@@ -772,9 +774,9 @@ fn hello_plan_bytes_are_unchanged_and_components_link_is_optional() {
     assert_eq!(framed_decoded.encode(), framed_bytes);
     // Cyclic component_uses wire data must be refused by Plan::validate (`LLP 1243.002` D1/D5).
     let mut cyclic = framed_decoded.clone();
-    let def0_arm = cyclic.component_defs[0].arm;
-    cyclic.component_uses[0].parent = None;
-    cyclic.component_uses[0].arm = Some(def0_arm);
+    let def0_arm = cyclic.component_defs.at(0).arm;
+    cyclic.component_uses.to_mut()[0].parent = None;
+    cyclic.component_uses.to_mut()[0].arm = Some(def0_arm);
     assert!(
         cyclic.validate().is_err(),
         "cyclic component_uses under Format-7 must be refused by Plan::validate"

@@ -139,7 +139,7 @@ fn seeded_workspace_needs_real_panes_and_matching_range_inputs() {
         .filter(|(_, h)| h.event == exact_plan::EventKind::Input)
         .map(|(i, _)| i)
         .collect();
-    changed.handlers.swap(inputs[0], inputs[1]);
+    changed.handlers.to_mut().swap(inputs[0], inputs[1]);
     assert!(
         workspace.validate(&changed).is_err(),
         "accepted swapped input handlers"

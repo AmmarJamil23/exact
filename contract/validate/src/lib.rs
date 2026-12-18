@@ -138,7 +138,7 @@ pub fn validate_plan_with_mode(
             instructions: 0,
             dag_nodes: arena.created,
         });
-        let vm = eval_vm_body(&mut arena, plan, plan.derives[did as usize].body, &empty);
+        let vm = eval_vm_body(&mut arena, plan, plan.derives.at(did as usize).body, &empty);
         verdicts.push(compare_verdict(
             &arena,
             format!("derive {}", d.name),

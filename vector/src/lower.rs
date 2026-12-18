@@ -48,9 +48,9 @@ enum Value<'a> {
 }
 
 fn value<'a>(plan: &'a Plan, code: exact_plan::Code) -> Value<'a> {
-    let code = plan.read_code(plan.code(code)).0;
+    let code = plan.read_code_at(code).0;
     let ret = Opcode::Return as u8;
-    match code {
+    match &*code {
         [op, rest @ .., r] if *r == ret && *op == Opcode::Number as u8 && rest.len() == 8 => {
             Value::Num(f64::from_le_bytes(rest.try_into().unwrap()))
         }
@@ -65,7 +65,8 @@ fn value<'a>(plan: &'a Plan, code: exact_plan::Code) -> Value<'a> {
 /// Name the unresolved read without evaluating the condition beside the compiler.
 fn operand(plan: &Plan, code: exact_plan::Code) -> String {
     use exact_plan::{bytes::Reader, Operand};
-    let mut reader = Reader::new(plan.read_code(plan.code(code)).0);
+    let code = plan.read_code_at(code).0;
+    let mut reader = Reader::new(&code);
     while !reader.is_empty() {
         let op = Opcode::from_wire(reader.u8().unwrap()).unwrap();
         if matches!(op, Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound | Opcode::LoadParam) {

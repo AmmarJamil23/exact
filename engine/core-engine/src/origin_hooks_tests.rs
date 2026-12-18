@@ -65,7 +65,7 @@ fn action_hook_observes_commits_and_origin_writes_preserve_fallback_facts() {
             writes: &mut Vec<(SlotsId, Value)>,
             _journal: &mut Vec<String>,
         ) -> Result<(), Trap> {
-            let code = plan.code(plan.actions[action.0 as usize].body);
+            let code = plan.code(plan.actions.at(action.0 as usize).body);
             run_marked(
                 steps,
                 code,

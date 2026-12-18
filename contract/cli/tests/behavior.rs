@@ -130,9 +130,9 @@ component Leaf:
             .find(|a| plan.str(a.name) == name)
             .unwrap();
         let range = action.params;
-        plan.params[range.start as usize..(range.start + range.len) as usize]
+        range
             .iter()
-            .map(|p| plan.str(p.name))
+            .map(|id| plan.str(plan.param(id).name))
             .collect::<Vec<_>>()
     }
     assert_eq!(params(&plan, "bump#1"), ["@capture:1:0"]);

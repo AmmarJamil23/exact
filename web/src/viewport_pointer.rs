@@ -13,7 +13,7 @@ const POINTERS: [Pointer; 3] = [Pointer::Fine, Pointer::Coarse, Pointer::None];
 type Choices = [Value; POINTERS.len()];
 
 pub(crate) fn declared(plan: &exact_plan::Plan) -> bool {
-    plan.resources.iter().any(|row| field(plan, row).is_some())
+    plan.resources.iter().any(|row| field(plan, &row).is_some())
 }
 
 fn field(plan: &exact_plan::Plan, row: &exact_plan::ResourcesRow) -> Option<usize> {
@@ -224,7 +224,7 @@ fn size_choice(plan: &exact_plan::Plan, code: Code) -> Option<(String, Value, Va
         return None;
     }
     let row = plan.resources.get(resource.args[0] as usize)?;
-    if !row.gate.is_empty() || crate::resource::sources::viewport_placeholder(row) {
+    if !row.gate.is_empty() || crate::resource::sources::viewport_placeholder(&row) {
         return None;
     }
     let media = Reads::of_codes(plan, &[code], &[]).media()?;
@@ -261,9 +261,9 @@ impl<'a> Inputs<'a> {
                     && !row.keep
                     && !row.reader
                     && row.initial.len == 0
-                    && !crate::resource::sources::viewport_placeholder(row)
+                    && !crate::resource::sources::viewport_placeholder(&row)
                 {
-                    field(plan, row)
+                    field(plan, &row)
                 } else {
                     None
                 }
@@ -549,14 +549,14 @@ fn passive(
 // second always-present region immediately after its sibling.
 fn mount_visible_arms(plan: &mut exact_plan::Plan, visibility: Vec<(usize, Option<ArmsId>)>) {
     let yes = literal(plan, &Value::Bool(true));
-    for region in &mut plan.regions {
+    for region in plan.regions.to_mut() {
         region.order *= 2;
     }
     let mut moved = BTreeMap::new();
     for (id, otherwise) in visibility {
-        plan.regions[id].subject = yes;
+        plan.regions.to_mut()[id].subject = yes;
         let Some(otherwise) = otherwise else { continue };
-        let mut region = plan.regions[id].clone();
+        let mut region = plan.regions.at(id).clone();
         region.order += 1;
         region.arms = exact_plan::ArmsRange {
             start: plan.arms.len() as u32,
@@ -564,8 +564,8 @@ fn mount_visible_arms(plan: &mut exact_plan::Plan, visibility: Vec<(usize, Optio
         };
         moved.insert(otherwise, ArmsId(region.arms.start));
         let owner = exact_plan::RegionsId(plan.regions.len() as u32);
-        plan.regions.push(region);
-        plan.arms.extend([
+        plan.regions.to_mut().push(region);
+        plan.arms.to_mut().extend([
             exact_plan::ArmsRow { region: owner },
             exact_plan::ArmsRow { region: owner },
         ]);
@@ -575,7 +575,7 @@ fn mount_visible_arms(plan: &mut exact_plan::Plan, visibility: Vec<(usize, Optio
             *arm = Some(*next);
         }
     };
-    for region in &mut plan.regions {
+    for region in plan.regions.to_mut() {
         move_arm(&mut region.arm);
     }
     for node in plan.nodes.to_mut() {
@@ -604,10 +604,10 @@ fn bake_unused_derives(plan: &mut exact_plan::Plan, baked: Vec<Option<Value>>) {
     });
     for (id, value) in baked.into_iter().enumerate().rev() {
         if let Some(value) = value.filter(|_| uses[id] == 0) {
-            for called in references(plan, plan.derives[id].body) {
+            for called in references(plan, plan.derives.at(id).body) {
                 uses[called] -= 1;
             }
-            plan.derives[id].body = literal(plan, &value);
+            plan.derives.to_mut()[id].body = literal(plan, &value);
         }
     }
 }

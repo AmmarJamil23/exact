@@ -7,9 +7,15 @@ use std::collections::HashMap;
 
 fn targets(plan: &mut Plan) -> impl Iterator<Item = &mut ActionsId> {
     plan.handlers
+        .to_mut()
         .iter_mut()
         .map(|h| &mut h.action)
-        .chain(plan.component_use_actions.iter_mut().map(|a| &mut a.target))
+        .chain(
+            plan.component_use_actions
+                .to_mut()
+                .iter_mut()
+                .map(|a| &mut a.target),
+        )
         .chain(plan.module_events.iter_mut().map(|e| &mut e.action))
         .chain(plan.timers.iter_mut().map(|t| &mut t.action))
         .chain(plan.tools.iter_mut().map(|t| &mut t.action))
@@ -46,11 +52,11 @@ pub(super) fn prune(plan: &mut Plan, sites: Option<&mut Sites>, instances: &[u32
     // Component definitions follow all lifted declarations, even for
     // a frame with an empty action-prop range.
     let removed = plan.actions.len() as u32 - live;
-    for frame in &mut plan.component_def_frames {
+    for frame in plan.component_def_frames.to_mut() {
         frame.action_props.start -= removed;
     }
     let mut retained = keep.iter();
-    plan.actions.retain(|_| *retained.next().unwrap());
+    plan.actions.to_mut().retain(|_| *retained.next().unwrap());
     if let Some(sites) = sites {
         let mut retained = keep.iter();
         sites.actions.retain(|_| *retained.next().unwrap());
@@ -74,20 +80,24 @@ pub(super) fn prune(plan: &mut Plan, sites: Option<&mut Sites>, instances: &[u32
 fn compact(plan: &mut Plan) {
     // Parameters and code can be shared with a retained row. Copy each
     // referenced range once, in order of first use.
-    let params = std::mem::take(&mut plan.params);
-    let writes = std::mem::take(&mut plan.writes);
+    let mut params = std::mem::take(&mut plan.params);
+    let mut writes = std::mem::take(&mut plan.writes);
+    let params = params.to_mut();
+    let writes = writes.to_mut();
     let mut starts = HashMap::new();
-    for action in &mut plan.actions {
+    for action in plan.actions.to_mut() {
         let p = &mut action.params;
         p.start = *starts.entry(*p).or_insert_with(|| {
             let start = plan.params.len() as u32;
             plan.params
+                .to_mut()
                 .extend_from_slice(&params[p.start as usize..(p.start + p.len) as usize]);
             start
         });
         let w = &mut action.writes;
         let start = plan.writes.len() as u32;
         plan.writes
+            .to_mut()
             .extend_from_slice(&writes[w.start as usize..(w.start + w.len) as usize]);
         w.start = start;
     }

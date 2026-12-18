@@ -17,7 +17,7 @@ pub(super) fn defer_writes(
         match i.op {
             Opcode::LoadSlot | Opcode::LoadDerive | Opcode::LoadLocal => reads = true,
             Opcode::StoreSlot => {
-                let slot = &plan.slots[i.args[0] as usize];
+                let slot = &plan.slots.at(i.args[0] as usize);
                 if transactional
                     && reads
                     && (slot.owner.is_some()

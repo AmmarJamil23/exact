@@ -238,8 +238,10 @@ fn seeded_collection_body_refuses_component_and_frame_tables() {
 
     let arm_id = ArmsId(plan.arms.len() as u32);
     let region_id = RegionsId(plan.regions.len() as u32);
-    plan.arms.push(exact_plan::ArmsRow { region: region_id });
-    plan.regions.push(RegionsRow {
+    plan.arms
+        .to_mut()
+        .push(exact_plan::ArmsRow { region: region_id });
+    plan.regions.to_mut().push(RegionsRow {
         kind: RegionKind::Each,
         parent: None,
         arm: None,
@@ -251,16 +253,18 @@ fn seeded_collection_body_refuses_component_and_frame_tables() {
             len: 1,
         },
     });
-    plan.component_defs.push(ComponentDefsRow {
+    plan.component_defs.to_mut().push(ComponentDefsRow {
         name: StrId(0),
         arm: arm_id,
         props: DerivesRange { start: 0, len: 0 },
     });
-    plan.component_def_frames.push(ComponentDefFramesRow {
-        def: ComponentDefsId(0),
-        slots: SlotsRange { start: 0, len: 0 },
-        action_props: ActionsRange { start: 0, len: 0 },
-    });
+    plan.component_def_frames
+        .to_mut()
+        .push(ComponentDefFramesRow {
+            def: ComponentDefsId(0),
+            slots: SlotsRange { start: 0, len: 0 },
+            action_props: ActionsRange { start: 0, len: 0 },
+        });
     plan.validate().unwrap();
 
     let decl = Declaration {

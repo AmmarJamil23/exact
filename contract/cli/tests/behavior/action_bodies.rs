@@ -48,7 +48,7 @@ fn only_dispatchable_lifted_actions_need_their_own_bodies() {
         ranges.iter().map(|c| c.len as usize).sum::<usize>(),
         plan.code.len()
     );
-    assert_eq!(plan.str(plan.actions[0].name), "accept");
+    assert_eq!(plan.str(plan.actions.at(0).name), "accept");
     for handler in &plan.handlers {
         let action = plan.action(handler.action);
         assert!(plan.str(action.name).starts_with("tap#"));
@@ -81,7 +81,7 @@ fn forwarded_parameters_do_not_need_a_second_local() {
         )
         .replace("callback(value)", "callback(twice(value))");
     let plan = contract::compile(&source).unwrap();
-    let action = plan.action(plan.handlers[0].action);
+    let action = plan.action(plan.handlers.at(0).action);
     let ops: Vec<_> = instructions(plan.code(action.body))
         .map(|op| op.unwrap().op)
         .collect();
@@ -125,7 +125,7 @@ component Control:
     let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
     assert_eq!(plan.actions.len(), 3);
     assert_eq!(plan.component_use_actions.len(), 2);
-    let prop = plan.handlers[0].action;
+    let prop = plan.handlers.at(0).action;
     assert!(plan.component_action_prop(prop).is_some());
     for (index, arg) in plan.component_use_actions.iter().enumerate() {
         assert_eq!(
@@ -168,7 +168,7 @@ component Form:
     for (i, mutation) in plan.mutations.iter().enumerate() {
         let then = plan.action(mutation.then.unwrap());
         assert_eq!(plan.str(then.name), format!("@then:saved#{}", i + 1));
-        let id = plan.handlers[i].action;
+        let id = plan.handlers.at(i).action;
         let send = instructions(plan.code(plan.action(id).body))
             .map(Result::unwrap)
             .find(|op| op.op == Opcode::Send)

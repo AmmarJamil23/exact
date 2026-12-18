@@ -64,7 +64,7 @@ pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
             found = true;
         }
         for &ri in child_regions {
-            let region = &plan.regions[ri];
+            let region = &plan.regions.at(ri);
             let selected = plan.route_arm(ri as u32);
             for (n, arm) in region.arms.iter().enumerate() {
                 if plan.baked_arm(arm) && selected.is_none_or(|selected| selected == n) {

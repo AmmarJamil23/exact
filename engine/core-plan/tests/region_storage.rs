@@ -118,7 +118,7 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
 "#,
     )
     .unwrap();
-    let arm = p.regions[0].arms.iter().next().unwrap();
+    let arm = p.regions.at(0).arms.iter().next().unwrap();
     let node = p.nodes.iter().find(|n| n.arm == Some(arm)).unwrap();
     let binding = node
         .bindings
@@ -132,9 +132,10 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
             .position(|r| r.kind == TypeKind::String)
             .unwrap() as u32,
     );
+    let slot_name = p.slots.at(0).name;
     for _ in 0..4096 {
-        p.derives.push(DerivesRow {
-            name: p.slots[0].name,
+        p.derives.to_mut().push(DerivesRow {
+            name: slot_name,
             ty,
             body,
             owner: Some(arm),
@@ -167,9 +168,9 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
         len: 1,
     };
     p.code.to_mut().push(0xff);
-    p.derives[0].body = invalid;
+    p.derives.to_mut()[0].body = invalid;
     assert!(start(&p).is_err());
-    p.derives[0].body = body;
+    p.derives.to_mut()[0].body = body;
     p.bindings.to_mut()[binding.0 as usize].expr = invalid;
     assert!(start(&p).is_err());
     assert!(n < 500 && bytes < 300_000, "{n} {bytes}");

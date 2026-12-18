@@ -261,7 +261,7 @@ fn compute_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [
         return false;
     }
     state[id] = 1;
-    let d = &plan.derives[id];
+    let d = plan.derives.at(id);
     if d.owner.is_some() {
         memo[id] = false;
         state[id] = 2;

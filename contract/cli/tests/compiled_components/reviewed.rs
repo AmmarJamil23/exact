@@ -349,9 +349,9 @@ component Editor(key: string, submit: action()):
         let (mut plan, _) = accepted(src);
         assert!(plan.redecode().is_ok());
         // Hand-built cycle: the first use moves into the definition it names.
-        let def_arm = plan.component_defs[0].arm;
-        plan.component_uses[0].parent = None;
-        plan.component_uses[0].arm = Some(def_arm);
+        let def_arm = plan.component_defs.at(0).arm;
+        plan.component_uses.to_mut()[0].parent = None;
+        plan.component_uses.to_mut()[0].arm = Some(def_arm);
         let err = plan.redecode().expect_err("a cyclic use must be refused");
         let said = format!("{err:?}");
         assert!(
@@ -577,7 +577,7 @@ fn unread_arguments_select_no_formatting_or_binding_work() {
             .component_uses
             .iter()
             .all(|call| call.args.len == 1));
-        assert_eq!(compiled.component_defs[0].props.len, 1);
+        assert_eq!(compiled.component_defs.at(0).props.len, 1);
         assert!(!uses(&inline).has(Capability::Format));
         assert!(!uses(&compiled).has(Capability::Format));
         let run_press = |plan: exact_plan::Plan| {
@@ -649,7 +649,7 @@ component Badge
     };
     assert!(correct(&plan), "{:?}", read(&plan));
     let mut seeded = plan.clone();
-    seeded.component_uses[1].args = seeded.component_uses[0].args;
+    seeded.component_uses.to_mut()[1].args = seeded.component_uses.at(0).args;
     let wrong = read(&seeded);
     assert_eq!((&wrong[1].2[..], &wrong[1].3[..]), ("a", "First!"));
     assert!(

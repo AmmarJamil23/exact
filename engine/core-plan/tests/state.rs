@@ -7,7 +7,7 @@ fn compile(source: &str) -> Plan {
 #[test]
 fn a_trap_after_a_write_preserves_slot_derive_scene_and_the_next_action() {
     let mut p = compile("component App\n  state a = \"old\"\n  state b = 2\n  derive label = a\n  action broken\n    a = \"new\"\n    b = 3\n  action good\n    a = \"ok\"\n  view\n    text label\n");
-    let body = p.actions[0].body;
+    let body = p.actions.at(0).body;
     let bytes = p.code(body);
     let str_operand = bytes[1..5].to_vec();
     let mut wrong = bytes.to_vec();
@@ -17,7 +17,7 @@ fn a_trap_after_a_write_preserves_slot_derive_scene_and_the_next_action() {
         at..at + 9,
         [vec![exact_plan::Opcode::Str as u8], str_operand].concat(),
     );
-    p.actions[0].body = exact_plan::Code {
+    p.actions.to_mut()[0].body = exact_plan::Code {
         offset: p.code.len() as u32,
         len: wrong.len() as u32,
     };

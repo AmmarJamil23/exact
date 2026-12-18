@@ -99,8 +99,8 @@ impl Source {
             }
             Self::Handler(site, event) => map.handler_source(site, event).or_else(|| node(site)),
             Self::Region(region) => map.region(region).map(|(path, (span, _))| (path, span)),
-            Self::Slot(slot) => map.declared(plan.str(plan.slots[slot as usize].name)),
-            Self::Action(action) => map.declared(plan.str(plan.actions[action as usize].name)),
+            Self::Slot(slot) => map.declared(plan.str(plan.slots.at(slot as usize).name)),
+            Self::Action(action) => map.declared(plan.str(plan.actions.at(action as usize).name)),
         }?;
         crate::provenance::location(
             map,
@@ -304,9 +304,9 @@ fn enclosing(
             }
         }
         if let Some(id) = arm {
-            let region = plan.arms[id.0 as usize].region.0 as usize;
+            let region = plan.arms.at(id.0 as usize).region.0 as usize;
             if regions.insert(region) {
-                pending.push((plan.regions[region].parent, plan.regions[region].arm));
+                pending.push((plan.regions.at(region).parent, plan.regions.at(region).arm));
             }
         }
     }
@@ -354,7 +354,7 @@ impl Scope for S0Scope<'_> {
         if let Some(val) = self.0.derives.borrow()[index as usize].clone() {
             return Ok(val);
         }
-        let d = &self.0.plan.derives[index as usize];
+        let d = &self.0.plan.derives.at(index as usize);
         if d.owner.is_some() || d.unsettled {
             return Err(Trap::Malformed { pc });
         }
@@ -577,7 +577,7 @@ fn classify(plan: &Plan) -> Admission {
         }
         let slot = match (kind, bound.as_slice()) {
             (Some(_), [binding]) => bound_slot(plan, site, binding).filter(|slot| {
-                let slot = &plan.slots[*slot as usize];
+                let slot = &plan.slots.at(*slot as usize);
                 slot.owner.is_none() && !slot.persist
             }),
             _ => None,
@@ -736,7 +736,7 @@ fn classify(plan: &Plan) -> Admission {
                     && active::access(plan, code, Opcode::LoadDerive)
                         .iter()
                         .any(|&id| {
-                            reads(plan.derives[id as usize].body)
+                            reads(plan.derives.at(id as usize).body)
                                 .iter()
                                 .any(|s| owners.contains_key(s))
                         })
@@ -780,7 +780,7 @@ fn classify(plan: &Plan) -> Admission {
         }
         let (elements, regions) = enclosing(plan, node.parent, node.arm);
         if let Some(region) = regions.into_iter().find(|region| {
-            let region = &plan.regions[*region];
+            let region = &plan.regions.at(*region);
             changes(region.subject) || changes(region.key)
         }) {
             facts

@@ -36,7 +36,7 @@ pub(super) fn wide_start(plan: &Plan) -> Plan {
     let mut expr = exact_plan::asm::Asm::new();
     expr.bool(true);
     let bytes = expr.finish();
-    cold.slots[i].init = exact_plan::Code {
+    cold.slots.to_mut()[i].init = exact_plan::Code {
         offset: cold.code.len() as u32,
         len: bytes.len() as u32,
     };

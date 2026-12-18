@@ -321,7 +321,7 @@ fn fold(
     });
     let mut folded = b.finish().map_err(|error| error.to_string())?;
     for (region, subject) in guards {
-        folded.regions[region].subject = subject;
+        folded.regions.to_mut()[region].subject = subject;
     }
     for step in reads {
         let index = step.args[0] as usize;

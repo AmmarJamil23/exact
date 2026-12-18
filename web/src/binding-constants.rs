@@ -63,12 +63,12 @@ impl Constants<'_> {
             match instruction.op {
                 LoadSlot if fixed_slot(plan, id as u32) => {
                     if matches!(self.slots[id], Value::Unit) {
-                        self.slots[id] = self.value(plan.slots[id].init)?;
+                        self.slots[id] = self.value(plan.slots.at(id).init)?;
                     }
                 }
-                LoadDerive if plan.derives[id].owner.is_none() => {
+                LoadDerive if plan.derives.at(id).owner.is_none() => {
                     if self.derives[id].is_none() {
-                        self.derives[id] = Option::Some(self.value(plan.derives[id].body)?);
+                        self.derives[id] = Option::Some(self.value(plan.derives.at(id).body)?);
                     }
                 }
                 Number | Bool | Str | None | Some | Unit | Field | Record | List | Add | Concat

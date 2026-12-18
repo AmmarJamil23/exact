@@ -268,7 +268,7 @@ pub(crate) fn eligible(
     }
     // Verify every `Navigate` handler forwards the clicked URL without arbitrary redirects.
     for h in &plan.handlers {
-        if h.event == EventKind::Navigate && !regions::forwards_link(plan, h) {
+        if h.event == EventKind::Navigate && !regions::forwards_link(plan, &h) {
             return false;
         }
     }
@@ -286,7 +286,7 @@ pub(crate) fn eligible(
     non_link_actions.extend(plan.tools.iter().map(|t| t.action.0));
     non_link_actions.extend(plan.sequences.iter().filter_map(|s| s.ended).map(|a| a.0));
     for aid in non_link_actions {
-        let action = &plan.actions[aid as usize];
+        let action = &plan.actions.at(aid as usize);
         if action.writes.iter().any(|w| plan.write(w).slot == router) {
             return false;
         }
@@ -364,7 +364,7 @@ fn worth_splitting(plan: &Plan) -> bool {
                 code_bytes += code_weight(b.expr);
                 for did in active::access(plan, b.expr, Opcode::LoadDerive) {
                     if seen_derives.insert(did) {
-                        code_bytes += code_weight(plan.derives[did as usize].body);
+                        code_bytes += code_weight(plan.derives.at(did as usize).body);
                     }
                 }
             }
@@ -377,7 +377,7 @@ fn worth_splitting(plan: &Plan) -> bool {
                     code_bytes += code_weight(expr);
                     for did in active::access(plan, expr, Opcode::LoadDerive) {
                         if seen_derives.insert(did) {
-                            code_bytes += code_weight(plan.derives[did as usize].body);
+                            code_bytes += code_weight(plan.derives.at(did as usize).body);
                         }
                     }
                 }
@@ -443,7 +443,7 @@ pub(crate) fn constant_derives(
     }
     let mut serialized: BTreeMap<u32, String> = BTreeMap::new();
     for &id in &pure {
-        let name = plan.str(plan.derives[id as usize].name);
+        let name = plan.str(plan.derives.at(id as usize).name);
         if let Some(val) = runner.derive(name).as_ref().and_then(js_value) {
             serialized.insert(id, val);
         }
@@ -453,7 +453,7 @@ pub(crate) fn constant_derives(
         let Some(lit) = serialized.get(&id) else {
             continue;
         };
-        let d = &plan.derives[id as usize];
+        let d = &plan.derives.at(id as usize);
         // Only fold computed pure derives (ones calling another derive or running Map/Filter)
         // when the folded constant is strictly smaller than its pure derive dependencies.
         let ops = active::walk(plan, vec![d.body]);
@@ -1102,7 +1102,7 @@ mod tests {
             crate::regions::guarded_frames_pub(&p),
             p.handlers
                 .iter()
-                .map(|h| (h.event, crate::regions::forwards_link(&p, h)))
+                .map(|h| (h.event, crate::regions::forwards_link(&p, &h)))
                 .collect::<Vec<_>>(),
             built.result.get("regions")
         );

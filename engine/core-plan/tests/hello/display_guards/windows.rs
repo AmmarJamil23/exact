@@ -7,7 +7,7 @@ mod fills;
 fn window_in_component(plan: &mut exact_plan::Plan) -> exact_plan::Plan {
     // The compiler inlines components containing a list. Give the retained
     // component the inactive list's window policy on the wire.
-    let owner = plan.component_def(plan.component_uses[0].def).arm;
+    let owner = plan.component_def(plan.component_uses.at(0).def).arm;
     let body = plan
         .nodes
         .iter()
@@ -59,22 +59,22 @@ fn with_tab_panel(source: &str) -> String {
 fn check_call_frames(mut plan: exact_plan::Plan) {
     use exact_plan::{ComponentUsesId, Plan};
 
-    let call = plan.component_uses[1].clone();
-    let mut frame = plan.component_use_frames[0].clone();
+    let call = plan.component_uses.at(1).clone();
+    let mut frame = plan.component_use_frames.at(0).clone();
     frame.slot_arm = None;
     // Each call captures the prop, with its frame stored in reverse order.
     for i in 1..64 {
         if i > 1 {
             let mut other = call.clone();
             other.order = i + 1;
-            plan.component_uses.push(other);
+            plan.component_uses.to_mut().push(other);
         }
         frame.use_id = ComponentUsesId(i);
-        plan.component_use_frames.push(frame.clone());
+        plan.component_use_frames.to_mut().push(frame.clone());
     }
-    plan.component_use_frames.reverse();
+    plan.component_use_frames.to_mut().reverse();
     exact_core_link::emit(&Plan::decode(&plan.encode()).unwrap()).unwrap();
-    let lazy = plan.component_use_frames.remove(17).use_id;
+    let lazy = plan.component_use_frames.to_mut().remove(17).use_id;
     let mut mixed = Plan::decode(&plan.encode()).unwrap();
     for i in 0..64 {
         let id = ComponentUsesId(i);
@@ -90,8 +90,9 @@ fn check_call_frames(mut plan: exact_plan::Plan) {
         .unwrap()
         .key;
     assert_eq!(mixed.code(key)[0], exact_plan::Opcode::LoadItem as u8);
-    mixed.component_uses[lazy.0 as usize].args.start = mixed.args.len() as u32;
-    mixed.args.push(exact_plan::ArgsRow { expr: key });
+    let args_start = mixed.args.len() as u32;
+    mixed.component_uses.to_mut()[lazy.0 as usize].args.start = args_start;
+    mixed.args.to_mut().push(exact_plan::ArgsRow { expr: key });
     let missing = Plan::decode(&mixed.encode()).unwrap();
     reject_display(&missing);
     assert!(exact_core_link::emit(&missing).is_err());
@@ -148,7 +149,7 @@ component Panel(query: string):
             .all(|u| plan.def_frame(u.def).is_some()));
         let wire = window_in_branch(&mut plan);
         // Removing the definition frame leaves only the call with children framed.
-        plan.component_def_frames.clear();
+        plan.component_def_frames.to_mut().clear();
         let mixed = exact_plan::Plan::decode(&plan.encode()).unwrap();
         exact_core_link::emit(&mixed).unwrap();
         check_call_frames(mixed);
@@ -232,7 +233,7 @@ component Wrapper:
         .replace("size=100", &format!("size={count}"))
         .replace("range(100) key=k", rows);
     let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
-    let def = plan.component_uses[0].def;
+    let def = plan.component_uses.at(0).def;
     assert!(plan.def_frame(def).is_some());
     assert_eq!(plan.str(plan.component_def(def).name), "Panel");
     assert_eq!(plan.component_slots.len(), 1);
@@ -332,18 +333,19 @@ component Panel(query: string):
     for (source, panels) in [(source, 0), (tabbed.as_str(), 1)] {
         let mut plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
         assert_eq!(exact_core_plan::tab_panels(&plan), panels);
-        let def = plan.component_uses[0].def;
+        let def = plan.component_uses.at(0).def;
         let owner = plan.component_def(def).arm;
         let row = plan.regions.iter().find(|r| r.arm == Some(owner)).unwrap();
         // Give each row its own initial value, captured from the panel's word.
         let frame = plan
             .component_def_frames
+            .to_mut()
             .iter_mut()
             .find(|f| f.def == def)
             .unwrap();
         assert_eq!(frame.slots.len, 2);
         frame.slots.len = 1;
-        plan.slots[frame.slots.start as usize + 1].owner = row.arms.iter().next();
+        plan.slots.to_mut()[frame.slots.start as usize + 1].owner = row.arms.iter().next();
         let wire = window_in_component(&mut plan);
         exact_core_link::emit(&wire).unwrap();
         let space = Constraints::new(320 * 64, 640 * 64);
@@ -400,18 +402,21 @@ component Panel(query: string):
             .def;
         assert_eq!(plan.str(plan.component_def(outer).name), "Outer");
         assert_eq!(plan.component_defs.len(), 2);
-        plan.component_def_frames.retain(|f| f.def != outer);
+        plan.component_def_frames
+            .to_mut()
+            .retain(|f| f.def != outer);
         plan.component_use_frames
-            .retain(|f| plan.component_uses[f.use_id.0 as usize].def != outer);
+            .to_mut()
+            .retain(|f| plan.component_uses.at(f.use_id.0 as usize).def != outer);
         let wire = window_in_branch(&mut plan);
         assert_eq!(wire.component_def_frames.len(), 1);
         // Replay the same value when only Panel captures it, only Outer
         // captures it, or both components resolve their arguments on demand.
         let mut captured_outer = wire.clone();
-        captured_outer.component_def_frames[0].def = outer;
-        captured_outer.component_def_frames[0].slots.len = 0;
+        captured_outer.component_def_frames.to_mut()[0].def = outer;
+        captured_outer.component_def_frames.to_mut()[0].slots.len = 0;
         let mut lazy = wire.clone();
-        lazy.component_def_frames.clear();
+        lazy.component_def_frames.to_mut().clear();
         // The nested-call format needs one frame. Give it to the inactive Outer.
         let inactive = lazy
             .component_uses
@@ -419,6 +424,7 @@ component Panel(query: string):
             .position(|u| u.def == outer && u.arm.is_some())
             .unwrap();
         lazy.component_use_frames
+            .to_mut()
             .push(exact_plan::ComponentUseFramesRow {
                 use_id: exact_plan::ComponentUsesId(inactive as u32),
                 action_args: exact_plan::ComponentUseActionsRange { start: 0, len: 0 },
@@ -536,7 +542,7 @@ component Tile(word: string):
     ] {
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         exact_core_link::emit(&plan).unwrap();
-        let owner = plan.component_def(plan.component_uses[0].def).arm;
+        let owner = plan.component_def(plan.component_uses.at(0).def).arm;
         let has_derive = source.contains("derive ok");
         let check = |wire: Plan| {
             exact_core_link::emit(&wire).unwrap();
@@ -568,11 +574,15 @@ component Tile(word: string):
             // Tile can initialize from a lazy argument, but its local state
             // still needs its own frame even on a host that masks windows.
             assert_eq!(plan.component_def_frames.len(), 2);
-            let panel = plan.component_uses[0].def;
+            let panel = plan.component_uses.at(0).def;
             let mut lazy = plan.clone();
-            lazy.component_def_frames.retain(|f| f.def != panel);
+            lazy.component_def_frames
+                .to_mut()
+                .retain(|f| f.def != panel);
             check(Plan::decode(&lazy.encode()).unwrap());
-            plan.component_def_frames.retain(|f| f.def == panel);
+            plan.component_def_frames
+                .to_mut()
+                .retain(|f| f.def == panel);
             let wire = Plan::decode(&plan.encode()).unwrap();
             reject_display(&wire);
             assert!(exact_core_link::emit(&wire).is_err());
@@ -594,7 +604,7 @@ component Tile(word: string):
                 .unwrap();
             // A row-owned derive also needs the carrier frame to reach the slot.
             let row = plan.regions.iter().find(|r| r.arm == Some(owner)).unwrap();
-            plan.derives[i].owner = row.arms.iter().next();
+            plan.derives.to_mut()[i].owner = row.arms.iter().next();
             check(Plan::decode(&plan.encode()).unwrap());
         }
     }
@@ -820,7 +830,7 @@ fn a_window_rechecks_its_lazy_argument_with_and_without_an_earlier_read() {
         }
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         assert_eq!(plan.component_defs.len(), 1);
-        assert_eq!(plan.component_defs[0].props.len, 1);
+        assert_eq!(plan.component_defs.at(0).props.len, 1);
         assert!(plan.component_use_frames.is_empty() && plan.component_def_frames.is_empty());
         let wire = window_in_branch(&mut plan);
         exact_core_link::emit(&wire).unwrap();
@@ -885,7 +895,7 @@ fn a_window_can_start_reading_a_lazy_argument_after_an_edit() {
                     .iter()
                     .position(|d| plan.str(d.name).ends_with("visible"))
                     .unwrap();
-                plan.derives[i].owner = region.arm;
+                plan.derives.to_mut()[i].owner = region.arm;
             }
             plan.code.to_mut()[start..start + 5].copy_from_slice(&[
                 Opcode::LoadSlot as u8,
@@ -1018,7 +1028,7 @@ component Panel(label: string):
         };
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         assert!(plan.component_def_frames.is_empty() && plan.component_use_frames.is_empty());
-        assert_eq!(plan.component_defs[0].props.len, 1);
+        assert_eq!(plan.component_defs.at(0).props.len, 1);
         let plan = window_in_component(&mut plan);
         exact_core_link::emit(&plan).unwrap();
         let space = Constraints::new(320 * 64, 640 * 64);
@@ -1428,11 +1438,14 @@ fn a_local_button_inside_a_window_keeps_the_rows_lazy_label() {
 "#;
     for source in [&source, &with_tab_panel(&source)] {
         let mut plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
-        let panel = plan.component_uses[0].def;
+        let panel = plan.component_uses.at(0).def;
         assert_eq!(plan.str(plan.component_def(panel).name), "Panel");
-        plan.component_def_frames.retain(|f| f.def != panel);
+        plan.component_def_frames
+            .to_mut()
+            .retain(|f| f.def != panel);
         plan.component_use_frames
-            .retain(|f| plan.component_uses[f.use_id.0 as usize].def != panel);
+            .to_mut()
+            .retain(|f| plan.component_uses.at(f.use_id.0 as usize).def != panel);
         let wire = window_in_branch(&mut plan);
         exact_core_link::emit(&wire).unwrap();
         let mut live = boot(

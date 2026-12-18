@@ -325,7 +325,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         arm,
         &row,
         root,
-        region,
+        &region,
         fragments,
         patch_items,
         &|p, pa, ar, d, f| descendants(p, pa, ar, d, &|n, dep| f(n, dep)),

@@ -317,7 +317,7 @@ impl<'p> InstanceSlots<'p> {
         };
         let owned = crate::resource::slots(plan)
             .iter()
-            .filter(|&&id| plan.slots[id as usize].owner.is_some())
+            .filter(|&&id| plan.slots.at(id as usize).owner.is_some())
             .count();
         let ordinary = owned != kept.len();
         Ok(Self { kept, ordinary })

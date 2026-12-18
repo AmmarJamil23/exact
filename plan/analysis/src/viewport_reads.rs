@@ -149,7 +149,7 @@ impl Reads {
         while let Some(body) = pending.pop() {
             for i in instructions(plan.code(body)).flatten() {
                 if i.op == Opcode::LoadDerive && reachable.insert(i.args[0] as usize) {
-                    pending.push(plan.derives[i.args[0] as usize].body);
+                    pending.push(plan.derives.at(i.args[0] as usize).body);
                 }
             }
         }

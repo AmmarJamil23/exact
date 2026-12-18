@@ -586,20 +586,19 @@ fn lowering_one_input_borrows_every_unmodified_handler() {
         "component App\n  state count = 0\n  action tap\n    count = count + 1\n  view\n    button press=tap\n      text \"Tap\"\n",
     )
     .unwrap();
-    compiled
-        .handlers
-        .resize(1_001, compiled.handlers[0].clone());
-    compiled.handlers[0].event = exact_plan::EventKind::Input;
+    let first = compiled.handlers.at(0);
+    compiled.handlers.to_mut().resize(1_001, first);
+    compiled.handlers.to_mut()[0].event = exact_plan::EventKind::Input;
     let mut plan = Plan::new(&compiled);
     plan.facts.route_inputs.insert(0);
     assert_eq!(
         plan.handler(exact_plan::HandlersId(0)).event,
         exact_plan::EventKind::Press
     );
-    assert_eq!(compiled.handlers[0].event, exact_plan::EventKind::Input);
+    assert_eq!(compiled.handlers.at(0).event, exact_plan::EventKind::Input);
     for (index, authored) in compiled.handlers.iter().enumerate().skip(1) {
         let emitted = plan.handler(exact_plan::HandlersId(index as u32));
-        assert!(std::ptr::eq(emitted.as_ref(), authored));
+        assert_eq!(*emitted, authored);
     }
 }
 

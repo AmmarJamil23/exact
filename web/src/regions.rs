@@ -394,9 +394,7 @@ pub(crate) fn record_policies(
     Ok(())
 }
 
-fn navigate_handlers<'a>(
-    plan: &'a Plan<'_>,
-) -> impl Iterator<Item = &'a exact_plan::HandlersRow> + 'a {
+fn navigate_handlers<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = exact_plan::HandlersRow> + 'a {
     plan.handlers
         .iter()
         .filter(|h| h.event == exact_plan::EventKind::Navigate)
@@ -490,7 +488,7 @@ fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
                 return false;
             }
             if op.op == Opcode::LoadDerive {
-                let body = plan.derives[op.args[0] as usize].body;
+                let body = plan.derives.at(op.args[0] as usize).body;
                 let mut derive = instructions(body);
                 let projects_name = ops.peek().copied().is_some_and(is_name)
                     && derive.next().is_some_and(is_router)
@@ -597,7 +595,7 @@ fn false_gate_slots(
     // supply their values as usual and contribute their transitive dependencies.
     let known = result.reads.iter().all(|&(op, id)| match op {
         Opcode::LoadSlot => track(id),
-        Opcode::LoadDerive => active::walk(plan, vec![plan.derives[id as usize].body])
+        Opcode::LoadDerive => active::walk(plan, vec![plan.derives.at(id as usize).body])
             .iter()
             .all(|op| match op.op {
                 Opcode::LoadSlot => track(op.args[0]),

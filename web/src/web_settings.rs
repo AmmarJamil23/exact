@@ -61,7 +61,7 @@ impl Settings {
         let mut has_window = false;
         let mut rows = Vec::new();
         for &(index, id) in persisted {
-            let slot = &plan.slots[id as usize];
+            let slot = &plan.slots.at(id as usize);
             let name = plan.str(slot.name);
             let decode = slot_decoder(plan, slot.ty)
                 .ok_or_else(|| format!("unsupported persisted setting {name}"))?;

@@ -859,7 +859,7 @@ fn grid_choices_only_need_the_mounted_table_in_the_keyed_forest() {
         "/grid-region.plan"
     )))
     .unwrap();
-    let arm = plan.regions[0].arms.iter().next().unwrap();
+    let arm = plan.regions.at(0).arms.iter().next().unwrap();
     let in_scope = guard(REGION).unwrap();
     assert!(in_scope(&plan, Some(arm), arm));
     assert!(!in_scope(&plan, None, arm));

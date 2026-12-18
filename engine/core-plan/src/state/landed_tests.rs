@@ -645,7 +645,7 @@ fn eager(
     scope: &mut dyn Scope,
     kept: &dyn Kept,
 ) -> Result<Occurrences, Trap> {
-    let key = exact_core_eval::lower(p.code(p.regions[region as usize].key)).unwrap();
+    let key = exact_core_eval::lower(p.code(p.regions.at(region as usize).key)).unwrap();
     let Value::List(items) = scope.resource(0, exact_core_eval::ResourcePart::Value, 0)? else {
         panic!("the list");
     };
@@ -778,7 +778,7 @@ const EVERY: crate::RegionLinks = crate::delivering(
     |program, p, region, scope, kept| crate::delivered_rows(program, p, region, scope, kept, whole),
 );
 fn whole(p: &Plan, region: u32) -> Option<u32> {
-    let row = &p.regions[region as usize];
+    let row = &p.regions.at(region as usize);
     let keyed = row.kind == exact_plan::RegionKind::Each;
     (exact_core_regions::template::delivered::resource(p.code(row.subject))).filter(|_| keyed)
 }
@@ -1281,8 +1281,9 @@ fn a_window_under_a_shown_arm_reads_only_a_changed_reply_row() {
             text item.title height=24 testId=`row-${item.id}`"#,
     );
     let plan = compiled(&source);
-    let at = exact_core_regions::template::delivered::resource(plan.code(plan.regions[1].subject))
-        .unwrap();
+    let at =
+        exact_core_regions::template::delivered::resource(plan.code(plan.regions.at(1).subject))
+            .unwrap();
     assert_eq!(crate::delivered_regions(&plan), [(1, at)]);
     for n in [1_000, 10_000] {
         let initial = base(n);

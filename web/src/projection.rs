@@ -178,9 +178,8 @@ fn cold_route_row(
     depth: u64,
 ) -> Option<RouteRow> {
     use exact_plan::{Opcode, RegionKind, Stdlib};
-    let enclosing = |region| enclosing_region_arm(plan, region);
     for _ in 0..depth {
-        arm = enclosing(plan.region(plan.arm(arm?).region));
+        arm = enclosing_region_arm(plan, &plan.region(plan.arm(arm?).region));
     }
     let region = plan.region(plan.arm(arm?).region);
     if region.kind != RegionKind::Each {
@@ -204,7 +203,7 @@ fn cold_route_row(
         (true, _, Opcode::Field, 1) => Some(RouteRow::Tab),
         (_, Opcode::LoadItem, Opcode::Field, 1)
             if matches!(
-                cold_route_row(plan, enclosing(region), load.args[0]),
+                cold_route_row(plan, enclosing_region_arm(plan, &region), load.args[0]),
                 Some(RouteRow::Tab)
             ) =>
         {
@@ -603,7 +602,7 @@ fn viewport_inputs(plan: &crate::plan::Plan, codes: &mut Vec<exact_plan::Code>) 
         start = codes.len();
         for i in reached {
             if i.op == Opcode::LoadSlot && slots.insert(i.args[0]) {
-                codes.push(plan.slots[i.args[0] as usize].init);
+                codes.push(plan.slots.at(i.args[0] as usize).init);
             }
             for (operand, id) in i.op.operands().iter().zip(i.args) {
                 if *operand == Operand::Idx("resources") && resources.insert(id) {

@@ -21,7 +21,7 @@ pub(crate) fn instances(
     let mut depths = vec![0isize; reached.len()];
     let mut framed_slots = false;
     for (i, id) in reached.iter().enumerate() {
-        let mut arm = plan.slots[*id as usize].owner;
+        let mut arm = plan.slots.at(*id as usize).owner;
         if let Some(depth) = slots.kept_depth(i) {
             depths[i] = depth as isize;
             continue;
@@ -47,7 +47,7 @@ pub(crate) fn instances(
         instrument.session_selection = census.session_selection;
         instrument.sites = census.sites.clone();
         for (i, id) in reached.iter().enumerate() {
-            if let Some(owner) = plan.slots[*id as usize].owner {
+            if let Some(owner) = plan.slots.at(*id as usize).owner {
                 if plan
                     .component_def_frames
                     .iter()
@@ -58,7 +58,7 @@ pub(crate) fn instances(
                 if !plan
                     .slots
                     .iter()
-                    .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, s))
+                    .any(|s| s.owner == Some(owner) && crate::resource::sources::delayed(plan, &s))
                 {
                     let body =
                         crate::resource::view(plan, None, Some(owner), &mut instrument, true)?;
@@ -87,7 +87,7 @@ pub(crate) fn instances(
             }
         }
         for (i, id) in reached.iter().enumerate().rev() {
-            if plan.slots[*id as usize].owner.is_none() {
+            if plan.slots.at(*id as usize).owner.is_none() {
                 continue;
             }
             view = code_replace(&view, &format!("s{i}"), &format!("routeLocal({i},k).value"));
@@ -107,7 +107,7 @@ pub(crate) fn instances(
     let delayed = plan
         .slots
         .iter()
-        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s));
+        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, &s));
     let snapshot = slots.snapshot(plan);
     let runtime = kept::instances(plan, census.development, delayed, startup, slots);
     let own = slots.keeps();
@@ -153,7 +153,7 @@ pub(crate) fn instances(
     let locals = !route_enabled
         || reached
             .iter()
-            .any(|&id| plan.slots[id as usize].owner.is_some());
+            .any(|&id| plan.slots.at(id as usize).owner.is_some());
     if snapshot && locals {
         head.push_str(&format!("const routeDepth={};", json!(depths)));
     }

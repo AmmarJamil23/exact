@@ -514,7 +514,7 @@ pub(crate) fn repeated(
         let node = plan.node(id);
         repeated(plan, node.parent, node.arm)
     }) || arm.is_some_and(|id| {
-        let region = &plan.regions[plan.arms[id.0 as usize].region.0 as usize];
+        let region = plan.region(plan.arm(id).region);
         region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
     })
 }

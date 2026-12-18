@@ -787,7 +787,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
             }
             let mut recorded = false;
             for w in action.writes.iter() {
-                let slot_id = plan.writes[w.0 as usize].slot.0;
+                let slot_id = plan.writes.at(w.0 as usize).slot.0;
                 slot_writer_actions
                     .entry(slot_id)
                     .or_default()
@@ -856,7 +856,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
             let u = self.plan.component_use(use_id);
             return self.enclosing_use_arm(u.parent, u.arm);
         }
-        crate::projection::enclosing_region_arm(self.plan, self.plan.region(rid))
+        crate::projection::enclosing_region_arm(self.plan, &self.plan.region(rid))
     }
 
     fn resolve_scope_arm(&self, arm: Option<ArmsId>, depth: u16) -> Option<ArmsId> {
@@ -1025,7 +1025,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                     let body_flow = self
                         .action_flows
                         .entry(aid)
-                        .or_insert_with(|| analyze_flow(plan, plan.actions[aid as usize].body));
+                        .or_insert_with(|| analyze_flow(plan, plan.actions.at(aid as usize).body));
                     if let Some(written) = body_flow.as_ref().and_then(|bf| bf.stored.get(id)) {
                         writers.push((aid, Self::project_flow(written, sub_path, *sub_case)));
                     }
@@ -1297,7 +1297,7 @@ fn conditional_photos_visit_each_instruction_once() {
     )
     .unwrap();
     let plan = Plan::new(&compiled);
-    let flow = analyze_flow(&plan, plan.derives[0].body).unwrap();
+    let flow = analyze_flow(&plan, plan.derives.at(0).body).unwrap();
     assert_eq!(
         flow.returned.strings,
         ["assets/a", "assets/b", "assets/c", "assets/d"]

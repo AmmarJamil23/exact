@@ -1147,11 +1147,11 @@ fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, St
         }
     };
     let region = declaration.region.0 as usize;
-    let init = plan.regions[region].subject;
+    let init = plan.regions.at(region).subject;
     let name = exact_plan::StrId(plan.strings.len() as u32);
     plan.strings.push(declaration.name.clone());
     let slot = SlotsId(plan.slots.len() as u32);
-    plan.slots.push(SlotsRow {
+    plan.slots.to_mut().push(SlotsRow {
         name,
         ty: list,
         init,
@@ -1164,7 +1164,7 @@ fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, St
     code.push(Opcode::LoadSlot as u8);
     code.extend(slot.0.to_le_bytes());
     code.push(Opcode::Return as u8);
-    plan.regions[region].subject = Code { offset, len: 6 };
+    plan.regions.to_mut()[region].subject = Code { offset, len: 6 };
     Ok(slot)
 }
 

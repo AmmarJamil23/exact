@@ -628,13 +628,13 @@ fn plan_uses_colour_roles_and_accent_color_gate_p9_strictly() {
         "non-persisted state with only literal initializer stays role-free"
     );
     let mut persisted_bg = literal_state_bg.clone();
-    persisted_bg.slots[0].persist = true;
+    persisted_bg.slots.to_mut()[0].persist = true;
     assert!(
         exact_core_link::plan_uses_colour_roles(&persisted_bg),
         "persisted colour state must fail closed instead of assuming its literal initializer"
     );
     let mut late_bg = literal_state_bg;
-    late_bg.slots[0].late = true;
+    late_bg.slots.to_mut()[0].late = true;
     assert!(
         exact_core_link::plan_uses_colour_roles(&late_bg),
         "late colour state must fail closed instead of assuming its literal initializer"

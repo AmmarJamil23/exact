@@ -316,7 +316,7 @@ pub fn agent_manifest(plan: &Plan) -> Result<AgentManifest, String> {
             "additionalProperties": false,
         });
 
-        let returns_ty = row.returns.map(|d| plan.derives[d.0 as usize].ty);
+        let returns_ty = row.returns.map(|d| plan.derive(d).ty);
         let output_schema = tool_output_schema(plan, returns_ty);
         let sends = exact_plan_analysis::tools::sends(plan, i);
         let annotations = ToolAnnotations {

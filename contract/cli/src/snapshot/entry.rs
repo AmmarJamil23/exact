@@ -992,7 +992,7 @@ pub(super) fn compile_file(
             .position(|s| plan.str(s.name) == super::CONFIGURATION_SLOT)
             .unwrap();
         let fields = plan
-            .type_(plan.slots[slot].ty)
+            .type_(plan.slots.at(slot).ty)
             .fields
             .iter()
             .map(|id| plan.str(plan.field(id).name).to_owned())
@@ -1022,7 +1022,7 @@ pub(super) fn compile_file(
         plan = builder
             .finish()
             .map_err(|e| vec![fail(format!("invalid configuration: {e:?}"))])?;
-        plan.slots[slot].ty = ty;
+        plan.slots.to_mut()[slot].ty = ty;
     }
     if let Some(refresh) = widget.refresh {
         let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);

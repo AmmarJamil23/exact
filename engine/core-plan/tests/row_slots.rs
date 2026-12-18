@@ -30,7 +30,7 @@ fn slot(p: &Plan, name: &str) -> usize {
 /// condition selects is replaced by instructions of the same length that leave unit,
 /// or an option of unit, so no jump moves.
 fn another_kind(p: &mut Plan) {
-    let init = p.slots[slot(p, "held#1")].init;
+    let init = p.slots.at(slot(p, "held#1")).init;
     let (start, len) = (init.offset as usize, init.len as usize);
     let mut r = exact_plan::bytes::Reader::new(&p.code[start..start + len]);
     let mut arm = None;

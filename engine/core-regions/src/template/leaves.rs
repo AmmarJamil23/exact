@@ -206,7 +206,7 @@ impl Forest {
             match site.unpack() {
                 Site::Node(id) if id == declaration => break,
                 Site::Branch(branch_region) => {
-                    let r = &p.regions[branch_region as usize];
+                    let r = p.regions.at(branch_region as usize);
                     if r.kind != RegionKind::When || code_reads_external(&p.code_at(r.subject)) {
                         return None;
                     }

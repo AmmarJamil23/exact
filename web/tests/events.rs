@@ -848,7 +848,7 @@ fn check_mechanism_costs(data: &serde_json::Value) {
         ("events_scroll", E::Scroll, false),
     ] {
         let mut single = plan.clone();
-        single.handlers.retain(|h| h.event == kind);
+        single.handlers.to_mut().retain(|h| h.event == kind);
         let helper = events::runtime(&single, input);
         let (raw, brotli) = bytes(helper.as_bytes());
         assert!(

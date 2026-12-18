@@ -39,12 +39,12 @@ pub(crate) fn first_read(plan: &Plan, query_snapshot: bool) -> Option<Input> {
             }
         }
         for (index, region) in plan.regions.iter().enumerate() {
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = crate::projection::enclosing_region_arm(plan, &region);
             for code in [region.subject, region.key] {
                 if let Some(input) = analyzer.reads(code, arm) {
                     let dependent = plan.nodes.iter().position(|node| {
                         node.arm
-                            .is_some_and(|arm| plan.arms[arm.0 as usize].region.0 as usize == index)
+                            .is_some_and(|arm| plan.arm(arm).region.0 as usize == index)
                     });
                     return Some((input, dependent));
                 }
@@ -138,7 +138,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             row = row.and_then(|arm| {
                 crate::projection::enclosing_region_arm(
                     self.plan,
-                    self.plan.region(self.plan.arm(arm).region),
+                    &self.plan.region(self.plan.arm(arm).region),
                 )
             });
         }
@@ -148,7 +148,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         else {
             return AbsTy::Unknown;
         };
-        let outer = crate::projection::enclosing_region_arm(self.plan, region);
+        let outer = crate::projection::enclosing_region_arm(self.plan, &region);
         let subject_ty = self.infer_code(region.subject, outer);
         match subject_ty {
             AbsTy::Known(ty) => {
@@ -303,9 +303,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                         _ => AbsTy::Unknown,
                     });
                 }
-                Opcode::LoadSlot => stack.push(AbsTy::Known(self.plan.slots[a0 as usize].ty)),
+                Opcode::LoadSlot => stack.push(AbsTy::Known(self.plan.slots.at(a0 as usize).ty)),
                 Opcode::LoadDerive => {
-                    let derive = &self.plan.derives[a0 as usize];
+                    let derive = &self.plan.derives.at(a0 as usize);
                     if check_reads {
                         self.pending.push((derive.body, derive.owner));
                     }
@@ -592,7 +592,7 @@ fn shared_href(plan: &Plan, expression: Code, arm: Option<ArmsId>) -> bool {
                     let mut row = arm;
                     for _ in 0..id {
                         row = row.and_then(|arm| {
-                            enclosing_region_arm(plan, plan.region(plan.arm(arm).region))
+                            enclosing_region_arm(plan, &plan.region(plan.arm(arm).region))
                         });
                     }
                     let Some(region) = row
@@ -601,10 +601,10 @@ fn shared_href(plan: &Plan, expression: Code, arm: Option<ArmsId>) -> bool {
                     else {
                         return true;
                     };
-                    pending.push((region.subject, enclosing_region_arm(plan, region)));
+                    pending.push((region.subject, enclosing_region_arm(plan, &region)));
                 }
                 Opcode::LoadDerive => {
-                    let derive = &plan.derives[id as usize];
+                    let derive = &plan.derives.at(id as usize);
                     pending.push((derive.body, derive.owner));
                 }
                 Opcode::LoadParam | Opcode::LoadBound => return true,

@@ -19,7 +19,7 @@ pub(crate) fn eligible_slots(plan: &Plan, census: &Census, reached: &[u32]) -> V
         .iter()
         .enumerate()
         .filter_map(|(i, &id)| {
-            let slot = &plan.slots[id as usize];
+            let slot = &plan.slots.at(id as usize);
             (slot.persist && slot.owner.is_none()).then_some((i, id))
         })
         .collect()
@@ -109,7 +109,7 @@ pub(crate) fn runtime(
     if let Some(settings) = settings.filter(|s| {
         persisted.iter().any(|(_, id)| {
             s.slots
-                .contains_key(plan.str(plan.slots[*id as usize].name))
+                .contains_key(plan.str(plan.slots.at(*id as usize).name))
         })
     }) {
         return settings.runtime(plan, persisted);
@@ -117,7 +117,7 @@ pub(crate) fn runtime(
     let digest = crate::web_keep::plan_digest12(plan);
     let mut entries = Vec::with_capacity(persisted.len());
     for &(reached_i, slot_id) in persisted {
-        let slot = &plan.slots[slot_id as usize];
+        let slot = &plan.slots.at(slot_id as usize);
         let name = serde_json::to_string(plan.str(slot.name)).unwrap();
         let decode = slot_decoder(plan, slot.ty).ok_or_else(|| {
             format!(

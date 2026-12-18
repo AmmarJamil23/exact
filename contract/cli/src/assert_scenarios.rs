@@ -136,7 +136,7 @@ impl PureScenario {
     fn recompute_derives(&mut self) -> Result<(), String> {
         self.cached_derives.fill(None);
         for i in 0..self.plan.derives.len() {
-            let d = &self.plan.derives[i];
+            let d = self.plan.derives.at(i);
             if d.owner.is_some() {
                 continue;
             }
@@ -188,7 +188,7 @@ impl PureScenario {
             .iter()
             .position(|a| self.plan.str(a.name) == name)
             .ok_or_else(|| format!("unknown action `{name}`"))?;
-        let action = &self.plan.actions[action_idx];
+        let action = self.plan.actions.at(action_idx);
         let expected = action.params.len as usize;
         if params.len() != expected {
             return Err(format!(
@@ -228,7 +228,7 @@ impl PureScenario {
             return Err(format!("{trap:?}"));
         }
         for &sid in &allowed_writes {
-            let slot = &self.plan.slots[sid.0 as usize];
+            let slot = self.plan.slot(sid);
             if !next_slots[sid.0 as usize].conforms(&self.plan, slot.ty) {
                 self.slots = saved;
                 return Err(format!(
@@ -1368,7 +1368,7 @@ mod tests {
         init_out.push(Opcode::Return as u8);
         let init_out = push_code(&init_out);
 
-        plan.slots.push(exact_plan::SlotsRow {
+        plan.slots.to_mut().push(exact_plan::SlotsRow {
             name: s_a,
             ty: num_ty,
             init: init_a,
@@ -1376,7 +1376,7 @@ mod tests {
             late: false,
             persist: false,
         });
-        plan.slots.push(exact_plan::SlotsRow {
+        plan.slots.to_mut().push(exact_plan::SlotsRow {
             name: s_out,
             ty: num_ty,
             init: init_out,
@@ -1398,9 +1398,13 @@ mod tests {
         body.push(Opcode::Return as u8);
         let body = push_code(&body);
 
-        plan.writes.push(exact_plan::WritesRow { slot: SlotsId(0) });
-        plan.writes.push(exact_plan::WritesRow { slot: SlotsId(1) });
-        plan.actions.push(exact_plan::ActionsRow {
+        plan.writes
+            .to_mut()
+            .push(exact_plan::WritesRow { slot: SlotsId(0) });
+        plan.writes
+            .to_mut()
+            .push(exact_plan::WritesRow { slot: SlotsId(1) });
+        plan.actions.to_mut().push(exact_plan::ActionsRow {
             name: s_act,
             params: exact_plan::ParamsRange { start: 0, len: 0 },
             writes: exact_plan::WritesRange { start: 0, len: 2 },

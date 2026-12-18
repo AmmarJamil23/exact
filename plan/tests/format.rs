@@ -121,11 +121,11 @@ fn paginated_resources_negotiate_and_validate_before_loading() {
     refuse(|bad| bad.resource_pages[0].query_key_expr.len = 0);
     refuse(|bad| bad.resource_pages[0].next_expr.len = u32::MAX);
     refuse(|bad| bad.resource_pages[0].query_key_expr = bad.resource_pages[0].next_expr);
-    refuse(|bad| bad.resource_pages[0].next_expr = bad.actions[0].body);
+    refuse(|bad| bad.resource_pages[0].next_expr = bad.actions.at(0).body);
     refuse(|bad| bad.resource_pages.push(bad.resource_pages[0].clone()));
     refuse(|bad| bad.resources[0].keep = true);
     refuse(|bad| bad.resources[0].context = 1);
-    refuse(|bad| bad.args[0].expr = bad.actions[0].body);
+    refuse(|bad| bad.args.to_mut()[0].expr = bad.actions.at(0).body);
     refuse(|bad| bad.resources[0].gate = bad.resources[0].args);
     let mut orphan = plan.clone();
     orphan.resource_pages.clear();
@@ -213,7 +213,7 @@ fn design_edits_cannot_replace_a_string_in_an_overlapping_body() {
     pool.extend(body);
     pool.extend([0, 0]);
     *plan.code.to_mut() = pool;
-    plan.derives[0].body.offset = 1;
+    plan.derives.to_mut()[0].body.offset = 1;
     let plan = Plan::decode(&plan.encode()).unwrap();
     let mut edited = plan.clone();
     edited
@@ -566,9 +566,9 @@ fn host_event_kinds_round_trip_through_the_enum_codec() {
         EventKind::Pancancel,
     ] {
         let mut plan = sample();
-        plan.handlers[0].event = event;
+        plan.handlers.to_mut()[0].event = event;
         let decoded = Plan::decode(&plan.encode()).unwrap();
-        assert_eq!(decoded.handlers[0].event, event);
+        assert_eq!(decoded.handlers.at(0).event, event);
     }
 }
 
@@ -604,7 +604,7 @@ fn loading_is_a_validation_pass() {
 
     // A dangling row reference is named by table, row, and field.
     let mut dangling = plan.clone();
-    dangling.derives[0].ty = exact_plan::TypesId(999);
+    dangling.derives.to_mut()[0].ty = exact_plan::TypesId(999);
     assert_eq!(
         dangling.validate(),
         Err(PlanError::BadReference {
@@ -630,7 +630,7 @@ fn loading_is_a_validation_pass() {
         0,
         Opcode::Return as u8,
     ]);
-    bad_code.derives[0].body = Code {
+    bad_code.derives.to_mut()[0].body = Code {
         offset: start,
         len: 6,
     };
@@ -652,7 +652,7 @@ fn loading_is_a_validation_pass() {
     let mut no_return = plan.clone();
     let start = no_return.code.len() as u32;
     no_return.code.to_mut().push(Opcode::Unit as u8);
-    no_return.derives[0].body = Code {
+    no_return.derives.to_mut()[0].body = Code {
         offset: start,
         len: 1,
     };
@@ -671,7 +671,7 @@ fn loading_is_a_validation_pass() {
         .code
         .to_mut()
         .extend_from_slice(&[250, Opcode::Return as u8]);
-    unknown.derives[0].body = Code {
+    unknown.derives.to_mut()[0].body = Code {
         offset: start,
         len: 2,
     };
@@ -723,7 +723,7 @@ fn mutations_require_a_global_option_slot_of_their_result_type() {
     );
 
     let mut non_option = valid.clone();
-    non_option.slots[0].ty = number;
+    non_option.slots.to_mut()[0].ty = number;
     assert_refused(
         non_option,
         PlanError::MutationSlotType {
@@ -733,7 +733,7 @@ fn mutations_require_a_global_option_slot_of_their_result_type() {
     );
 
     let mut row_owned = valid;
-    row_owned.slots[0].owner = Some(owner);
+    row_owned.slots.to_mut()[0].owner = Some(owner);
     assert_refused(
         row_owned,
         PlanError::MutationSlotOwned {
@@ -855,7 +855,7 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
         0,
         Opcode::Return as u8,
     ]);
-    looping.slots[0].init = Code {
+    looping.slots.to_mut()[0].init = Code {
         offset: start,
         len: 6,
     };
@@ -875,7 +875,7 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
     body.push(Opcode::Return as u8);
     let len = body.len() as u32;
     misaligned.code.to_mut().extend_from_slice(&body);
-    misaligned.slots[0].init = Code { offset: start, len };
+    misaligned.slots.to_mut()[0].init = Code { offset: start, len };
     assert!(matches!(
         misaligned.validate(),
         Err(PlanError::BadCode {
@@ -889,7 +889,7 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
     fine.code
         .to_mut()
         .extend_from_slice(&[Opcode::Jump as u8, 5, 0, 0, 0, Opcode::Return as u8]);
-    fine.slots[0].init = Code {
+    fine.slots.to_mut()[0].init = Code {
         offset: start,
         len: 6,
     };
@@ -900,7 +900,7 @@ fn control_flow_is_forward_only_and_instruction_aligned() {
 fn region_topology_and_timer_progress_are_validated() {
     let plan = sample();
     let mut no_arms = plan.clone();
-    no_arms.regions[0].arms.len = 0;
+    no_arms.regions.to_mut()[0].arms.len = 0;
     assert!(matches!(
         no_arms.validate(),
         Err(PlanError::RegionArms {
@@ -910,14 +910,14 @@ fn region_topology_and_timer_progress_are_validated() {
         })
     ));
     let mut stolen = plan.clone();
-    stolen.arms[0].region = exact_plan::RegionsId(0);
-    stolen.regions.push(exact_plan::RegionsRow {
+    stolen.arms.to_mut()[0].region = exact_plan::RegionsId(0);
+    stolen.regions.to_mut().push(exact_plan::RegionsRow {
         kind: RegionKind::Each,
         parent: None,
         arm: None,
         order: 9,
-        subject: plan.regions[0].subject,
-        key: plan.regions[0].key,
+        subject: plan.regions.at(0).subject,
+        key: plan.regions.at(0).key,
         arms: exact_plan::ArmsRange { start: 0, len: 1 },
     });
     assert!(matches!(
@@ -1000,7 +1000,7 @@ fn a_placeholder_is_another_row_of_the_same_type_without_its_own() {
     chained.resources[1].placeholder = Some(nearby);
     assert!(refused(&chained));
     let mut typed = plan.clone();
-    typed.resources[1].ty = plan.slots[0].ty;
+    typed.resources[1].ty = plan.slots.at(0).ty;
     assert!(refused(&typed));
 }
 
@@ -1144,7 +1144,7 @@ fn a_site_is_in_its_parents_arm() {
     let arm = exact_plan::ArmsId(0);
     assert_eq!(sample().frame_cut(Some(arm), None), Some(1));
     let mut own = sample();
-    own.regions[0].arm = Some(arm);
+    own.regions.to_mut()[0].arm = Some(arm);
     assert_eq!(
         Plan::decode(&own.encode()).err(),
         Some(PlanError::BadReference {
@@ -1175,7 +1175,7 @@ fn a_callback_body_is_entered_and_left_only_at_its_ends() {
         let start = p.code.len() as u32;
         let len = body.len() as u32;
         p.code.to_mut().extend_from_slice(&body);
-        p.slots[0].init = Code { offset: start, len };
+        p.slots.to_mut()[0].init = Code { offset: start, len };
         p.validate()
     };
     let u32le = |v: u32| v.to_le_bytes();
@@ -1247,7 +1247,7 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
         assert_eq!((row.initial.len, row.initial_args.len), (0, 0));
     }
     assert!(bare.data.len() < plan.data.len());
-    let kept = &bare.resources[other.0 as usize];
+    let kept = bare.resource(other);
     assert_eq!(
         Value::from_bytes(bare.bytes(kept.placeholder_value)).unwrap(),
         empty
@@ -1377,11 +1377,12 @@ fn seeded_format7_unadmitted_tables_and_malformed_directory_fail_closed() {
     };
 
     let mut framed = sample();
-    let unit = framed.regions[0].subject;
+    let unit = framed.regions.at(0).subject;
     let arm_id = exact_plan::ArmsId(framed.arms.len() as u32);
     let region_id = exact_plan::RegionsId(framed.regions.len() as u32);
-    framed.arms.push(exact_plan::ArmsRow { region: region_id });
-    framed.regions.push(RegionsRow {
+    let arm_row = exact_plan::ArmsRow { region: region_id };
+    framed.arms.to_mut().push(arm_row);
+    framed.regions.to_mut().push(RegionsRow {
         kind: RegionKind::Each,
         parent: None,
         arm: None,
@@ -1394,16 +1395,17 @@ fn seeded_format7_unadmitted_tables_and_malformed_directory_fail_closed() {
         },
     });
     let name = exact_plan::StrId(0);
-    framed.component_defs.push(ComponentDefsRow {
+    framed.component_defs.to_mut().push(ComponentDefsRow {
         name,
         arm: arm_id,
         props: DerivesRange { start: 0, len: 0 },
     });
-    framed.component_def_frames.push(ComponentDefFramesRow {
+    let def_frame = ComponentDefFramesRow {
         def: ComponentDefsId(0),
         slots: SlotsRange { start: 0, len: 0 },
         action_props: ActionsRange { start: 0, len: 0 },
-    });
+    };
+    framed.component_def_frames.to_mut().push(def_frame);
     framed.validate().unwrap();
 
     let bytes = framed.encode();

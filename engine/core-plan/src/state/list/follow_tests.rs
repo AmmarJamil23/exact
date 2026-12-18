@@ -74,7 +74,7 @@ fn seeded_non_boolean_follow_reader_is_refused() {
                 && b.id == crate::vocab::PropId::ScrollFollowEnd as u16
         })
         .unwrap();
-    follow.expr = p.regions[0].subject;
+    follow.expr = p.regions.at(0).subject;
     let gaps = crate::tests::DYNAMIC.admit_appkit(&p).unwrap().missing;
     assert_eq!(gaps.get("list.follow-end"), Some(&1));
 }

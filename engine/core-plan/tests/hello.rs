@@ -200,10 +200,10 @@ fn optional_display_refuses_open_arms_and_malformed_matches() {
         refused(&compile(&seed));
     }
     let mut p = compile(source);
-    p.slots[0].late = true;
+    p.slots.to_mut()[0].late = true;
     refused(&p);
-    p.slots[0].late = false;
-    p.slots[0].ty = p.type_(p.slots[0].ty).elem.unwrap();
+    p.slots.to_mut()[0].late = false;
+    p.slots.to_mut()[0].ty = p.type_(p.slots.at(0).ty).elem.unwrap();
     refused(&p);
 
     let region = compile(&source.replace(
@@ -830,9 +830,9 @@ fn display_slot_toggle_refuses_unproven_writes() {
         refused(&compile(&seed));
     }
     let mut p = compile(source);
-    p.slots[0].persist = true;
+    p.slots.to_mut()[0].persist = true;
     refused(&p);
-    p.slots[0].persist = false;
+    p.slots.to_mut()[0].persist = false;
     p.surface = "terminal".into();
     assert_eq!(exact_core_plan::display_toggles(&p), 0);
 
@@ -849,7 +849,7 @@ fn display_slot_toggle_refuses_unproven_writes() {
 
     for jump in [Opcode::JumpIfFalse, Opcode::Jump] {
         let mut p = compile(source);
-        let body = p.actions[0].body;
+        let body = p.actions.at(0).body;
         let mut reader = exact_plan::bytes::Reader::new(p.code(body));
         let operand = loop {
             let pc = reader.position();

@@ -38,9 +38,9 @@ fn a_malformed_action_or_argument_that_never_runs_still_refuses_boot() {
         .iter()
         .position(|a| plan.str(a.name) == "never")
         .unwrap();
-    let p = malformed(plan.clone(), |p| &mut p.actions[never].body);
+    let p = malformed(plan.clone(), |p| &mut p.actions.to_mut()[never].body);
     assert!(boot(&p).err().unwrap().contains("BadJump"));
-    let p = malformed(plan, |p| &mut p.args[0].expr);
+    let p = malformed(plan, |p| &mut p.args.to_mut()[0].expr);
     assert!(boot(&p).err().unwrap().contains("BadJump"));
 }
 

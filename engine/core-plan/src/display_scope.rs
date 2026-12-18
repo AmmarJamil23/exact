@@ -118,7 +118,7 @@ fn payload_region<'p, const COMPONENTS: bool>(
     id: ArmsId,
     op: Opcode,
     fills: Option<&FillCallers>,
-) -> Option<&'p exact_plan::RegionsRow> {
+) -> Option<exact_plan::RegionsRow> {
     let region = p.arm(id).region;
     let row = p.region(region);
     if COMPONENTS
@@ -145,7 +145,7 @@ pub(super) fn guard_source(
     arm: Option<ArmsId>,
     depth: u64,
     op: Opcode,
-) -> Option<&exact_plan::RegionsRow> {
+) -> Option<exact_plan::RegionsRow> {
     // Fill arms are roots. Most scalar reads resolve before reaching one.
     let mut current = arm;
     for level in 0..=depth.min(exact_plan::MAX_SITE_DEPTH as u64) {
@@ -276,7 +276,7 @@ fn caller_inputs(
     let mut order = input_order(p, &inputs);
     order.retain(|&i| {
         i >= p.derives.len()
-            || p.derives[i].owner.is_none_or(|owner| {
+            || p.derives.at(i).owner.is_none_or(|owner| {
                 (!inputs[i].is_empty() && inputs[i].len() == calls[owner.0 as usize].count)
                     || p.component_prop(i as u32).is_none()
             })
@@ -367,7 +367,7 @@ impl DisplayScope<'_> {
             let index = step.operand as usize;
             let owner = match step.op {
                 Opcode::LoadSlot => {
-                    let slot = &p.slots[index];
+                    let slot = p.slots.at(index);
                     if slot.owner.is_some() {
                         ready.unavailable |= inputs.ready[p.derives.len() + index].unavailable;
                     }
@@ -376,7 +376,7 @@ impl DisplayScope<'_> {
                 }
                 Opcode::LoadDerive => {
                     ready = ready.combine(inputs.ready[index]);
-                    p.derives[index].owner
+                    p.derives.at(index).owner
                 }
                 Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound => {
                     if !guard_payload::<COMPONENTS>(
@@ -464,7 +464,7 @@ impl DisplayScope<'_> {
         for &i in ordered.map_or(self.order, Vec::as_slice) {
             let Some(row) = p.derives.get(i) else {
                 if ordered.is_some() {
-                    let slot = &p.slots[i - p.derives.len()];
+                    let slot = p.slots.at(i - p.derives.len());
                     if let Some(arm) = slot.owner {
                         // An unavailable initializer stops this arm before the next slot.
                         let failed = &mut blocked[arm.0 as usize];

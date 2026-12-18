@@ -185,7 +185,7 @@ pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32,
                 let count = &plan.facts.publication_work.name_guard_evaluations;
                 count.set(count.get() + 1);
             }
-            let subject = plan.regions[id as usize].subject;
+            let subject = plan.regions.at(id as usize).subject;
             let value = runner
                 .roots()
                 .first()

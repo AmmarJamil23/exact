@@ -250,7 +250,7 @@ fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Colum
         _ => return None,
     };
     let slot = ops[0].args[0] as u32;
-    if plan.slots[slot as usize].owner.is_some() || plan.router.is_some_and(|r| r.0 == slot) {
+    if plan.slots.at(slot as usize).owner.is_some() || plan.router.is_some_and(|r| r.0 == slot) {
         return None;
     }
     let slot = crate::resource::slots(plan).binary_search(&slot).ok()?;
@@ -274,8 +274,10 @@ fn column(plan: &Plan, proof: &Plan, census: &Census, id: usize) -> Option<Colum
         .iter()
         .any(|i| match i.op {
             Opcode::LoadItem | Opcode::LoadBound | Opcode::LoadIndex => true,
-            Opcode::LoadDerive => plan.derives[i.args[0] as usize].owner.is_some(),
-            Opcode::LoadSlot | Opcode::StoreSlot => plan.slots[i.args[0] as usize].owner.is_some(),
+            Opcode::LoadDerive => plan.derives.at(i.args[0] as usize).owner.is_some(),
+            Opcode::LoadSlot | Opcode::StoreSlot => {
+                plan.slots.at(i.args[0] as usize).owner.is_some()
+            }
             _ => false,
         })
     {

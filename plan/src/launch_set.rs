@@ -234,7 +234,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
                         "a templated header"
                     }
-                    (parts, lookup) => match read(r, &mut gate, &parts, (&mut reads, lookup)) {
+                    (parts, lookup) => match read(&r, &mut gate, &parts, (&mut reads, lookup)) {
                         Err(why) => why,
                         Ok((gate, args)) => {
                             let is_post = plan.str(f.method) == "POST";
@@ -431,8 +431,8 @@ fn body<'p, L: Lookup<'p>>(
             (O::LoadSlot, _) if plan.router.is_some_and(|s| u64::from(s.0) == n) => Abs::Router,
             (O::LoadSlot, _) => return Err("reads state"),
             (_, [Operand::Idx("resources" | "mutations")]) => return Err("reads a reply"),
-            (O::LoadDerive, _) if plan.derives[n as usize].owner.is_none() => body(
-                plan.derives[n as usize].body,
+            (O::LoadDerive, _) if plan.derives.at(n as usize).owner.is_none() => body(
+                plan.derives.at(n as usize).body,
                 0,
                 vec![],
                 vec![],

@@ -48,9 +48,9 @@ impl PackedSite {
     fn order(self, p: &Plan) -> u32 {
         let id = (self.0 & ID_MASK) as usize;
         match self.0 >> TAG_SHIFT {
-            0 => p.regions[id].order,
-            1 => p.component_uses[id].order,
-            2 => p.component_slots[id].order,
+            0 => p.regions.at(id).order,
+            1 => p.component_uses.at(id).order,
+            2 => p.component_slots.at(id).order,
             _ => p.node(NodesId(id as u32)).order,
         }
     }
@@ -838,7 +838,7 @@ impl super::Forest {
         scope: &mut dyn Scope,
     ) -> Result<(Value, usize), Trap> {
         let entry = self.ensure_region(p, region)?;
-        let r = &p.regions[region as usize];
+        let r = p.regions.at(region as usize);
         let subject = if entry.subject == LITERAL_BODY {
             eval_literal(p, &p.code_at(r.subject))
                 .ok_or(Trap::Malformed { pc: 0 })??
@@ -859,7 +859,7 @@ impl super::Forest {
         if let Some(entry) = self.regions.borrow().get(region) {
             return Ok(entry);
         }
-        let r = &p.regions[region as usize];
+        let r = p.regions.at(region as usize);
         // A settled slot or derive, read whole, holds no number that is not finite.
         let held = match *p.code_at(r.subject) {
             [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
@@ -901,7 +901,7 @@ impl super::Forest {
 
     pub(super) fn region_exec(&self, p: &Plan, region: u32) -> Result<crate::Region, Trap> {
         let entry = self.ensure_region(p, region)?;
-        let r = &p.regions[region as usize];
+        let r = p.regions.at(region as usize);
         let bodies = self.bodies.borrow();
         let subject = bodies.exec(entry.subject, r.subject, entry.subject_pc);
         let key = (entry.key != NO_BODY).then(|| bodies.exec(entry.key, r.key, entry.key_pc));

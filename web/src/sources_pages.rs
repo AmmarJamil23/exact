@@ -74,16 +74,16 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
     let row = plan.resource(page.resource);
     let elem = plan.type_(row.ty).elem.ok_or("page element type")?;
     let name = plan.str(row.source);
-    let gate = gates(plan, row)?
+    let gate = gates(plan, &row)?
         .into_iter()
         .next()
         .unwrap_or_else(|| "true".into());
     let checks = projection_checks(plan, page.resource);
     let query = request_expr(plan, page.query_key_expr)?;
     let next = request_expr(plan, page.next_expr)?;
-    let app = crate::app_data::esm::resource(plan, row);
+    let app = crate::app_data::esm::resource(plan, &row);
     let (request, origin, selected) = if app {
-        let args = crate::app_data::esm::arguments(plan, row)?;
+        let args = crate::app_data::esm::arguments(plan, &row)?;
         (format!("({{pageArgs:[{args}]}})"), "", "v".into())
     } else {
         let (source, fetch) = plan
@@ -92,7 +92,7 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
             .enumerate()
             .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == name)
             .ok_or("paginated resource needs a declared source")?;
-        let args = arguments(plan, row)?;
+        let args = arguments(plan, &row)?;
         (
             format!("pageRequest({source},[{args}])"),
             plan.str(fetch.origin),
@@ -100,7 +100,7 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
         )
     };
     let decode = decode_reply(plan, elem, &selected, Some(plan.str(row.name)), true)?;
-    let decode = crate::admission::auth::seen(plan, row, decode);
+    let decode = crate::admission::auth::seen(plan, &row, decode);
     let decode = format!("pageDecoder((v,charge,text)=>{decode})");
     Ok(format!(
         "pages({{{checks}pageLimit:{},source:{},origin:{},gate:()=>{gate},query:()=>{query},request:p0=>{request},next:(p0,p1)=>{next},decode:{decode}}})",

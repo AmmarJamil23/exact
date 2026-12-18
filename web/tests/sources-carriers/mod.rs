@@ -217,7 +217,7 @@ fn requests_mechanism_costs() {
         .map(|f| request(&plan, f).unwrap())
         .collect::<Vec<_>>()
         .join(",");
-    let state = crate::expr::expr(&plan, plan.slots[0].init).unwrap();
+    let state = crate::expr::expr(&plan, plan.slots.at(0).init).unwrap();
     let status = plan
         .derives
         .iter()
@@ -396,7 +396,7 @@ fn requests_resource_features_are_refused_by_name() {
         }
         assert!(resource(&plan, &row).unwrap_err().starts_with(why));
     }
-    let mut slot = plan.slots[0].clone();
+    let mut slot = plan.slots.at(0);
     slot.persist = true;
     slot.owner = Some(exact_plan::ArmsId(0));
     assert!(state(&plan, &slot)
@@ -484,15 +484,15 @@ fn seeded_source_initializers_admit_earlier_state_and_refuse_unavailable_inputs(
         .iter()
         .find(|s| plan.str(s.name) == "draft")
         .unwrap();
-    state(&plan, slot).unwrap();
+    state(&plan, &slot).unwrap();
     let mut seeded = plan.clone();
-    seeded.slots.swap(0, 1);
+    seeded.slots.to_mut().swap(0, 1);
     let slot = seeded
         .slots
         .iter()
         .find(|s| seeded.str(s.name) == "draft")
         .unwrap();
-    let refusal = state(&crate::plan::Plan::new(&seeded), slot).unwrap_err();
+    let refusal = state(&crate::plan::Plan::new(&seeded), &slot).unwrap_err();
     assert!(
         refusal.contains("initializer `draft`") && refusal.contains("reads state `draft`"),
         "{refusal}"

@@ -265,7 +265,7 @@ fn filtering_reads_the_predicate_once_per_original_item() {
     let plan = contract::compile(
         "component App:\n  state items = [0]\n  state skip = 0\n  derive kept = items.filter((item, index) => item != skip && item == index)\n  view:\n    text `${kept.length}`\n",
     ).unwrap();
-    let steps = lower(plan.code(plan.derives[0].body)).unwrap();
+    let steps = lower(plan.code(plan.derives.at(0).body)).unwrap();
     for n in [8, 64] {
         let mut inputs = Inputs {
             items: Value::list((0..n).map(|i| Value::Number(i as f64)).collect()),

@@ -697,7 +697,7 @@ fn plan_writes(plan: &exact_plan::Plan) -> Vec<(String, Vec<String>)> {
         .iter()
         .map(|a| {
             let slots = (a.writes.start..a.writes.start + a.writes.len)
-                .map(|w| name(plan.slots[plan.writes[w as usize].slot.0 as usize].name))
+                .map(|w| name(plan.slot(plan.writes.at(w as usize).slot).name))
                 .collect();
             (name(a.name), slots)
         })

@@ -182,8 +182,8 @@ mod tests {
         let window = plan.slots.last().unwrap();
         assert_eq!(plan.str(window.name), declaration.name);
         let region = declaration.region.0 as usize;
-        assert_eq!(window.init, inner.regions[region].subject);
-        let (subject, _) = plan.read_code_at(plan.regions[region].subject);
+        assert_eq!(window.init, inner.regions.at(region).subject);
+        let (subject, _) = plan.read_code_at(plan.regions.at(region).subject);
         let mut expected = vec![Opcode::LoadSlot as u8];
         expected.extend((inner.slots.len() as u32).to_le_bytes());
         expected.push(Opcode::Return as u8);

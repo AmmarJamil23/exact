@@ -28,7 +28,7 @@ pub fn repeated(plan: &Plan, node: exact_plan::NodesId) -> bool {
             continue;
         }
         let Some(a) = arm.take() else { return false };
-        let region = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+        let region = plan.region(plan.arm(a).region);
         if region.kind == RegionKind::Each && rows(region.subject) {
             return true;
         }

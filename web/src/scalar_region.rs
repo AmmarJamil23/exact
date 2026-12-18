@@ -272,7 +272,7 @@ fn native_navigation(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, Str
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("{e:?}"))?;
         if ops.iter().any(|op| super::writes_router(plan, op))
-            && !super::forwards_link(plan, handler)
+            && !super::forwards_link(plan, &handler)
         {
             return Ok(false);
         }
@@ -288,7 +288,7 @@ fn native_navigation(plan: &Plan, runner: &DevStyleSnapshot) -> Result<bool, Str
                 Opcode::Str => Value::str(plan.str(exact_plan::StrId(previous.args[0] as u32))),
                 _ => return Ok(false),
             };
-            if evaluate(plan, runner, plan.slots[op.args[0] as usize].init)? != value {
+            if evaluate(plan, runner, plan.slots.at(op.args[0] as usize).init)? != value {
                 return Ok(false);
             }
         }

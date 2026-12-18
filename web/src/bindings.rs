@@ -53,7 +53,7 @@ fn changing_slots<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<u32> {
 }
 
 pub(crate) fn fixed_slot(plan: &Plan, id: u32) -> bool {
-    let slot = &plan.slots[id as usize];
+    let slot = &plan.slots.at(id as usize);
     slot.owner.is_none() && !slot.persist && !changing_slots(plan).contains(&id)
 }
 
@@ -447,7 +447,7 @@ fn version_inputs(
                 if !derives.insert(id) {
                     continue;
                 }
-                let body = plan.derives[id as usize].body;
+                let body = plan.derives.at(id as usize).body;
                 let effects = crate::derive::effects(plan, body);
                 if !crate::derive::validates(plan, id) {
                     if effects.nonliteral {
@@ -487,7 +487,7 @@ fn version_inputs(
                     let index = crate::resource::slots(plan)
                         .binary_search(&id)
                         .map_err(|_| "binding dependency slot")?;
-                    if plan.slots[id as usize].owner.is_some() {
+                    if plan.slots.at(id as usize).owner.is_some() {
                         format!("bindingVersions[{index}]")
                     } else {
                         format!("s{index}")
@@ -824,7 +824,7 @@ pub(crate) fn hidden(
     let local = |codes| {
         crate::active::walk(plan, codes)
             .iter()
-            .any(|i| i.op == Opcode::LoadSlot && plan.slots[i.args[0] as usize].owner.is_some())
+            .any(|i| i.op == Opcode::LoadSlot && plan.slots.at(i.args[0] as usize).owner.is_some())
     };
     let mut all = membership.codes.clone();
     all.extend(membership.arms.values().flatten().copied());

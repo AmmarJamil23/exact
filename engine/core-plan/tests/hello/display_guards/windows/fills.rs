@@ -32,7 +32,7 @@ fn without_children(
         if frame.slot_arm.is_some() && skip(frame.use_id) {
             let mut empty = frame.clone();
             empty.slot_arm = None;
-            result.component_use_frames.insert(0, empty);
+            result.component_use_frames.to_mut().insert(0, empty);
         }
     }
     exact_plan::Plan::decode(&result.encode()).unwrap()
@@ -98,7 +98,7 @@ fn share_fill(plan: &mut exact_plan::Plan, fill: exact_plan::ArmsId) -> exact_pl
         .find(|(i, u)| u.def == def && *i != shared.use_id.0 as usize)
         .unwrap();
     shared.use_id = exact_plan::ComponentUsesId(other as u32);
-    plan.component_use_frames.push(shared);
+    plan.component_use_frames.to_mut().push(shared);
     exact_plan::Plan::decode(&plan.encode()).unwrap()
 }
 
@@ -133,7 +133,7 @@ fn display_guard_checks_the_item_from_every_caller_of_a_shared_fill() {
             let button = live.target("apply").unwrap();
             live.action(exact_plan::ActionsId(0), &[]).unwrap();
             assert_eq!(live.reader().get(button).unwrap().layout.unwrap().rect.y, 0);
-            outside.component_use_frames.reverse();
+            outside.component_use_frames.to_mut().reverse();
             reject_display(&exact_plan::Plan::decode(&outside.encode()).unwrap());
             continue;
         };
@@ -164,11 +164,11 @@ fn display_shared_fill_width_is_independent_of_caller_depth() {
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         assert_eq!(plan.component_uses.len(), count);
         assert_eq!(plan.component_use_frames.len(), 1);
-        let frame = plan.component_use_frames[0].clone();
+        let frame = plan.component_use_frames.at(0).clone();
         for i in 1..count {
             let mut use_frame = frame.clone();
             use_frame.use_id = ComponentUsesId(i as u32);
-            plan.component_use_frames.push(use_frame);
+            plan.component_use_frames.to_mut().push(use_frame);
         }
         let mut wire = Plan::decode(&plan.encode()).unwrap();
         exact_core_link::emit(&wire).unwrap();
@@ -186,7 +186,7 @@ fn display_shared_fill_width_is_independent_of_caller_depth() {
             .find(|r| r.kind == exact_plan::RegionKind::Each)
             .unwrap()
             .parent;
-        let outside = wire.component_uses.last_mut().unwrap();
+        let outside = wire.component_uses.to_mut().last_mut().unwrap();
         outside.parent = root;
         outside.arm = None;
         outside.order = (count + 1) as u32;
@@ -209,12 +209,12 @@ fn display_guard_refuses_a_shared_fill_that_calls_itself() {
     );
     for source in [source, root, nested] {
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
-        let fill = plan.component_use_frames[0].slot_arm.unwrap();
+        let fill = plan.component_use_frames.at(0).slot_arm.unwrap();
         let mut wire = share_fill(&mut plan, fill);
         // The first caller re-enters the fill. The second enters it from the loop.
-        wire.component_uses[0].parent = None;
-        wire.component_uses[0].arm = Some(fill);
-        wire.component_uses[0].order = 1;
+        wire.component_uses.to_mut()[0].parent = None;
+        wire.component_uses.to_mut()[0].arm = Some(fill);
+        wire.component_uses.to_mut()[0].order = 1;
         let invalid = exact_plan::Plan::decode(&wire.encode()).unwrap();
         reject_display(&invalid);
         assert!(exact_core_link::emit(&invalid).is_err());
@@ -255,7 +255,7 @@ component Relay:
     exact_core_link::emit(&eager).unwrap();
     let wire = window_in_component(&mut eager);
     let mut reversed = wire.clone();
-    reversed.component_slots.reverse();
+    reversed.component_slots.to_mut().reverse();
     let reversed = exact_plan::Plan::decode(&reversed.encode()).unwrap();
     for plan in [&wire, &reversed] {
         let gaps = admit(plan).unwrap().missing;
@@ -266,7 +266,10 @@ component Relay:
         let name = |def| wire.str(wire.component_def(def).name);
         // Removing either outlet or its supply breaks the path to Panel's children.
         let mut unused = wire.clone();
-        unused.component_slots.retain(|s| name(s.def) != layer);
+        unused
+            .component_slots
+            .to_mut()
+            .retain(|s| name(s.def) != layer);
         assert_eq!(unused.component_slots.len(), 2);
         let absent = exact_plan::Plan::decode(&unused.encode()).unwrap();
         let empty = without_children(&wire, |id| name(wire.component_use(id).def) == layer);

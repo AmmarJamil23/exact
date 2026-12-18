@@ -149,7 +149,7 @@ fn simple_guard(plan: &Plan, code: Code) -> bool {
     exact_plan::bytecode::instructions(plan.code(code)).all(|i| {
         let i = i.unwrap();
         match i.op {
-            Opcode::LoadSlot => plan.slots[i.args[0] as usize].owner.is_none(),
+            Opcode::LoadSlot => plan.slots.at(i.args[0] as usize).owner.is_none(),
             Opcode::Bool
             | Opcode::Number
             | Opcode::Str
@@ -174,7 +174,7 @@ pub(super) fn tree(
     let mut rows = Vec::new();
     if parent.is_none() {
         for (i, id) in crate::resource::slots(plan).iter().enumerate() {
-            if arm.is_some() && plan.slots[*id as usize].owner == arm {
+            if arm.is_some() && plan.slots.at(*id as usize).owner == arm {
                 rows.push(format!("'l|'+JSON.stringify([{i},JSON.parse(k)])"));
             }
         }

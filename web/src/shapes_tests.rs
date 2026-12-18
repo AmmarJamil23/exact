@@ -267,7 +267,7 @@ fn seeded_visit_derive_ownership_controls_shape_admission() {
                     .any(|op| op.op == Opcode::LoadSlot && op.args[0] == label as u64)
         })
         .unwrap();
-    assert!(compiled.derives[derive].owner.is_some());
+    assert!(compiled.derives.at(derive).owner.is_some());
     let chosen = compiled
         .slots
         .iter()
@@ -275,7 +275,7 @@ fn seeded_visit_derive_ownership_controls_shape_admission() {
         .unwrap();
     let action = compiled.handlers.last().unwrap().action;
     assert_eq!(
-        compiled.handlers[compiled.handlers.len() - 2].action,
+        compiled.handlers.at(compiled.handlers.len() - 2).action,
         action
     );
     // The compiler inlines derives in authored actions. Exercise the selector's
@@ -285,7 +285,7 @@ fn seeded_visit_derive_ownership_controls_shape_admission() {
         .store_slot(exact_plan::SlotsId(chosen as u32))
         .simple(Opcode::Return);
     let body = body.finish();
-    compiled.actions[action.0 as usize].body = exact_plan::Code {
+    compiled.actions.to_mut()[action.0 as usize].body = exact_plan::Code {
         offset: compiled.code.len() as u32,
         len: body.len() as u32,
     };
@@ -296,7 +296,7 @@ fn seeded_visit_derive_ownership_controls_shape_admission() {
         Shapes::select(&plan, &Census::default()).sites.len()
     };
     assert_eq!(admitted(&compiled), 0);
-    compiled.derives[derive].owner = None;
+    compiled.derives.to_mut()[derive].owner = None;
     assert_eq!(admitted(&compiled), 6);
 }
 

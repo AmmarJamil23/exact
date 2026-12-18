@@ -284,7 +284,7 @@ impl Trap {
                 format!("the path parameter is empty or a dot segment at byte {pc}")
             }
             Self::SlotValue { slot, typed } => {
-                let name = plan.str(plan.slots[*slot].name);
+                let name = plan.str(plan.slots.at(*slot).name);
                 let held = if *typed {
                     "a number that is not finite"
                 } else {

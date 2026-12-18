@@ -1112,7 +1112,7 @@ fn check_guarded_tabs(source: &str, cases: &[(&str, bool)], check: &str) {
         plan.facts.development = development;
         let reached = crate::active::reached(&plan);
         assert_eq!(reached.len(), 1);
-        assert_eq!(plan.str(plan.slots[reached[0] as usize].name), "allowed");
+        assert_eq!(plan.str(plan.slots.at(reached[0] as usize).name), "allowed");
         let codec = emit_for_plan(&plan);
         let session = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
         let guards = emit_guards(&plan, &reached).unwrap();

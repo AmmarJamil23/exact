@@ -16,7 +16,7 @@ type Parameter = (usize, usize);
 fn parameter(plan: &exact_plan::Plan, handler: &HandlersRow, offset: usize) -> Option<Parameter> {
     let action = handler.action.0 as usize;
     let parameter = handler.args.len as usize + offset;
-    (parameter < plan.actions[action].params.len as usize).then_some((action, parameter))
+    (parameter < plan.actions.at(action).params.len as usize).then_some((action, parameter))
 }
 
 fn path<'p>(plan: &'p Plan, target: NodesId) -> impl Iterator<Item = NodesId> + 'p {
@@ -54,7 +54,7 @@ pub(super) fn has_credential_events(plan: &exact_plan::Plan) -> bool {
                     | Carried::Select,
                 ..
             })
-        ) && parameter(plan, handler, 0).is_some()
+        ) && parameter(plan, &handler, 0).is_some()
     })
 }
 

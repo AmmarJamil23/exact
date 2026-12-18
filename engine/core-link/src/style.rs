@@ -1060,7 +1060,7 @@ pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
             Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
             Number | Add | Sub | Mul | Div | Rem | Neg | LoadIndex => false,
             LoadSlot => plan.type_(plan.slot(SlotsId(arg)).ty).kind != TypeKind::Number,
-            LoadDerive => plan.type_(plan.derives[arg as usize].ty).kind != TypeKind::Number,
+            LoadDerive => plan.type_(plan.derives.at(arg as usize).ty).kind != TypeKind::Number,
             Concat => !fixed_suffix,
             DropLocal => possible,
             _ => true,

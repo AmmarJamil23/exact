@@ -86,7 +86,7 @@ fn use_arg_scope(plan: &Plan, u: &exact_plan::ComponentUsesRow) -> Scope {
     let (mut arm, mut chain) = (site(u.arm, u.parent), vec![]);
     while let Some(a) = arm.filter(|a| !chain.contains(a)) {
         chain.push(a);
-        arm = enclosing_region_arm(plan, plan.region(plan.arm(a).region)).or_else(|| {
+        arm = enclosing_region_arm(plan, &plan.region(plan.arm(a).region)).or_else(|| {
             let uf = plan
                 .component_use_frames
                 .iter()
@@ -153,7 +153,7 @@ fn svg_tint_style(
             values.insert(v.as_str().ok_or("tint")?.to_owned());
             Ok(String::new())
         };
-        if expr::finite(plan, plan.arg(arg).expr, &use_arg_scope(plan, u), &mut add).is_err() {
+        if expr::finite(plan, plan.arg(arg).expr, &use_arg_scope(plan, &u), &mut add).is_err() {
             return Ok(None);
         }
     }

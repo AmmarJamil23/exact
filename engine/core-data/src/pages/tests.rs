@@ -67,9 +67,9 @@ fn malformed_gate_or_page_key_refuses_the_request_at_its_site() {
         let mut plan = feed();
         let gate = plan.resources[0].gate.start as usize;
         if site == QuestionSite::Gate {
-            plan.args[gate].expr = plan.resource_pages[0].query_key_expr;
+            plan.args.to_mut()[gate].expr = plan.resource_pages[0].query_key_expr;
         } else {
-            plan.resource_pages[0].query_key_expr = plan.args[gate].expr;
+            plan.resource_pages[0].query_key_expr = plan.args.at(gate).expr;
         }
         let result = book(&plan).ask(
             0,

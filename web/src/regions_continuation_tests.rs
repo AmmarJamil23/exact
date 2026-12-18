@@ -163,7 +163,7 @@ component App:
     assert_eq!(guards.len(), 1);
     let mut compiled = builder.finish().unwrap();
     for (region, subject) in guards {
-        compiled.regions[region].subject = subject;
+        compiled.regions.to_mut()[region].subject = subject;
     }
     let plan = Plan::new(&compiled);
     assert_eq!(plan.baked_arms().len(), 1);

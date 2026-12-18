@@ -178,7 +178,7 @@ fn the_guard_must_start_with_a_boolean() {
     use exact_plan::Opcode;
     let mut plan = compile(SOURCE);
     let height = style(&plan, NodesId(1), StyleId::Height);
-    plan.slots[0].init = plan.binding(height).expr;
+    plan.slots.to_mut()[0].init = plan.binding(height).expr;
     check_wire_refusal(&plan);
 
     for init in [
@@ -191,7 +191,7 @@ fn the_guard_must_start_with_a_boolean() {
             Opcode::Return as u8,
         ],
     ] {
-        plan.slots[0].init = exact_plan::Code {
+        plan.slots.to_mut()[0].init = exact_plan::Code {
             offset: plan.code.len() as u32,
             len: init.len() as u32,
         };
@@ -339,15 +339,15 @@ fn the_height_and_inset_must_read_available_state() {
         assert!(admit(&plan).unwrap().missing.is_empty());
         if !derive.is_empty() {
             let mut owned = plan.clone();
-            owned.derives[0].unsettled = true;
-            owned.derives[0].owner = Some(plan.regions[0].arms.iter().next().unwrap());
+            owned.derives.to_mut()[0].unsettled = true;
+            owned.derives.to_mut()[0].owner = Some(plan.regions.at(0).arms.iter().next().unwrap());
             check_wire_refusal(&owned);
         }
         for slot in [0, 1] {
             let mut owned = plan.clone();
-            owned.slots[slot].owner = Some(plan.regions[0].arms.iter().next().unwrap());
+            owned.slots.to_mut()[slot].owner = Some(plan.regions.at(0).arms.iter().next().unwrap());
             let mut late = plan.clone();
-            late.slots[slot].late = true;
+            late.slots.to_mut()[slot].late = true;
             for mutated in [owned, late] {
                 let wire = Plan::decode(&mutated.encode()).unwrap();
                 let a = admit(&wire).unwrap();
@@ -374,7 +374,7 @@ fn a_root_height_slot_needs_only_fixed_writes() {
     let a = admit(&compile(&source)).unwrap();
     assert!(a.missing.is_empty() && exact_core_plan::needs_offset_bases(&a.used));
     let mut persisted = compile(&source);
-    persisted.slots[1].persist = true;
+    persisted.slots.to_mut()[1].persist = true;
     check_wire_refusal(&persisted);
     let open = source.replace("h = 80", "h = h + 1");
     let a = admit(&compile(&open)).unwrap();
@@ -603,7 +603,7 @@ fn both_arms_must_fit_the_derive_type() {
             builder.string_enum(&[right.into()]),
         ];
         let mut plan = builder.finish().unwrap();
-        plan.derives[0].ty = both;
+        plan.derives.to_mut()[0].ty = both;
         let a = admit(&Plan::decode(&plan.encode()).unwrap()).unwrap();
         assert!(
             a.missing.is_empty() && exact_core_plan::needs_offset_bases(&a.used),
@@ -611,7 +611,7 @@ fn both_arms_must_fit_the_derive_type() {
             a.missing
         );
         for ty in only {
-            plan.derives[0].ty = ty;
+            plan.derives.to_mut()[0].ty = ty;
             check_wire_refusal(&plan);
         }
     }
@@ -679,7 +679,7 @@ fn a_direct_height_must_fit_its_declared_type() {
         builder.string_enum(&["40px".into()]),
     ];
     let mut plan = builder.finish().unwrap();
-    plan.slots[1].ty = both;
+    plan.slots.to_mut()[1].ty = both;
     let a = admit(&Plan::decode(&plan.encode()).unwrap()).unwrap();
     assert!(
         a.missing.is_empty() && exact_core_plan::needs_offset_bases(&a.used),
@@ -687,7 +687,7 @@ fn a_direct_height_must_fit_its_declared_type() {
         a.missing
     );
     for ty in incompatible {
-        plan.slots[1].ty = ty;
+        plan.slots.to_mut()[1].ty = ty;
         check_wire_refusal(&plan);
     }
 }

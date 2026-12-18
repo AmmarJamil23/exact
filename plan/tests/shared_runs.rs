@@ -41,6 +41,9 @@ fn equal_runs_share_one_span_and_unequal_runs_stay_apart() {
     let bytes = plan.encode();
     let decoded = Plan::decode(&bytes).unwrap();
     assert_eq!(decoded.encode(), bytes);
-    let [a, b] = [0, 1].map(|i| plan.arg(plan.handlers[3].args.iter().nth(i).unwrap()).expr);
+    let [a, b] = [0, 1].map(|i| {
+        plan.arg(plan.handlers.at(3).args.iter().nth(i).unwrap())
+            .expr
+    });
     assert_eq!([a, b], [one, two]);
 }

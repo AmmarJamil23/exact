@@ -593,11 +593,11 @@ impl Template {
         let tree = build_topology(p, &scopes, &kind)?;
         let sites = tree.descendants_with_uses(
             |i| {
-                let a = p.regions[i as usize].arms;
+                let a = p.regions.at(i as usize).arms;
                 a.start..a.start + a.len
             },
             |use_idx| {
-                let u = &p.component_uses[use_idx as usize];
+                let u = p.component_uses.at(use_idx as usize);
                 let def_arm = Some(p.component_def(u.def).arm.0);
                 let slot_arm = scopes[use_idx as usize].slot_arm.map(|a| a.0);
                 (def_arm, slot_arm)
@@ -664,7 +664,7 @@ impl Template {
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
         let root_rows_region = match self.tree.children(self.tree.root) {
             [site] => match site.unpack() {
-                Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
+                Site::Branch(i) if p.regions.at(i as usize).kind == RegionKind::Each => Some(i),
                 _ => None,
             },
             _ => None,
@@ -812,7 +812,7 @@ impl Forest {
     ) -> Result<(), Trap> {
         frame.track_owned = hook.as_deref().is_some_and(Sole::tracks_owned);
         let i = at.region as usize;
-        let Some(arm) = p.regions[i].arms.iter().nth(at.branch) else {
+        let Some(arm) = p.regions.at(i).arms.iter().nth(at.branch) else {
             return Ok(());
         };
         let prefix = address(at.path, at.key);
@@ -875,7 +875,7 @@ impl Forest {
     fn sole(&self, p: &Plan, group: Group) -> Option<u32> {
         match self.tree.children(group) {
             [site] => match site.unpack() {
-                Site::Branch(i) if p.regions[i as usize].kind == RegionKind::Each => Some(i),
+                Site::Branch(i) if p.regions.at(i as usize).kind == RegionKind::Each => Some(i),
                 _ => None,
             },
             _ => None,
@@ -916,7 +916,7 @@ impl Forest {
         let Some(key) = &program.key else {
             return Ok(None);
         };
-        if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
+        if !delivered::own(&p.code_at(p.regions.at(region as usize).key)) {
             return Ok(None);
         }
         program
@@ -1059,7 +1059,7 @@ impl Forest {
                     }
                     let watch = match at {
                         Group::Arm(a) if !self.has_initializers(a) => {
-                            Some(p.arms[a as usize].region.0)
+                            Some(p.arms.at(a as usize).region.0)
                         }
                         _ => None,
                     };
@@ -1153,7 +1153,7 @@ impl Forest {
                     rows.push(node);
                 }
                 Site::Branch(i) => {
-                    if p.regions[i as usize].kind != RegionKind::Each {
+                    if p.regions.at(i as usize).kind != RegionKind::Each {
                         let (subject, subject_pc) = self
                             .eval_branch_subject(p, i, scope)
                             .map_err(|e| e.at(ReadSite::Region(i)))?;
@@ -1161,7 +1161,7 @@ impl Forest {
                             pc: subject_pc,
                             op: Opcode::Return,
                         };
-                        let (branch, value) = match p.regions[i as usize].kind {
+                        let (branch, value) = match p.regions.at(i as usize).kind {
                             RegionKind::Match => match &subject {
                                 Value::Option(some) => {
                                     (usize::from(some.is_none()), some.as_deref())
@@ -1249,7 +1249,7 @@ impl Forest {
                     )?;
                 }
                 Site::Slot(slot_idx) => {
-                    let sl = &p.component_slots[slot_idx as usize];
+                    let sl = p.component_slots.at(slot_idx as usize);
                     if let Some((context, fill_arm, caller_path)) =
                         slots.fill(sl.def.0, hook.as_deref())
                     {

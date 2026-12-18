@@ -13,7 +13,7 @@ fn resource_field(plan: &Plan, mut code: Code) -> Option<(usize, usize)> {
         let second = ops.next()?;
         match (first.op, second.op) {
             (Opcode::LoadDerive, Opcode::Return) if ops.next().is_none() => {
-                code = plan.derives[first.args[0] as usize].body;
+                code = plan.derives.at(first.args[0] as usize).body;
             }
             (Opcode::LoadResource, Opcode::Field) if returned(ops.next(), ops.next()) => {
                 return Some((first.args[0] as usize, second.args[0] as usize));
@@ -95,7 +95,7 @@ pub(crate) fn branch(plan: &Plan, subject: Code) -> Option<usize> {
     if op.op != Opcode::LoadDerive || !returned(ops.next(), ops.next()) {
         return None;
     }
-    let derive = &plan.derives[op.args[0] as usize];
+    let derive = &plan.derives.at(op.args[0] as usize);
     if !GUARDS.contains(&plan.str(derive.name)) {
         return None;
     }

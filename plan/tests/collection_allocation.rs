@@ -116,8 +116,8 @@ fn schema_skips_unrelated_pools_and_tables() {
     assert_eq!(full.encode(), bytes);
     assert_eq!(full.nodes.to_mut().capacity(), 1);
     assert_eq!(full.bindings.to_mut().capacity(), 1);
-    assert_eq!(full.args.capacity(), 1);
-    assert_eq!(full.params.capacity(), 1);
+    assert_eq!(full.args.to_mut().capacity(), 1);
+    assert_eq!(full.params.to_mut().capacity(), 1);
 
     let read = |bytes: &[u8]| {
         WATCH.with(|watch| watch.set((usize::MAX, 0)));
@@ -606,7 +606,7 @@ fn fast_single_instruction_checks_and_non_lent_table_discriminants_fail_closed()
     let mut bytes = plan.encode();
     // Corrupt `regions` kind byte (first byte of the regions payload, validated on decode).
     let mut bad_region_plan = plan.clone();
-    bad_region_plan.regions[0].kind = RegionKind::Match;
+    bad_region_plan.regions.to_mut()[0].kind = RegionKind::Match;
     let alt = bad_region_plan.encode();
     let kind_at = bytes
         .iter()

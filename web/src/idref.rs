@@ -31,7 +31,7 @@ fn parent_arms(
             let n = plan.node(p);
             collect(plan, n.parent, n.arm, out);
         } else if let Some(a) = arm {
-            let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+            let r = plan.region(plan.arm(a).region);
             collect(plan, r.parent, r.arm, out);
             out.push(a);
         }
@@ -73,10 +73,7 @@ pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
 pub(crate) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
     let depth = arms(plan, site)
         .iter()
-        .filter(|a| {
-            plan.regions[plan.arms[a.0 as usize].region.0 as usize].kind
-                == exact_plan::RegionKind::Each
-        })
+        .filter(|&&a| plan.region(plan.arm(a).region).kind == exact_plan::RegionKind::Each)
         .count();
     format!(
         "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
@@ -92,7 +89,7 @@ fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
     let mut arm = n.arm;
     while parent.is_none() {
         let a = arm?;
-        let r = &plan.regions[plan.arms[a.0 as usize].region.0 as usize];
+        let r = plan.region(plan.arm(a).region);
         parent = r.parent;
         arm = r.arm;
     }

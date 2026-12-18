@@ -370,7 +370,7 @@ fn conditional_descriptions_need_proven_margin_values() {
     themed.theme_token("12px", "", "2em", 1, &[]);
     refuse(&themed.finish().unwrap(), "dd");
     let mut restored = plan;
-    restored.slots[0].persist = true;
+    restored.slots.to_mut()[0].persist = true;
     refuse(&restored, "dd");
     let alias = source
         .replace(
@@ -379,7 +379,7 @@ fn conditional_descriptions_need_proven_margin_values() {
         )
         .replace("margin-left=indent", "margin-left=offset");
     let mut derived = compile(&alias);
-    derived.slots[0].persist = true;
+    derived.slots.to_mut()[0].persist = true;
     refuse(&derived, "dd");
 }
 

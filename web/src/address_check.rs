@@ -140,7 +140,7 @@ impl Sink {
         let declared = |name| provenance::declared(map, name, app).ok().flatten();
         match self {
             Self::Route { action, pc } => {
-                let name = plan.str(plan.actions[action].name);
+                let name = plan.str(plan.actions.at(action).name);
                 (
                     format!("the router's address in action `{name}`"),
                     provenance::write(map, action, pc, app).or_else(|| declared(name)),
@@ -164,7 +164,7 @@ impl Sink {
                 mutation,
                 source,
             } => {
-                let action = plan.str(plan.actions[action].name);
+                let action = plan.str(plan.actions.at(action).name);
                 let name = plan.str(plan.mutations[mutation].name);
                 let source = plan.str(source);
                 (

@@ -412,7 +412,7 @@ component Frame:
                 .filter(|f| p.str(p.component_def(p.component_use(f.use_id).def).name) == "Panel");
             let mut shadowed = panels.next().unwrap().clone();
             shadowed.use_id = panels.next().unwrap().use_id;
-            p.component_use_frames.push(shadowed);
+            p.component_use_frames.to_mut().push(shadowed);
             check_photo_mounts(&Plan::decode(&p.encode()).unwrap(), true);
         }
     }
@@ -653,7 +653,7 @@ fn uikit_rotation_types_signed_literal_items_and_payloads() {
         }
         let source = builder.code(asm);
         let mut invalid = builder.finish().unwrap();
-        invalid.regions[0].subject = source;
+        invalid.regions.to_mut()[0].subject = source;
         refuse_rotation(&invalid);
     }
 }
@@ -675,7 +675,7 @@ fn uikit_rotation_validates_both_arms_even_when_they_agree() {
     let product = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
     assert_eq!(product.matches("PaintOp::rotation(").count(), 1);
     let mut late = plan;
-    late.slots[0].late = true;
+    late.slots.to_mut()[0].late = true;
     refuse_rotation(&late);
     let mut bad = program("60deg");
     let id = bad.strings.iter().position(|s| s == "30deg").unwrap();
@@ -741,7 +741,7 @@ fn uikit_rotation_checks_the_guard_at_the_mounted_node() {
         refuse_rotation(&plan);
     }
     let mut late = p;
-    late.slots[0].late = true;
+    late.slots.to_mut()[0].late = true;
     refuse_rotation(&late);
 }
 
@@ -820,22 +820,22 @@ component Panel:
     let p = compile(source);
     let mut wire = Plan::decode(&p.encode()).unwrap();
     assert_eq!(wire.component_use_frames.len(), 2);
-    assert!(wire.component_use_frames[0].slot_arm.is_some());
+    assert!(wire.component_use_frames.at(0).slot_arm.is_some());
     exact_core_link::admit_ios(&wire, false).unwrap();
     exact_core_link::emit_uikit(&wire, false, false, true, false).unwrap();
-    let mut shadowed = wire.component_use_frames[0].clone();
-    shadowed.use_id = wire.component_use_frames[1].use_id;
-    wire.component_use_frames.push(shadowed);
+    let mut shadowed = wire.component_use_frames.at(0).clone();
+    shadowed.use_id = wire.component_use_frames.at(1).use_id;
+    wire.component_use_frames.to_mut().push(shadowed);
     exact_core_link::admit_ios(&wire, false).unwrap();
-    wire.component_use_frames.pop();
-    let mut frame = wire.component_use_frames[0].clone();
+    wire.component_use_frames.to_mut().pop();
+    let mut frame = wire.component_use_frames.at(0).clone();
     let mut caller = wire.component_use(frame.use_id).clone();
     caller.arm = None;
     caller.parent = Some(exact_plan::NodesId(0));
     caller.order = 1;
     frame.use_id = exact_plan::ComponentUsesId(wire.component_uses.len() as u32);
-    wire.component_uses.push(caller);
-    wire.component_use_frames.push(frame);
+    wire.component_uses.to_mut().push(caller);
+    wire.component_use_frames.to_mut().push(frame);
     refuse_rotation(&wire);
 }
 
@@ -869,16 +869,16 @@ component Wrapper:
         .unwrap()
         .clone();
     let mut other = plan.component_use(frame.use_id).clone();
-    assert_eq!(other.arm, plan.slots[0].owner);
+    assert_eq!(other.arm, plan.slots.at(0).owner);
     other.arm = None;
     other.parent = Some(exact_plan::NodesId(0));
     other.order = 1;
     frame.use_id = exact_plan::ComponentUsesId(plan.component_uses.len() as u32);
-    plan.component_uses.push(other);
+    plan.component_uses.to_mut().push(other);
     let mut empty = frame.clone();
     empty.slot_arm = None;
     let n = plan.component_use_frames.len();
-    plan.component_use_frames.extend([empty, frame]);
+    plan.component_use_frames.to_mut().extend([empty, frame]);
     let wire = Plan::decode(&plan.encode()).unwrap();
     exact_core_link::admit_ios(&wire, false).unwrap();
     exact_core_link::emit_uikit(&wire, false, false, true, false).unwrap();
@@ -890,7 +890,7 @@ component Wrapper:
         exact_core_plan::StyleColumn::Ios,
     )
     .unwrap();
-    plan.component_use_frames.swap(n, n + 1);
+    plan.component_use_frames.to_mut().swap(n, n + 1);
     refuse_rotation(&plan);
 }
 
@@ -915,7 +915,7 @@ fn uikit_rotation_uses_the_returned_list_to_type_an_item() {
         .list(1);
     let source = builder.code(asm);
     let mut p = builder.finish().unwrap();
-    p.regions[0].subject = source;
+    p.regions.to_mut()[0].subject = source;
     refuse_rotation(&p);
 }
 
@@ -950,7 +950,7 @@ fn uikit_rotation_checks_derived_items_and_match_payloads_before_mount() {
 "#
         ))
         .unwrap();
-        assert_eq!(p.code(p.regions[0].subject)[0], Opcode::LoadDerive as u8);
+        assert_eq!(p.code(p.regions.at(0).subject)[0], Opcode::LoadDerive as u8);
         assert_eq!(p.derives.len(), 2);
         exact_core_link::admit_ios(&p, false).unwrap();
         exact_core_link::emit_uikit(&p, false, false, true, false).unwrap();
@@ -977,7 +977,7 @@ fn uikit_rotation_checks_derived_items_and_match_payloads_before_mount() {
             a.place(end);
             let expr = builder.code(a);
             let mut invalid = builder.finish().unwrap();
-            invalid.derives[0].body = expr;
+            invalid.derives.to_mut()[0].body = expr;
             refuse_rotation(&invalid);
         }
     }
@@ -995,7 +995,7 @@ fn uikit_rotation_requires_a_well_typed_derived_choice() {
     )
     .unwrap();
     exact_core_link::emit_uikit(&p, false, false, true, false).unwrap();
-    p.derives[0].ty = p.slot(SlotsId(0)).ty;
+    p.derives.to_mut()[0].ty = p.slot(SlotsId(0)).ty;
     refuse_rotation(&p);
 }
 
@@ -1018,8 +1018,8 @@ fn uikit_rotation_checks_guards_and_types_inside_each_derived_arm() {
 "#
         ))
         .unwrap();
-        let start = p.derives[id].body.offset as usize;
-        assert_eq!(p.code(p.derives[id].body)[0], Opcode::LoadSlot as u8);
+        let start = p.derives.at(id).body.offset as usize;
+        assert_eq!(p.code(p.derives.at(id).body)[0], Opcode::LoadSlot as u8);
         exact_core_link::emit_uikit(&p, false, false, true, false).unwrap();
         let mut invalid = p.clone();
         invalid.code.to_mut()[start..start + 5].copy_from_slice(&[Opcode::Str as u8, 0, 0, 0, 0]);
@@ -1033,21 +1033,21 @@ fn uikit_rotation_checks_guards_and_types_inside_each_derived_arm() {
         ]);
         refuse_rotation(&invalid);
         let mut late = p.clone();
-        late.slots[0].late = true;
+        late.slots.to_mut()[0].late = true;
         refuse_rotation(&late);
         if id == 0 {
             let mut builder = exact_plan::builder::PlanBuilder::from_plan(p.clone());
             let complete = builder.string_enum(&["none".into(), "90deg".into()]);
             let incomplete = builder.string_enum(&["none".into()]);
             let mut restricted = builder.finish().unwrap();
-            restricted.derives[id].ty = complete;
+            restricted.derives.to_mut()[id].ty = complete;
             exact_core_link::emit_uikit(&restricted, false, false, true, false).unwrap();
-            restricted.derives[id].ty = incomplete;
+            restricted.derives.to_mut()[id].ty = incomplete;
             refuse_rotation(&restricted);
         }
         let mut wrong = p;
-        wrong.derives[id].ty = if id == 2 {
-            wrong.derives[0].ty
+        wrong.derives.to_mut()[id].ty = if id == 2 {
+            wrong.derives.at(0).ty
         } else {
             wrong.slot(SlotsId(0)).ty
         };

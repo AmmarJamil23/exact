@@ -233,7 +233,7 @@ fn is_const_derive(plan: &Plan, id: usize, memo: &mut [bool], state: &mut [u8]) 
         return false;
     }
     state[id] = 1;
-    let d = &plan.derives[id];
+    let d = &plan.derives.at(id);
     if d.owner.is_some() {
         memo[id] = false;
         state[id] = 2;
@@ -299,7 +299,7 @@ pub(super) fn unfold_lazy_entry(
     let Some((id, owner)) = entry.lazy_derive else {
         return Ok(None);
     };
-    let d = &plan.derives[id as usize];
+    let d = &plan.derives.at(id as usize);
     let owner_scope = scope.owner(plan, owner)?;
     let mut unfolded = lower_checked(plan, d.body, &owner_scope, None, traps, None)?;
     unfolded.js = entry.js.clone();
@@ -366,7 +366,7 @@ pub(super) fn finite_lower(
             let unfolded = if let Some(cached) = cx.unfolded_cache.get(&cache_key) {
                 cached.clone()
             } else {
-                let d = &cx.plan.derives[id as usize];
+                let d = &cx.plan.derives.at(id as usize);
                 let mut u = lower_checked(cx.plan, d.body, &owner_scope, None, cx.traps, None)?;
                 u.option = value.option;
                 cx.unfolded_cache.insert(cache_key, u.clone());
@@ -444,7 +444,7 @@ pub(super) fn lazy_derive_entry(
     if !scope.lazy_conditions
         || !plan.facts.derive_cache.get()
         || scope.component_def.is_some()
-        || capture_thunk(plan, &plan.derives[id as usize])
+        || capture_thunk(plan, &plan.derives.at(id as usize))
     {
         return Ok(None);
     }
@@ -461,7 +461,7 @@ pub(super) fn lazy_derive_entry(
     {
         return Ok(None);
     }
-    let d = &plan.derives[id as usize];
+    let d = &plan.derives.at(id as usize);
     // A direct Boolean alias retains the condition identity of its source.
     // Expanding an alias follows one edge, even when the source is a cached derive.
     if scope.string_choices
