@@ -646,10 +646,13 @@ export function startWebReloadServer({
   // Use the same page input seam as a delivery. The author still owns the module
   // that calls open, and only the reload shell transfers a presentation canvas.
   const host = readFileSync(join(webRoot, 'host.mjs'), 'utf8');
-  const section = name => {
-    const part = host.split(`/* ${name} */`)[1]?.split(`/* ${name}_END */`);
-    if (part?.length !== 2) throw new Error(`missing ${name}; fix: restore it in game/web/host.mjs`);
-    return part[0];
+  const section = (start, end) => {
+    const parts = host.split(start);
+    const body = parts[1]?.split(end);
+    if (parts.length !== 2 || body?.length !== 2) {
+      throw new Error(`expected one section from ${start} to ${end}; fix: check game/web/host.mjs`);
+    }
+    return start + body[0];
   };
   // Importing the host reserves startup for the author, even if play waits
   // for a button. The default for a bare canvas imports it only as needed.
@@ -666,13 +669,13 @@ export async function open(canvas, options = {}) {
   return shell.ready;
 }
 function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, listen, request, failure }) {
-  ${section('PAGE_FIELDS')}
-  ${section('PAGE_KEYS')}
+  ${section('const editing =', 'PAGE_KEYS_SETUP')}
+  ${section('/* PAGE_KEYS */', '/* PAGE_KEYS_END */')}
   listen(document, 'visibilitychange', e => { if (document.hidden) release(e); });
 }
 function publish({ bridgeWire, publications, messagesOut }, options, data, report) {
   const EMBED = false;
-  ${section('PAGE_PUBLICATIONS')}
+  ${section('const packet =', 'if (EMBED && options.onPacket) return')}
 }`;
   const generated = new Map([
     ['/host.mjs', pageHost],

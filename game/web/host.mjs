@@ -44,7 +44,6 @@ export async function open(canvas, options = {}) {
     if (BRIDGE && data.type === 'inputTaken') return sends.forEach((_, id) => id <= data.through && releaseSend(id));
     if (BRIDGE && data.type === 'published') {
       try {
-        /* PAGE_PUBLICATIONS */
         const packet = []; let complete = false;
         for (const row of decode(Uint8Array.from(data.bytes), bridgeWire)) {
           if (row.kind === 5) { complete = true; continue; }
@@ -55,7 +54,6 @@ export async function open(canvas, options = {}) {
           const value = row.kind === 3 ? null : decode(Uint8Array.from(row.payload), shapes[row.name]);
           if (EMBED && options.onPacket && row.kind !== 1) packet.push([row.name, value, row.kind === 3]); else callback?.(row.name, value);
         }
-        /* PAGE_PUBLICATIONS_END */
         if (EMBED && options.onPacket) return options.onPacket(packet, () => request('publishedAck', { history: data.history }).catch(failure), { history: data.history, complete });
       } catch (error) { return failure(String(error), () => request('publishedAck', { history: data.history }).catch(failure)); }
       return request('publishedAck', { history: data.history }).catch(failure);
@@ -92,10 +90,8 @@ export async function open(canvas, options = {}) {
     options.signal?.addEventListener('abort', cancelled, { once: true });
     if (options.signal?.aborted) { cancelled(); throw Error('mount cancelled'); }
   }
-  /* PAGE_FIELDS */
   const editing = target => target.isContentEditable || target.closest?.('input, textarea, select');
   const outside = event => event.defaultPrevented || editing(event.target) || (['Space', 'Enter'].includes(event.code) && event.target.closest?.('button, a[href]'));
-  /* PAGE_FIELDS_END */
   PAGE_KEYS_SETUP
   /* PAGE_KEYS */
   const postInput = (kind, e) => request('input', { kind, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(failure);
