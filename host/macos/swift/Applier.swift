@@ -582,6 +582,10 @@ extension SessionView {
         {
           deferredRoots.append((targetParent, view, id))
         } else {
+          // Attach earlier siblings before a field joins a live window in document order.
+          if freshOrder && !deferredRoots.isEmpty && targetParent.window != nil {
+            flushDeferred()
+          }
           // Keep existing responders in the window before moving them into a new container.
           if view.superview != nil && targetParent.window == nil && !deferredRoots.isEmpty {
             flushDeferred()
