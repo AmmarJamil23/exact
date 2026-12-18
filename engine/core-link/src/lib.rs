@@ -579,7 +579,7 @@ fn emit_for_with_sites(
     // The rows of the admission table with no unit that the plan declares: the product
     // selects those, in its table and in each link that walks a node's style bindings.
     let unread = exact_core_plan::unread_rows(p);
-    let choices = style::choices(p);
+    let choices = style_choices(p);
     let has_components = !p.component_defs.is_empty();
     let mut rows = unread | (choices & exact_core_plan::GUARD_CALLS);
     if exact_core_plan::visibility::selected(&admission.used) {
@@ -837,6 +837,12 @@ fn emit_for_with_sites(
     Ok((out, uses_data))
 }
 
+fn style_choices(p: &Plan) -> u32 {
+    exact_core_plan::guard_calls(p)
+        | exact_core_plan::display_toggles(p)
+        | exact_core_plan::optional_displays(p)
+}
+
 /// The styles reached by the plan's computed bindings, lowered before product link.
 pub fn linked_styles(p: &Plan) -> Option<String> {
     style_entries(
@@ -844,7 +850,7 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
         &exact_core_plan::bound_overflows(p).0,
         &mut BTreeSet::new(),
         exact_core_plan::unread_rows(p),
-        style::choices(p),
+        style_choices(p),
         exact_core_plan::needs_offset_bases(&DYNAMIC.admit(p).ok()?.used),
         false,
         DYNAMIC,

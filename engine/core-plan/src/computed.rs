@@ -283,28 +283,15 @@ pub(crate) struct Alternatives {
     strings: BTreeMap<String, Declaration>,
 }
 
-/// Whether an open (unbounded) runtime style expression can be parsed dynamically by
-/// the dynamic style link (`exact_core_link::parse_style`). Display, overflow, grid
-/// templates, and shorthand keep closed admission so layout solver selection stays exact.
-pub fn open_style_supported(p: P) -> bool {
-    p.limit().is_some()
-        || p.scroll_spacing()
-        || p.padding_side().is_some()
-        || p.margin_side().is_some()
+/// Box properties accepted by both open bindings and the closed declaration parser.
+pub fn open_box_style_supported(p: P) -> bool {
+    // Letter spacing is font-relative but uses the text setter.
+    (p.font_relative_length() && p != P::LETTER_SPACING)
         || p.border_style_side().is_some()
         || p.border_width_side().is_some()
         || matches!(
             p,
-            P::WIDTH
-                | P::HEIGHT
-                | P::ROW_GAP
-                | P::COLUMN_GAP
-                | P::TOP
-                | P::RIGHT
-                | P::BOTTOM
-                | P::LEFT
-                | P::FLEX_BASIS
-                | P::SHRINK
+            P::SHRINK
                 | P::FLEX_GROW
                 | P::BOX_SIZING
                 | P::APPEARANCE
@@ -316,7 +303,22 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::ALIGN_CONTENT
                 | P::JUSTIFY
                 | P::POSITION
-                | P::COLOR
+                | P::WHITE_SPACE
+                | P::TEXT_OVERFLOW
+                | P::TEXT_DECORATION
+                | P::TEXT_TRANSFORM
+                | P::OPACITY
+        )
+}
+
+/// Whether an open (unbounded) runtime style expression can be parsed dynamically by
+/// the dynamic style link (`exact_core_link::parse_style`). Display, overflow, grid
+/// templates, and shorthand keep closed admission so layout solver selection stays exact.
+pub fn open_style_supported(p: P) -> bool {
+    open_box_style_supported(p)
+        || matches!(
+            p,
+            P::COLOR
                 | P::FONT_SIZE
                 | P::LINE_HEIGHT
                 | P::FONT_STYLE
@@ -332,16 +334,11 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::ASPECT_RATIO
                 | P::LETTER_SPACING
                 | P::LINE_CLAMP
-                | P::WHITE_SPACE
-                | P::TEXT_OVERFLOW
-                | P::TEXT_DECORATION
                 | P::OVERFLOW_WRAP
                 | P::HYPHENS
                 | P::TEXT_WRAP_STYLE
                 | P::TEXT_BOX_TRIM
                 | P::TEXT_BOX_EDGE
-                | P::TEXT_TRANSFORM
-                | P::OPACITY
         )
 }
 

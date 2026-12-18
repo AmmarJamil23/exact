@@ -1492,7 +1492,7 @@ Greek, Cyrillic, Han and kana letters of class L, Right enters from
 the leading edge. For Hebrew and Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
 and [I1](https://www.unicode.org/reports/tr9/#I1) give these letters
-opposite directions in a field with implicit direction changes.
+opposite directions in a paragraph with implicit direction changes.
 Preserve the new edge and the selection anchor. Keep screen geometry
 unavailable until paint.
 
@@ -1586,8 +1586,8 @@ collapse. Keep geometry unavailable until paint. A break outside the
 selection gives no information about which endpoint is farther right.
 
 On one hard line the leading hit of the first selected scalar and
-the trailing hit of the last can lie on the same row. In a field with
-implicit directions, a visible left-to-right letter at either endpoint
+the trailing hit of the last can lie on the same row. In a paragraph
+with implicit directions, a visible left-to-right letter at either endpoint
 separates the hits in logical order. The letter stays at level zero
 under [UAX #9 I1](https://www.unicode.org/reports/tr9/#I1), so [L2](https://www.unicode.org/reports/tr9/#L2)
 cannot reverse a run across it. Wrapping can move the second hit to a
@@ -1638,13 +1638,40 @@ layout reply. With two right-to-left endpoints or an explicit
 override, all 40 waited. Their median went from 181.3 to 181.0 ms.
 Every final caret matched. The 16 ms echo target remains open.
 
-For an arrow moving by one grapheme before layout, exclude U+2028,
-U+2029 and explicit embeddings, overrides and isolates.
-Remember a successful check only for that text revision. Wait on a
-step into an unknown run or row, uncertain selection order,
-open composition or uncertain cluster. Withhold geometry until paint.
-[Compare selection, active end and side](../host/windows/tests/multiline/reflow.rs)
-with a painted reference.
+DirectWrite lays out each hard paragraph separately. For a step
+before layout or a collapse within one paragraph, check that
+paragraph for U+2028, U+2029 and explicit embeddings, overrides
+and isolates. Any of these requires layout. When moving across
+a break into a missing row, check the destination paragraph.
+Remember a successful check only for that paragraph number and
+text revision. Wait on a step into an unknown run or row, uncertain
+selection order, open composition or uncertain cluster. Withhold
+geometry until paint.
+
+[Compare the middle paragraph](../host/windows/tests/multiline/bidi.rs)
+with painted text between an override and an isolate. Move to each
+neighbor without editing, then insert an override in the middle
+paragraph. Require layout in all three cases. [Move Down from
+column zero](../host/windows/tests/multiline/reflow.rs) into a paragraph
+that starts with `(W`. A control in the destination must delay the
+move. A control in an earlier paragraph must leave it available.
+[Replace a letter and undo](../host/windows/form/tests/desktop/reflow.rs)
+in English and Hebrew after a separate paragraph with a control.
+
+On Windows 11 x64 repeat the Ctrl+Left replacement above with
+4,096 copies of the mixed text before the word. Put an override
+in the preceding paragraph for `draft` or an isolate there for
+`עברית`. Use four pairs of optimized builds, reversing the middle
+two. Discard two of seven cycles per case and build.
+
+All 40 edits reached the form before layout, up from zero. Median
+time from paste through GDI flush fell from 174.2 to 88.3 ms. With
+an isolate in the same paragraph, all 20 edits still waited. Their
+median went from 174.5 to 173.9 ms. With 16,384 plain 64-byte lines
+and 256 copies before `draft`, median dispatch for the two arrows and
+X fell from 0.630 to 0.085 ms. All 80 caret rectangles matched.
+These timings exclude physical input and display refresh. The long
+paragraph still exceeds the 16 ms target.
 
 In plain fields, apply edits directly until a movement needs missing
 geometry. Save that movement and subsequent keys in order. Include

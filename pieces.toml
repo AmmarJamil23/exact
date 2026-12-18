@@ -3719,6 +3719,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
+  [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
   [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
   [185, "Route displayed collection links through Core and retire pending browser launches (LLP 1231.000 D10, D23)."],
   [73, "Size dialog content, bind collection input to the displayed dialog and retire a reopened visit (LLP 1231.000 D3, D23)."],
@@ -3918,6 +3920,8 @@ grow = [
   [52, "Reuse a bounded reduction of a shared raster for identical allocations at unit scale (LLP 1231.000 D3)."],
   [-2, "Reuse the native handoff for both checked and on-demand images (LLP 1231.000 D3)."],
   [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
+  [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
+  [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
 ]
 
 [[piece]]
@@ -3927,6 +3931,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
   [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],
   [14, "Select the collection command presenter for dialog buttons and handlers (LLP 1231.000 D15)."],
   [-4, "Select collection presenters for file controls through the existing control rule (LLP 1231.000 D15)."],

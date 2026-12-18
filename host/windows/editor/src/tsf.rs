@@ -121,7 +121,7 @@ mod object {
         pub(super) spans: RefCell<span::Spans>,
         pub(super) history: RefCell<Option<History>>,
         pub(super) words: RefCell<Option<word::Words>>,
-        pub(super) implicit_direction: Cell<Option<u64>>,
+        pub(super) implicit_direction: Cell<Option<(u64, usize)>>,
         pub(super) multiline: bool,
         pub(super) wrap_dips: Cell<Option<i32>>,
         pub(super) text_scale: Cell<f32>,
