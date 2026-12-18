@@ -634,7 +634,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
                     None => changed.iter().any(|id| region.reads.contains(id)),
                 };
-                if reads_changed || !locals.is_empty() || windows.is_some() {
+                if !reads_changed
+                    && !locals.is_empty()
+                    && region.live.unread(&locals)
+                    && windows.is_none_or(|w| !w.reads_changed(&changed))
+                {
+                    region_reads = Some(RegionChange::Unread(locals));
+                } else if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
                     let base = region.links.kept.map(|links| rows::Program {

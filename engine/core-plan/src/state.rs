@@ -78,6 +78,7 @@ struct MountedRegion {
 }
 /// A turn's change to the mounted region, installed when the turn commits.
 enum RegionChange {
+    Unread(LocalWrites<Value>),
     Whole {
         reads: BTreeSet<usize>,
         live: Instances<Value>,
@@ -975,6 +976,7 @@ impl MountedRegion {
 
     fn install_region(&mut self, change: RegionChange) {
         match change {
+            RegionChange::Unread(writes) => self.live.install_unread(writes),
             RegionChange::Whole { reads, live, rows } => {
                 self.reads = reads;
                 self.live = live;
@@ -1292,6 +1294,8 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         let graph = &self.state.graph;
         let index = id.0 as usize;
         if graph.slots.get(index).is_some_and(|s| s.cell.is_none()) {
+            // The image holds a context for actions and their arguments.
+            // Render scopes record their local reads before delegating here.
             return self
                 .context
                 .owner_slot(id.0)
@@ -1457,6 +1461,8 @@ mod budget_tests;
 mod component_work_tests;
 #[cfg(test)]
 mod landed_tests;
+#[cfg(test)]
+mod local_write_tests;
 #[cfg(test)]
 mod remount_tests;
 
