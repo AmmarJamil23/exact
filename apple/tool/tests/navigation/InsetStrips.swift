@@ -403,8 +403,6 @@ extension SessionView {
 }
 
 extension FoldHostProbeMain {
-  // The old reader is at the end. Only the list can request following
-  // appended rows. Clearance alone still keeps the last row in view.
   private static func insetHost(_ list: UIScrollView, size: CGSize) -> SessionView {
     let host = SessionView(frame: list.bounds)
     host.snapshot?.header.revision = 9
@@ -415,6 +413,7 @@ extension FoldHostProbeMain {
     return host
   }
 
+  // Keep the last row visible through clearance changes. Only a list can opt into following appends.
   private static func appendedRows() {
     for growth: CGFloat in [0, 80] {
       for (top, bottom): (CGFloat, CGFloat) in [(0, 32), (16, 16), (32, 0)] {
@@ -469,15 +468,8 @@ extension FoldHostProbeMain {
   private static func changedLeadingInsets() {
     let list = MovingList(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     let host = insetHost(list, size: CGSize(width: 1200, height: 1800))
-    host.terms.overlap.top = 24
     host.applyReportedInsets()
-    list.contentOffset = CGPoint(x: 90, y: 206)
-    var positions: [UInt32: ViewportScrollInsets.Position] = [:]
-    host.recordScrollFrame(11, list, &positions)
-    list.frame.origin.y = 24
-    host.terms.overlap.top = 0
-    host.applyReportedInsets(positions)
-    check(list.contentOffset.y == 230, "moving below the bar lost the reader")
+    list.contentOffset = CGPoint(x: 90, y: 230)
     for top: CGFloat in [24, 82, 24, 0, 24] {
       let saved = ViewportScrollInsets.Position(list)
       // Model UIKit moving the reader with the bar before the new extent arrives.
@@ -493,8 +485,7 @@ extension FoldHostProbeMain {
         "trailing clearance undid the native adjustment")
       check(list.contentInset.bottom == top + 8, "trailing clearance was skipped")
     }
-    // A detached list loses its native band. The last owner can still
-    // report it until the next controller mounts and supplies its own.
+    // The former owner may still report a band after UIKit removes it during a move.
     let saved = ViewportScrollInsets.Position(list)
     list.contentInset.top = 0
     list.contentInset.left = 0
@@ -516,6 +507,16 @@ extension FoldHostProbeMain {
       list.contentOffset == saved.offset && list.contentInset.top == 24
         && list.contentInset.left == 12,
       "returning the band to UIKit moved the list")
+    list.contentInset = .zero
+    host.terms.overlap.top = 24
+    host.applyReportedInsets()
+    list.contentOffset = CGPoint(x: 90, y: 206)
+    var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+    host.recordScrollFrame(11, list, &positions)
+    list.frame.origin.y = 24
+    host.terms.overlap.top = 0
+    host.applyReportedInsets(positions)
+    check(list.contentOffset.y == 230, "moving below the bar lost the reader")
   }
 
   private static func returningBar() {
