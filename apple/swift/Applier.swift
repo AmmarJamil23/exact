@@ -240,6 +240,7 @@ final class SessionView: UIView {
     @inline(__always) func clearDepartingLayers() {}
   #endif
   #if VIEWPORT
+    var rotatingFrom: CGSize?
     var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 
     func applyViewportFit(cover: Bool, revision: Revision) {

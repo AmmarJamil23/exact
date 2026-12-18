@@ -466,6 +466,7 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var snapshot: ProbeSnapshot? = ProbeSnapshot()
   var entryByNode: [UInt32: ProbeEntry] = [7: ProbeEntry()]
+  var navigation: [UInt32: UINavigationController] = [:]
   var controllers: [UInt64: UIViewController] = [:]
   var top: CGFloat = 106
   func accessibleContent(_ id: UInt32?) -> [Any] { [] }
@@ -476,6 +477,7 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = UnsafeMutableRawPointer.allocate(byteCount: 8, alignment: 8)
   var viewport = CGSize.zero
   var font: Float = 16
+  var rotatingFrom: CGSize?
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
   var contentRect: CGRect { bounds }
@@ -1250,6 +1252,7 @@ struct FoldHostProbeMain {
       && port.contentOffset.y == 900, "guarded pop changed the outgoing list before detachment")
     check(view.scrollInsets.applied.isEmpty && view.scrollInsets.routes.isEmpty,
       "outgoing list left a contribution on a reusable id")
+    rotatingOwner()
     movingScrollGroup()
     movingUnreportedGroup()
     headerSearchOrigin()

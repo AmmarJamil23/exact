@@ -859,8 +859,11 @@ These times exclude input delivery and display refresh.
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
 Match font, size, origin, direction, measuring mode, glyphs, advances and offsets.
-For a whole-pixel upward scroll, translate old baselines after snapping, compare
-the overlap and [move the bitmap](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrolldc).
+For a whole-pixel scroll in either direction, translate old baselines
+after snapping, compare the overlap and [move the bitmap](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrolldc).
+When scrolling without an edit, require the same paragraph layout.
+Repaint the exposed strip at the top or bottom. A shift of a full
+field or more requires a complete repaint.
 Remove the matching prefix of runs from both samples, then the matching
 suffix. This keeps a repeated run from matching twice.
 [Redraw](../host/windows/editor/src/tsf/line/bounds.rs) one rectangle enclosing
@@ -875,7 +878,28 @@ Sample at most 256 runs including strikes and 2,048 glyphs per layout. Drop samp
 immediately. Repaint on error, incomplete samples, selection,
 composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
-marks, joined emoji and selections. Time local flush and presentation separately.
+marks, joined emoji and selections. [Scroll two rows and reverse](../host/windows/form/tests/desktop/device.rs).
+Compare visible ranges, caret, bounds and pixels against a fresh
+paint at each step, including after inserting and deleting the final
+words of a wrapped line. Repeat on software and hardware Direct2D.
+Time local flush and presentation separately.
+
+In a 406 × 110 field, scroll one row three times, reverse one row at
+a time, then scroll three rows and reverse. At 96 and 144 DPI warm
+up once and time three sequences through the local graphics flush.
+Compare four pairs of optimized builds, reversing order in the middle
+two. Use both painters. Repeat the mixed emoji sequence above 400
+times, `불🔥떡🍡호랑이🐯콩🌱` 450 times, `👩🏽‍🚒👨‍👩‍👧‍👦` 300 times
+and `👩🏾‍🔬 é 12 z ` 512 times in separate paragraphs.
+
+On Windows 11 x64, all 1,152 one-row comparisons and 336 of 384
+three-row comparisons finished sooner. For Korean with emoji at
+96 DPI the one-row median fell from 24.98 to 12.10 ms in software
+and from 27.47 to 13.49 ms on hardware. Hardware still took 16.20 ms
+at the 95th percentile. With plain English and with mixed Latin,
+Hebrew and Arabic the one-row medians pooled across the two
+scales changed by at most 0.04 ms. The three-row hardware median for mixed text
+rose from 1.60 to 1.70 ms. These times exclude display refresh.
 
 Also compare runs in an unwrapped line or a paragraph that fits the
 field. Require the same origin and locally shaped text before and
@@ -3299,8 +3323,10 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      at 96, 120, 144 and 192 DPI, including an opaque sibling between
      clipped labels. Require opaque pixels. Allow at most 12 levels of
      difference per color channel and less than one level in total per
-     hundred pixels for glyph coverage and blending. Require exact CPU
-     pixels after focus inversion. Draw from a separate thread and
+     hundred pixels for glyph coverage and blending. If either limit fails,
+     report the DPI, total error and both pixel values at the first position
+     with the largest channel difference. Require exact CPU pixels after
+     focus inversion. Draw from a separate thread and
      [resize both buffers](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-resizebuffers)
      twice. These are preview checks. The W1a and W1b decisions remain open.
    - On static frames, reuse the presented control positions for simple scrolling rows under the bounds in LLP 1231 D3. Skip the editor check only when the painter has proved that every input row has no field. Compare the visible row steps and the following press against a full paint across jumps and reversals. After a failed presentation, keep the previous targets for retry (`seeded_clipped_rows_only_reuse_a_successful_static_presentation`).

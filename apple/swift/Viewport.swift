@@ -1,5 +1,10 @@
 import UIKit
 
+// Folding can turn the interface while switching to a different display.
+func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTransform) -> Bool {
+  !transform.isIdentity && old.width == size.height && old.height == size.width
+}
+
 #if SCROLL && VIEWPORT
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?

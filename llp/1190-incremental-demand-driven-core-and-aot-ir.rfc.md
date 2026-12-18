@@ -932,6 +932,17 @@ still requires a new stacking pass. A product without that pass keeps
 the rank computed from the node itself
 (`a_label_update_keeps_the_verified_rank`).
 
+During a list refill, index a published row by slot and check its
+generation before using the stored position. Keep colliding generations
+under their full identities. Layout pages likewise compare the full key
+when a recycled node shares an index with a live node.
+
+A native refill can reuse navigation rows when the edits leave the
+routes, visited entries, back actions, headers and named targets unchanged.
+If the engine cannot establish that, rebuild the projection. The
+`refill_equivalence` tests compare both paths through scrolling, height
+changes, a route push and a tab badge update.
+
 A first mount uses the slot plus one. For reused slots, index the
 generation and number by slot, and the slot identity by number. Keep
 each index in sorted pages of at most 256 entries. Split a full page

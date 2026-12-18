@@ -58,7 +58,7 @@ fn device(
         system: Default::default(),
         entry,
         #[cfg(feature = "commands")]
-        commands: false,
+        commands: app.provider(&plan) == api::Provider::OriginCommands,
         #[cfg(feature = "commands")]
         port: None,
         frames,
@@ -310,6 +310,58 @@ component Notebook:
             assert_eq!(done.url, "/done");
             assert_ne!(field.visit, target(&done, "Title").unwrap().visit);
             assert!(target(&done, "Blurs: 1").is_some());
+        },
+    );
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_commands_recheck_the_winner_and_save_before_close() {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace(r#"button "Add note" press=add"#, r#"button "First" disabled=(draft != "") press=add -exact-menu="file" aria-keyshortcuts="Meta+S"
+        button "Add note" press=add -exact-menu="file" aria-keyshortcuts="Control+S""#);
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let send = |a| input.send(a).unwrap();
+            let list = wait_for(input, pages, |f| target(f, "New note").is_some());
+            let field = target(&list, "New note").unwrap();
+            let first = target(&list, "First").unwrap();
+            let save = target(&list, "Add note").unwrap();
+            let key = commands::Chord::authored("Control+S").unwrap();
+            assert!(list.commands.owns(first, Some(&key)));
+            assert!(!list.commands.owns(save, Some(&key)));
+            assert!(list.commands.owns(save, None));
+            send(Action::Presented(list.receipt.id));
+            send(Action::Editor(field, 1, true));
+            send(Action::Edit(field, 1, "Ma".into()));
+            send(Action::Command(first, Some(key.clone())));
+            send(Action::Command(first, None));
+            send(Action::Size(520, 420));
+            let held = wait_for(input, pages, |f| f.size == (520, 420));
+            assert!(!held.commands.owns(first, None));
+            assert!(held.commands.owns(save, Some(&key)));
+            // End arrives while the old spelling is still on screen.
+            send(Action::Edit(field, 2, "Maple".into()));
+            send(Action::Command(save, Some(key)));
+            send(Action::Edit(field, 3, "unsaved".into()));
+        },
+    );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let list = wait_for(input, pages, |f| target(f, "New note").is_some());
+            let notes: Vec<_> = list
+                .controls
+                .iter()
+                .filter_map(|c| c.meta.test_id.as_deref()?.strip_prefix("open-"))
+                .collect();
+            assert_eq!(notes, ["Maple"]);
         },
     );
 }

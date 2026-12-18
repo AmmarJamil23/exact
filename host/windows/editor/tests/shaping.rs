@@ -279,6 +279,16 @@ fn seeded_repaint_covers_changed_ink_between_matching_runs() {
     assert_eq!(shifted(&old, 22), band(0, 74, 280));
     assert_eq!(shifted(&new, 22), band(0, 39, 280));
     assert_eq!(shifted(&new, 60), band(0, 36, 280));
+    let exposed = |bottom| RECT { bottom, ..field };
+    assert_eq!(shifted(&old, -22), exposed(22));
+    assert_eq!(
+        bounds::first_change(&before, &changed, field, -12),
+        exposed(60)
+    );
+    assert_eq!(
+        bounds::first_change(&before, &changed, field, -72),
+        exposed(72)
+    );
     assert_eq!(
         repaint(&old, &[a, ('B', band(-12, 24, 310))]),
         band(0, 24, 280)
