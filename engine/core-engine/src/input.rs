@@ -2,12 +2,11 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use exact_plan::Value;
+use exact_plan::{EventKind, Value};
 
 #[cfg(not(exact_core_no_std))]
 pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::EventKind {
     use exact_engine_api::FieldAction::*;
-    use exact_plan::EventKind;
     match action {
         Focus => EventKind::Focus,
         Dialog(input) if input.command.is_none() => EventKind::Cancel,
@@ -35,7 +34,7 @@ fn check_key_bytes(kind: exact_scene::NativeEvent, len: usize) -> Result<(), &'s
 #[cfg(exact_native)]
 pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
     match event {
-        Event::Text { text, .. } => text.clear(),
+        Event::Text { text, .. } | Event::Paste { text, .. } => text.clear(),
         Event::Shown { input, .. } => mask(input, &mut []),
         Event::Observed { record, value } => {
             record.value_offset = 0;
@@ -126,32 +125,20 @@ where
         if textarea {
             return false;
         }
-        if let Some(dynamic) = row.and_then(|row| {
-            row.properties.carried().and_then(|set| {
-                match set.get(exact_core_plan::vocab::PropId::Type as u16) {
-                    Some(exact_core::scene_delta::columns::Value::Str(text)) => {
-                        text.try_string().ok()
-                    }
-                    _ => None,
-                }
-            })
-        }) {
-            return secure(Some(&dynamic));
-        }
-        secure(self.view.sites.control(site))
+        let properties = row.as_ref().map(|row| &row.properties);
+        carried::control_is(properties, self.view.sites.control(site), "password")
     }
 
     /// The event types into a password field.
     #[cfg(exact_native)]
     pub(super) fn secure(&self, event: &Event) -> bool {
-        use exact_scene::NativeEvent;
+        use exact_scene::NativeEvent as E;
         let node = match event {
-            Event::Text { node, .. } => *node,
+            Event::Text { node, .. } | Event::Paste { node, .. } => *node,
             Event::Shown { input, .. } => return self.secure(input),
             Event::Native {
                 target,
-                kind:
-                    NativeEvent::Key | NativeEvent::SelectionChange | NativeEvent::RangeReplacement,
+                kind: E::Key | E::SelectionChange | E::RangeReplacement,
                 ..
             } => target.node,
             Event::Observed { record, .. }
@@ -339,6 +326,13 @@ where
         Some(id)
     }
 
+    pub(super) fn edit_kind(&self, id: exact_core::SlotId) -> Option<EventKind> {
+        let session = self.session.as_ref()?;
+        [EventKind::Input, EventKind::Change]
+            .into_iter()
+            .find(|&kind| session.handler(id, kind).is_some())
+    }
+
     pub(super) fn dispatch(&mut self, event: &mut Event, writes: &mut Vec<Write>) -> Verdict {
         let Some(session) = &mut self.session else {
             return if matches!(event, Event::Observed { .. }) {
@@ -348,15 +342,13 @@ where
             };
         };
         #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
-        if matches!(
-            event,
+        match event {
             Event::Text { .. }
-                | Event::Native {
-                    kind: exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur,
-                    ..
-                }
-        ) {
-            session.forget_selection_frame();
+            | Event::Native {
+                kind: exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur,
+                ..
+            } => session.forget_selection_frame(),
+            _ => {}
         }
         match event {
             #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
@@ -377,47 +369,52 @@ where
                 *by_ms = Some(session.now() - before);
                 Verdict::Accepted
             }
-            Event::Press { node } | Event::Text { node, .. } | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Change, Input, Press};
-                let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
+            Event::Press { node }
+            | Event::Text { node, .. }
+            | Event::Paste { node, .. }
+            | Event::ContextMenu { node } => {
+                let session = self.session.as_ref().expect("mounted target");
+                let reader = session.reader();
+                let Some(id) = self.view.numbers.resolve(&reader, *node) else {
                     return Verdict::CommitRefused;
                 };
-                {
-                    let reader = session.reader();
-                    if self.view.slot_inert(&reader, id) || self.view.slot_disabled(&reader, id) {
-                        return Verdict::Dropped;
-                    }
+                if self.view.slot_inert(&reader, id) || self.view.slot_disabled(&reader, id) {
+                    return Verdict::Dropped;
                 }
-                let (kind, payload) = if let Event::Text { text, .. } = event {
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    let date_or_time = self
-                        .view
-                        .sites
-                        .site(session.core(), id)
-                        .map(|(k, _)| k)
-                        .filter(|k| matches!(k, Kind::Date | Kind::Time));
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    if let Some(node_kind) = date_or_time {
-                        return self.dispatch_date_or_time_text(id, node_kind, text, writes);
-                    }
-                    #[cfg(any(not(exact_core_product), exact_date_input))]
-                    let session = self.session.as_ref().expect("mounted target");
-                    let handler = session
-                        .handler_row(id, Input)
-                        .or_else(|| session.handler_row(id, Change));
-                    let kind = handler.as_ref().map_or(Input, |h| h.event);
+                let paste = matches!(event, Event::Paste { .. });
+                let (kind, payload) = if let Event::Text { text, .. } | Event::Paste { text, .. } =
+                    event
+                {
+                    let Some(row) = reader.get(id) else {
+                        return Verdict::Dropped;
+                    };
+                    let props = &row.properties;
+                    let site = self.view.sites.site(session.core(), id);
+                    let kind = self.edit_kind(id).unwrap_or(EventKind::Input);
+                    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+                    let handler = session.handler_row(id, kind);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
                         not(exact_core_product)
                     ))]
-                    let kind = self.authored_kind(id, kind);
-                    let control =
-                        crate::carried::control_type_of(&self.plan, &self.view.sites, session, id);
-                    let value = if control
-                        .as_deref()
-                        .is_some_and(|t| t.eq_ignore_ascii_case("range"))
-                    {
+                    let kind = {
+                        if matches!(site, Some((Kind::Field, _)))
+                            && self.inspect.dev.as_ref().is_some_and(|dev| dev.authored)
+                        {
+                            return self.authored_text(id, kind, props, text, paste, writes);
+                        }
+                        self.authored_kind(id, kind)
+                    };
+                    if paste {
+                        return Verdict::AppRefused;
+                    }
+                    #[cfg(any(not(exact_core_product), exact_date_input))]
+                    if let Some((k @ (Kind::Date | Kind::Time), _)) = site {
+                        return self.dispatch_date_or_time_text(id, k, text, writes);
+                    }
+                    let control = site.and_then(|(_, site)| self.view.sites.control(site));
+                    let value = if carried::control_is(Some(props), control, "range") {
                         match text.trim().parse::<f64>() {
                             Ok(n) if n.is_finite() => Value::Number(n),
                             _ => return Verdict::CommitRefused,
@@ -428,7 +425,7 @@ where
                         if handler
                             .is_some_and(|h| self.plan.action(h.action).params.len > h.args.len + 1)
                         {
-                            // Plain text edits such as undo carry no selection or replacement data.
+                            // Undo supplies neither a selection nor replacement data.
                             let record =
                                 selection::field_input(value.clone(), [0, 0], "none", None);
                             return self.deliver_control_event(id, kind, value, record, writes);
@@ -450,7 +447,7 @@ where
                     if context {
                         return Verdict::AppRefused;
                     }
-                    if session.handler(id, Press).is_none() {
+                    if session.handler(id, EventKind::Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {
                             let target = carried::target_prop(&row.properties).unwrap_or_default();
                             let href = row
@@ -490,7 +487,7 @@ where
                             return verdict;
                         }
                     }
-                    (Press, None)
+                    (EventKind::Press, None)
                 };
                 self.deliver_action(id, kind, payload, writes)
             }
@@ -542,7 +539,6 @@ where
         value: &mut String,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        use exact_plan::EventKind;
         use exact_scene::NativeEvent;
         let session = self.session.as_ref().expect("mounted target");
         match kind {
@@ -1350,10 +1346,6 @@ where
         self.view.status.changed(false);
         Verdict::Accepted
     }
-}
-
-fn secure(control: Option<&str>) -> bool {
-    control.is_some_and(|c| c.eq_ignore_ascii_case("password"))
 }
 
 #[path = "input_scroll.rs"]
