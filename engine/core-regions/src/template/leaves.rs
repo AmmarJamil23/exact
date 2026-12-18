@@ -7,7 +7,7 @@ use crate::no_std_prelude::*;
 
 pub struct Styles<'a> {
     region: u32,
-    fields: &'a [(Field, (BindingsId, ProgramId))],
+    fields: &'a [(Field, Binding)],
     programs: &'a Programs,
     dynamic: Vec<usize>,
     scratch: exact_core_eval::Scratch,
@@ -16,23 +16,13 @@ pub struct Styles<'a> {
 impl Forest {
     /// True if only the item and its ordinal can affect a field.
     pub fn invariant(body: &[u8]) -> bool {
+        use Opcode::*;
         let mut r = exact_plan::bytes::Reader::new(body);
         while let Ok((op, arg)) = exact_core_eval::instruction(&mut r) {
             match op {
-                Opcode::Number
-                | Opcode::Str
-                | Opcode::Bool
-                | Opcode::None
-                | Opcode::Unit
-                | Opcode::Field
-                | Opcode::Add
-                | Opcode::Sub
-                | Opcode::Mul
-                | Opcode::Div
-                | Opcode::Neg
-                | Opcode::Rem => (),
-                Opcode::LoadItem | Opcode::LoadIndex if arg[0] == 0 => (),
-                Opcode::Return => return r.is_empty(),
+                Number | Str | Bool | None | Unit | Field | Add | Sub | Mul | Div | Neg | Rem => (),
+                LoadItem | LoadIndex if arg[0] == 0 => (),
+                Return => return r.is_empty(),
                 _ => return false,
             }
         }
@@ -82,11 +72,42 @@ impl Styles<'_> {
                 let (id, body) = &self.fields[i].1;
                 let number = exact_core_eval::row_number(
                     p.code(p.binding(*id).expr),
-                    self.programs.steps(*body, p).ok()?,
+                    &self.programs.steps(*body, p).ok()?,
                 )?;
                 Some((*id, number))
             })
             .collect()
+    }
+
+    /// Projection setup preserves field order and skips unsupported bindings.
+    pub fn prepared(&self, numbers: &[(BindingsId, exact_core_eval::RowNumber)]) -> bool {
+        let bindings = self.dynamic.iter().map(|&i| (self.fields[i].1).0);
+        !numbers.is_empty() && bindings.eq(numbers.iter().map(|n| n.0))
+    }
+
+    /// A complete projection has one prepared expression per binding, in order.
+    pub fn refresh_numbers<'a>(
+        &self,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        items: impl Iterator<Item = &'a Value>,
+        numbers: &[(BindingsId, exact_core_eval::RowNumber)],
+        values: &mut Vec<f64>,
+    ) -> Result<bool, Trap> {
+        let mut frame = super::super::Item::row(scope, Some(self.region), &Value::Unit, 0);
+        for (index, item) in items.enumerate() {
+            frame.index = Some(index);
+            frame.value = Some(item);
+            for (bid, number) in numbers {
+                let value =
+                    number(p, &mut frame, item).map_err(|e| e.at(ReadSite::Binding(*bid)))?;
+                let Value::Number(n) = value else {
+                    return Ok(false);
+                };
+                values.push(f64::from_bits(exact_core_eval::held_bits(n)));
+            }
+        }
+        Ok(true)
     }
 
     /// Numeric changes preserve the receipt for the row's rendered bytes.
@@ -116,7 +137,7 @@ impl Styles<'_> {
                 Some((_, number)) => number(p, &mut frame, item),
                 None => self
                     .scratch
-                    .run(self.programs.steps(*body, p)?, p, &mut frame),
+                    .run(&self.programs.steps(*body, p)?, p, &mut frame),
             }
             .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
             let Value::Number(number) = exact_core_eval::one_nan(value) else {
@@ -256,28 +277,20 @@ impl Forest {
         let fields = self.nodes.fields(plan.declaration).unwrap();
         fn eval_nested_when(
             branches: &[u32],
+            plan: (&[LeafBinding], &[(Field, Binding)], &Plan, &Programs),
             scope: &mut dyn Scope,
-            eval: impl FnOnce(&mut dyn Scope) -> Result<bool, Trap>,
+            scratch: &mut exact_core_eval::Scratch,
+            budget: &mut Budget,
+            out: &mut Vec<Value>,
         ) -> Result<bool, Trap> {
-            let Some((&region, rest)) = branches.split_first() else {
-                return eval(scope);
-            };
-            let mut inner = super::super::Item {
-                region: Some(region),
-                track_owned: false,
-                ..super::super::Item::inputs(&Context::default(), scope, None)
-            };
-            eval_nested_when(rest, &mut inner, eval)
-        }
-        let mut budget = Budget(base_budget);
-        let mut frame = super::super::Item {
-            context: context.clone(),
-            ..super::super::Item::row(scope, Some(region), item, index)
-        };
-        let fits = eval_nested_when(&plan.branch_regions, &mut frame, |scope| {
-            for binding in plan.bindings.iter().filter(|b| !b.reuses_previous) {
-                let (_, (bid, program)) = &fields[binding.decl_index];
-                let body = self.programs.steps(*program, p)?;
+            if let Some((&branch_region, rest)) = branches.split_first() {
+                let mut inner = super::super::Item::branch(scope, Some(branch_region), None);
+                return eval_nested_when(rest, plan, &mut inner, scratch, budget, out);
+            }
+            let (bindings, fields, p, programs) = plan;
+            for binding in bindings.iter().filter(|b| !b.reuses_previous) {
+                let (_, (bid, body)) = &fields[binding.decl_index];
+                let body = &programs.steps(*body, p)?;
                 let v = scratch
                     .run(body, p, scope)
                     .map_err(|e| e.at(ReadSite::Binding(*bid)))?;
@@ -287,7 +300,20 @@ impl Forest {
                 out.push(exact_core_eval::one_nan(v));
             }
             Ok(true)
-        })
+        }
+        let mut budget = Budget(base_budget);
+        let mut frame = super::super::Item {
+            context: context.clone(),
+            ..super::super::Item::row(scope, Some(region), item, index)
+        };
+        let fits = eval_nested_when(
+            &plan.branch_regions,
+            (&plan.bindings, fields, p, &self.programs),
+            &mut frame,
+            scratch,
+            &mut budget,
+            out,
+        )
         .map_err(|e| e.at(ReadSite::Region(region)))?;
         Ok(fits.then_some(budget.0))
     }

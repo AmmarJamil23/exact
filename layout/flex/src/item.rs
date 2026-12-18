@@ -33,10 +33,21 @@ pub(crate) fn intrinsic_input(
         ignore_inline_bounds: space.ignore_own_bounds[0],
     }
 }
+
+/// Before `Item::new` merges preferred sizes with flex-specific keywords,
+/// both representations can require intrinsic measurement.
+pub(crate) fn has_item_keywords(s: &BoxStyle) -> bool {
+    s.flex_item_keywords != FlexItemKeywords::default()
+        || s.size[0].is_intrinsic_keyword()
+        || s.size[1].is_intrinsic_keyword()
+        || s.min_size[0].is_intrinsic_keyword()
+        || s.max_size[0].is_intrinsic_keyword()
+}
+
 pub(crate) struct Item {
     pub node: NodeKey,
     pub metrics: BoxMetrics,
-    keywords: FlexItemKeywords,
+    pub keywords: FlexItemKeywords,
     pub axis: usize, // main axis in the child's writing mode
     pub margin: [U; 4],
     pub auto: [bool; 4],
@@ -58,11 +69,17 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    // Horizontal line baselines progress downwards, even when the
-    // container's inline direction runs from bottom to top.
-    pub fn baseline_at_end(&self, c: &Container) -> bool {
+    /// `None` excludes the item from sharing. `Some(true)` measures from the cross end.
+    pub fn baseline_group(&self, c: &Container) -> Option<bool> {
+        if !matches!(self.align, AlignItems::Baseline | AlignItems::LastBaseline)
+            || c.sides(1 - c.main).into_iter().any(|side| self.auto[side])
+        {
+            return None;
+        }
+        // Horizontal line baselines progress downwards, even when the
+        // container's inline direction runs from bottom to top.
         let reversed = c.main == 1 && vertical(c.writing) && c.writing.direction == Direction::Rtl;
-        (self.align == AlignItems::LastBaseline) ^ reversed
+        Some((self.align == AlignItems::LastBaseline) ^ reversed)
     }
 
     pub fn cross_baseline(&self, c: &Container, writing: Writing, lines: Baselines) -> U {
@@ -458,14 +475,17 @@ impl Item {
             kind,
         }
     }
+    pub fn has_keywords(&self, s: &BoxStyle, axis: usize) -> bool {
+        self.keywords != FlexItemKeywords::default()
+            || s.min_size[axis].is_intrinsic_keyword()
+            || s.max_size[axis].is_intrinsic_keyword()
+    }
+
     pub fn read_content(&mut self, ctx: &StepContext<'_>, offer: Available, c: &Container) {
         let s = ctx.tree.style(self.node);
         match child_answer(ctx) {
             FrameAnswer::Intrinsic(sizes) => {
-                if self.keywords != FlexItemKeywords::default()
-                    || s.min_size[0].is_intrinsic_keyword()
-                    || s.max_size[0].is_intrinsic_keyword()
-                {
+                if self.has_keywords(s, 0) {
                     let available = c.inner[0].map_or(sizes.max_content, |v| {
                         unit(i64::from(v.raw()) - self.margin_sum(c, 0))
                     });
@@ -950,7 +970,12 @@ fn compute_natural_width_item(
         return matches!(s.display, Display::Block | Display::Flex);
     }
     let calc = tree.calc_table();
-    if s.display != Display::Flex || s.flex_wrap != FlexWrap::Nowrap || s.gap[0].reads_basis(calc) {
+    let is_block = s.display == Display::Block;
+    if !is_block
+        && (s.display != Display::Flex
+            || s.flex_wrap != FlexWrap::Nowrap
+            || s.gap[0].reads_basis(calc))
+    {
         return false;
     }
     let mut budget = 64u16;
@@ -975,10 +1000,12 @@ fn natural_width_flex(
     }
     *budget -= children.len() as u16;
     let calc = tree.calc_table();
-    let is_row = matches!(
-        s.flex_direction,
-        FlexDirection::Row | FlexDirection::RowReverse
-    );
+    let is_block = s.display == Display::Block;
+    let is_row = !is_block
+        && matches!(
+            s.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
     for &c in children {
         let cs = tree.style(c);
         if cs.display == Display::None {
@@ -989,24 +1016,28 @@ fn natural_width_flex(
             || cs.float != FloatSide::None
             || cs.writing.mode != WritingMode::HorizontalTb
             || cs.aspect_ratio.is_some()
-            || cs.flex_item_keywords != FlexItemKeywords::default()
+            || has_item_keywords(cs)
             || !non_scrolling_overflow(cs)
             || cs.columns.is_some()
             || (is_row && cs.flex_basis != LengthValue::Auto)
         {
             return false;
         }
+        let block_ok =
+            !is_block || (cs.display == Display::Block && tree.text_style(c).properties.is_none());
         let ok = if tree.has_measured_leaf(c) {
-            !cs.leaf_sizing.is_replaced()
+            block_ok
+                && !cs.leaf_sizing.is_replaced()
                 && !matches!(cs.leaf_sizing, LeafSizing::Block { .. })
                 && tree
                     .leaf_source(c)
                     .flatten()
                     .is_some_and(|src| src.natural_block_is_final())
         } else if tree.children(c).is_empty() && tree.text(c).is_empty() {
-            matches!(cs.display, Display::Block | Display::Flex)
+            block_ok && matches!(cs.display, Display::Block | Display::Flex)
         } else {
-            cs.display == Display::Flex
+            !is_block
+                && cs.display == Display::Flex
                 && cs.flex_wrap == FlexWrap::Nowrap
                 && !cs.gap[0].reads_basis(calc)
                 && tree.text(c).is_empty()

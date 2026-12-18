@@ -68,9 +68,9 @@ fn seeded_transfer_public_text_keeps_commands_and_rejects_a_swapped_header() {
     let app = describe(root.path(), &plan, false).unwrap();
     assert_eq!(app.provider(&plan).base(), Provider::Commands);
     let mut bytes = encode(&app, &plan).unwrap();
-    let tag = b"transfer-v3";
+    let tag = b"transfer-v5";
     let at = bytes.windows(tag.len()).position(|s| s == tag).unwrap();
-    bytes[at..at + tag.len()].copy_from_slice(b"commands-v6");
+    bytes[at..at + tag.len()].copy_from_slice(b"commands-v8");
     let digest = Sha256::digest(&bytes[32..]);
     bytes[..32].copy_from_slice(&digest);
     assert_eq!(
@@ -174,8 +174,8 @@ component App:
         assert!(decode(&bytes).is_ok());
         assert_ne!(plain.provider(&ordinary), app.provider(&plan));
         let mut older = bytes;
-        let pos = older.windows(11).position(|s| s == b"transfer-v3").unwrap();
-        older[pos + 10] = b'2';
+        let pos = older.windows(11).position(|s| s == b"transfer-v5").unwrap();
+        older[pos + 10] = b'4';
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(&older[32..]);
         older[..32].copy_from_slice(&digest);
@@ -230,4 +230,92 @@ fn seeded_transfer_accepts_lift_appearance_and_checks_inactive_links_at_load() {
     plan.strings.set(role, "unknown");
     assert!(describe(root.path(), &plan, false).is_err());
     assert!(decode(&encode(&app, &plan).unwrap()).is_err());
+}
+
+#[test]
+fn seeded_transfer_data_windows_require_both_the_service_and_the_transfer_protocol() {
+    use exact_linux_api::decode_desktop;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    let files = tempfile::tempdir().unwrap();
+    let dir = files.path();
+    let (notes, _) = app("notes");
+    let original = fs::read_to_string(notes.join("app.contract")).unwrap();
+    let text = original.replace(
+        "      ListReadError()",
+        r#"      ListReadError()
+      link href="/" draggable=true dataTransfer=DataTransfer(text="Open note"):
+        text "Card""#,
+    );
+    let file = dir.join("app.contract");
+    fs::write(&file, text).unwrap();
+    fs::copy(notes.join("app.forma"), dir.join("app.forma")).unwrap();
+    fs::write(
+        dir.join("app.json"),
+        r#"{"app":{"id":"com.exact.notes","name":"Notes"}}"#,
+    )
+    .unwrap();
+    let writable = contract::compile_path(&file).unwrap();
+    let read = r#"source load() -> string:
+  url "https://example.org/title"
+component App:
+  resource title = load() as shape string
+  state visible = false
+  view:
+    column:
+      text title
+      if visible:
+        link href="/" draggable=true dataTransfer=DataTransfer(text=title, type="x-exact/note", data="42"):
+          text "Share"
+"#;
+    let readonly = contract::compile(read).unwrap();
+    for (root, plan, base, name) in [
+        (notes.as_path(), &writable, Provider::LocalCommands, "local"),
+        (dir, &readonly, Provider::ReadsCommands, "reads"),
+        (dir, &writable, Provider::SendsCommands, "sends"),
+    ] {
+        for dev in [false, true] {
+            let app = describe(root, plan, dev).unwrap();
+            let runner = app.provider(plan);
+            assert_eq!(runner.base(), base);
+            assert_eq!(runner.runner(), format!("exact-linux-{name}-transfer"));
+            assert!(runner.protocol().ends_with(&format!("/{name}-transfer-v3")));
+            let mut bytes = encode(&app, plan).unwrap();
+            let (copy, decoded) = decode_desktop::<false, true>(&bytes).unwrap();
+            assert_eq!(copy.provider(&decoded), runner);
+            assert_eq!(
+                decode_desktop::<false, false>(&bytes).err().unwrap(),
+                "Linux application requires a data provider"
+            );
+            let original = runner.protocol();
+            let pos = bytes
+                .windows(original.len())
+                .position(|b| b == original.as_bytes())
+                .unwrap();
+            bytes.splice(pos..pos + original.len(), base.protocol().bytes());
+            let digest = Sha256::digest(&bytes[32..]);
+            bytes[..32].copy_from_slice(&digest);
+            assert_eq!(
+                decode(&bytes).err().unwrap(),
+                "incompatible Linux application"
+            );
+        }
+    }
+    let mut local = describe(&notes, &writable, false).unwrap();
+    local.binding.as_mut().unwrap().rows.clear();
+    assert!(decode(&encode(&local, &writable).unwrap()).is_err());
+    let mut remote = describe(dir, &writable, false).unwrap();
+    remote.id = "com.exact.other".into();
+    assert!(decode(&encode(&remote, &writable).unwrap()).is_err());
+    for bad in [
+        read.replace("https:", "http:"),
+        read.replace("text title", r#"text title gesture="swipe(left)""#),
+        read.replace("x-exact/note", "text/plain"),
+    ] {
+        let plan = contract::compile(&bad).unwrap();
+        assert!(describe(dir, &plan, false).is_err());
+        let app = describe(dir, &readonly, false).unwrap();
+        assert!(decode(&encode(&app, &plan).unwrap()).is_err());
+    }
 }

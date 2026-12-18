@@ -1,11 +1,12 @@
-//! The worker must own the plan after the host releases its input buffer.
-//! Large transient copies get a private mapping so dropping them after decode
+//! Only the complete bundle lives long enough for the worker to borrow it.
+//! Large transient copies use a private mapping so dropping them after decode
 //! returns their pages even when the allocator keeps freed slabs.
 use alloc::vec::Vec;
 
 pub struct BootBytes(Storage);
 
 enum Storage {
+    Bundled(&'static [u8]),
     Heap(Vec<u8>),
     #[cfg(target_os = "macos")]
     Mapped(Mapping),
@@ -13,6 +14,9 @@ enum Storage {
 
 impl From<&[u8]> for BootBytes {
     fn from(bytes: &[u8]) -> Self {
+        if let Some(bundle) = crate::bundled_plan(bytes) {
+            return Self(Storage::Bundled(bundle));
+        }
         #[cfg(target_os = "macos")]
         if bytes.len() >= 1024 * 1024 {
             if let Some(mapping) = Mapping::copy(bytes) {
@@ -27,6 +31,7 @@ impl core::ops::Deref for BootBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match &self.0 {
+            Storage::Bundled(bytes) => bytes,
             Storage::Heap(bytes) => bytes,
             #[cfg(target_os = "macos")]
             // SAFETY: copy initialized the entire mapping. Only Drop unmaps it.
@@ -75,4 +80,15 @@ impl Drop for Mapping {
         // SAFETY: the original address and length are owned until this drop.
         unsafe { libc::munmap(self.ptr.cast(), self.len) };
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_large_transient_plans_use_a_private_mapping() {
+    let input = vec![42; 1024 * 1024];
+    let small = BootBytes::from(&input[..input.len() - 1]);
+    assert!(matches!(small.0, Storage::Heap(_)));
+    let large = BootBytes::from(input.as_slice());
+    assert!(matches!(large.0, Storage::Mapped(_)));
+    assert_eq!(&*large, input);
 }

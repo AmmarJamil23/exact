@@ -110,3 +110,99 @@ fn seeded_activation_accepts_one_idle_period_after_a_fast_refresh() {
         );
     }
 }
+
+#[cfg(feature = "glass-trial")]
+#[test]
+#[ignore = "requires a GTK display"]
+fn seeded_sticky_glass_replaces_sharp_ink_inside_the_corner_clip() {
+    use cairo::{Context, Format, ImageSurface};
+    use glass::Surface::{Heading, Plain, Section};
+    use graphene::Rect;
+    gtk4::init().unwrap();
+    let owner = glib::Object::new::<Group>();
+    let header = glib::Object::new::<Group>();
+    let glass = Heading(Some([24., 0., 0., 0.]));
+    for x in (0..160).step_by(8) {
+        let stripe = glib::Object::new::<Group>();
+        stripe.set_size_request(4, 100);
+        let mut ink = Background::default();
+        ink.apply(&stripe, "background: black;".into());
+        owner.put(&stripe, x.into(), 0.);
+    }
+    header.set_size_request(128, 64);
+    owner.put(&header, 16., 16.);
+    let window = Window::builder().child(&owner).build();
+    window.present();
+    let capture = |base, style| {
+        owner.imp().surface.set(base);
+        header.imp().surface.set(style);
+        owner.allocate(160, 100, -1, None);
+        let frame = gtk4::Snapshot::new();
+        frame.append_color(&gdk::RGBA::WHITE, &Rect::new(0., 0., 160., 100.));
+        owner.imp().snapshot(&frame);
+        let image = ImageSurface::create(Format::ARgb32, 160, 100).unwrap();
+        frame
+            .to_node()
+            .unwrap()
+            .draw(&Context::new(&image).unwrap());
+        let at = |x: usize, y: usize| {
+            let offset = y * image.stride() as usize + 4 * x;
+            let mut word = [0; 4];
+            image
+                .with_data(|data| word.copy_from_slice(&data[offset..offset + 4]))
+                .unwrap();
+            u32::from_ne_bytes(word).to_be_bytes()[1]
+        };
+        [at(81, 45), at(85, 45), at(17, 17), at(137, 17), at(81, 89)]
+    };
+    let white = Section(0xffffffff);
+    let [ink, gap, round, square, below] = capture(white, glass);
+    assert!(
+        ink > 75 && gap < 180 && ink.abs_diff(gap) < 35,
+        "{ink}, {gap}"
+    );
+    assert_eq!((round, below), (0, 0));
+    assert!(square > 75);
+    assert_eq!(capture(Section(0x000000ff), glass), [0; 5]);
+    let sharp = [0, 255, 0, 0, 0];
+    assert_eq!(capture(Plain, glass), sharp);
+    assert_eq!(capture(white, Heading(None)), sharp);
+    let first = owner.first_child().and_downcast::<Group>().unwrap();
+    first.imp().surface.set(glass);
+    assert_eq!(capture(white, glass), sharp);
+    first.imp().surface.set(Plain);
+    header.set_visible(false);
+    assert_eq!(capture(white, glass), sharp);
+    header.set_visible(true);
+    owner.move_(&header, 16., 56.);
+    let moved = capture(white, glass);
+    assert_eq!(&moved[..4], &sharp[..4]);
+    assert!(moved[4] > 75);
+    owner.move_(&header, 16., 16.);
+    header.set_opacity(0.5);
+    assert_eq!(capture(white, glass), sharp);
+    header.set_opacity(1.);
+    header.set_size_request(5600, 64);
+    assert_eq!(capture(white, glass), sharp);
+    window.close();
+}
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn seeded_dialog_height_uses_the_message_at_its_displayed_width() {
+    gtk4::init().unwrap();
+    let popup = Fixed::new();
+    let content = dialog_content(&popup);
+    let message = Label::new(Some("Save this note on this device?"));
+    message.set_wrap(true);
+    message.set_wrap_mode(pango::WrapMode::WordChar);
+    message.set_max_width_chars(1);
+    let width = 300;
+    let height = message.measure(gtk4::Orientation::Vertical, width).1;
+    message.set_size_request(width, height);
+    content.set_size_request(width, height);
+    let natural = || content.measure(gtk4::Orientation::Vertical, width).1;
+    let expected = natural();
+    popup.put(&message, 0., 0.);
+    assert_eq!(natural(), expected);
+}

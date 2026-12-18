@@ -13,14 +13,6 @@ use patch::try_patch_prev_block;
 const MAX_BLOCK_INLINE_DEPTH: u8 = 12;
 
 #[inline]
-fn plain_align(a: GridAlignment) -> bool {
-    matches!(
-        a,
-        GridAlignment::Standard(AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch)
-    )
-}
-
-#[inline]
 fn simple_pos(s: &BoxStyle) -> bool {
     s.position == Position::Static || s.position == Position::Relative
 }
@@ -208,10 +200,17 @@ fn try_answer_cold_block_inner(
     {
         return None;
     }
+    let shrink_to_fit = s.position == Position::Static
+        && sp.fixed[0].is_none()
+        && sp.available[0] == Available::MaxContent
+        && s.size[0] == LengthValue::Auto
+        && info.deps.percentage[0] == 0
+        && info.deps.calc[0] == 0;
     if s.position == Position::Static
         && sp.fixed[0].is_none()
         && !matches!(sp.available[0], Available::Definite(_))
         && s.size[0] == LengthValue::Auto
+        && !shrink_to_fit
     {
         return None;
     }
@@ -267,9 +266,60 @@ fn try_answer_cold_block_inner(
         }
         return None;
     }
-    let metrics = Metrics::new(s, sp, calc).ok()?;
+    let mut metrics = Metrics::new(s, sp, calc).ok()?;
+    let mut shrink_intrinsics = [None; 8];
     if metrics.size[0].is_none() || metrics.grows[0] {
-        return None;
+        if !shrink_to_fit
+            || metrics.grows[0]
+            || prev.is_some()
+            || visible_kids > shrink_intrinsics.len()
+        {
+            return None;
+        }
+        let intrinsic_sp = ConstraintSpace {
+            available: [Available::MaxContent; 2],
+            env: sp.env,
+            ..Default::default()
+        };
+        let mut max_content_acc = Z;
+        let mut sidx = 0usize;
+        for &ch in kids {
+            let cinfo = tree.node_info(ch);
+            let cs = cinfo.style;
+            if cs.display == Display::None {
+                continue;
+            }
+            if cs.display != Display::Block || !cinfo.children.is_empty() {
+                return None;
+            }
+            let m = block_margins(cs, None, calc).ok()?;
+            let cm = Metrics::new(cs, &intrinsic_sp, calc).ok()?;
+            let (lo, hi) = if cinfo.has_leaf {
+                let src = tree.leaf_source(ch).flatten()?;
+                let (lmin, lmax, _, _) = measure_leaf_cached(
+                    tree,
+                    ch,
+                    src.as_ref(),
+                    sp.env,
+                    [None, None],
+                    cold.leaf_memos,
+                )?;
+                (cm.used(0, lmin), cm.used(0, lmax))
+            } else {
+                let w = cm.used(0, Z);
+                (w, w)
+            };
+            if cold.recording_obs() {
+                shrink_intrinsics[sidx] = Some(MinMaxSizes {
+                    min_content: lo,
+                    max_content: hi,
+                });
+            }
+            sidx += 1;
+            max_content_acc = max_content_acc.max((hi + m.left + m.right).max(Z));
+        }
+        metrics.size[0] = Some(metrics.used(0, max_content_acc));
+        metrics.definite[0] = false;
     }
     let inner_w = metrics.inner(0)?;
     let inner_h = metrics.inner(1).filter(|_| metrics.definite[1]);
@@ -297,7 +347,8 @@ fn try_answer_cold_block_inner(
     } else {
         0
     };
-    let mut can_bookmark = rec_obs && super::resume::container(&metrics, s, sp, separate);
+    let mut can_bookmark =
+        rec_obs && !shrink_to_fit && super::resume::container(&metrics, s, sp, separate);
 
     let mut leading = sp.margin_strut;
     let mut resolved_leading = sum(leading);
@@ -496,7 +547,7 @@ fn try_answer_cold_block_inner(
                 space: child_space_id,
                 ineligible: false,
                 measure_unconstrained_block: false,
-                intrinsic_sizes: None,
+                intrinsic_sizes: shrink_intrinsics.get(child_idx).copied().flatten(),
             });
         }
         let item = PlacedChild {

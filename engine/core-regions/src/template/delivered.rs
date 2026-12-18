@@ -178,7 +178,7 @@ impl Forest {
         let Ok(Value::List(items)) = scope.resource(resource, ResourcePart::Value, 0) else {
             return None;
         };
-        let key = self
+        let key = &self
             .programs
             .steps(self.regions[region as usize].key?, p)
             .ok()?;

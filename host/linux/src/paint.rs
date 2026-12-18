@@ -6,7 +6,7 @@
 //! one pixel frame, and the control the keys are on shown with ink and ground swapped.
 
 use crate::font;
-use crate::frame::{faded, inner, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
+use crate::frame::{faded, inner, pixel, Clip, Frame, Grid, Picture, Radii, Rect, SQUARE};
 use crate::navigation::Navigation;
 use exact_core_engine::{TerminalCompanion, TerminalNodeMeta};
 use exact_scene::text::WhiteSpace;
@@ -604,14 +604,14 @@ fn node<'scene, const HARDWARE: bool>(
         );
     }
     let source = meta.and_then(|m| m.image_source.as_deref());
-    if let Some(picture) = source.and_then(|source| view.pictures.get(source)) {
+    if let Some(picture) = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0)) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
         let fit = meta.map_or(0, |m| m.object_fit);
         let (iw, ih) = (picture.width.into(), picture.height.into());
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
-        let dest = Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h);
-        out.frame
-            .picture(picture, grid.rect(dest), grid.clip(from.clip.within(rect)));
+        let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
+        let clip = grid.clip(from.clip.within(rect));
+        out.frame.paint_picture(picture, dest, clip, alpha);
     }
     if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
@@ -830,7 +830,7 @@ fn corners(paint: &Paint) -> Radii {
         (paint.bottom_right_x, paint.bottom_right_y),
         (paint.bottom_left_x, paint.bottom_left_y),
     ]
-    .map(|(rx, ry)| (rx.round() as i32, ry.round() as i32))
+    .map(|(rx, ry)| (pixel(rx), pixel(ry)))
 }
 
 fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {
@@ -964,7 +964,7 @@ fn boxed<const HARDWARE: bool>(
     let corners = grid.radii(radii);
     let clip = grid.clip(clip);
     let rgba = faded(paint.background_light, alpha);
-    let widths = [paint.top, paint.right, paint.bottom, paint.left].map(|w| w.round() as i32);
+    let widths = [paint.top, paint.right, paint.bottom, paint.left].map(pixel);
     if let Some(quads) = batch {
         let handled = if widths == [0; 4] {
             rgba & 255 == 0 || solid(quads, area, corners, clip, rgba)
