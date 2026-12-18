@@ -146,3 +146,71 @@ fn paint_rows_reuse_the_operation_range_for_repeated_guards() {
     let repeated = allocations(512);
     assert!(repeated <= single + 2, "{single} vs {repeated}");
 }
+
+#[test]
+fn layout_only_rows_do_not_call_the_paint_parser() {
+    let p = plan(
+        "component App:\n  state wide = true\n  view:\n    view:\n      if wide:\n        view width=(wide ? 24 : 12) height=16\n",
+    );
+    let unit = DYNAMIC.styles.unwrap();
+    let parsed = (unit.paint.unwrap().prepare)(
+        &p,
+        |_, _, _| panic!("layout rows reached paint"),
+        None,
+        DYNAMIC.style_column,
+    );
+    assert!(parsed.is_none());
+    const LINKS: Links = Links {
+        styles: Some(&StyleUnit {
+            parse: |_, _, _| panic!("scalar widths need no linked parser"),
+            ..*DYNAMIC.styles.unwrap()
+        }),
+        ..DYNAMIC
+    };
+    assert!(baked::prepare(&p, LINKS).is_none());
+}
+
+#[test]
+fn regional_paint_rows_share_choices_across_repeated_declarations() {
+    let build = |n| {
+        plan(&format!(
+            "component App\n  state dim = false\n  view\n    view\n      if dim\n{}",
+            "        view background-color=\"#2563eb\" opacity=(dim ? 0.25 : 1)\n".repeat(n)
+        ))
+    };
+    let allocations = |n| {
+        let p = build(n);
+        state::work_tests::allocations(|| {
+            rows(&p).unwrap();
+        })
+    };
+    let single = allocations(1);
+    let repeated = allocations(512);
+    assert!(repeated <= single + 4, "{single} vs {repeated}");
+
+    let p = build(8);
+    let paint = rows(&p).unwrap();
+    let field = StyleId::Opacity as u16;
+    let arm_nodes: Vec<u32> = p
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.arm.is_some())
+        .map(|(i, _)| i as u32)
+        .collect();
+    assert_eq!(arm_nodes.len(), 8);
+    for id in arm_nodes {
+        assert_eq!(
+            paint.regional_choice(&p, id, field, Literal::Number(0.25)),
+            Some(0)
+        );
+        assert_eq!(
+            paint.regional_choice(&p, id, field, Literal::Number(1.0)),
+            Some(1)
+        );
+        assert_eq!(
+            paint.regional_choice(&p, id, field, Literal::Number(0.5)),
+            None
+        );
+    }
+}

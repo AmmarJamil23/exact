@@ -657,13 +657,15 @@ impl LayoutJob {
             return;
         }
         in_turn!(self, "txn_set_style");
-        self.state.bookmarks.remove(&self.state.arena, &key);
         let observed = self.state.caches.observation(&key);
         let placed_by = observed.and_then(|o| o.parent);
         let prev_size = observed
             .and_then(|o| o.accepted)
             .map(|fid| self.state.arena.with(fid, |f| f.size));
         self.ensure_txn_turn();
+        self.state
+            .bookmarks
+            .restyle(&self.state.arena, &self.tree, key, &style);
         self.save_fields(key, true);
         let mut crossed = Vec::new();
         let change = self

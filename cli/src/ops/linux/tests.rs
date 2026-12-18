@@ -164,10 +164,16 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
             handoff.contains(&provider),
             "{provider:?}"
         );
+        let verify = handoff.contains(&provider) || verify_only.contains(&provider);
         assert_eq!(
-            super::needs_verification(provider),
-            handoff.contains(&provider) || verify_only.contains(&provider),
+            super::needs_verification(provider, false),
+            verify,
             "{provider:?}"
+        );
+        assert_eq!(
+            super::needs_verification(provider, true),
+            verify || provider == Origin,
+            "{provider:?} with routes"
         );
     }
 }

@@ -918,9 +918,19 @@ cargo test --profile host-dev -p exact-windows --features directwrite --test mul
 
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
-and sampled ink on each return. Then type, resize, restore and undo.
-The previous size can use the spare layout only while Undo and Redo
-leave it free.
+and sampled ink on each return. Reverse the drag by one step, then go
+back to the starting width. The field can remember both sizes when
+they fit and Undo and Redo leave both slots free. Then type, resize,
+restore and undo.
+
+For [color text](tests/multiline/reflow/jumps.rs), check the whole
+field after resize, Undo and Redo. A return can reuse pixels until
+a selection needs the same memory. A palette change, a new scroll
+position or a replacement hardware target requires fresh pixels.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite --test multiline seeded_color_views -- --ignored
+```
 
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits

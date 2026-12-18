@@ -1,7 +1,7 @@
 //! A solver may resume the placements it proved independent in its last layout.
 //! The bookmark owns no fragment. The accepted observation must still own that
-//! exact answer. Reuse the same canonical space, except for the height of a
-//! scrollport whose children were proved independent of that height.
+//! exact answer. Independent scroll rows can follow a change of port
+//! height or vertical padding without answering new layout questions.
 use super::ObservedNode;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -16,7 +16,13 @@ pub(crate) struct Bookmark {
     first: usize,
     end: usize,
     pub overlays: BTreeSet<usize>,
-    scroll: Option<Box<(ScrollContent, Baselines)>>,
+    scroll: Option<Box<ScrollRows>>,
+}
+
+struct ScrollRows {
+    content: ScrollContent,
+    baselines: Baselines,
+    epoch: Epoch,
 }
 
 /// A job's bookmarks by box: none until a solver keeps a finished layout.
@@ -115,6 +121,26 @@ impl Bookmarks {
             table.overlay(node, child)
         }
     }
+    // Only a vertical padding edit may carry the scroll proof into a
+    // new style epoch. Child edits still invalidate the saved run.
+    pub fn restyle(
+        &mut self,
+        arena: &FragmentArena,
+        tree: &SimpleTree,
+        key: NodeKey,
+        next: &BoxStyle,
+    ) {
+        let Some(mark) = self.get_mut(&key) else {
+            return;
+        };
+        if let Some(rows) = &mut mark.scroll {
+            if rows.epoch == tree.epoch(key) && only_vertical_padding(tree.style(key), next) {
+                rows.epoch = tree.turn();
+                return;
+            }
+        }
+        self.remove(arena, &key);
+    }
     pub fn remove(&mut self, arena: &FragmentArena, node: &NodeKey) {
         if let Some(mark) = self.0.as_mut().and_then(|table| table.remove(node)) {
             arena.retire_values(mark.overlays)
@@ -128,6 +154,19 @@ impl Bookmarks {
     pub fn is_empty(&self) -> bool {
         self.0.as_ref().is_none_or(|table| table.is_empty())
     }
+}
+
+fn only_vertical_padding(old: &BoxStyle, next: &BoxStyle) -> bool {
+    let mut prior = old.clone();
+    for edge in [0, 2] {
+        for length in [old.padding[edge], next.padding[edge]] {
+            if !matches!(length, LengthValue::Px(px) if px.is_finite() && px >= 0.) {
+                return false;
+            }
+        }
+        prior.padding[edge] = next.padding[edge];
+    }
+    prior == *next
 }
 
 impl Bookmark {
@@ -180,7 +219,11 @@ impl CompletedChildren<'_> {
     /// to its height. Keep the original values for both shrink and growth.
     pub fn keep_scroll(self, content: ScrollContent, baselines: Baselines) {
         let mut mark = Bookmark::new(self.fragment, self.serial);
-        mark.scroll = Some(Box::new((content, baselines)));
+        mark.scroll = Some(Box::new(ScrollRows {
+            content,
+            baselines,
+            epoch: self.arena.with(self.fragment, |f| f.key.1),
+        }));
         self.bookmarks.insert(self.arena, self.node, mark);
     }
 }
@@ -240,11 +283,15 @@ pub struct SavedChildren<'a> {
 }
 
 impl SavedChildren<'_> {
-    /// Only the outer height can change. A patched child may have the same
+    /// Only the height and vertical padding can change. A patch can have the same
     /// size as the original and still need a different fragment.
     pub fn resized_scroll(&self) -> Option<(ChildList, Baselines, ScrollContent)> {
         let mark = self.mark;
-        let &(content, baselines) = mark.scroll.as_deref()?;
+        let &ScrollRows {
+            mut content,
+            mut baselines,
+            epoch,
+        } = mark.scroll.as_deref()?;
         let obs = self.state.caches.observation(&self.node)?;
         if obs.accepted != Some(mark.fragment)
             || obs.run_serial != mark.serial
@@ -260,8 +307,8 @@ impl SavedChildren<'_> {
         let (_, Definite(true)) = next.fixed[1]? else {
             return None;
         };
-        arena.with(mark.fragment, |f| {
-            if f.key.1 != self.tree.epoch(self.node)
+        let (mut children, padding, changed) = arena.with(mark.fragment, |f| {
+            if epoch != self.tree.epoch(self.node)
                 || f.provisional.is_some()
                 || f.children.len() != self.tree.children(self.node).len()
             {
@@ -275,8 +322,23 @@ impl SavedChildren<'_> {
             ) {
                 prior.available[1] = next.available[1];
             }
-            (prior == next).then(|| (f.children.clone(), baselines, content))
-        })
+            (prior == next).then(|| (f.children.clone(), f.padding, f.key.1 != epoch))
+        })?;
+        if changed {
+            let style = self.tree.style(self.node);
+            let [top, _, bottom, _] = resolve_signed_edges(
+                &style.padding,
+                next.percent_basis[0],
+                self.tree.calc_table(),
+            )
+            .ok()?;
+            let dy = top - padding.top;
+            content.adjust_vertical_padding(dy, bottom - padding.bottom)?;
+            children.shift_y_from(arena, 0, dy);
+            baselines.first = baselines.first.map(|y| y + dy);
+            baselines.last = baselines.last.map(|y| y + dy);
+        }
+        Some((children, baselines, content))
     }
 
     /// The placements the run saved, if they answer the box's question now. A call reads

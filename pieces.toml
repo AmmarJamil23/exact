@@ -392,6 +392,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [2, "Verify the selected Linux presenter before publishing a routed device collection (LLP 1231.000 D10)."],
   [1, "Preserve the window service policy when adding gestures (LLP 1231.000 D9)."],
   [3, "Distinguish public activity feeds from local windows in check and build output (LLP 1231.000 D30)."],
   [19, "Package the live drawing presenter and publish its evolution contract (LLP 1231.000 D30)."],
@@ -636,6 +637,9 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [21, "Apply the pushed page’s measured layout before the bar settles and keep the hold on Back navigation (LLP 1245.000 S3)."],
+  [17, "Track queued native view callbacks and detach a reused Mac container until its new viewport is ready (LLP 1252)."],
+  [19, "Keep the UIKit inspector reader through padding changes and recover partial travel during a fold (LLP 1245.000 S3)."],
   [176, "Publish the displayed detail column, queue inspector and geometry reports, and acknowledge released allocations even on an idle turn (LLP 1250.001 D2)."],
   [4, "Distinguish horizontal document growth from safe-area padding when preserving a reader (LLP 1245.000 S3)."],
   [9, "Refresh mounted controllers on a viewport fit revision even on pages without scroll views (LLP 1245.000 S3)."],
@@ -1438,6 +1442,9 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
+  [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
+  [5, "Close a collection dialog on hosts without dialog event handlers (LLP 1231.000 D23)."],
   [35, "Deliver ordered file selections through the live form control in Core (LLP 1231.000 D22)."],
   [74, "Use the active split projection for AppKit and order inspector attachment and column samples with input (LLP 1263.001 D1)."],
   [66, "Share civil date and wall time validation with the desktop form reader (LLP 1231.000 D22)."],
@@ -3046,6 +3053,7 @@ seeded = "cargo test -p exact-layout-block -p exact-layout-grid --tests -- --exa
 interface = "layout/api/src/lib.rs"
 ceiling = 59000
 grow = [
+  [77, "Translate independent scroll rows and recompute the range after vertical padding changes (LLP 1186.001 W8D)."],
   [375, "Add no_std + alloc support and single-pass natural block-row layout (LLP 1190 C8/C9)."],
   [84, "Resume deterministic shaping after a failed reply and keep atomic fragments in a tree."],
   [32, "Bound font fallback requests and resume the line cursor across failed shape replies."],
@@ -3640,6 +3648,8 @@ grow = [
   [49, "Keep visible Windows glyphs and strikethroughs in draw order and distinguish styled font requests and brushes during edits (LLP 1197 D2)."],
   [5, "Recognize five more scripts when sampling repeated Windows font requests (LLP 1197 D2)."],
   [8, "Schedule Windows layout for Nko and Mandaic even in shorter paragraphs (LLP 1197 D2)."],
+  [9, "Keep the previous window size beside the original during a Windows resize within the shared editing budget (LLP 1197 D2)."],
+  [74, "Reuse the pixels of saved Windows color text when the layout and palette still match (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3680,6 +3690,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [9, "Check a routed collection without opening its store and exercise navigation against isolated data (LLP 1231.000 D10)."],
+  [31, "Wait for account rows, bind Back to the displayed visit and dismiss its dialog first (LLP 1231.000 D23)."],
   [551, "Import bounded private copies from the GTK file chooser and preview them in the owning session (LLP 1231.000 D22)."],
   [423, "Keep date and time drafts local to GTK and check each confirmation on the session worker (LLP 1231.000 D22)."],
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
@@ -3871,6 +3883,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [-1, "Use the existing route support for Linux device collections (LLP 1231.000 D10)."],
   [21, "Select a Linux file picker and admit direct image previews from picked records (LLP 1231.000 D22)."],
   [9, "Select a compatible Linux command presenter for date and time inputs (LLP 1231.000 D22)."],
   [17, "Check lift shape pairs and background roles on draggable Linux links (LLP 1231.000 D21)."],
@@ -3935,6 +3948,10 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [29, "Keep the editing responder and selection with a live inspector when it changes windows (LLP 1263.001 D1)."],
+  [49, "Recover the AppKit inspector reader through changes in native and shared bottom clearance (LLP 1263.001 D1)."],
+  [15, "Keep the inspector reading position through changes in safe-area padding (LLP 1263.001 D1)."],
+  [5, "Select AppKit automatic inset handling for a named scroll without a document observer (LLP 1252 D3)."],
   [67, "Keep the named list’s reading position across AppKit inspector placement (LLP 1263.001 D1)."],
   [12, "Share native column reports across session modes and wait for the worker to release stale pane bounds before presenting a sheet (LLP 1263.001 D1)."],
   [237, "Mount a native inspector beside the detail and report each pane’s local safe area and hierarchy (LLP 1263.001 D1)."],
