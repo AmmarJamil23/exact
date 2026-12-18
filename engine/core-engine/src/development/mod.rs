@@ -652,6 +652,7 @@ where
                 match kind {
                     exact_scene::NativeEvent::Activate => EventKind::Press,
                     exact_scene::NativeEvent::Close => EventKind::Close,
+                    exact_scene::NativeEvent::Toggle => EventKind::Toggle,
                     exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
                     exact_scene::NativeEvent::Navigate => EventKind::Navigate,
                     exact_scene::NativeEvent::Key => EventKind::Key,

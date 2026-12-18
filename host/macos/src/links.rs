@@ -180,15 +180,15 @@ const PLAIN_ACK: &str = r#"func acknowledgeAppRevision(_ host: SessionView, _ se
 
 fn emit_dialog_ack(header: &mut String, swift: &mut String, prefix: &str) {
     header.push_str(&format!(
-                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, bool));\n\
+                "bool {prefix}acknowledge_dialogs(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t));\n\
                  void {prefix}set_presented_dialogs(void *, const uint32_t *, size_t);\n"
             ));
     swift.push_str(&format!(
                 r#"func acknowledgeAppRevision(_ host: SessionView, _ session: UnsafeMutableRawPointer, _ ack: inout ExactSceneAcknowledgement) -> Bool {{
-  var commands: [(UInt32, Bool)] = []
+  var commands: [MacDialogCommand] = []
   let ok = withUnsafeMutablePointer(to: &commands) {{ buf in
-    {prefix}acknowledge_dialogs(session, &ack, buf) {{ ctx, node, show in
-      ctx!.assumingMemoryBound(to: [(UInt32, Bool)].self).pointee.append((node, show))
+    {prefix}acknowledge_dialogs(session, &ack, buf) {{ ctx, node, action, generation, source, mount in
+      ctx!.assumingMemoryBound(to: [MacDialogCommand].self).pointee.append(MacDialogCommand(target: node, action: action, generation: generation, source: source, sourceGeneration: mount))
     }}
   }}
   if ok && !commands.isEmpty {{
@@ -217,6 +217,9 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
 @inline(__always) func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool { false }
 "#
     });
+    if selected.origin || selected.captured.is_none() {
+        swift.push_str(DIRECT_INPUTS);
+    }
     if selected.origin {
         for name in [
             "resize",
@@ -259,9 +262,6 @@ fn emit_session_and_input_links(selected: &SelectedPlan, header: &mut String, sw
             swift.push_str(
                 "let exact_session_native_decision = exact_origin_view_native_decision\n",
             );
-        }
-        swift.push_str(DIRECT_INPUTS);
-        if selected.native_hints {
             swift.push_str(
                 r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
   var t = target
@@ -288,13 +288,19 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         );
         return;
     }
+    let (create, measure, callback) = if selected.styled_measure {
+        (
+            "create_styled",
+            "ExactStyledMeasure",
+            "measureStyledTextMac",
+        )
+    } else {
+        ("create", "ExactMeasure", "measurePlainTextMac")
+    };
     if let Some(captured) = selected.captured {
         let prefix = captured.prefix();
-        let create_suffix = if selected.dialog_commands && selected.archive_plan.piece == "inputs" {
-            "_dialogs"
-        } else {
-            ""
-        };
+        let commands = selected.dialog_commands && selected.archive_plan.piece == "inputs";
+        let create_suffix = if commands { "_dialogs" } else { "" };
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
             if selected.route_sheets {
@@ -315,24 +321,20 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                     "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
                 );
             }
-        } else if selected.styled_measure {
-            header.push_str(&format!(
-                "void *{prefix}create_styled{create_suffix}(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);\n"
-            ));
-            swift.push_str(&format!(
-                "let exact_session_create_styled = {prefix}create_styled{create_suffix}\n"
-            ));
         } else {
             header.push_str(&format!(
-                "void *{prefix}create{create_suffix}(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);\n"
+                "void *{prefix}{create}{create_suffix}(const uint8_t *, size_t, uint64_t, float, float, float, {measure}, void *);\n"
             ));
             swift.push_str(&format!(
-                "let exact_session_create = {prefix}create{create_suffix}\n"
+                "let exact_session_{create} = {prefix}{create}{create_suffix}\n"
             ));
         }
         if selected.worker_engine && selected.dialogs {
-            crate::links_optional::emit_worker_dialogs(header, swift);
-        } else if selected.dialog_commands && selected.archive_plan.piece == "inputs" {
+            header.push_str(
+                "int32_t exact_worker_set_presented_dialogs(void *, const uint32_t *, size_t);\n",
+            );
+            swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
+        } else if commands {
             emit_dialog_ack(header, swift, prefix);
         } else {
             swift.push_str(PLAIN_ACK);
@@ -411,7 +413,6 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
             );
         }
     } else {
-        swift.push_str(DIRECT_INPUTS);
         swift.push_str(PLAIN_ACK);
     }
 
@@ -491,14 +492,12 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
             selected.worker_font_weights, selected.font_families
         ));
         swift.push_str("  return exact_worker_create_mac_fonts(b, n, id, w, h, font, Unmanaged.passRetained(seed).toOpaque(), dropMacFontSeed, measureMacFontSeed, appLinks(openAtCreation))\n");
+    } else if selected.worker_engine {
+        swift.push_str("  exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))\n");
     } else {
-        swift.push_str(if selected.worker_engine {
-            "  exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))\n"
-        } else if selected.styled_measure {
-            "  exact_session_create_styled(b, n, id, w, h, font, measureStyledTextMac, appLinks(openAtCreation))\n"
-        } else {
-            "  exact_session_create(b, n, id, w, h, font, measurePlainTextMac, appLinks(openAtCreation))\n"
-        });
+        swift.push_str(&format!(
+            "  exact_session_{create}(b, n, id, w, h, font, {callback}, appLinks(openAtCreation))\n"
+        ));
     }
     swift.push_str("}\n");
 }
@@ -625,6 +624,7 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosHasTestIdentifiers", selected.test_identifiers),
         ("macosHasRouter", selected.router),
         ("macosHasDialogs", selected.dialogs),
+        ("macosHasToggleEvents", selected.toggle_events),
         ("macosHasNavChrome", selected.nav_chrome),
         ("macosHasHrefs", selected.hrefs),
         ("macosHasMaterial", selected.material),
@@ -789,6 +789,11 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
 }
 
 fn emit_dialog_and_origin_links(selected: &SelectedPlan, swift: &mut String) {
+    if selected.dialogs || selected.origin {
+        swift.push_str(
+            "struct MacDialogCommand { let target, action, generation, source, sourceGeneration: UInt32 }\n",
+        );
+    }
     swift.push_str(if selected.origin {
         r#"@MainActor func startAppOriginSession(_ host: SessionView) {
   let startup = MacOriginStartup()
@@ -900,11 +905,8 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) { 
     field.applyMacAlignment(macTextAlignment(ts))
     let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance
     applyMacFieldBox(field, node, snapshot, dark)
-    if let ink: ExactSceneTextColour = snapshot.row(id, .textcolour) {
-      field.textColor = packedNSColor(dark ? ink.dark : ink.light)
-    } else {
-      field.textColor = .labelColor
-    }
+    let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
+    field.textColor = ink.map { packedNSColor(dark ? $0.dark : $0.light) } ?? .labelColor
     let hints = snapshotFieldHints(snapshot, id)
     if let hints {
       let phColor: NSColor? =
@@ -976,13 +978,8 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) { 
     let alignment = macTextAlignment(ts)
     if area.alignment != alignment { area.alignment = alignment }
     areaScroll.writingSettings = MacWritingSettings(hints)
-    if let hints {
-      let phColor: NSColor? =
-        hints.coloured != 0 ? packedNSColor(dark ? hints.dark : hints.light) : nil
-      area.applyPlaceholder(hints.placeholder, colour: phColor)
-    } else {
-      area.applyPlaceholder("", colour: nil)
-    }
+    let phColor = hints.flatMap { $0.coloured != 0 ? packedNSColor(dark ? $0.dark : $0.light) : nil }
+    area.applyPlaceholder(hints?.placeholder ?? "", colour: phColor)
 "#,
         );
         if selected.growing_textarea {
@@ -1237,8 +1234,7 @@ func resetRecycledMacVector(_ view: NSView, newId: UInt32) {
   (view as? SceneVectorView)?.resetForRecycle(newId: newId)
 }
 func macVectorStore(_ host: SessionView) -> MacVectorStore {
-  if let existing = host.vectorStoreStorage as? MacVectorStore { return existing }
-  let store = MacVectorStore()
+  let store = (host.vectorStoreStorage as? MacVectorStore) ?? MacVectorStore()
   host.vectorStoreStorage = store
   return store
 }
@@ -1309,8 +1305,7 @@ fn emit_font_links(selected: &SelectedPlan, swift: &mut String) {
         r#"func applyAppFixturesIfRequested(_ session: UnsafeMutableRawPointer) {
   let args = ProcessInfo.processInfo.arguments
   if let fIdx = args.firstIndex(of: "--exact-fixtures"), fIdx + 1 < args.count {
-    let fixtureBytes = Array(args[fIdx + 1].utf8)
-    _ = fixtureBytes.withUnsafeBufferPointer {
+    _ = Array(args[fIdx + 1].utf8).withUnsafeBufferPointer {
       exact_session_fixtures(session, $0.baseAddress, $0.count)
     }
   }
