@@ -868,7 +868,7 @@ exact_game_web::export!(GuideGame);
 exact_game_web_sound::export!(sounds());
 ```
 
-What goes wrong: explicit advance under the live clock says “clock live; fix: hold it before explicit advance”.
+What goes wrong: explicit advance under the live clock says “clock live; fix: hold it before explicit advance”. If an animation stops when you release a key, [request frames while the camera is still](web/README.md#animate-with-a-still-camera).
 
 ## 15. A window
 

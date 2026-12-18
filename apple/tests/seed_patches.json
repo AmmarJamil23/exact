@@ -1938,8 +1938,8 @@
         "skips-guarded-pop-animation"
       ],
       "infrastructure": false,
-      "find": "      guard let nav = navigation[outlet] else { continue }\n      nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)\n      #if DEVELOPMENT\n",
-      "replace": "      guard let nav = navigation[outlet] else { continue }\n      nav.popViewController(\n        animated: !UIAccessibility.isReduceMotionEnabled && !seeded(\"skips-guarded-pop-animation\"))\n      #if DEVELOPMENT\n"
+      "find": "        nav.viewControllers.dropLast().last === destination\n      else { continue }\n      nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)\n      #if DEVELOPMENT\n",
+      "replace": "        nav.viewControllers.dropLast().last === destination\n      else { continue }\n      nav.popViewController(\n        animated: !UIAccessibility.isReduceMotionEnabled && !seeded(\"skips-guarded-pop-animation\"))\n      #if DEVELOPMENT\n"
     },
     {
       "file": "Applier.swift",

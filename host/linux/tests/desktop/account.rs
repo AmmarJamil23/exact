@@ -71,6 +71,101 @@ fn seeded_account_packages_bind_the_declared_login() {
 }
 
 #[test]
+fn seeded_https_account_accepts_only_literal_origins() {
+    use package::Transport;
+    for value in [
+        "https://notes.example",
+        "https://notes.example:9443",
+        "https://[::1]",
+    ] {
+        assert_eq!(Transport::for_issuer(value).unwrap(), Transport::Https);
+    }
+    assert_eq!(
+        Transport::for_issuer("http://127.0.0.1:8787").unwrap(),
+        Transport::Loopback
+    );
+    for value in [
+        "http://notes.example",
+        "http://localhost:8787",
+        "http://127.0.0.1",
+        "http://127.0.0.1:080",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:8787/",
+        "https://user@notes.example",
+        "https://notes.example/path",
+        "https://notes.example/",
+        "https://notes.example:443",
+        "https://notes.example:0",
+        "https://notes.example:65536",
+        "https://notes.example?x",
+        "https://notes.example#x",
+        "https://Notes.example",
+        "https://notes.example\\other",
+        "https://127.1",
+    ] {
+        assert!(Transport::for_issuer(value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn seeded_https_account_binds_one_origin_for_the_login_and_profile() {
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/release");
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::copy(notes.join("app.json"), root.join("app.json")).unwrap();
+    let contract = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let compile = |issuer: &str| {
+        let file = root.join("app.contract");
+        std::fs::write(&file, contract.replace("http://127.0.0.1:8787", issuer)).unwrap();
+        contract::compile_path_collection_mapped(&file)
+            .unwrap()
+            .envelope
+    };
+    let auth = |issuer: &str| {
+        let mut config = login(root);
+        config.issuer = issuer.into();
+        config.authorization_endpoint = format!("{issuer}/oauth/authorize");
+        config.token_endpoint = format!("{issuer}/oauth/token");
+        config
+    };
+    let issuer = "https://notes.example:8443";
+    let bytes = compile(issuer);
+    let describe = |config| package::describe(root, bytes.clone(), config, false);
+    let (app, plan) = describe(auth(issuer)).unwrap();
+    let packed = encode(&app, &plan).unwrap();
+    let installed = package::decode(&packed).unwrap();
+    let record = package::get(&installed).unwrap();
+    assert_eq!(record.auth, auth(issuer));
+    let local = login(root);
+    let (fixture, _) = package::describe(root, compile(&local.issuer), local, false).unwrap();
+    assert_ne!(
+        record.namespace(&app.id, true, root).unwrap(),
+        package::get(&fixture)
+            .unwrap()
+            .namespace(&app.id, true, root)
+            .unwrap()
+    );
+    let reject = |config: package::AuthConfig| {
+        assert!(describe(config.clone()).is_err());
+        let mut changed = installed.clone();
+        let Some(Payload::Account(a)) = &mut changed.payload else {
+            unreachable!()
+        };
+        a.auth = config;
+        assert!(package::decode(&encode(&changed, &plan).unwrap()).is_err());
+    };
+    let other = auth("https://other.example");
+    let mut altered = auth(issuer);
+    altered.authorization_endpoint = other.authorization_endpoint.clone();
+    reject(altered);
+    let mut altered = auth(issuer);
+    altered.token_endpoint = "http://127.0.0.1:8787/oauth/token".into();
+    reject(altered);
+    reject(other);
+    reject(auth("https://notes.example"));
+}
+
+#[test]
 fn seeded_collection_field_handlers_require_a_matching_presenter() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
     let project = tempfile::tempdir().unwrap();

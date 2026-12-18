@@ -798,22 +798,8 @@ fn run_lines(
                 watch.observe(client, faults)?;
                 watch.report(assertions);
             }
-            Step::ExpectFetch {
-                prefix,
-                method,
-                times,
-                ..
-            } => {
-                let actual = faults.lock().releases(prefix, method);
-                if actual != u64::from(*times) {
-                    let filter = method
-                        .as_ref()
-                        .map(|m| format!(" method {m}"))
-                        .unwrap_or_default();
-                    assertions.push(format!(
-                        "fetch {prefix:?}{filter} expected {times}, got {actual}"
-                    ));
-                }
+            Step::ExpectFetch { assertion, .. } => {
+                assertions.extend(faults.lock().check_fetch(assertion));
             }
             Step::ExpectNoRequests { .. } => {
                 let issued = take_requests(client)?;

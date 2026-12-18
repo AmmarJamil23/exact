@@ -34,13 +34,15 @@ use exact_engine_api::{
     StyledPlatform, Ticket, Verdict, Viewport as EngineViewport,
 };
 use exact_kernel_style::style::roles;
-use exact_kernel_style::{Env, PropId};
+use exact_kernel_style::PropId;
 use exact_plan::{EventKind, Plan};
 use exact_route::Router;
 use std::collections::BTreeMap;
 
 #[path = "test_kernel.rs"]
 mod test_kernel;
+#[path = "window.rs"]
+mod window;
 pub use test_kernel::{Frame, Kernel, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId};
 
 pub struct Mono;
@@ -431,7 +433,6 @@ pub struct Runner<D: DataSource = ()> {
     in_flight: BTreeMap<Ticket, InFlight>,
     viewport: AnalysisViewport,
     page: Page,
-    root_font_size: f32,
     display_scale: f32,
     last_url: String,
     last_top: u64,
@@ -511,13 +512,10 @@ impl<D: DataSource> Runner<D> {
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
         let mut engine = build_engine(plan, 1, vp, native)?;
-        engine.open(url).map_err(|e| format!("{e:?}"))?;
-        if let Some(router) = carried_router {
-            let v = engine.set_committed_router(router);
-            if v != Verdict::Accepted {
-                return Err(format!("carried router refused: {v:?}"));
-            }
+        if viewport.preferences.bits() != 0 {
+            Self::apply_preferences(&mut engine, viewport.preferences)?;
         }
+        window::open(&mut engine, url, carried_router)?;
         let store = Store::new(data.grants(), store_entries);
         let snapshot = engine.style_snapshot()?;
         let kernel = TestKernel::from_tree(snapshot.tree().clone());
@@ -537,7 +535,6 @@ impl<D: DataSource> Runner<D> {
             in_flight: BTreeMap::new(),
             viewport,
             page: Page::default(),
-            root_font_size: 16.0,
             display_scale: 1.0,
             last_url,
             last_top,
@@ -564,16 +561,15 @@ impl<D: DataSource> Runner<D> {
             });
         }
         self.snapshot = self.engine.style_snapshot().expect("style_snapshot");
-        let prev_env = self.kernel.env();
-        let prev_bold = self.kernel.bold_text;
+        let mut prev_env = self.kernel.env();
         self.kernel = TestKernel::from_tree(self.snapshot.tree().clone());
-        if prev_env != Env::default() {
+        let env = self.kernel.env();
+        prev_env.root_font_size = env.root_font_size;
+        if prev_env != env {
             let _ = self.kernel.set_env(prev_env);
         }
-        self.kernel.set_bold_text(prev_bold);
-        if (self.root_font_size - 16.0).abs() > f32::EPSILON {
-            let _ = self.kernel.set_root_font_size(self.root_font_size);
-        }
+        self.kernel
+            .set_bold_text(self.viewport.preferences.bold_text);
         if (self.display_scale - 1.0).abs() > f32::EPSILON {
             let _ = self.kernel.set_display_scale(self.display_scale);
         }
@@ -730,7 +726,7 @@ impl<D: DataSource> Runner<D> {
     pub fn top_layer(&self, _ids: &[ViewId]) {}
 
     pub fn host_root_font_size(&self) -> f64 {
-        f64::from(self.root_font_size)
+        f64::from(self.engine.viewport_sample().font)
     }
 
     pub fn collections(&self) -> Vec<CollectionSnapshot> {
@@ -768,10 +764,6 @@ impl<D: DataSource> Runner<D> {
         true
     }
 
-    pub fn host_root(&mut self, location: &str) -> Result<Option<()>, String> {
-        self.host_go(location)
-    }
-
     pub fn store_changed(&mut self, entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
         self.store.refresh_snapshot(entries);
         self.refresh();
@@ -807,7 +799,11 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn journal(&self) -> impl Iterator<Item = &str> {
-        self.snapshot.journal()
+        self.engine
+            .session_journal()
+            .iter()
+            .map(String::as_str)
+            .chain(self.snapshot.journal())
     }
 
     pub fn now_ms(&self) -> f64 {
@@ -861,12 +857,28 @@ impl<D: DataSource> Runner<D> {
                 error: None,
             };
         }
-        let before = self.engine.turns(0).len();
+        let before = self.engine.next_turn_index();
         let verdict = self.engine.clock_to(cutoff_ms);
+        let fired = self
+            .engine
+            .turns(before)
+            .iter()
+            .filter(|turn| {
+                turn.verdict == Verdict::Accepted
+                    && matches!(
+                        turn.cause,
+                        exact_engine_api::Cause::Event(exact_engine_api::Event::Clock { .. })
+                    )
+            })
+            .count();
+        if fired > 0 {
+            let plural = if fired == 1 { "" } else { "s" };
+            self.engine
+                .push_log(format!("advance → {fired} timer{plural} fired"));
+        }
         self.refresh();
-        let after = self.engine.turns(0).len();
         Advanced {
-            receipts: vec![(); after.saturating_sub(before)],
+            receipts: vec![(); fired],
             now_ms: self.engine.now_ms(),
             error: (verdict != Verdict::Accepted).then(|| format!("{verdict:?}")),
         }
@@ -881,20 +893,19 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn root_font_size(&self) -> f64 {
-        f64::from(self.root_font_size)
+        f64::from(self.kernel.env().root_font_size)
     }
 
     pub fn set_root_font_size(&mut self, px: f64) -> Result<Option<()>, String> {
-        let size = px as f32;
-        if !size.is_finite() || size <= 0.0 {
-            return Err("invalid root font size".into());
+        let mut sample = self.engine.viewport_sample();
+        sample.font = px as f32;
+        let before = self.root_font_size();
+        match self.engine.resize_with_sample(sample) {
+            Verdict::Accepted => self.refresh(),
+            Verdict::Idle => return Ok(None),
+            verdict => return Err(format!("root font refused: {verdict:?}")),
         }
-        if size == self.root_font_size {
-            return Ok(None);
-        }
-        self.kernel.set_root_font_size(size)?;
-        self.root_font_size = size;
-        Ok(Some(()))
+        Ok((self.root_font_size() != before).then_some(()))
     }
 
     pub fn set_display_scale(&mut self, scale: f64) -> Result<Option<()>, String> {
@@ -913,25 +924,32 @@ impl<D: DataSource> Runner<D> {
         let _ = self.engine.resize(EngineViewport {
             width: width as f32,
             height: height as f32,
-            font: self.root_font_size,
+            font: self.engine.viewport_sample().font,
         });
         self.refresh();
         Ok(Some(()))
+    }
+
+    fn apply_preferences(engine: &mut CoreEngine, prefs: Preferences) -> Result<Verdict, String> {
+        let mut sample = engine.viewport_sample();
+        sample.preferences = prefs.bits();
+        match engine.resize_with_sample(sample) {
+            verdict @ (Verdict::Accepted | Verdict::Idle) => Ok(verdict),
+            verdict => Err(format!("preferences refused: {verdict:?}")),
+        }
     }
 
     pub fn set_preferences(&mut self, prefs: Preferences) -> Result<Option<CommitReceipt>, String> {
         if self.viewport.preferences == prefs {
             return Ok(None);
         }
-        let mut sample = self.engine.viewport_sample();
-        sample.preferences = prefs.bits();
-        match self.engine.resize_with_sample(sample) {
-            Verdict::Accepted => self.refresh(),
-            Verdict::Idle => {}
-            verdict => return Err(format!("preferences refused: {verdict:?}")),
-        }
+        let verdict = Self::apply_preferences(&mut self.engine, prefs)?;
         self.viewport.preferences = prefs;
-        self.kernel.set_bold_text(prefs.bold_text);
+        if verdict == Verdict::Accepted {
+            self.refresh();
+        } else {
+            self.kernel.set_bold_text(prefs.bold_text);
+        }
         Ok(Some(CommitReceipt {
             epoch: self.engine.turns(0).len() as u64 + 1,
             layout_invalidated: true,
@@ -1069,15 +1087,8 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn advance(&mut self, cutoff_ms: f64) -> Result<Vec<()>, String> {
-        let before = self.engine.turns(0).len();
-        let verdict = self.engine.clock_to(cutoff_ms);
-        self.refresh();
-        let after = self.engine.turns(0).len();
-        if verdict == Verdict::Accepted {
-            Ok(vec![(); after.saturating_sub(before)])
-        } else {
-            Err(format!("{verdict:?}"))
-        }
+        let step = self.advance_timed(cutoff_ms);
+        step.error.map_or(Ok(step.receipts), Err)
     }
 
     pub fn land_then(&mut self) -> Result<(), String> {
@@ -1365,35 +1376,55 @@ impl<D: DataSource> Runner<D> {
 pub mod agent {
     use super::{DataSource, Runner, ViewId};
     use exact_kernel_style::PropValue;
+    use exact_plan::{Plan, TypesId, Value};
     use serde_json::{json, Map, Value as Json};
 
+    fn typed(plan: &Plan, ty: TypesId, value: &Value) -> Json {
+        let row = plan.type_(ty);
+        match value {
+            Value::Record(items) => row
+                .fields
+                .iter()
+                .zip(items.iter())
+                .map(|(id, item)| {
+                    let field = plan.field(id);
+                    (plan.str(field.name).to_owned(), typed(plan, field.ty, item))
+                })
+                .collect(),
+            Value::List(items) => items
+                .iter()
+                .map(|v| typed(plan, row.elem.unwrap(), v))
+                .collect(),
+            Value::Option(Some(v)) => typed(plan, row.elem.unwrap(), v),
+            _ => {
+                let mut text = String::new();
+                exact_plan_observe::encode(value, &mut text);
+                serde_json::from_str(&text).unwrap()
+            }
+        }
+    }
+
     pub fn state<D: DataSource>(r: &Runner<D>) -> String {
+        let plan = r.plan();
         let mut slots = Map::new();
-        for s in &r.plan().slots {
-            if s.owner.is_none() {
-                let name = r.plan().str(s.name);
-                if let Some(v) = r.slot(name) {
-                    let mut text = String::new();
-                    exact_plan_observe::encode(v, &mut text);
-                    slots.insert(
-                        name.to_owned(),
-                        serde_json::from_str(&text).unwrap_or(Json::String(text)),
-                    );
-                }
+        for s in plan.slots.iter().filter(|s| s.owner.is_none()) {
+            let name = plan.str(s.name);
+            if let Some(v) = r.slot(name) {
+                slots.insert(name.to_owned(), typed(plan, s.ty, v));
             }
         }
         let mut derives = Map::new();
-        for d in &r.plan().derives {
-            if d.owner.is_none() {
-                let name = r.plan().str(d.name);
-                if let Some(v) = r.derive(name) {
-                    let mut text = String::new();
-                    exact_plan_observe::encode(v, &mut text);
-                    derives.insert(
-                        name.to_owned(),
-                        serde_json::from_str(&text).unwrap_or(Json::String(text)),
-                    );
-                }
+        for d in plan.derives.iter().filter(|d| d.owner.is_none()) {
+            let name = plan.str(d.name);
+            if let Some(v) = r.derive(name) {
+                derives.insert(name.to_owned(), typed(plan, d.ty, v));
+            }
+        }
+        let mut resources = Map::new();
+        for row in &plan.resources {
+            let name = plan.str(row.name);
+            if let Some(v) = r.resource(name) {
+                resources.insert(name.to_owned(), typed(plan, row.ty, v));
             }
         }
         let head = r.head();
@@ -1401,7 +1432,8 @@ pub mod agent {
         for (name, value) in head.fields() {
             fields[name] = json!(value);
         }
-        json!({ "slots": slots, "derives": derives, "head": fields }).to_string()
+        json!({ "slots": slots, "derives": derives, "resources": resources, "head": fields })
+            .to_string()
     }
 
     pub fn tree<D: DataSource>(r: &Runner<D>) -> String {

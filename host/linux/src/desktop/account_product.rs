@@ -90,6 +90,7 @@ fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
     if system {
         verify_install(&app.id, &record.auth)?;
     }
+    let transport = package_api::Transport::for_issuer(&record.auth.issuer)?;
     let namespace = record.namespace(&app.id, system, &path)?;
     let Some(api::Payload::Account(record)) = app.payload else {
         unreachable!()
@@ -109,13 +110,25 @@ fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
             silent: Duration::from_secs(10),
         };
         let open = move || {
-            let journal = Arc::new(Mutex::new(Vec::new()));
-            let store =
-                LinuxStore::open(&root, &namespace, journal.clone()).map_err(|e| e.to_string())?;
-            if !journal.lock().unwrap().is_empty() {
-                eprintln!("Using private 0600 credential files for this account application.");
-            }
-            Ok(SharedStore::new(store))
+            let store = match transport {
+                package_api::Transport::Https => LinuxStore::open_service(&root, &namespace),
+                package_api::Transport::Loopback => {
+                    let journal = Arc::new(Mutex::new(Vec::new()));
+                    let store = LinuxStore::open(&root, &namespace, journal.clone());
+                    if !journal.lock().unwrap().is_empty() {
+                        eprintln!(
+                            "Using private 0600 credential files for this account application."
+                        );
+                    }
+                    store
+                }
+            };
+            store.map(SharedStore::new).map_err(|error| match error {
+                exact_secrets::SecretError::Unavailable(_) => {
+                    "Start your desktop keyring service, then reopen this app.".into()
+                }
+                other => other.to_string(),
+            })
         };
         present(
             config,

@@ -10,7 +10,7 @@ pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
 /// Delivery hooks for an app with `delivery.json`. They outrank the session view's private
-/// generic fallbacks: a launch the host refuses runs the embedded plan (LLP 1172.014 E5).
+/// generic fallbacks so the host can recover a refused launch (LLP 1172.014 E4).
 const DELIVERY_HOOKS: &str = "\
 func prepareScreenDeliveryPlan(_ screen: ScreenController) -> Data? {
   if DeliveryHost.attached(to: screen) == nil { DeliveryHost.attach(DeliveryHost.launchBundled(), to: screen) }
@@ -384,37 +384,27 @@ impl SwiftHooks {
 
     pub(super) fn emit(&self, out: &mut String) {
         self.emit_scroll_links(out);
-        let base = if self.scroll_touch {
+        let universal = self.resident || self.development;
+        let mut scroll = if self.scroll_touch {
             "SceneTapScroll"
         } else {
             "UIScrollView"
         };
-        let base = if self.scroll && self.viewport {
-            let _ = writeln!(out, "typealias ViewportScrollBase = {base}");
-            "ViewportScroll"
-        } else {
-            base
-        };
-        let base = if self.scroll
-            && !self.canvas
-            && (self.owner.scroll_geometry || self.resident || self.development)
-        {
-            let _ = writeln!(out, "typealias GeometryScrollBase = {base}");
+        if self.scroll && self.viewport {
+            let _ = writeln!(out, "typealias ViewportScrollBase = {scroll}");
+            scroll = "ViewportScroll";
+        }
+        if self.scroll && !self.canvas && (self.owner.scroll_geometry || universal) {
+            let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
-            "GeometryScroll"
-        } else {
-            base
-        };
-        let _ = writeln!(out, "typealias ReportingScrollBase = {base}");
-        let scroll = if self.row_recycle
-            && (self.owner.scroll_completion || self.development || self.resident)
-        {
-            "CompletionScroll"
+            scroll = "GeometryScroll";
+        }
+        let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
+        if self.row_recycle && (self.owner.scroll_completion || universal) {
+            scroll = "CompletionScroll";
         } else if self.row_recycle && self.owner.scroll_changes {
-            "ReportingScroll"
-        } else {
-            base
-        };
+            scroll = "ReportingScroll";
+        }
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
@@ -1147,6 +1137,13 @@ impl SwiftHooks {
             );
         }
         // Without delivery the session view's private generic fallbacks compile to nothing.
+        if self.delivery == DeliveryHooks::View
+            && !self.canvas
+            && !self.resident
+            && !self.worker_engine
+        {
+            out.push_str(include_str!("../../../delivery/swift/SessionCheck.swift"));
+        }
         let shared_delivery =
             self.window_host && self.in_app_abi && self.delivery == DeliveryHooks::View;
         if self.delivery != DeliveryHooks::None && !shared_delivery {

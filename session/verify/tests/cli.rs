@@ -231,6 +231,82 @@ test "a later edit cannot hide a save":
     assert_eq!(props[2]["counterexample"]["inputs"], rows[2]["inputs"]);
 }
 
+#[test]
+fn seeded_fetch_headers_follow_the_last_matching_release() {
+    let app = Copy::of("tests/apps/unnamed", "fetch-headers");
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"type Receipt = { saved: bool }
+source save(value: string) -> Receipt:
+  url "https://example.org/items"
+  method "POST"
+  header "Authorization" "Bearer synthetic-test-value"
+  body json
+source load() -> Receipt:
+  url "https://example.org/other"
+
+component App:
+  resource other = load() as shape Receipt else empty()
+  mutation saved as shape Receipt
+  action store:
+    send saved = save("Tea")
+  view:
+    button "Save" press=store testId="save"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "Save":
+  answer fetch "https://example.org/items" with 200 {"saved": true}
+  tap "save"
+  expect fetch "https://example.org/items" has header "Content-Type"
+  expect request POST "https://example.org/items" {"value":"Tea"}
+  expect fetch "https://example.org/items" has header "aUtHoRiZaTiOn"
+  expect fetch "https://example.org/items" times == 1
+test "a response header cannot satisfy a request check":
+  answer fetch "https://example.org/items" with 200 header "X-Missing" "yes" {"saved": true}
+  tap "save"
+  expect fetch "https://example.org/items" has header "X-Missing"
+test "only the POST carries the header":
+  before data
+  tap "save"
+  expect fetch "https://example.org/other" has header "Authorization"
+test "reload releases a new GET":
+  before data
+  tap "save"
+  expect fetch "https://example.org/" has header "content-TYPE"
+  reload
+  expect fetch "https://example.org/" method POST has header "Authorization"
+  expect fetch "https://example.org/" has header "Content-Type"
+test "no POST in this test":
+  before data
+  expect fetch "https://example.org/" method POST has header "Authorization"
+"#,
+    )
+    .unwrap();
+    let tested = run_any(&app.0, &["test"]);
+    let verified = run(&app.0, &["verify", "--depth", "0"]);
+    for output in [&tested, &verified] {
+        assert!(!output.to_string().contains("synthetic-test-value"));
+    }
+    let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
+    let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
+    assert_eq!((rows.len(), props.len()), (5, 5));
+    assert_eq!(rows[0]["failures"], serde_json::json!([]));
+    assert_eq!(props[0]["verdict"], "held", "{props:?}");
+    for (i, reason) in [
+        (1, r#"last fetch "https://example.org/items" missing header "X-Missing""#),
+        (2, r#"last fetch "https://example.org/other" missing header "Authorization""#),
+        (3, r#"last fetch "https://example.org/" missing header "Content-Type""#),
+        (4, r#"no matching fetch "https://example.org/" method POST"#),
+    ] {
+        assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
+        assert_eq!(props[i]["verdict"], "false");
+        assert_eq!(props[i]["detail"], reason);
+    }
+}
+
 /// An unconditional save releases a PATCH even though the field still looks empty.
 #[test]
 fn seeded_notes_save_reports_the_wire_body_and_replays_the_two_inputs() {
