@@ -7,6 +7,8 @@ use exact_image_api::ImageSize;
 pub(super) struct Surface<'a> {
     pub view: View<'a>,
     pub media: Option<&'a crate::host::Media>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub modal_serial: u64,
     pub nav: &'a Navigation,
     pub engine: &'a CoreEngine,
     pub presented: Option<&'a Painted>,
@@ -76,9 +78,7 @@ pub(super) trait Backend {
     }
     fn settle(&mut self) -> Result<(), String>;
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, _: u32, _: &str) -> Result<bool, String> {
-        Ok(false)
-    }
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
     #[cfg(feature = "origin")]
     fn take_change(&mut self, _: Target, _: u64) -> Option<String> {
         None
@@ -155,6 +155,8 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
     fn surface(&self) -> Surface<'_> {
         Surface {
             view: self.view(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            modal_serial: 0,
             media: self.media.as_deref(),
             nav: &self.navigation,
             engine: self.engine(),
@@ -196,8 +198,8 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         self.advance_height(ms)
     }
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, node: u32, wire: &str) -> Result<bool, String> {
-        let delivered = self.engine.pick_files(node, wire)?;
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let delivered = self.engine.pick_files(target.node, wire)?;
         if delivered {
             self.settle()?;
         }

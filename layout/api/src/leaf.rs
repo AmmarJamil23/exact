@@ -582,31 +582,16 @@ pub fn measure_leaf_cached(
     known: [Option<U>; 2],
     leaf_memos: &mut crate::pages::Pages<crate::fragment::LeafMemo>,
 ) -> Option<(U, U, U, Option<U>)> {
-    use crate::fragment::NO_LEAF_UNIT;
     let epoch = tree.epoch(node);
     if let Some(memo) = leaf_memos.get(&node) {
         if memo.epoch == epoch && memo.env == env {
-            match known[0] {
-                None => {
-                    if memo.min_w != NO_LEAF_UNIT
-                        && baseline_safe(memo.nat_baseline, memo.nat_block_cap, known[1])
-                    {
-                        let bl = (memo.nat_baseline != NO_LEAF_UNIT)
-                            .then(|| U::from_raw(memo.nat_baseline));
-                        return Some((
-                            U::from_raw(memo.min_w),
-                            U::from_raw(memo.max_w),
-                            U::from_raw(memo.nat_h),
-                            bl,
-                        ));
-                    }
-                }
-                Some(w) => {
-                    if let Some((h, bl)) = memo_definite_hit(memo, w, known[1]) {
-                        let bl = (bl != NO_LEAF_UNIT).then(|| U::from_raw(bl));
-                        return Some((w, w, U::from_raw(h), bl));
-                    }
-                }
+            if let Some(hit) = lookup_memo(memo, known, false) {
+                return Some((
+                    hit.contributions[0].min_content,
+                    hit.contributions[0].max_content,
+                    hit.contributions[1].max_content,
+                    hit.baseline,
+                ));
             }
         }
     }
@@ -629,15 +614,12 @@ pub fn measure_leaf_cached(
         &m,
         known[0].and_then(|_| src.width_invariant_from()),
     );
-    match known[0] {
-        None => Some((
-            m.contributions[0].min_content,
-            m.contributions[0].max_content,
-            m.contributions[1].max_content,
-            m.baseline,
-        )),
-        Some(w) => Some((w, w, m.contributions[1].max_content, m.baseline)),
-    }
+    Some((
+        known[0].unwrap_or(m.contributions[0].min_content),
+        known[0].unwrap_or(m.contributions[0].max_content),
+        m.contributions[1].max_content,
+        m.baseline,
+    ))
 }
 
 #[inline(never)]

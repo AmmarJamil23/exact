@@ -353,3 +353,217 @@ fn seeded_installed_pixels_reach_the_window_in_native_order() {
         assert!(matches!(cache.current[path], State::Failed));
     }
 }
+
+#[test]
+fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir(&assets).unwrap();
+    for (n, name) in ["a", "b", "c", "d"].iter().enumerate() {
+        let file = std::fs::File::create(assets.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, 512, 512);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels: Vec<u8> = (0..512 * 512)
+            .flat_map(|i| [i as u8, (i / 13) as u8, n as u8, (i / 37) as u8])
+            .collect();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+    }
+    let plan = contract::compile(
+        r#"component App:
+  state on = false
+  view:
+    column:
+      image "assets/a.png" width=96 height=96
+      image "assets/b.png" width=(on ? 88 : 96) height=96
+      image "assets/c.png" width=129 height=129
+      if on:
+        image "assets/d.png" width=96 height=96
+"#,
+    )
+    .unwrap();
+    let mut app = api::describe(dir.path(), &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    let open = |scale| {
+        let (app, plan) = api::open_window::<false, false>(&bytes).unwrap();
+        Opening::prepare(app.images, &plan, scale)
+    };
+    assert!(open(2).items.is_empty());
+    assert!(Opening::prepare(app.images.clone(), &plan, 1)
+        .items
+        .is_empty());
+    let fixed = contract::compile(
+        r#"component App:
+  state on = false
+  action change:
+    on = !on
+  view:
+    column:
+      button "Change" press=change testId="change"
+      column display=(on ? "none" : "flex"):
+        image "assets/a.png" width=96 height=96
+      image "assets/b.png" width=(on ? 192 : 96) height=96
+      image (on ? "assets/c.png" : "assets/d.png") width=96 height=96
+"#,
+    )
+    .unwrap();
+    let fixed_bytes = api::encode(&app, &fixed).unwrap();
+    for scale in [1, 2] {
+        let (app, plan) = api::open_window::<false, false>(&fixed_bytes).unwrap();
+        let opening = Opening::prepare(app.images, &plan, scale);
+        let mut cache = Cache::new(opening, mpsc::channel().0);
+        let mut host: crate::Host =
+            crate::Host::boot_product(plan, "/", (), (), (360, 480), api::desktop_links()).unwrap();
+        for active in [false, true, false] {
+            host.frame().unwrap();
+            let rows = host.engine.image_and_vector_rows().unwrap().0;
+            let (_, sizes) = cache.resolve(&(), host.snapshot(), &rows, 16.);
+            assert_eq!(sizes.len(), 3);
+            let changing = if active {
+                "assets/c.png"
+            } else {
+                "assets/d.png"
+            };
+            assert!(sizes.iter().any(|size| size.source == changing));
+            for path in ["assets/a.png", "assets/b.png"] {
+                assert_eq!(
+                    cache.inputs.files.contains_key(path),
+                    cfg!(feature = "commands")
+                );
+            }
+            for path in ["assets/c.png", "assets/d.png"] {
+                assert!(cache.inputs.files.contains_key(path));
+            }
+            host.press(host.find("change").unwrap()).unwrap();
+        }
+    }
+    let original_bytes = app.images.files.remove("assets/a.png").unwrap();
+    for size in [96, 88] {
+        let opening = open(1);
+        assert_eq!(opening.items.len(), 1);
+        let mut cache = Cache::new(opening, mpsc::channel().0);
+        let path = "assets/a.png";
+        cache.start(&(), path);
+        assert!(cache.prepared.is_empty());
+        assert!(cache.inputs.files.contains_key(path));
+        let State::Ready(Asset::Pixels(prepared)) = &cache.current[path] else {
+            panic!("missing checked image");
+        };
+        let source = Sources::default().for_image(prepared);
+        let preview = source.preview.take().unwrap();
+        assert_eq!((preview.width(), preview.height()), (96, 96));
+        let first = preview.to_raw_none();
+        source.preview.set(Some(preview));
+        let paint = |image: &Decoded, pattern: &Pattern, n| {
+            let mut target = cairo::ImageSurface::create(cairo::Format::ARgb32, n, n).unwrap();
+            let cr = cairo::Context::new(&target).unwrap();
+            let bounds = [0., 0., n as f64, n as f64];
+            if !image.thumbnail(pattern, &cr, (n, n), bounds) {
+                cr.scale(n as f64 / 512., n as f64 / 512.);
+                image.paint(&cr, pattern).unwrap();
+            }
+            drop(cr);
+            let pixels = target.data().unwrap().to_vec();
+            pixels
+        };
+        let reference = Decoded::new(api::png(&original_bytes).unwrap());
+        let original = Sources::default().for_image(&reference);
+        for n in [size, 192] {
+            assert_eq!(paint(prepared, &source, n), paint(&reference, &original, n));
+        }
+        let small = source.small.get().unwrap().as_ref().unwrap();
+        assert_eq!(small.width(), size);
+        if size == 96 {
+            assert_eq!(first, small.to_raw_none());
+        }
+        assert!(source.preview.take().is_none());
+    }
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_ignore_retired_decodes_even_for_reused_handles() {
+    let (send, _events) = std::sync::mpsc::channel();
+    let mut cache = Cache::new(api::Images::default(), send);
+    let url = "app:/tmp/picked/test/0".to_string();
+    cache.current.insert(url.clone(), State::Pending(1));
+    cache.displayed.insert((1, 0), url.clone());
+    cache.pending = 1;
+    cache.serial = 1;
+    cache.revoke();
+    assert_eq!(cache.serial, 1);
+    assert!(cache.displayed.is_empty());
+    assert!(cache.current.is_empty());
+    cache.start(&(), &url);
+    assert!(matches!(cache.current[&url], State::Failed));
+    cache.current.insert(url.clone(), State::Pending(2));
+    cache.pending += 1;
+    cache.finish(url.clone(), 1, None);
+    assert_eq!(cache.pending, 1);
+    assert!(matches!(cache.current[&url], State::Pending(2)));
+    cache.finish(url.clone(), 2, None);
+    assert_eq!(cache.pending, 0);
+    assert!(matches!(cache.current[&url], State::Failed));
+}
+
+#[cfg(all(feature = "account", feature = "commands"))]
+impl Photo {
+    pub(in crate::desktop) fn ready(&self) -> bool {
+        self.asset.is_some()
+    }
+}
+
+#[test]
+fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
+    use png::ColorType::{Rgb, Rgba};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    let paths = ["assets/opaque.png", "assets/alpha.png"];
+    let samples = [[17, 31, 89, 255], [200, 0, 100, 128]];
+    for (i, path) in paths.iter().enumerate() {
+        let file = std::fs::File::create(dir.path().join(path)).unwrap();
+        let mut encoder = png::Encoder::new(file, 512, 512);
+        encoder.set_color([Rgb, Rgba][i]);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&samples[i][..3 + i].repeat(512 * 512))
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      image "assets/opaque.png" width=96 height=96
+      image "assets/alpha.png" width=96 height=96
+"#,
+    )
+    .unwrap();
+    let app = api::describe(dir.path(), &plan, false).unwrap();
+    let bytes = api::encode(&app, &plan).unwrap();
+    let (app, _) = api::open_window::<false, false>(&bytes).unwrap();
+    let mut images = app.images;
+    for (i, path) in paths.iter().enumerate() {
+        let mut copy = images.clone();
+        assert!(copy.take_initial(path).unwrap().rgba == samples[i].repeat(512 * 512));
+        let mut changed = images.clone();
+        changed.files.get_mut(*path).unwrap()[34] ^= 1;
+        assert!(changed.take_initial_pixels(path, None, prepare).is_none());
+        assert!(images
+            .take_initial_pixels(path, Some((256, 256)), prepare)
+            .is_none());
+        let mut converted = false;
+        let (w, h, data) = images
+            .take_initial_pixels(path, Some((96, 96)), |rgba| {
+                converted = true;
+                prepare(rgba)
+            })
+            .unwrap();
+        assert_eq!(converted, i == 1, "only rows with alpha need conversion");
+        assert_eq!((w, h), (512, 512));
+        let expected = [0xff111f59u32, 0x80640032][i].to_ne_bytes();
+        assert!(data == expected.repeat(512 * 512));
+        assert!(images.take_initial(path).is_none());
+    }
+}
