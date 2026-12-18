@@ -774,10 +774,7 @@ fn build_at(
         selected_inputs = if canvas {
             None
         } else if reloadable {
-            Some(captured_inputs::CapturedInputs {
-                clock: true,
-                shown: true,
-            })
+            Some(captured_inputs::CapturedInputs::CLOCK_SHOWN)
         } else {
             captured_inputs::CapturedInputs::for_plan(
                 &plan,

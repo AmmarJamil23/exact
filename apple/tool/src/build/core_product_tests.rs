@@ -291,10 +291,7 @@ fn core_image_shims_wire_real_image_sizes_entry_for_plain_and_captured_sessions(
         assert!(plain_r.contains("let exact_images_sizes = exact_session_image_sizes\n"));
 
         let (mut cap_h, mut cap_r) = (header.clone(), registry.clone());
-        let captured = Some(captured_inputs::CapturedInputs {
-            clock: true,
-            shown: true,
-        });
+        let captured = Some(captured_inputs::CapturedInputs::CLOCK_SHOWN);
         selected.emit_image_sizes(true, captured, false, &mut cap_h, &mut cap_r);
         assert!(cap_h.contains("bool exact_clock_shown_image_sizes("));
         assert!(cap_r.contains("let exact_images_sizes = exact_clock_shown_image_sizes\n"));

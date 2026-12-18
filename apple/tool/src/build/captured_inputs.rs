@@ -6,6 +6,7 @@ pub struct CapturedInputs {
     pub shown: bool,
 }
 
+#[derive(Default)]
 pub struct LinkSelection {
     pub native: bool,
     pub reports: bool,
@@ -20,6 +21,11 @@ pub struct LinkSelection {
 }
 
 impl CapturedInputs {
+    pub(super) const CLOCK_SHOWN: Self = Self {
+        clock: true,
+        shown: true,
+    };
+
     pub fn for_plan(
         plan: &exact_plan::Plan,
         clock: bool,
@@ -97,54 +103,44 @@ impl CapturedInputs {
             worker,
         }: LinkSelection,
     ) {
-        let mut emit = |selected, name: &str, result: &str, args: &str| {
-            if selected {
-                let override_ = matches!(
-                    name,
-                    "take"
-                        | "free"
-                        | "acknowledge"
-                        | "refuse"
-                        | "press"
-                        | "text"
-                        | "native"
-                        | "run"
-                        | "run_shown"
-                        | "shown_identity"
-                        | "wake"
-                );
-                let mut symbol = format!(
-                    "{}{name}",
-                    if worker {
-                        "exact_worker_"
-                    } else if companion && override_ {
-                        self.image_prefix()
-                    } else {
-                        self.prefix()
-                    }
-                );
-                if companion && !worker && name == "take" {
-                    if accessible {
-                        symbol += "_accessible";
-                    }
-                    if reports {
-                        symbol += "_paired";
-                    }
-                }
-                *header += &format!("{result} {symbol}({args});\n");
-                *swift += &format!("let exact_session_{name} = {symbol}\n");
+        const BYTES_IN: &str = "void *, const uint8_t *, size_t";
+        const SIZE_OUT: &str = "void *, size_t *";
+        const BYTES: &str = "const uint8_t *";
+        const ACK: &str = "void *, const ExactSceneAcknowledgement *";
+        const OWNER_OUT: &str = "void *, size_t *, ExactContentOwnerId *";
+
+        let images = companion && !worker;
+        let mut emit = |selected: bool, name: &str, result: &str, args: &str| {
+            if !selected {
+                return;
             }
+            let prefix = match name {
+                _ if worker => "exact_worker_",
+                "take" | "free" | "acknowledge" | "refuse" | "press" | "text" | "native"
+                | "run" | "run_shown" | "shown_identity" | "wake"
+                    if images =>
+                {
+                    self.image_prefix()
+                }
+                _ => self.prefix(),
+            };
+            let mut symbol = format!("{prefix}{name}");
+            if images && name == "take" {
+                if accessible {
+                    symbol += "_accessible";
+                }
+                if reports {
+                    symbol += "_paired";
+                }
+            }
+            *header += &format!("{result} {symbol}({args});\n");
+            *swift += &format!("let exact_session_{name} = {symbol}\n");
         };
-        emit(true, "open", "bool", "void *, const uint8_t *, size_t");
+        emit(true, "open", "bool", BYTES_IN);
         emit(true, "resize", "bool", "void *, float, float, float");
         emit(true, "back", "bool", "void *");
         emit(true, "dismiss_modal", "bool", "void *, uint64_t, uint32_t");
-        emit(
-            navigation,
-            "set_webpage_origin",
-            "void",
-            "void *, const uint8_t *, size_t",
-        );
+        emit(navigation, "set_webpage_origin", "void", BYTES_IN);
         emit(navigation, "set_dual_screen", "void", "void *, bool");
         emit(
             navigation,
@@ -167,12 +163,7 @@ impl CapturedInputs {
         ] {
             emit(navigation && native, name, "int32_t", args);
         }
-        emit(
-            navigation,
-            "target_id",
-            "const uint8_t *",
-            "void *, size_t *",
-        );
+        emit(navigation, "target_id", BYTES, SIZE_OUT);
         emit(navigation, "sync_auth_fence", "bool", "void *");
         emit(
             navigation,
@@ -180,18 +171,8 @@ impl CapturedInputs {
             "uint32_t",
             "void *, const uint8_t **, size_t *, const uint8_t **, size_t *, bool *, uint64_t *",
         );
-        emit(
-            navigation,
-            "export_nav",
-            "const uint8_t *",
-            "void *, size_t *",
-        );
-        emit(
-            navigation,
-            "restore_nav",
-            "bool",
-            "void *, const uint8_t *, size_t",
-        );
+        emit(navigation, "export_nav", BYTES, SIZE_OUT);
+        emit(navigation, "restore_nav", "bool", BYTES_IN);
         emit(
             core_in_app && !styled,
             "create_in_app",
@@ -207,34 +188,19 @@ impl CapturedInputs {
         emit(true, "run", "bool", "void *");
         emit(true, "take", "void *", "void *");
         emit(true, "free", "void", "void *");
-        emit(true, "error", "const uint8_t *", "void *, size_t *");
-        emit(true, "url", "const uint8_t *", "void *, size_t *");
-        emit(
-            true,
-            "acknowledge",
-            "bool",
-            "void *, const ExactSceneAcknowledgement *",
-        );
-        emit(
-            true,
-            "refuse",
-            "bool",
-            "void *, const ExactSceneAcknowledgement *",
-        );
+        emit(true, "error", BYTES, SIZE_OUT);
+        emit(true, "url", BYTES, SIZE_OUT);
+        emit(true, "acknowledge", "bool", ACK);
+        emit(true, "refuse", "bool", ACK);
         emit(
             inspect || development,
             "drive",
-            "const uint8_t *",
+            BYTES,
             "void *, const uint8_t *, size_t, size_t *",
         );
         emit(inspect || development, "keep_turns", "void", "void *");
-        emit(true, "fixtures", "bool", "void *, const uint8_t *, size_t");
-        emit(
-            development,
-            "development_sites",
-            "bool",
-            "void *, const uint8_t *, size_t",
-        );
+        emit(true, "fixtures", "bool", BYTES_IN);
+        emit(development, "development_sites", "bool", BYTES_IN);
         emit(
             reports,
             "scrolled",
@@ -301,18 +267,8 @@ impl CapturedInputs {
             "size_t",
             "void *, ExactColumnRect *, size_t",
         );
-        emit(
-            native,
-            "next_view_geometry",
-            "uint8_t",
-            "void *, size_t *, ExactContentOwnerId *",
-        );
-        emit(
-            native,
-            "next_scroll_geometry",
-            "bool",
-            "void *, size_t *, ExactContentOwnerId *",
-        );
+        emit(native, "next_view_geometry", "uint8_t", OWNER_OUT);
+        emit(native, "next_scroll_geometry", "bool", OWNER_OUT);
         for (name, output) in [
             ("scroll_terms", "ExactScrollTerms"),
             ("scroll_padding", "ExactSafeAreaInsets"),
@@ -433,6 +389,20 @@ impl DialogEntries {
     }
 }
 
+#[cfg(test)]
+fn links(inputs: CapturedInputs, selection: LinkSelection) -> (String, String) {
+    let (mut header, mut swift) = (String::new(), String::new());
+    inputs.emit(&mut header, &mut swift, selection);
+    (header, swift)
+}
+
+#[cfg(test)]
+fn field_links(entries: FieldEntries) -> (String, String, Vec<PathBuf>) {
+    let (mut header, mut swift, mut sources) = (String::new(), String::new(), Vec::new());
+    emit_field_entries(&mut sources, &mut header, &mut swift, entries);
+    (header, swift, sources)
+}
+
 #[test]
 fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
     let plan = contract::compile(
@@ -447,10 +417,7 @@ fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
 
 #[test]
 fn image_take_selects_paired_only_when_reports_selected() {
-    let inputs = CapturedInputs {
-        clock: true,
-        shown: true,
-    };
+    let inputs = CapturedInputs::CLOCK_SHOWN;
     for (reports, accessible, expected) in [
         (false, false, "exact_images_clock_shown_take"),
         (false, true, "exact_images_clock_shown_take_accessible"),
@@ -461,21 +428,13 @@ fn image_take_selects_paired_only_when_reports_selected() {
             "exact_images_clock_shown_take_accessible_paired",
         ),
     ] {
-        let (mut header, mut swift) = (String::new(), String::new());
-        inputs.emit(
-            &mut header,
-            &mut swift,
+        let (_, swift) = links(
+            inputs,
             LinkSelection {
-                native: false,
                 reports,
-                development: false,
-                inspect: false,
                 companion: true,
                 accessible,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
         );
         assert!(
@@ -559,25 +518,14 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
         let plan = contract::compile(&format!(
             "component App\n  state saved = \"\"\n  action edit\n    {action}\n  view\n    column\n      input id=\"search\" value=saved aria-label=\"Editor\" {attribute}\n      button press=edit\n        text \"Go\"\n"
         )).unwrap();
-        let (mut header, mut swift, mut sources) = (String::new(), String::new(), Vec::new());
-        emit_field_entries(
-            &mut sources,
-            &mut header,
-            &mut swift,
-            FieldEntries {
-                origin: None,
-                canvas: false,
-                selected: CapturedInputs::for_plan(&plan, false, false, false, false),
-                companion: true,
-                submit: false,
-                completion: false,
-                commands: exact_core_link::plan_uses_field_commands(&plan),
-                autofocus: crate::selection::autofocus(&plan),
-                image_queue_probe: false,
-                secure: false,
-                shown: true,
-            },
-        );
+        let (header, swift, sources) = field_links(FieldEntries {
+            selected: CapturedInputs::for_plan(&plan, false, false, false, false),
+            companion: true,
+            commands: exact_core_link::plan_uses_field_commands(&plan),
+            autofocus: crate::selection::autofocus(&plan),
+            shown: true,
+            ..Default::default()
+        });
         let expected = action.starts_with("focus") || action == "blur()";
         assert_eq!(
             sources.iter().any(|p| p.ends_with("FieldAutofocus.swift")),
@@ -617,25 +565,13 @@ fn secure_field_text_links_follow_the_compiled_type() {
                 "component App\n  state revealed = false\n  state saved = \"\"\n  action save(value: string)\n    saved = value\n  view\n    column\n      input type={kind} value=saved change=save aria-label=\"Editor\"\n{content}"
             ))
             .unwrap();
-            let (mut header, mut swift) = (String::new(), String::new());
-            emit_field_entries(
-                &mut Vec::new(),
-                &mut header,
-                &mut swift,
-                FieldEntries {
-                    origin: None,
-                    canvas: false,
-                    selected: CapturedInputs::for_plan(&plan, false, false, false, false),
-                    companion: crate::selection::native(&plan, "Image"),
-                    submit: false,
-                    completion: false,
-                    commands: false,
-                    autofocus: false,
-                    image_queue_probe: false,
-                    secure: crate::selection::secure_field_text(&plan),
-                    shown: true,
-                },
-            );
+            let (header, swift, _) = field_links(FieldEntries {
+                selected: CapturedInputs::for_plan(&plan, false, false, false, false),
+                companion: crate::selection::native(&plan, "Image"),
+                secure: crate::selection::secure_field_text(&plan),
+                shown: true,
+                ..Default::default()
+            });
             assert_eq!(header.contains(symbol), secure, "{kind}: {header}");
             assert_eq!(swift.contains(symbol), secure, "{kind}: {swift}");
         }
@@ -650,25 +586,12 @@ fn secure_field_text_links_follow_the_compiled_type() {
 #[test]
 fn canvas_capture_requires_the_secure_field_and_shown_text() {
     for (secure, shown) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (mut header, mut swift) = (String::new(), String::new());
-        emit_field_entries(
-            &mut Vec::new(),
-            &mut header,
-            &mut swift,
-            FieldEntries {
-                origin: None,
-                canvas: true,
-                selected: None,
-                companion: false,
-                submit: false,
-                completion: false,
-                commands: false,
-                autofocus: false,
-                image_queue_probe: false,
-                secure,
-                shown,
-            },
-        );
+        let (header, swift, _) = field_links(FieldEntries {
+            canvas: true,
+            secure,
+            shown,
+            ..Default::default()
+        });
         let symbol = "exact_canvas_post_text_with_capture";
         assert_eq!(header.contains(symbol), secure && shown);
         assert_eq!(swift.contains(symbol), secure && shown);
@@ -681,6 +604,7 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
     }
 }
 
+#[derive(Default)]
 pub(super) struct FieldEntries {
     /// The view entries' prefix of an origin product, whose session is its origin's view.
     pub origin: Option<&'static str>,
@@ -815,14 +739,9 @@ pub(super) fn emit_field_entries(
     } else {
         *swift += &format!("let exact_session_field_edit_queued = {prefix}field_edit_queued\n");
     }
-    let capture_symbol = (secure && shown).then(|| {
-        if canvas {
-            "exact_canvas_post_text_with_capture".into()
-        } else {
-            format!("{prefix}text_with_capture")
-        }
-    });
-    emit_field_capture(header, swift, shown, capture_symbol, submit);
+    let capture_prefix =
+        (secure && shown).then_some(if canvas { "exact_canvas_post_" } else { prefix });
+    emit_field_capture(header, swift, shown, capture_prefix, submit);
     if completion && !canvas && !companion {
         assert!(shown);
         sources.push(root.join("apple/swift/FieldCompletion.swift"));
@@ -875,14 +794,14 @@ func readFieldCompletion(_ session: UnsafeMutableRawPointer, _ interaction: UInt
     }
 }
 
-fn emit_field_capture(
+pub(super) fn emit_field_capture(
     header: &mut String,
     swift: &mut String,
     shown: bool,
-    symbol: Option<String>,
+    secure_prefix: Option<&str>,
     submit: bool,
 ) {
-    let storage = if symbol.is_some() {
+    let storage = if secure_prefix.is_some() {
         "  var capture = FieldCapture()\n"
     } else {
         ""
@@ -890,7 +809,7 @@ fn emit_field_capture(
     *swift += &format!(
         "struct FieldComposition {{\n  var candidate: String?\n  var atAssignment: String?\n{storage}  var settlementText: String? {{ atAssignment ?? candidate }}\n}}\n"
     );
-    *swift += if symbol.is_some() {
+    *swift += if secure_prefix.is_some() {
         "struct FieldCapture {
   var isSecure = false
   @inline(__always) static func editing(_ field: UITextField, allowed: Bool, marked: Bool) -> Self {
@@ -947,7 +866,7 @@ extension SessionView {
 }
 "
     };
-    emit_unposted_field_capture(swift, symbol.is_some() && submit);
+    emit_unposted_field_capture(swift, secure_prefix.is_some() && submit);
     if !shown {
         return;
     }
@@ -957,7 +876,8 @@ extension SessionView {
   _ capture: FieldCapture, _ queued: UnsafeMutablePointer<Bool>
 ) -> Bool {
 ";
-    if let Some(symbol) = symbol {
+    if let Some(prefix) = secure_prefix {
+        let symbol = format!("{prefix}text_with_capture");
         *header += &format!(
             "bool {symbol}(void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool, bool *);\n"
         );
@@ -1082,10 +1002,7 @@ pub(super) fn check_clock(
 #[test]
 fn compile_clock_check_refuses_divergent_flags_and_archives() {
     let flags = crate::strings(&["-D", "CLOCK", "-D", "CAPTURED_CLOCK"]);
-    let inputs = Some(CapturedInputs {
-        clock: true,
-        shown: true,
-    });
+    let inputs = Some(CapturedInputs::CLOCK_SHOWN);
     assert!(check_clock(true, inputs, "inputs", &flags).is_ok());
     let wrong_swift = check_clock(true, inputs, "inputs", &flags[..2]).unwrap_err();
     assert!(wrong_swift
@@ -1214,15 +1131,9 @@ mod field_observation_selection {
                         LinkSelection {
                             native: crate::selection::native_hints(&plan)
                                 || crate::selection::field_policy(&plan),
-                            reports: false,
                             development,
-                            inspect: false,
                             companion,
-                            accessible: false,
-                            navigation: false,
-                            core_in_app: false,
-                            styled: false,
-                            worker: false,
+                            ..Default::default()
                         },
                     );
                     if companion {
@@ -1236,17 +1147,12 @@ mod field_observation_selection {
                         &mut header,
                         &mut swift,
                         FieldEntries {
-                            origin: None,
-                            canvas: false,
                             selected: Some(selected),
                             companion,
-                            submit: false,
                             completion: crate::selection::field_completion(&plan),
-                            commands: false,
-                            autofocus: false,
-                            image_queue_probe: false,
                             secure: crate::selection::secure_field_text(&plan),
                             shown: selected.shown,
+                            ..Default::default()
                         },
                     );
                     let prefix = if companion {
@@ -1314,11 +1220,8 @@ mod turn_record_selection {
     use super::*;
 
     fn emit(clock: bool, companion: bool, inspect: bool, development: bool) -> (String, String) {
-        let mut header = String::new();
-        let mut swift = String::new();
-        CapturedInputs { clock, shown: true }.emit(
-            &mut header,
-            &mut swift,
+        links(
+            CapturedInputs { clock, shown: true },
             LinkSelection {
                 native: true,
                 reports: companion,
@@ -1326,13 +1229,9 @@ mod turn_record_selection {
                 inspect,
                 companion,
                 accessible: companion,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
+                ..Default::default()
             },
-        );
-        (header, swift)
+        )
     }
 
     fn drive_links((header, swift): &(String, String)) -> (bool, bool) {
@@ -1404,48 +1303,25 @@ mod turn_record_selection {
 
     #[test]
     fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() {
-        let inputs = CapturedInputs {
-            clock: true,
-            shown: true,
+        let inputs = CapturedInputs::CLOCK_SHOWN;
+        let bind = |navigation, styled| {
+            links(
+                inputs,
+                LinkSelection {
+                    native: true,
+                    navigation,
+                    core_in_app: navigation,
+                    styled,
+                    ..Default::default()
+                },
+            )
         };
-        let (mut plain_h, mut plain_s) = (String::new(), String::new());
-        inputs.emit(
-            &mut plain_h,
-            &mut plain_s,
-            LinkSelection {
-                native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: false,
-                core_in_app: false,
-                styled: false,
-                worker: false,
-            },
-        );
+        let (plain_h, plain_s) = bind(false, false);
         assert!(!plain_h.contains("take_window_intent"));
         assert!(!plain_h.contains("update_owner"));
         assert!(!plain_s.contains("exact_session_create_in_app"));
 
-        let (mut nav_h, mut nav_s) = (String::new(), String::new());
-        inputs.emit(
-            &mut nav_h,
-            &mut nav_s,
-            LinkSelection {
-                native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: true,
-                core_in_app: true,
-                styled: false,
-                worker: false,
-            },
-        );
+        let (nav_h, nav_s) = bind(true, false);
         for sym in [
             "exact_session_target_id",
             "exact_session_set_modal_bounds",
@@ -1473,23 +1349,7 @@ mod turn_record_selection {
         assert!(nav_h.contains("exact_clock_shown_create_in_app("));
         assert!(nav_h.contains("exact_clock_shown_take_window_intent("));
 
-        let (mut styled_h, mut styled_s) = (String::new(), String::new());
-        inputs.emit(
-            &mut styled_h,
-            &mut styled_s,
-            LinkSelection {
-                native: true,
-                reports: false,
-                development: false,
-                inspect: false,
-                companion: false,
-                accessible: false,
-                navigation: true,
-                core_in_app: true,
-                styled: true,
-                worker: false,
-            },
-        );
+        let (styled_h, styled_s) = bind(true, true);
         assert!(styled_s.contains("exact_session_create_styled_in_app"));
         assert!(styled_h.contains("exact_clock_shown_create_styled_in_app("));
     }
