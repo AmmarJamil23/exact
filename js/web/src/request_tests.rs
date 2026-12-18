@@ -67,7 +67,13 @@ fn a_fetch_keeps_its_body_range() {
     };
     assert_eq!(request.body_from.as_deref(), Some("app:/data/a.mp4"));
     assert_eq!(request.body_range, Some((5_242_880, 5_242_880)));
-    for wrong in ["[1]", "[-1,2]", "[0,1.5]", r#"{"offset":0,"length":1}"#] {
+    for wrong in [
+        "[9007199254740991,1]",
+        "[1]",
+        "[-1,2]",
+        "[0,1.5]",
+        r#"{"offset":0,"length":1}"#,
+    ] {
         let refused = module.step(&mut store, "feed", key(), turn(wrong).as_bytes());
         assert!(refused.is_err(), "{wrong}");
     }

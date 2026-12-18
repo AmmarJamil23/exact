@@ -154,7 +154,6 @@ impl Machine {
                         scope.as_deref(),
                         &path,
                         size,
-                        true,
                         range.map(|(offset, _)| offset),
                         &cancel,
                     )

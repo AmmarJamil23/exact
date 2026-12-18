@@ -602,8 +602,10 @@ fn an_upload_that_cannot_fit_beside_the_requests_behind_it_is_refused() {
 fn a_file_body_over_64_mib_is_refused_unsent_naming_the_executor() {
     let _turn = one_at_a_time();
     let files = Files::new();
-    let big = std::fs::File::create(files.0.join("tmp/big.mov")).unwrap();
-    big.set_len((64 << 20) + 1).unwrap();
+    use std::io::{Seek, SeekFrom, Write};
+    let mut big = std::fs::File::create(files.0.join("tmp/big.mov")).unwrap();
+    big.seek(SeekFrom::Start(64 << 20)).unwrap();
+    big.write_all(b"abcde").unwrap();
     drop(big);
     let script = Arc::new(Script::default());
     let (core, woke) = core(
@@ -635,6 +637,24 @@ fn a_file_body_over_64_mib_is_refused_unsent_naming_the_executor() {
             "{outcomes:?}"
         );
     }
+    // Only the selected bytes count against the limit, even past the first 64 MiB.
+    let url = "https://a.example.test/";
+    let part = upload(url, "app:/tmp/big.mov", 1 << 20).body_range((64 << 20) + 1, 3);
+    core.run(job(2, part), None).unwrap();
+    script.wait_for(url);
+    let mut exchange = script.take(url);
+    assert_eq!(exchange._request.body.as_ref().unwrap().bytes(), b"bcd");
+    exchange.sink.head(Head {
+        status: 200,
+        headers: Headers::new(),
+        declared_length: None,
+    });
+    exchange.sink.end(Ok(()));
+    drop(exchange);
+    assert!(matches!(
+        collect(&core, &woke, 1)[0],
+        (2, Outcome::Response(_))
+    ));
     eventually(|| bytes(&core) == [0, 0]);
 }
 

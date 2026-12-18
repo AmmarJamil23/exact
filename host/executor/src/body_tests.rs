@@ -309,24 +309,18 @@ fn a_body_range_sends_that_part_of_the_file_and_one_past_its_end_is_refused_unse
             "{ticket}: {outcome:?}"
         );
     }
-    let mut bodies: Vec<_> = sent
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(b, _)| b.clone())
-        .collect();
-    bodies.sort_by_key(|b| b.len() != 131_072 || b[..] != bytes[..131_072]);
-    assert_eq!(bodies.concat().len(), bytes.len());
-    for (offset, length) in parts {
-        let (offset, length) = (offset as usize, length as usize);
-        assert!(
-            bodies
-                .iter()
-                .any(|b| b[..] == bytes[offset..offset + length]),
-            "no part {offset}+{length}"
-        );
+    {
+        let mut bodies = sent.lock().unwrap();
+        assert_eq!(bodies.len(), parts.len());
+        for (offset, length) in parts {
+            let part = &bytes[offset as usize..(offset + length) as usize];
+            assert!(
+                bodies.iter().any(|(body, _)| body == part),
+                "no part {offset}+{length}"
+            );
+        }
+        bodies.clear();
     }
-    sent.lock().unwrap().clear();
     core.run(
         job(4, upload("app:/tmp/video.mp4").body_range(262_144, 37_857)),
         None,

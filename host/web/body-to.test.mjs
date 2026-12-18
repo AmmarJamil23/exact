@@ -1,4 +1,4 @@
-// `fetch(url, {exactBodyTo})` on the web (LLP 1108 D6 R2, 2026-10-26), in a
+// File uploads and downloads on the web (LLP 1108 D6 R2), in a
 // real browser with its own IndexedDB and Web Locks: the wasm host's request
 // (http-body.js) and the JS target's fetch (host/web-js/ts-fetch.js) write a
 // 2xx body into the app's store (storage-fs.js `bodyTarget`), whole or not
@@ -84,6 +84,9 @@ function serve() {
       const own = resolve(ROOT, 'host', js[1], js[2]), file = existsSync(own) ? own : resolve(ROOT, 'host/web', js[2]);
       return new Response(readFileSync(file), { headers: { 'content-type': 'text/javascript' } });
     }
+    if (path === '/part') return request.text().then(body => new Response(body, {
+      headers: { 'x-size': request.headers.get('content-length') },
+    }));
     if (path === '/big') {
       let at = 0;
       return new Response(new ReadableStream({ pull(out) {
@@ -109,6 +112,63 @@ const CHECK = `globalThis.check = async (store, path) => {
   for (let i = 0; i < bytes.length; i++) if (bytes[i] !== ((i * 31 ^ i >> 9) & 255)) return { size: bytes.length, same: false };
   return { size: bytes.length, same: true };
 };`;
+
+test('both web hosts send just the requested bytes and refuse invalid ranges before sending', async () => {
+  const site = serve();
+  const grants = normalized(`net.fetch ${site.origin}\nfs.read app:/data`);
+  site.setGrants(grants);
+  const browser = await suiteBrowser();
+  try {
+    const page = await browser.newPage();
+    await page.goto(site.origin);
+    const out = await page.evaluate(async ({ grants, origin }) => {
+      const { request, streamed } = await import('/web/http-body.js');
+      const { createFileStore, requestBody } = await import('/web/storage-fs.js');
+      const ts = await import('/web-js/ts-fetch.js');
+      const app = 'body-range';
+      ts.files.appId = app;
+      const path = 'app:/data/file', url = origin + '/part';
+      const store = createFileStore(app);
+      try {
+        await store.writeFile(path, new TextEncoder().encode('0123456789'));
+        await store.putBlob('app:/data/picked', new File(['0123456789'], 'picked.bin'));
+      } finally { store.close(); }
+      const host = { grantSet: grants, controllers: new Set(), localAssetURL: u => u, bodyFile: (p, g, range) => requestBody(app, g, p, range) };
+      const put = async (bodyRange, bodyFrom = path) => {
+        const r = await request({ method: 'PUT', url, headers: [], body: '', bodyFrom, bodyRange }, host);
+        return [r.kind, r.status, new TextDecoder().decode(r.body)];
+      };
+      const part = { offset: 2, length: 3 };
+      const options = { method: 'PUT', exactBodyFrom: 'app:/data/picked', exactBodyRange: part };
+      const pending = ts.fetch(url, options);
+      part.offset = 9;
+      const picked = await pending;
+      const refused = await ts.fetch(url, options).then(() => 'sent', e => e.kind);
+      const progress = [];
+      const upload = await streamed({
+        method: 'PUT', url, bodyFrom: path, bodyRange: [7, 3], upload: true, origin: 'app',
+      }, grants, m => {
+        if (m.event === 'exact:progress') progress.push(JSON.parse(m.data));
+      }, new AbortController(), host.bodyFile);
+      return {
+        upload: [upload.status, new TextDecoder().decode(upload.body), progress.at(-1)],
+        picked: [await picked.text(), picked.headers.get('x-size')], refused,
+        sent: [await put([3, 4]), await put([10, 0]), await put(undefined)],
+        invalid: [await put([8, 4]), await put([1]), await put([2 ** 52, 2 ** 52]), await put([1, 2], null)],
+      };
+    }, { grants, origin: site.origin });
+    expect(out.upload).toEqual([200, '789', { loaded: 3, total: 3 }]);
+    expect(out.picked).toEqual(['234', '3']);
+    expect(out.refused).toBe('Refused');
+    expect(out.sent).toEqual([[0, 200, '3456'], [0, 200, ''], [0, 200, '0123456789']]);
+    const shape = 'exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991';
+    expect(out.invalid).toEqual([
+      [2, 0, expect.stringContaining("exactBodyFrom app:/data/file: the range ends at byte 12, past the file's 10")],
+      [2, 0, shape], [2, 0, shape], [2, 0, 'exactBodyRange: a range is of an exactBodyFrom file'],
+    ]);
+    expect(site.seen.filter(p => p === '/part')).toHaveLength(5);
+  } finally { await browser.close(); site.server.stop(true); }
+}, 60_000);
 
 test('the wasm host writes a 2xx body to the app file and reads anything else', async () => {
   const site = serve();

@@ -263,35 +263,29 @@
     if (utf8Length(path) > 4096) return name + ": a path is at most 4096 bytes";
     if (/(^|\/)\.\.?(\/|$)|\0/.test(path.slice(5))) return name + ": an app:/ path has no . or .. segment";
   }
-  // `exactBodyRange: {offset, length}`: the part of the `exactBodyFrom` file
-  // the body is, as `[offset, length]`; undefined when not given; a string
-  // when refused. Both are integers from 0 whose sum JavaScript holds exactly.
-  function bodyRange(init) {
-    var range = init ? init.exactBodyRange : undefined;
+  // Read the pair once so the wire carries the same values the prelude validated.
+  function bodyRange(range, from) {
     if (range === undefined) return undefined;
-    if (init.exactBodyFrom === undefined) return "exactBodyRange: a range is of an exactBodyFrom file";
-    var plain = range !== null && typeof range === "object", offset = plain ? range.offset : undefined, length = plain ? range.length : undefined;
+    if (from === undefined) throw new TypeError("exactBodyRange: a range is of an exactBodyFrom file");
+    var plain = range !== null && typeof range === "object";
+    var offset = plain ? range.offset : undefined, length = plain ? range.length : undefined;
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 ||
       !Number.isSafeInteger(offset + length))
-      return "exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991";
+      throw new TypeError("exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991");
     return [offset, length];
   }
-  function fileRefusal(init, method, url, raw) {
-    var from = init ? init.exactBodyFrom : undefined,
-      to = init ? init.exactBodyTo : undefined,
-      range = bodyRange(init),
-      why;
-    if (typeof range === "string") return range;
+  function fileRefusal(from, to, stream, method, url, raw) {
+    var why;
     if (from !== undefined) {
       if ((why = filePath("exactBodyFrom", from))) return why;
       if (method === "GET" || method === "HEAD") return "fetch: a " + method + " request cannot have a body";
       if (raw != null) return "fetch: a request has one body: body or exactBodyFrom";
-      if (init.exactStream !== undefined && /^wss?:/i.test(String(url)))
+      if (stream !== undefined && /^wss?:/i.test(String(url)))
         return "exactBodyFrom: a WebSocket sends no body";
     }
     if (to !== undefined) {
       if ((why = filePath("exactBodyTo", to))) return why;
-      if (init.exactStream !== undefined) return "exactBodyTo: a stream's body is its messages, not a file";
+      if (stream !== undefined) return "exactBodyTo: a stream's body is its messages, not a file";
       if (method === "HEAD") return "exactBodyTo: a HEAD reply has no body to write";
     }
   }

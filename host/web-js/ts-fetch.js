@@ -39,7 +39,19 @@ function fetchInCall(input, options) {
   if (STREAM_REFUSAL && options?.exactStream !== undefined) return Promise.reject(new TypeError(STREAM_REFUSAL));
   // Its `keepalive` and the body that goes with it, read once and checked now (admission.js `keepaliveOf`).
   let kept;
-  try { kept = fetchTarget.keepaliveOf(input, options); } catch (error) { return Promise.reject(error); }
+  try {
+    kept = fetchTarget.keepaliveOf(input, options);
+    // The caller may reuse a range object for the next part before the file module loads.
+    const range = options?.exactBodyRange;
+    if (range !== undefined) {
+      const exactBodyFrom = options.exactBodyFrom;
+      if (exactBodyFrom === undefined) throw new TypeError('exactBodyRange: a range is of an exactBodyFrom file');
+      const { offset, length } = range !== null && typeof range === 'object' ? range : {};
+      if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || !Number.isSafeInteger(offset + length))
+        throw new TypeError('exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991');
+      options = fileOptions(options, kept, { exactBodyFrom, exactBodyRange: { offset, length } });
+    }
+  } catch (error) { return Promise.reject(error); }
   if (options?.exactLongPoll !== undefined && options.exactStream === undefined)
     return Promise.reject(new TypeError('exactLongPoll asks again for an answer that keeps coming: give exactStream too'));
   const upload = options?.exactUploadProgress; // LLP 1016.000 D10
@@ -130,7 +142,7 @@ function fetchNow(input, options, protocols, wait, seq = 0, kept = undefined) {
       // The request is the one `fetch` was given: what it reads of its options is read now, as a mutation's always is.
       let target, init;
       try {
-        init = options?.exactBodyFrom === undefined && options?.exactBodyTo === undefined ? captured(options, kept) : held(options, kept);
+        init = options?.exactBodyFrom === undefined && options?.exactBodyTo === undefined ? captured(options, kept) : fileOptions(options, kept);
         // A `Request` is copied: its headers can change and its body be read meanwhile. The signal stays the one
         // given, since a copy's is another, whose `AbortSignal.timeout` deadline `signalDeadline` does not know.
         // One whose body was read or is held by a reader cannot be copied. It is a request only when the options
@@ -203,9 +215,12 @@ function captured(options, kept) {
 // What a file's fetch reads of its options when it is called (`fetchOf`), read now: its own fields stay own and
 // the inherited ones inherited, as the check of a file's request tells them apart.
 const INHERITED = ['exactBodyFrom', 'exactBodyRange', 'exactBodyTo', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout', 'cache', 'keepalive'];
-function held(options, kept) {
-  const own = ownWithout(options, kept !== undefined ? ['keepalive'] : []), inherited = {};
+function fileOptions(options, kept, values = {}, skip = []) {
+  const own = ownWithout(options, [...skip, ...Object.keys(values), ...(kept !== undefined ? ['keepalive'] : [])]);
+  Object.assign(own, values);
+  const inherited = {};
   for (const key of [...INHERITED, 'redirect']) {
+    if (skip.includes(key)) continue;
     if (key === 'keepalive' && kept !== undefined) { if (kept !== null) inherited.keepalive = !!kept; continue; }
     if (!Object.hasOwn(own, key)) inherited[key] = options[key];
   }
@@ -227,7 +242,6 @@ export const fetchOrigin = () => {
   return activeCall()?.origin ?? 'app';
 };
 function fetchOf(input, options, call, protocols, wait, seq = 0, kept = undefined) {
-  if (options?.exactBodyRange !== undefined && options?.exactBodyFrom === undefined) return Promise.reject(new TypeError('exactBodyRange: a range is of an exactBodyFrom file'));
   if (options?.exactStream === undefined && options?.exactBodyFrom === undefined && options?.exactBodyTo === undefined) return fetchWith(tsGrantSet, input, options, null, undefined, undefined, fetchOrigin(), false, !!activeCall()?.forced, wait, seq, kept);
   if (options.exactStream !== undefined && options.exactBodyTo !== undefined) return Promise.reject(new TypeError("exactBodyTo: a stream's body is its messages, not a file"));
   let redirect;
@@ -236,13 +250,7 @@ function fetchOf(input, options, call, protocols, wait, seq = 0, kept = undefine
     let init, ms, signal;
     try {
       // Keep inherited validation fields inherited, but take their values now.
-      const own = ownWithout(options, ['redirect', 'exactPreload', 'exactPrefetch', ...(kept !== undefined ? ['keepalive'] : [])]);
-      const inherited = {};
-      for (const key of INHERITED) {
-        if (key === 'keepalive' && kept !== undefined) { if (kept !== null) inherited.keepalive = !!kept; continue; }
-        if (!Object.hasOwn(own, key)) inherited[key] = options[key];
-      }
-      init = Object.assign(Object.create(inherited), own);
+      init = fileOptions(options, kept, {}, ['redirect', 'exactPreload', 'exactPrefetch']);
       ms = init.exactTimeout;
       if (ms !== undefined && (!Number.isInteger(ms) || ms < 1 || ms > 3600000)) throw new TypeError('exactTimeout must be an integer number of milliseconds from 1 to 3600000');
       signal = init.signal !== undefined ? init.signal : typeof Request === 'function' && input instanceof Request ? input.signal : null;

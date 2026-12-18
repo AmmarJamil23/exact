@@ -120,7 +120,8 @@ pub(crate) fn request_from_json(t: &str, body: Option<&[u8]>) -> Result<(Request
             Some(_) => return Err("exactBodyFrom must be an app:/ path".into()),
         },
         // `exactBodyRange`: the part of that file the body is, `[offset, length]`.
-        body_range: body_range(j.get("body_range"))?,
+        body_range: serde_json::from_value(j["body_range"].clone())
+            .map_err(|_| "invalid exactBodyRange")?,
         // `exactBodyTo`: the path alone; the host writes a 2xx body there.
         body_to: match j.get("body_to") {
             None | Some(Json::Null) => None,
@@ -182,6 +183,7 @@ pub(crate) fn request_from_json(t: &str, body: Option<&[u8]>) -> Result<(Request
         .or(request.idle_timeout_refusal())
         .or(request.stream_open_refusal())
         .or(request.keepalive_refusal())
+        .or(request.body_from_refusal())
     {
         Some(why) => Err(why.into()),
         None => match request.listen_refusal() {
@@ -583,21 +585,3 @@ mod tests {
         );
     }
 }
-
-/// `exactBodyRange` as the prelude sends it: `[offset, length]`, two
-/// integers it checked; anything else is the prelude's mistake, refused.
-fn body_range(value: Option<&Json>) -> Result<Option<(u64, u64)>, String> {
-    match value {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Array(pair)) => match pair.as_slice() {
-            [offset, length] => match (offset.as_u64(), length.as_u64()) {
-                (Some(offset), Some(length)) => Ok(Some((offset, length))),
-                _ => Err(RANGE_SHAPE.into()),
-            },
-            _ => Err(RANGE_SHAPE.into()),
-        },
-        Some(_) => Err(RANGE_SHAPE.into()),
-    }
-}
-const RANGE_SHAPE: &str =
-    "exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991";

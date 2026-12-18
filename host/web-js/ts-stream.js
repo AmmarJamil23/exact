@@ -19,7 +19,7 @@ function request(input, init, redirect, protocols) {
   if (independent !== undefined && (!Number.isInteger(independent) || independent <= 0 || independent > 67108864))
     throw new TypeError('exactIndependentHttp.maxResponseBytes must be an integer from 1 to 67108864');
   // `exactBodyFrom` (LLP 1108 D6 R2): read as the stream opens (http-body.js).
-  const bodyFrom = init.exactBodyFrom === undefined ? undefined : init.exactBodyFrom, refusal = bodyFrom === undefined && init.exactBodyRange === undefined ? null : bodyFromRefusal(input, init);
+  const bodyFrom = init.exactBodyFrom === undefined ? undefined : init.exactBodyFrom, refusal = bodyFrom === undefined ? null : bodyFromRefusal(input, init);
   if (refusal) throw new TypeError(refusal);
   const bodyRange = bodyRangeOf(init);
   // The transport takes a complete body, as Hermes's does.

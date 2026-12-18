@@ -708,7 +708,14 @@ async function work(_source:string, args:unknown[], store:Store, storage:Storage
   if (op === "upload-part") {
     const [path, offset, length] = value.split(" ");
     try {
-      const r = await fetch("https://example.test/upload", { method: "PUT", exactBodyFrom: path, exactBodyRange: { offset: Number(offset), length: Number(length) } } as any);
+      // A second read would send the whole file.
+      let reads = 0;
+      const r = await fetch("https://example.test/upload", {
+        method: "PUT", exactBodyFrom: path,
+        get exactBodyRange() {
+          return reads++ ? undefined : { offset: Number(offset), length: Number(length) };
+        }
+      } as any);
       return {text: r.status + " " + await r.text()};
     } catch (e:any) { return {text: e.name + " " + e.kind + " " + e.message}; }
   }

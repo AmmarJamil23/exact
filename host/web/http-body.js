@@ -672,6 +672,7 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
   }
   const keepaliveWhy = keepaliveRefusal(keepaliveBytes ? { ...op, bodyBytes: keepaliveBytes } : op, url);
   if (keepaliveWhy) return failed(2, keepaliveWhy);
+  if (op.bodyRange != null && op.bodyFrom == null) return failed(2, 'exactBodyRange: a range is of an exactBodyFrom file');
   // An upload is an http: or https: request (LLP 1016.000 D10), whatever the scheme otherwise means here.
   if (op.upload && /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:/i.test(url)) return failed(2, /^wss?:/i.test(url) ? 'exactUploadProgress: a WebSocket sends no body' : 'exactUploadProgress: an upload is an http: or https: request');
   const native = url === 'exact-native:';

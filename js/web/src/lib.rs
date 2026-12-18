@@ -524,6 +524,7 @@ impl Module {
                 .long_poll_refusal()
                 .or(request.stream_open_refusal())
                 .or(request.keepalive_refusal())
+                .or(request.body_from_refusal())
             {
                 return Err(unavailable(why));
             }

@@ -51,7 +51,10 @@ test('an exactBodyRange fetch hands its range to the file store, and one without
   globalThis.uploads = [];
   try {
     const { fetch: appFetch } = await import(pathToFileURL(resolve(dir, 'ts-fetch.js')).href);
-    await appFetch('https://x.test/part', { method: 'PUT', exactBodyFrom: 'app:/data/a', exactBodyRange: { offset: 2, length: 3 } });
+    const part = { offset: 2, length: 3 };
+    const sent = appFetch('https://x.test/part', { method: 'PUT', exactBodyFrom: 'app:/data/a', exactBodyRange: part });
+    part.offset = 5;
+    await sent;
     await appFetch('https://x.test/part', { method: 'PUT', exactBodyFrom: 'app:/data/a' });
     // The option reaches no transport: the body is the slice already
     expect(globalThis.uploads).toEqual([['PUT', '234', undefined], ['PUT', '0123456789', undefined]]);
@@ -65,6 +68,17 @@ test('an exactBodyRange fetch hands its range to the file store, and one without
     expect(refused).toEqual(['TypeError: exactBodyRange: a range is of an exactBodyFrom file', shape, shape, shape]);
     expect(globalThis.uploads.length).toBe(2);
   } finally { delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a running upload can only be reused for the same part of the file', async () => {
+  const { requestKey } = await import('../web-js/uploads.js');
+  const key = exactBodyRange => requestKey({ input: 'https://x.test/part',
+    init: { method: 'PUT', exactBodyFrom: 'app:/data/a', exactBodyRange, exactUploadProgress: true } });
+  const first = key({ offset: 0, length: 5 });
+  expect(first).toBe(key({ length: 5, offset: 0 }));
+  expect(first).not.toBe(key({ offset: 5, length: 5 }));
+  expect(first).not.toBe(key({ offset: 0, length: 4 }));
+  expect(first).not.toBe(key(undefined));
 });
 
 test('an exactBodyFrom fetch times out and aborts while its module is loading', async () => {

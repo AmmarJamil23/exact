@@ -16,22 +16,9 @@ const pathRefusal = (name, path) => {
   if (/(^|\/)\.\.?(\/|$)|\0/.test(path.slice(5))) return `${name}: an app:/ path has no . or .. segment`;
   return null;
 };
-// `exactBodyRange: {offset, length}`, as js/src/binary.js `bodyRange` reads it:
-// `[offset, length]`, undefined when not given, or the refusal's words.
-const rangeOf = init => {
-  const range = init.exactBodyRange;
-  if (range === undefined) return undefined;
-  if (init.exactBodyFrom === undefined) return 'exactBodyRange: a range is of an exactBodyFrom file';
-  const { offset, length } = range !== null && typeof range === 'object' ? range : {};
-  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0 || !Number.isSafeInteger(offset + length))
-    return 'exactBodyRange is {offset, length}, two integers from 0 whose sum is at most 9007199254740991';
-  return [offset, length];
-};
-/** The `[offset, length]` a fetch's `exactBodyRange` names, once `bodyFromRefusal` has passed it. */
-export const bodyRangeOf = init => { const range = rangeOf(init); return Array.isArray(range) ? range : undefined; };
+// The range was captured and validated at the call, before this module loaded.
+export const bodyRangeOf = ({ exactBodyRange: range }) => range && [range.offset, range.length];
 export function bodyFromRefusal(input, init) {
-  const range = rangeOf(init);
-  if (typeof range === 'string') return range;
   const path = init.exactBodyFrom, method = methodOf(input, init), refused = pathRefusal('exactBodyFrom', path);
   if (refused) return refused;
   if (method === 'GET' || method === 'HEAD') return `fetch: a ${method} request cannot have a body`;
@@ -64,13 +51,13 @@ function openBodyTarget(path, grantSet, owner) {
 }
 /** In a render: the device's checks of a file body, then the refusal, which never answers (ts-data.js `refuseInRender`). */
 export function refusedFile(input, init, owner) {
-  const from = init.exactBodyFrom !== undefined || init.exactBodyRange !== undefined;
+  const from = init.exactBodyFrom !== undefined;
   const refusal = (from ? bodyFromRefusal(input, init) : null) ?? (init.exactBodyTo !== undefined ? bodyToRefusal(input, init) : null);
   if (refusal) return Promise.reject(new TypeError(refusal));
   return from ? readBodyFile(init.exactBodyFrom, tsGrantSet, owner, bodyRangeOf(init)) : openBodyTarget(init.exactBodyTo, tsGrantSet, owner);
 }
 export async function fromFile(input, init, redirect, started, origin = 'app', armed, forced, wait, seq = 0) {
-  const from = init.exactBodyFrom !== undefined || init.exactBodyRange !== undefined, to = init.exactBodyTo !== undefined;
+  const from = init.exactBodyFrom !== undefined, to = init.exactBodyTo !== undefined;
   const refusal = (from ? bodyFromRefusal(input, init) : null) ?? (to ? bodyToRefusal(input, init) : null);
   if (refusal) throw new TypeError(refusal);
   const ms = init.exactTimeout, rawKeepalive = init.keepalive, rest = ownWithout(init, ['exactBodyFrom', 'exactBodyRange', 'exactBodyTo', 'redirect', 'keepalive', ...(to ? ['exactIndependentHttp'] : [])]);

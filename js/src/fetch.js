@@ -445,7 +445,13 @@
         if ((blob ? blobSize.call(blob) : bytes ? bytes.byteLength : binary.utf8Length(body)) > 65536)
           return optionRefused(new TypeError("keepalive: request body exceeds 64 KiB"));
       }
-      var fileWhy = fileRefusal(init, method, url, raw); // binary.js
+      var bodyRange;
+      try {
+        bodyRange = bodyRangeOf(init ? init.exactBodyRange : undefined, bodyFrom);
+      } catch (e) {
+        return optionRefused(e);
+      }
+      var fileWhy = fileRefusal(bodyFrom, bodyTo, streamOption, method, url, raw);
       if (fileWhy) return optionRefused(new TypeError(fileWhy));
       // LLP 1041 §8.4: an explicit promise about both operation and settlement.
       // Browsers ignore this native scheduling hint; their admission is unchanged.
@@ -586,8 +592,7 @@
         timeout_ms: timeout,
         idle_timeout_ms: idle,
         body_from: bodyFrom,
-        // `exactBodyRange`, checked by `fileRefusal`: `[offset, length]` of that file.
-        body_range: bodyRangeOf(init),
+        body_range: bodyRange,
         body_to: bodyTo,
         redirect: redirect,
         cache: cache,
