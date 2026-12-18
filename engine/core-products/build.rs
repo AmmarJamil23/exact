@@ -122,6 +122,11 @@ fn main() {
             fs::write(output.join(format!("{name}.{variant}.rs")), links).unwrap();
             if variant == "with" {
                 fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
+                if name == "mounted-leading" {
+                    let uikit =
+                        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+                    fs::write(output.join("mounted-leading.uikit.rs"), uikit).unwrap();
+                }
             }
         }
     }

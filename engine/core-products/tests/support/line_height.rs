@@ -59,6 +59,33 @@ fn check<const N: usize>(mut engine: impl Engine, initial: Option<f32>, updates:
 }
 
 #[test]
+fn uikit_line_height_mounts_and_resizes_the_avatar() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/mounted-leading.uikit.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/mounted-leading.plan"
+    )))
+    .unwrap();
+    let ios = || HostInputs {
+        column: StyleColumn::Ios,
+        ..host()
+    };
+    let sizes = [(40., 20.), (40.5, 20.25)];
+    check(CoreEngine::new(&plan, 7, ios()).unwrap(), None, sizes);
+    check(
+        CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, ios(), LINKS.in_column(StyleColumn::Ios))
+        .unwrap(),
+        None,
+        sizes,
+    );
+}
+
+#[test]
 fn pixel_line_height_mounts_without_other_style_tables() {
     const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/mounted-leading.with.rs"));
     const WITHOUT: Links = include!(concat!(env!("OUT_DIR"), "/mounted-leading.without.rs"));
@@ -634,16 +661,16 @@ fn linked_line_height_reads_the_current_column_and_theme() {
         "/metric-leading.plan"
     )))
     .unwrap();
-    fn verify(mut engine: impl Engine) {
+    fn verify(mut engine: impl Engine, base: f32) {
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
         drain_scene(&mut engine, &mut scene);
         let fixed = find(&mut engine, "fixed");
         let height = scene.item(fixed).unwrap().node.height;
-        assert_eq!(height, 48.);
+        assert_eq!(height, 32. + base);
         let spaced = find(&mut engine, "spaced");
         let spacing = scene.item(spaced).unwrap().node.height;
-        assert_eq!(spacing, 16.);
+        assert_eq!(spacing, base);
         let node = find(&mut engine, "go");
         let direct = find(&mut engine, "direct");
         let mounted = find(&mut engine, "mounted");
@@ -656,8 +683,15 @@ fn linked_line_height_reads_the_current_column_and_theme() {
             }
         }
     }
-    verify(CoreEngine::new(&plan, 7, host()).unwrap());
-    verify(product!(plan, LINKS.in_column(StyleColumn::Ios)));
+    for (column, base) in [(StyleColumn::Ios, 16.), (StyleColumn::Mac, 10.)] {
+        let inputs = || HostInputs { column, ..host() };
+        verify(CoreEngine::new(&plan, 7, inputs()).unwrap(), base);
+        verify(
+            CoreEngine::<false, { edits(&LINKS) }, { routes(&LINKS) }, { LINKS.selection() }>::product(
+                &plan, 7, inputs(), LINKS.in_column(column),
+            ).unwrap(), base,
+        );
+    }
     const STALE: Links = Links {
         styles: Some(&exact_core_plan::StyleUnit {
             metric: OLD.styles.unwrap().metric,
@@ -670,5 +704,5 @@ fn linked_line_height_reads_the_current_column_and_theme() {
         .admit_linked::<false, { LINKS.selection() }>(&plan)
         .unwrap()
         .missing;
-    assert!(!missing.is_empty(), "{missing:?}");
+    assert!(missing.contains_key("style.value-unlinked"), "{missing:?}");
 }
