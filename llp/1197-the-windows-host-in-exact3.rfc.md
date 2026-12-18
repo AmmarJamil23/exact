@@ -592,6 +592,33 @@ the first saved view, if any. Keep an earlier undo group in preference
 to a keystroke. Backspace can then recover the preceding layout if it
 restores the full text.
 
+During a composition, the same spare slot can hold the last candidate
+the field painted. A return to that text can reuse its layout. Keep the
+view from before composition for Undo. Discard the spare view when the
+composition ends if its revision is newer than that starting view.
+
+[Alternate 冬季 and 登記](../host/windows/tests/multiline/reflow/composition.rs)
+in 65,536 UTF-16 units of Latin, Hebrew and Arabic. The original and
+one candidate exactly fill the budget. Returning to とうき requires a
+new layout because the extra unit puts it over. At 8,192 units all
+three candidates can use the spare slot in turn. Repeat after an
+earlier edit. Both Undo steps must restore their original views without
+measuring the paragraph again. Compare text service hits, selection,
+rectangles and pixels, including the removal of the underline.
+
+On Windows 11 x64, replace the last two units of 4,096 copies of
+`Latin עברית كتب ` with 冬季, then 登記. In a 406 × 110 field at
+96 DPI, switch between them 22 more times. Measure from the TSF
+edit request through GDI flush. Compare four pairs of optimized
+processes, with reuse first in the middle two pairs. Omit two
+warmups per process. Across 80 switches per build the median fell
+from 88.88 to 1.25 ms. Median process private commit after the last
+switch rose from 13.8 to 17.5 MiB. After commit and Undo it was
+14.2 and 14.4 MiB respectively. Append Z to the initial paragraph
+and repeat at the same offset. All 80 returns required full layout
+with both builds. These timings exclude input delivery, candidate
+window updates and display refresh.
+
 Typing can start before a paste has a layout. In the
 [mounted form](../host/windows/form/tests/desktop/reflow.rs), paste
 65,536 units of mixed Latin, Hebrew and Arabic. Type W at the end
@@ -1341,6 +1368,16 @@ and from 2,540 to 19 µs for 1,048,576 English units. After the burst,
 the median wait through flush was still 94 and 96 ms respectively.
 These times exclude desktop presentation.
 
+For a [worker reply](../host/windows/editor/tests/shaping/worker.rs),
+accept shared rope identity as proof of equal text. Compare the contents
+of independently stored paragraphs. In both cases check every decoration.
+On Windows 11 x64, matching two requests for 1,048,576 UTF-16 units
+of repeated `Latin עברית كتب ` took 60 µs at p95 by content and under
+0.01 µs by identity. With separate copies it took 75 and 73 µs respectively.
+These are the medians of four paired runs of 100 batches, after four
+warmups. Time only the comparison, with 2,048 calls per batch for
+the identity hit and one otherwise.
+
 When both paragraphs need the worker, the editor asks for the caret
 paragraph first. Until the view is complete, keep one successful
 result for another paragraph from an older revision, up to 131,072
@@ -2018,6 +2055,15 @@ Move the field 190 pixels right and 51 down. Require the frame to follow exactly
 Down changes the candidate, Up restores it and commit closes the frame.
 Allow updates after key release and compare text independently of order.
 
+[Repeat the conversion](../host/windows/tests/japanese.rs) at the start
+of a single-line input containing 512 copies of `Latin עברית كتب `
+(8,192 UTF-16 units). Wait for the layout worker to request a repaint
+when the text is pending. Up must restore the first candidate and its
+TSF glyph rectangle. Press F7 and Enter to commit カ, then undo and
+redo the edit. On Windows 11 x64 at 96 DPI, Up measured the full
+input before candidate reuse. Require zero new layouts on Up, Enter,
+Undo and Redo.
+
 Read the [display attributes](https://learn.microsoft.com/en-us/windows/win32/api/msctf/ns-msctf-tf_displayattribute)
 in [OnEndEdit](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itftexteditsink-onendedit).
 Underline the composition by one pixel and its [target clause](../host/windows/editor/src/tsf/conversion.rs)
@@ -2037,6 +2083,28 @@ Verify the correction on both document sizes, then
 commit past a one-unit limit with the Japanese IME and start another
 composition. Test other input profiles, long paragraphs and
 bidirectional reflow separately.
+
+When composition starts, remember the visible row of the active end
+if the painted selection still matches. Use the same line pitch as the
+accessibility bounds. On rejection, put the active end back on that row.
+If there was no matching view, bring the restored caret into view.
+
+[Select twenty wrapped rows](../host/windows/tests/multiline/reflow/composition.rs)
+in a mixed-direction note. Move the active end down one row and replace
+the selection with 東京. Convert it to a string of 東京🦊 groups over the
+UTF-16 limit. Rejection must preserve the visible ranges, selection
+rectangles, TSF hit, pixels and Redo. Check at 96, 120, 144 and 192 DPI
+and with a layout reply pending at 96 DPI. Without the saved row the
+first visible offset moved from 7,148 to 7,200 at 96 DPI. Using the
+glyph position directly moved the selection one pixel at 120 DPI.
+
+In a single-line field, save the horizontal offset with the matching
+painted selection. On rejection, restore that offset within the usual
+bounds for the text and caret. Repeat the conversion with the last 12
+and 104 characters of a long subject selected backwards. Move the active
+end one character to the right before converting. At 96 DPI the longer
+selection used to move the first visible offset from 688 to 689.
+Check both lengths at all four scales.
 
 On Windows 11, [open the emoji picker](https://support.microsoft.com/en-us/windows/hardware/input-devices/windows-keyboard-tips-and-tricks)
 with Windows + period. [Search for a fox](../host/windows/tests/emoji.rs)
@@ -2672,10 +2740,13 @@ dismissal against the picker window itself.
     above the 16 ms target even before display refresh.
 
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each empty line outside fenced code. Record the shared
-    parser's fence lines and the code lines between them, including
-    empty lines. Each fence ends a group. Each code line has a single
-    style and needs no inline parse. On a replacement entirely inside
+    after each blank line outside fenced code. As in the
+    [block parser](../markdown/src/block.rs), a line containing only
+    Unicode whitespace is blank. Check the same rule when an edit
+    adds or removes a break inside a group. Record the parser's fence
+    lines and the code lines between them, including blank lines.
+    Each fence ends a group. Each code line has a single style and
+    needs no inline parse. On a replacement entirely inside
     code, check the resulting lines for three consecutive backticks
     or tildes. If neither occurs, adjust the index for any split or
     join and keep the surrounding styles. Otherwise recheck from the
@@ -2709,7 +2780,7 @@ dismissal against the picker window itself.
     Neither starts a heading.
   - Recheck a single edited group and shift the remaining breaks if its
     boundaries still hold and it has at most 64 lines. Otherwise start at
-    the preceding empty-line restart and continue until the new breaks
+    the preceding blank line and continue until the new breaks
     agree with the old suffix or the file ends. An unmatched marker can
     require parsing a whole block. A fence can affect the rest of the file.
   - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
@@ -2739,6 +2810,15 @@ dismissal against the picker window itself.
     the entire outline as context, p95 through the GDI flush was
     16.17 ms. With eight lines it was 0.66 ms. The separate 200-edit
     run measured 0.87 ms at p95 and restored the original pixels.
+  - In another 1 MiB document, end each eight-line section with
+    unfinished emphasis and a line of 62 spaces and CRLF. Edit the first
+    emphasized word in the middle section. Without a restart on the
+    indented line, the edit takes all 16,385 lines as context. Require
+    eight lines, one rebuilt layout and the original pixels after
+    restoring the letter. Compare against a full parse when a tab,
+    nonbreaking space or em space separates an opener from a closer.
+    Replacing that whitespace with U+200B or an emoji joins the text.
+    Inside fenced code the blank line keeps the code style.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.
@@ -3564,6 +3644,39 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      paragraphs and the scale from 1 to 2. All 6,240 comparisons
      across five scroll offsets matched pixel for pixel.
 
+     In the [single-paragraph trial](../host/windows/editor/tests/shaping/suffix.rs),
+     check the font and characters once at full layout. Reserve room for
+     4,096 more UTF-16 units and 16 row records. For an edit from the
+     text store, require the same field generation, the next revision,
+     no active composition and a splice in the last row. Search at most
+     16 rows and 4,096 units back, reading one preceding space at the
+     boundary. Check inserted units only until the ending would exceed
+     its size limit. Reject a new layout with more than 16 rows.
+     Update only the ending. Compare the whole prefix when taking
+     a late worker reply.
+
+     On Windows 11 x64, append 44 characters from the same cycle at
+     406 DIPs and 96 DPI. Compare the previous whole-paragraph scan
+     and copy with applying the edit. Reverse order for the middle
+     two of four pairs. Drop four warmups and take the median p95
+     in ms. Include the restart search, layout and row update. Exclude
+     input, drawing and validation. Compare text and rows after each
+     edit and check the last layout of each pair against DirectWrite.
+
+     | Copies of `Latin עברית كتب ` before `draft` | Scan and copy | Apply edit |
+     | ---: | ---: | ---: |
+     | 128 | 0.43 | 0.37 |
+     | 2,048 | 1.26 | 0.36 |
+     | 4,096 | 2.16 | 0.38 |
+     | 8,188 | 3.95 | 0.37 |
+
+     In a separate run, vary the splice within the last row. Include
+     deletions and replacements that leave part of a word on either
+     side. Use widths of 31, 83.5, 144 and 406 DIPs at the four
+     scales. Of 2,131 edits, 25 required full layout. All 2,106
+     restarts matched fresh rows, draws, selection rectangles, point
+     hits and carets.
+
      At 406 DIPs and 96 DPI start with 4,096 copies and `draft`.
      Append 512 units cycling through `Windows בית كتب `, then delete
      them one at a time. In 24 cycles a full rebuild on the 333rd
@@ -3689,12 +3802,30 @@ Windows text uses DirectWrite beneath the kernel's line breaker (`LLP 1172.004` 
      caret and pixels with full layout. All matched, including the
      two edits that took a worker reply.
 
+     On Windows 11 x64 compare a separate UI Automation client's
+     text, selections, line moves, visible ranges and rectangles with
+     full layout. Send 44 single characters and 404 in groups of four.
+     All 145 checks matched as the join moved from 64,960 to 65,334.
+     Select the twentieth row from the end, replace it and undo.
+
+     Through [Windows text services](../host/windows/tests/multiline/reflow/composition.rs),
+     replace the last three characters or twenty wrapped rows in one
+     composition. Check the underline, hit and bounds, undo the edit
+     and compare the redone pixels and selection with the committed
+     view. Use English, Hebrew and Japanese at 96, 120, 144 and 192 DPI.
+
+     In the field trial, interrupt drawing after the earlier rows.
+     Clear the partial drawing, rebuild the full layout and check
+     height and wrap offsets before adopting it. Keeping that layout
+     for later paints reduced rebuilds from 564 to 72 for 72 edits.
+     All 252 scrolled views matched fresh layout.
+
      Keep this path in the trial. [DirectWrite's shaping flag](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_shaping_text_properties)
      covers splitting a glyph request. It does not establish that an
      edit leaves earlier rows unchanged in a different paragraph
-     layout. Before use in the preview, bound the eligibility scan,
-     check live composition and external UI Automation across the
-     join, and recover the full layout on renderer failure.
+     layout. Before use in the preview, establish which earlier rows
+     remain valid across fonts and systems. Check foreground input
+     methods, Narrator, device loss and the memory cost of recovery.
 
    - **Retained memory.** At 572 DIPs and 96 DPI use 1,024 copies of
      the mixed phrase between `東京` and `W`. Change L to Z every

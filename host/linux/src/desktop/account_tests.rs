@@ -5,6 +5,36 @@ use origin::tests::{page, target, wait_for, Pages};
 use std::sync::Mutex;
 
 #[test]
+fn seeded_https_account_rejects_another_profile_without_swallowing_a_refresh() {
+    let reply = |status, body: &str| {
+        profile(
+            Reply::Response {
+                status,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            },
+            "first",
+        )
+    };
+    assert!(matches!(
+        reply(401, ""),
+        Reply::Response { status: 401, .. }
+    ));
+    assert!(matches!(
+        reply(200, r#"{"subject":"first"}"#),
+        Reply::Response { status: 200, .. }
+    ));
+    for body in [
+        r#"{"subject":"other"}"#,
+        r#"{"subject":"first","subject":"other"}"#,
+        "{}",
+        "",
+    ] {
+        assert!(matches!(reply(200, body), Reply::Failed { .. }));
+    }
+}
+
+#[test]
 fn seeded_account_open_observes_close_and_latest_size() {
     let (send, events) = mpsc::channel();
     send.send(Action::End).unwrap();
@@ -36,6 +66,19 @@ fn seeded_account_open_observes_close_and_latest_size() {
 
 fn signed_in(
     source: &str,
+    check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
+) {
+    session(
+        source,
+        #[cfg(feature = "script")]
+        None,
+        check,
+    )
+}
+
+fn session(
+    source: &str,
+    #[cfg(feature = "script")] script: Option<&str>,
     check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
 ) {
     let fixture::Notebook {
@@ -79,6 +122,18 @@ fn signed_in(
         Ok(reply.headers()["Location"].to_str().unwrap().to_owned())
     });
     let store = Arc::new(SharedStore::new(OAuthMemoryStore::new()));
+    #[cfg(feature = "script")]
+    let program = script.map(|source| {
+        use exact_plan::collection::{Admission, CollectionPlan};
+        let plan =
+            CollectionPlan::decode_with_account(&config.envelope, Admission::Open, config.read)
+                .unwrap()
+                .into_plan();
+        let module = exact_js_ibex_compile::compile_module("app.ts", source)
+            .unwrap()
+            .bytes;
+        (plan, module)
+    });
     let worker_store = store.clone();
     let handle = std::thread::spawn(move || {
         let font = text::Font {
@@ -87,7 +142,20 @@ fn signed_in(
             description: "Sans 12".into(),
         };
         let (store, size) = open_at_size(&channels.events, || Ok(worker_store))?.unwrap();
-        run(config, &store, authorize, font, channels, size)
+        #[cfg(feature = "script")]
+        let calls = program
+            .map(|(plan, module)| Calls::open(plan, module))
+            .transpose()?;
+        run(
+            config,
+            &store,
+            authorize,
+            font,
+            channels,
+            size,
+            #[cfg(feature = "script")]
+            calls,
+        )
     });
     let send = |action| input.send(action).unwrap();
     send(Action::Wake);
@@ -114,6 +182,10 @@ fn signed_in(
     assert_ne!(field.visit, sign_in.visit);
     send(Action::Presented(held.receipt.id));
     send(Action::Presented(next.receipt.id));
+    #[cfg(feature = "script")]
+    if script.is_some() {
+        allow.send(()).unwrap();
+    }
     check(&input, &mut pages, next, sign_in.visit, &store);
     send(Action::End);
     handle.join().unwrap().unwrap();
@@ -643,5 +715,40 @@ fn seeded_text_commands_ignore_a_retired_account() {
         };
         assert_eq!(*node, field.node);
         assert_eq!(edit.text, "Oak");
+    });
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn seeded_account_script_restarts_for_the_same_login_and_keeps_the_saved_note() {
+    let source = fixture::NOTES
+        .replace("  action typeDraft", "  resource preview = heading(draft) when signedIn as shape string else empty()\n  action typeDraft")
+        .replace("          input value=draft", "          text preview\n          input value=draft");
+    let module = r#"
+        let previous = "";
+        export function heading(s: string): string {
+            if (s !== "") previous = s;
+            return previous ? "Preview " + previous : "Fresh";
+        }"#;
+    session(&source, Some(module), |input, pages, next, _, _| {
+        let send = |action| input.send(action).unwrap();
+        let field = target(&next, "New note").unwrap();
+        send(Action::Edit(field, 1, "Fir".into()));
+        let preview = wait_for(input, pages, |f| target(f, "Preview Fir").is_some());
+        send(Action::Presented(preview.receipt.id));
+        send(Action::Press(target(&preview, "Add note").unwrap()));
+        let saved = wait_for(input, pages, |f| target(f, "Fir").is_some());
+        send(Action::Presented(saved.receipt.id));
+        send(Action::Press(target(&saved, "Sign out").unwrap()));
+        let outside = wait_for(input, pages, |f| target(f, "Sign in").is_some());
+        assert!(saved.screen.expired());
+        assert!(target(&outside, "Preview Fir").is_none());
+        send(Action::Presented(outside.receipt.id));
+        send(Action::Press(target(&outside, "Sign in").unwrap()));
+        let again = wait_for(input, pages, |f| {
+            target(f, "Fresh").is_some() && target(f, "Profile north").is_some()
+        });
+        assert!(target(&again, "Fir").is_some());
+        assert_ne!(target(&again, "New note").unwrap().visit, field.visit);
     });
 }

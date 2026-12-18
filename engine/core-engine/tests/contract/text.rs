@@ -957,3 +957,25 @@ fn live_border_and_label_commit_together_on_press() {
     }
     assert!(refused.is_empty(), "{refused:?}");
 }
+
+#[test]
+fn timed_progress_publishes_the_fraction_in_the_applied_scene() {
+    let plan = contract::compile("component App\n  view\n    progress start=0 end=2000\n").unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let first = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(first), Verdict::Accepted);
+    assert_eq!(
+        engine.post(exact_engine_api::Event::Clock { by_ms: Some(1000.) }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    received(&mut engine, &mut scene);
+    let bar = scene
+        .row::<exact_scene::Authored>(scene.tables().roots[0])
+        .unwrap()
+        .0;
+    assert_ne!(bar.state & exact_scene::state::VALUED, 0);
+    assert_eq!(bar.value, 500_000);
+}

@@ -32,6 +32,13 @@ pub const EXTENT: &str = "list.extent-range. Reduce the number or height of list
 /// Synthetic view declaration shared by the row wrappers and unmounted spacers.
 pub const VIEW: u32 = u32::MAX;
 
+pub fn scroll_offset(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<f32> {
+    match props.carried()?.get(prop as u16)? {
+        exact_core::scene_delta::columns::Value::Float(bits) => Some(f64::from_bits(*bits) as f32),
+        _ => None,
+    }
+}
+
 pub fn uses_window(p: &Plan) -> bool {
     p.bindings.iter().any(|b| {
         option(&b, PropId::Virtualized) && crate::literal_value(p, &b) == Some(Value::Bool(true))

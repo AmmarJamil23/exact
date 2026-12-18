@@ -351,16 +351,10 @@ pub(crate) fn run_case<T>(
     let (app, _) = roots;
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
-        faults: Faults::default(),
+        faults: Faults::watching(&test.steps),
         settings: reloads(test).then(Arc::default),
         clock: launch_time(initial)?,
     };
-    case.faults.lock().watch_failures = test.steps.iter().any(|step| {
-        matches!(
-            step,
-            Step::ExpectNoFailures { .. } | Step::ExpectRefusal { .. }
-        )
-    });
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
         let ended = crate::close(dir.path()).map_err(|refusal| refusal.message)?;
@@ -424,21 +418,6 @@ fn authored_test_ids(app: &Path) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0; b.len() + 1];
-    for (i, ca) in a.chars().enumerate() {
-        curr[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b.len()]
-}
-
 fn did_you_mean(target: &str, known: &[String]) -> String {
     if let Some(id) = known
         .iter()
@@ -451,7 +430,7 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
     known
         .iter()
         .filter_map(|id| {
-            let d = edit_distance(&lower, &id.to_ascii_lowercase());
+            let d = contract_syntax::edit_distance(&lower, &id.to_ascii_lowercase());
             (d <= limit).then_some((d, id))
         })
         .min_by_key(|(d, _)| *d)
@@ -513,7 +492,7 @@ pub fn checks_requests(steps: &[Step]) -> bool {
     steps.iter().any(|step| {
         matches!(
             step,
-            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. }
+            Step::ExpectRequest { .. } | Step::ExpectNoRequests { .. } | Step::ExpectFetch { .. }
         )
     })
 }
@@ -634,14 +613,24 @@ fn run_lines(
                     assertions.push(format!("expected tree to {verb} {target:?}"));
                 }
             }
+            Step::ExpectName { target, value, .. } => {
+                match call(client, Op::TestName(target.clone()))? {
+                    Answer::TestName(Ok(name)) if name == *value => {}
+                    Answer::TestName(Ok(name)) => assertions.push(format!(
+                        "expected name {target:?} to be {value:?}, got {name:?}"
+                    )),
+                    Answer::TestName(Err(why)) => assertions.push(why),
+                    _ => return Err(format!("could not read the name of {target:?}")),
+                }
+            }
             Step::ExpectFocused { target, .. } => {
-                let Answer::TestFocus(read) = call(client, Op::TestFocus(target.clone()))? else {
-                    return Err(format!("could not read focus for {target:?}"));
-                };
-                match read {
-                    Ok(true) => {}
-                    Ok(false) => assertions.push(format!("expected {target:?} to be focused")),
-                    Err(why) => assertions.push(why),
+                match call(client, Op::TestFocus(target.clone()))? {
+                    Answer::TestFocus(Ok(true)) => {}
+                    Answer::TestFocus(Ok(false)) => {
+                        assertions.push(format!("expected {target:?} to be focused"))
+                    }
+                    Answer::TestFocus(Err(why)) => assertions.push(why),
+                    _ => return Err(format!("could not read focus for {target:?}")),
                 }
             }
             Step::ExpectDrag {
@@ -767,22 +756,21 @@ fn run_lines(
                     assertions.push(format!("expected {left} {sign} {expected} within {within} points, measured {actual}"));
                 }
             }
-            Step::ExpectText { target, value, .. } => match find(client, target)? {
-                Some(node) => {
-                    let actual = read_text(client, node, target)?;
-                    if actual != *value {
-                        assertions.push(format!(
-                            "expected text {target:?} to be {value:?}, got Some({actual:?})"
-                        ));
-                    }
-                }
-                None => {
+            Step::ExpectText { target, value, .. } => {
+                let Some(node) = find(client, target)? else {
                     let hint = did_you_mean(target, &known_ids);
                     assertions.push(format!(
                         "expected text {target:?} to be {value:?}, but no node has testId {target:?}{hint}"
                     ));
+                    continue;
+                };
+                let actual = read_text(client, node, target)?;
+                if actual != *value {
+                    assertions.push(format!(
+                        "expected text {target:?} to be {value:?}, got Some({actual:?})"
+                    ));
                 }
-            },
+            }
             Step::ExpectWakelock { held, .. } => {
                 // The session's committed wake result, the one a UIKit host applies
                 // (LLP 1172.008.001 D2), not whether a platform granted it.
@@ -809,6 +797,9 @@ fn run_lines(
             Step::ExpectNoFailures { .. } => {
                 watch.observe(client, faults)?;
                 watch.report(assertions);
+            }
+            Step::ExpectFetch { assertion, .. } => {
+                assertions.extend(faults.lock().check_fetch(assertion));
             }
             Step::ExpectNoRequests { .. } => {
                 let issued = take_requests(client)?;
@@ -1004,13 +995,12 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
 }
 
 fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), String> {
-    let field = |target: &str| {
-        find(client, target)?.ok_or_else(|| format!("the Contract test found no field {target:?}"))
+    let require = |target: &str, kind: &str| {
+        find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
     let event = match step {
         Step::Pick { target, paths, .. } => {
-            let node = find(client, target)?
-                .ok_or_else(|| format!("the Contract test found no file input {target:?}"))?;
+            let node = require(target, "file input")?;
             let root = fixtures.ok_or("pick needs a test file")?;
             let root = root.canonicalize().map_err(|err| err.to_string())?;
             let batch = step.span().line;
@@ -1048,9 +1038,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             ..
         } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
             if *form == TapForm::Contextmenu {
-                let node = find(client, target)?.ok_or_else(|| {
-                    format!("the Contract test found no context target {target:?}")
-                })?;
+                let node = require(target, "context target")?;
                 Event::ContextMenu { node }
             } else {
                 let node = match find(client, target)? {
@@ -1063,11 +1051,11 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
         Step::Clipboard {
             target, edit, text, ..
         } if edit == "paste" => Event::Paste {
-            node: field(target)?,
+            node: require(target, "field")?,
             text: text.clone(),
         },
         Step::Key { target, .. } if is_enter(step) => Event::Enter {
-            node: field(target)?,
+            node: require(target, "field")?,
         },
         Step::Type {
             target,
@@ -1081,7 +1069,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             append,
             ..
         } => {
-            let node = field(target)?;
+            let node = require(target, "field")?;
             let text = if *append {
                 let current = read_text(client, node, target)?;
                 format!("{current}{text}")
