@@ -290,22 +290,21 @@ final class SceneRangeView: NSView {
     nodeId = newId
     slider.minValue = 0
     slider.maxValue = 100
+    slider.altIncrementValue = 0
     slider.doubleValue = 50
   }
 
   func configure(
-    value: Double,
-    min: Double,
-    max: Double,
-    disabled: Bool,
-    label: String,
-    testId: String?
+    _ range: ExactSceneFormControl?, disabled: Bool, label: String, testId: String?
   ) {
     syncing = true
     defer { syncing = false }
-    slider.minValue = min
-    slider.maxValue = Swift.max(min, max)
-    slider.doubleValue = Swift.min(slider.maxValue, Swift.max(min, value))
+    slider.minValue = Double(range?.min ?? 0)
+    slider.maxValue = max(slider.minValue, Double(range?.max ?? 100))
+    // AppKit uses this increment for accessibility and arrow keys. Zero selects its default.
+    let step = Double(range?.step ?? 0)
+    slider.altIncrementValue = step.isFinite && step > 0 ? step : 0
+    slider.doubleValue = min(slider.maxValue, max(slider.minValue, Double(range?.value ?? 50)))
     slider.isEnabled = !disabled
     alphaValue = disabled ? 0.45 : 1.0
     slider.setAccessibilityLabel(label)
