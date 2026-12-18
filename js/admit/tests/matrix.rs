@@ -4,6 +4,25 @@
 use exact_js_admit::*;
 
 #[test]
+fn seeded_native_intl_distinguishes_type_names_and_runtime_values() {
+    let check = |src: &str| check_standalone(src, GrantedCapabilities::default());
+    check("export function read(Intl: string): string { return Intl; }").unwrap();
+    check("export function read(f: Intl.NumberFormat) { return f.format(1); }").unwrap();
+    for expression in [
+        "globalThis.Intl.NumberFormat",
+        "globalThis['Intl'].DateTimeFormat",
+        "Intl.DateTimeFormat",
+        "value.toLocaleDateString('en-US')",
+        "value.toLocaleTimeString('en-US')",
+    ] {
+        let source = format!("export function read(value: Date) {{\n  return {expression};\n}}");
+        let finding = check(&source).expect_err(expression);
+        assert_eq!(finding.line, 2);
+        assert!(finding.reason.contains("formatDate"), "{finding:?}");
+    }
+}
+
+#[test]
 fn seeded_sqlite_open_is_refused_only_as_a_grant() {
     let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
     let control = r#"

@@ -289,7 +289,7 @@ class SceneNode(var id: Int) {
     }
 }
 
-class SceneState : ExactPickerHost() {
+class SceneState : ScrollSnapHost() {
     internal val layoutMotion = LayoutMotion(this)
     internal val transforms = ExactTransforms()
     var revision: Long = 0L
@@ -404,6 +404,7 @@ class SceneState : ExactPickerHost() {
         autofocusRequests = null
         for (old in nodes.values) recycleNode(old)
         nodes.clear()
+        if (SCROLL_SNAP) clearSnap()
         if (DATE_PICKERS) {
             if (hardReset) dismissPicker()
             clearPickers()
@@ -504,6 +505,7 @@ class SceneState : ExactPickerHost() {
                 scrollRequests?.remove(id)
                 val old = nodes.remove(id)
                 if (DATE_PICKERS) removePicker(id)
+                if (SCROLL_SNAP) removeSnap(id)
                 vectorRemoveHook?.invoke(id)
                 layoutMotion.remove(id)
                 if (transforms.removeNode(id)) gesturesChanged = true
@@ -654,6 +656,7 @@ class SceneState : ExactPickerHost() {
                     }
                 }
                 request = readScrollRequest(node, geometry, buf)
+                if (SCROLL_SNAP) readSnap(id, geometry, buf)
                 if ((node.flags and FLAG_AX_VALUED) != 0) {
                     (expectedValuedIds ?: HashSet<Int>(4).also { expectedValuedIds = it }).add(id)
                     if (trackAx && !isNew && oldGen == node.generation) {
@@ -893,9 +896,7 @@ class SceneState : ExactPickerHost() {
                     if (trackAx) axTopologyChanged = true
                     if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nvLayoutTouched = true
                 }
-            } else if (scrollableIds.remove(id)) {
-                scrollableTopologyChanged = true
-            } else if (oldParent != node.parentId && scrollAncestors.contains(id)) {
+            } else if (scrollableIds.remove(id) || (oldParent != node.parentId && id in scrollAncestors)) {
                 scrollableTopologyChanged = true
             }
 

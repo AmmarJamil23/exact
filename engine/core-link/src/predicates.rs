@@ -27,7 +27,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Prop
                 && b.id == PropId::AccessibilityRole as u16
-                && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+                && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
                     Some(s) => p.str(exact_plan::StrId(s)) == expected,
                     None => true,
                 }
@@ -38,7 +38,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Style
                 && b.id == StyleId::Appearance as u16
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
         })
     };
@@ -61,7 +61,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
                     let b = p.binding(id);
                     b.kind == BindingKind::Prop
                         && b.id == PropId::ImageSource as u16
-                        && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+                        && match exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str) {
                             Some(s) => {
                                 let src = p.str(exact_plan::StrId(s));
                                 src.starts_with("symbol:")
@@ -225,6 +225,10 @@ fn all_closed(p: &Plan, b: &BindingsRow, check: &dyn Fn(&BindingsRow, &Value) ->
 
 /// An unresolved border style can draw a pattern after the initial paint.
 pub fn plan_uses_border_patterns(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| border_pattern(p, &b))
+}
+
+pub(super) fn border_pattern(p: &Plan, b: &BindingsRow) -> bool {
     use exact_core::style_ir::StyleValue;
     use exact_core_plan::Declaration;
     use exact_kernel_style::StyleId::*;
@@ -243,14 +247,12 @@ pub fn plan_uses_border_patterns(p: &Plan) -> bool {
             _ => false,
         }
     };
-    p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_kernel_style::StyleId::from_bit(b.id.into()),
-                Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
-            )
-            && !all_closed(p, &b, &plain)
-    })
+    b.kind == BindingKind::Style
+        && matches!(
+            StyleId::from_bit(b.id.into()),
+            Some(BorderStyleTop | BorderStyleRight | BorderStyleBottom | BorderStyleLeft)
+        )
+        && !all_closed(p, b, &plain)
 }
 
 /// Whether `p` can emit `Table::ColourRoles` or `ColourScope.accent` at runtime (`P9`, `P13`).
@@ -550,7 +552,7 @@ pub fn plan_uses_video(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == semantic_tag
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                && exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
         });
         !is_audio
@@ -601,7 +603,7 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
 /// The only member of a constant gesture dataset. Conditional values and
 /// additional properties require a host that can rebind the whole program.
 pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
-    let mut ops = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0);
+    let mut ops = exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0);
     let key = ops.next()?.ok()?;
     let value = ops.next()?.ok()?;
     let build = ops.next()?.ok()?;

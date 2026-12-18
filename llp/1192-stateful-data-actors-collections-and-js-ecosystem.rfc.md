@@ -104,6 +104,14 @@ Fix the shared actor contract in **`data/actor-api/`** (W3) and add a separate g
 | **`node_modules`** | Top-level | Admitted (dead-stripped) | Bridged under declared grants (`E14`) | **Build-refused** | **Build-refused** |
 | **`node_modules`** | Inside function | Admitted (dead-stripped) | Bridged under declared grants (`E14`) | **Admitted as lazy runtime trap** (`ExactForbiddenGlobalError`) | **Build-refused** |
 
+Native app builds check the emitted module for uses of `Intl` (LLP 1172.005 E14).
+The stateless app carrier has no locale catalogue. Before emitting app bytecode,
+reject reads of the global and direct calls to `toLocaleString`, `toLocaleDateString`
+and `toLocaleTimeString`. Name the use and point to Contract's `formatNumber` and
+`formatDate`. Apply the same rule to standalone test entries. A local binding
+named `Intl` and a bare `typeof Intl` probe need no catalogue. Reading
+`typeof Intl.NumberFormat` evaluates `Intl` and requires it.
+
 The `timers` grant is for stateful actors (LLP 1209.001 D1). Native builds and `exact test` reject it on a stateless app entry even if the code never calls `setTimeout`. Mobile and strict preview checks point to the grant declaration. A Contract task can schedule a delayed action with `after(ms, action)`.
 
 The Ibex host also provides `crypto.subtle.digest`. A direct call (including optional chaining and static member chains, matching `crypto.randomUUID()`) under the `crypto.random` grant uses the same classification as `crypto.randomUUID()`. The grant leaves aliases of `crypto.subtle` and other methods unavailable.

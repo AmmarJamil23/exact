@@ -92,6 +92,12 @@ impl<'a> Bundle<'a> {
             .get_or_init(|| locals::analyze(self.src, locals::Scope::Module))
     }
 
+    /// Return the bundle manifest flag and the first use that needs a native formatter.
+    pub fn intl(&self) -> (bool, Option<&Finding>) {
+        let locals = self.locals();
+        (locals.uses_intl, locals.native_intl.as_ref())
+    }
+
     /// Findings and trap offsets are relative to the segment.
     pub fn admit_segment(
         &self,
@@ -104,6 +110,24 @@ impl<'a> Bundle<'a> {
             return Err(report);
         }
         Ok((rewrite(&self.src[range], &report), report))
+    }
+}
+
+const INTL_UNAVAILABLE: &str = "Native app.ts calls have no Intl provider. Return the raw value \
+    and use formatNumber or formatDate in Contract, or format it with an app helper.";
+
+/// Standalone app entries have neither a trap rewriter nor an Intl provider.
+pub fn check_standalone(src: &str, grants: GrantedCapabilities) -> Result<(), Finding> {
+    let bundle = Bundle::new(src);
+    let report = inspect(&bundle, 0..src.len(), ModuleOrigin::AppAuthored, grants);
+    match report
+        .findings
+        .first()
+        .or(report.admitted_traps.first())
+        .or_else(|| bundle.intl().1)
+    {
+        Some(finding) => Err(finding.clone()),
+        None => Ok(()),
     }
 }
 
@@ -721,6 +745,11 @@ fn inspect(
                     Some((m, _, e)) => (format!("globalThis.{m}"), e),
                     None => ("globalThis".into(), tok.end),
                 };
+                let reason = if sym == "globalThis.Intl" {
+                    INTL_UNAVAILABLE
+                } else {
+                    "unguarded globalThis access is build-refused"
+                };
                 report.findings.push(Finding {
                     symbol: sym,
                     line: tok.line,
@@ -729,7 +758,7 @@ fn inspect(
                     in_function: in_fn,
                     shorthand_key: false,
                     disposition: Disposition::Refused,
-                    reason: "unguarded globalThis access is build-refused",
+                    reason,
                 });
                 i += 1;
                 continue;

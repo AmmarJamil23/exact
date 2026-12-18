@@ -1,5 +1,73 @@
 use super::{admit, compile};
 
+const TRACK: &str = r#"component App:
+  state items = ["a", "b"]
+  view:
+    list:
+      for item in items key=item:
+        column height=6:
+          column height="100%" width="50%" background-color="AccentColor"
+"#;
+
+#[test]
+fn eager_column_fill_matches_the_literal_height_on_ios() {
+    use exact_core::layout_seam::Constraints;
+    use exact_core_plan::StyleColumn;
+    let frames = |source: &str| {
+        let plan = compile(source);
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let session = super::boot(
+            &plan,
+            1,
+            Constraints::new(320 * 64, 640 * 64),
+            StyleColumn::Ios,
+        )
+        .unwrap();
+        let scene = session.reader();
+        (0..scene.len())
+            .map(|i| scene.node_at(i).unwrap().layout.unwrap().rect)
+            .collect::<Vec<_>>()
+    };
+    let literal = frames(&TRACK.replace(r#""100%""#, "6"));
+    assert_eq!(literal.len(), 5);
+    assert_eq!(literal[0].height, 12 * 64);
+    assert!(literal[1..].iter().all(|rect| rect.height == 6 * 64));
+    assert_eq!(frames(TRACK), literal);
+}
+
+#[test]
+fn eager_column_fill_needs_a_single_child_and_a_definite_track() {
+    for (from, to) in [
+        ("height=6", ""),
+        ("height=6", r#"height=(item == "a" ? "6px" : "auto")"#),
+        ("height=6", "height=6.01"),
+        ("height=6", "height=6 max-height=4"),
+        ("height=6", "height=6 padding-top=1"),
+        ("height=6", "height=6 padding-left=1"),
+        ("height=6", r#"height=6 border-bottom-style="solid""#),
+        ("height=6:", "height=6:\n          view height=1"),
+        (
+            "height=6:",
+            "height=6:\n          if item == \"a\":\n            view height=1",
+        ),
+        ("column height=6", "row height=6"),
+        ("100%", "50%"),
+        (r#""100%""#, r#"(item == "a" ? "100%" : "50%")"#),
+        ("height=\"100%\"", "min-height=\"100%\""),
+        ("width=", "flex-basis=3 width="),
+        ("width=", r#"position="absolute" width="#),
+        ("AccentColor\"", "AccentColor\":\n            view height=1"),
+    ] {
+        let source = TRACK.replace(from, to);
+        let gaps = admit(&compile(&source)).unwrap().missing;
+        assert_eq!(
+            gaps.get("list.row-percentage-height"),
+            Some(&1),
+            "{source}: {gaps:?}"
+        );
+    }
+}
+
 #[test]
 fn eager_percentage_height_needs_an_exact_block_basis() {
     let missing = |parent: &str, child: &str| {
