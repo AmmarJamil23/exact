@@ -4,6 +4,38 @@ use exact_core_plan::{Declaration, Links, PlanRef, Session, StyleColumn, StyleUn
 use exact_plan::builder::PlanBuilder;
 
 #[test]
+fn a_trailing_region_preserves_the_direct_line_height_diagnostic() {
+    let source = r#"component App:
+  state height = "20px"
+  action change:
+    height = "1.5"
+  view:
+    column:
+      text "First" line-height=height
+      if height == "20px":
+        text "Other"
+"#;
+    let plan = compile(source);
+    let mut session =
+        exact_core_link::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
+    assert!(session.journal().is_empty());
+    session.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(
+        session.journal(),
+        &[r#"view 2: invalid line-height value "1.5"; unset"#]
+    );
+
+    let regional = source
+        .replace(" line-height=height", "")
+        .replace(r#"text "Other""#, r#"text "Other" line-height=height"#);
+    let missing = exact_core_link::admit(&compile(&regional)).unwrap().missing;
+    assert!(
+        missing.contains_key("regions.style-binding.computed"),
+        "{missing:?}"
+    );
+}
+
+#[test]
 fn direct_line_height_choices_follow_only_committed_design_edits() {
     const LINKS: Links = exact_core_link::dynamic(StyleColumn::Web);
     // Refuse the second node's publication after the first has taken the new factor.

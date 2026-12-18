@@ -202,9 +202,11 @@ impl StyleUnit {
             match d {
                 Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
                 Declaration::Clear => {}
-                // An open binding checks the selected value at publication. Closed
-                // regional choices, unlike direct ones, have no diagnostic slot.
-                Declaration::Invalid(_) if !closed || p.regions.is_empty() => {}
+                // Regional admission checks enumerated choices separately. A fixed
+                // template has no such check, so keep its existing refusal.
+                Declaration::Invalid(_)
+                    if !closed || p.regions.is_empty() || crate::fixed_template(p, b).is_none() => {
+                }
                 _ => return None,
             }
             if closed {
@@ -991,8 +993,12 @@ pub(crate) fn alternatives<const SELECT: u32>(
     let mut out = Alternatives::default();
     guarded_values::<SELECT>(p, b, |v: Value| {
         let d = parse(p, b, &v)?;
-        // A repeated tree may allocate intervening view identities.
-        if matches!(d, Declaration::Invalid(_)) && !p.regions.is_empty() {
+        // Direct heights keep their view number in the binding graph. Rows
+        // reject invalid heights in region_value before mounting.
+        if matches!(d, Declaration::Invalid(_))
+            && !p.regions.is_empty()
+            && b.id != crate::vocab::StyleId::LineHeight as u16
+        {
             return None;
         }
         out.insert(v, d)

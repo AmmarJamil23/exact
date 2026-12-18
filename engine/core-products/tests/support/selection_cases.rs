@@ -309,6 +309,22 @@ component Meter:
         r#"height = "24px""#,
     ),
     (
+        "invalid-sibling-leading",
+        r#"component App:
+  state height = "20px"
+  action change:
+    height = "1.5"
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "Choice" testId="direct" line-height=height
+      if height == "20px":
+        text "Other"
+"#,
+        r#"height = "1.5""#,
+        r#"height = "24px""#,
+    ),
+    (
         "open-helper-leading",
         r#"fn named(s: string) -> string = `space.${s}`
 component App:

@@ -1056,4 +1056,5 @@ fn an_open_writer_does_not_hide_a_later_line_height_calculation() {
 #[test]
 fn an_invalid_direct_choice_only_clears_the_selected_height() {
     columns!("invalid-choice-leading", _base, &["direct"], &[20., 24.]);
+    columns!("invalid-sibling-leading", _base, &["direct"], &[20., 24.]);
 }
