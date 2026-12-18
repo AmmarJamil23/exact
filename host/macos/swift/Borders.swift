@@ -89,29 +89,31 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     let x1 = x + w
     let y1 = y + h
     let p = CGMutablePath()
-    p.move(to: CGPoint(x: x + r[0].0, y: y))
-    p.addLine(to: CGPoint(x: x1 - r[1].0, y: y))
+    func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    p.move(to: pt(x + r[0].0, y))
+    p.addLine(to: pt(x1 - r[1].0, y))
     p.addCurve(
-      to: CGPoint(x: x1, y: y + r[1].1),
-      control1: CGPoint(x: x1 - r[1].0 * m, y: y),
-      control2: CGPoint(x: x1, y: y + r[1].1 * m))
-    p.addLine(to: CGPoint(x: x1, y: y1 - r[2].1))
+      to: pt(x1, y + r[1].1), control1: pt(x1 - r[1].0 * m, y), control2: pt(x1, y + r[1].1 * m))
+    p.addLine(to: pt(x1, y1 - r[2].1))
     p.addCurve(
-      to: CGPoint(x: x1 - r[2].0, y: y1),
-      control1: CGPoint(x: x1, y: y1 - r[2].1 * m),
-      control2: CGPoint(x: x1 - r[2].0 * m, y: y1))
-    p.addLine(to: CGPoint(x: x + r[3].0, y: y1))
+      to: pt(x1 - r[2].0, y1), control1: pt(x1, y1 - r[2].1 * m), control2: pt(x1 - r[2].0 * m, y1))
+    p.addLine(to: pt(x + r[3].0, y1))
     p.addCurve(
-      to: CGPoint(x: x, y: y1 - r[3].1),
-      control1: CGPoint(x: x + r[3].0 * m, y: y1),
-      control2: CGPoint(x: x, y: y1 - r[3].1 * m))
-    p.addLine(to: CGPoint(x: x, y: y + r[0].1))
+      to: pt(x, y1 - r[3].1), control1: pt(x + r[3].0 * m, y1), control2: pt(x, y1 - r[3].1 * m))
+    p.addLine(to: pt(x, y + r[0].1))
     p.addCurve(
-      to: CGPoint(x: x + r[0].0, y: y),
-      control1: CGPoint(x: x, y: y + r[0].1 * m),
-      control2: CGPoint(x: x + r[0].0 * m, y: y))
+      to: pt(x + r[0].0, y), control1: pt(x, y + r[0].1 * m), control2: pt(x + r[0].0 * m, y))
     p.closeSubpath()
     return p
+  }
+
+  static func shapeLayer(_ frame: CGRect, scale: CGFloat, path: CGPath) -> CAShapeLayer {
+    let shape = CAShapeLayer()
+    suppress(shape)
+    shape.frame = frame
+    shape.contentsScale = scale
+    shape.path = path
+    return shape
   }
 
   func outerPath(_ size: CGSize) -> CGPath {
@@ -167,11 +169,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     if uniformColor {
       let rgba = sideRgba[activeSides[0]]
       if (rgba & 255) != 0 {
-        let edge = CAShapeLayer()
-        Self.suppress(edge)
-        edge.frame = bounds
-        edge.contentsScale = scale
-        edge.path = ring
+        let edge = Self.shapeLayer(bounds, scale: scale, path: ring)
         edge.fillRule = .evenOdd
         edge.fillColor = packedNSColor(rgba).cgColor
         layer.addSublayer(edge)
@@ -181,32 +179,14 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     }
     let across = max(0.001, l + rt)
     let down = max(0.001, t + b)
-    let fullRect = [
-      CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: 0, y: h),
-    ]
+    func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+    let fullRect = [pt(0, 0), pt(w, 0), pt(w, h), pt(0, h)]
     let quads: [[CGPoint]] = [
-      l + rt == 0
-        ? fullRect
-        : [
-          CGPoint(x: 0, y: 0), CGPoint(x: w, y: 0), CGPoint(x: l * w / across, y: t * w / across),
-        ],
-      t + b == 0
-        ? fullRect
-        : [
-          CGPoint(x: w, y: 0), CGPoint(x: w, y: h), CGPoint(x: w - rt * h / down, y: t * h / down),
-        ],
-      l + rt == 0
-        ? fullRect
-        : [
-          CGPoint(x: w, y: h), CGPoint(x: 0, y: h),
-          CGPoint(x: l * w / across, y: h - b * w / across),
-        ],
-      t + b == 0
-        ? fullRect
-        : [CGPoint(x: 0, y: h), CGPoint(x: 0, y: 0), CGPoint(x: l * h / down, y: t * h / down)],
+      l + rt == 0 ? fullRect : [pt(0, 0), pt(w, 0), pt(l * w / across, t * w / across)],
+      t + b == 0 ? fullRect : [pt(w, 0), pt(w, h), pt(w - rt * h / down, t * h / down)],
+      l + rt == 0 ? fullRect : [pt(w, h), pt(0, h), pt(l * w / across, h - b * w / across)],
+      t + b == 0 ? fullRect : [pt(0, h), pt(0, 0), pt(l * h / down, t * h / down)],
     ]
-    // A wedge reaches past the box's middle when it is wider than tall; clip each side layer to
-    // its own opposite-band region matching iOS `apple/swift/Style.swift` (`Wave 4b B2`).
     let own: [CGRect] = [
       CGRect(x: 0, y: 0, width: w, height: max(0, h - b)),
       CGRect(x: min(l, w), y: 0, width: max(0, w - l), height: h),
@@ -216,31 +196,22 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     for side in activeSides {
       let rgba = sideRgba[side]
       guard (rgba & 255) != 0 else { continue }
-      let edge = CAShapeLayer()
-      let wedgeMask = CAShapeLayer()
-      Self.suppress(edge)
-      Self.suppress(wedgeMask)
       let g = CGMutablePath()
       g.addLines(between: quads[side])
       g.closeSubpath()
       let clip = own[side]
-      edge.frame = clip
+      let edge = Self.shapeLayer(clip, scale: scale, path: ring)
       edge.bounds = clip
       edge.masksToBounds = true
-      edge.contentsScale = scale
-      edge.path = ring
       edge.fillRule = .evenOdd
       edge.fillColor = packedNSColor(rgba).cgColor
-      wedgeMask.frame = clip
+      let wedgeMask = Self.shapeLayer(clip, scale: scale, path: g)
       wedgeMask.bounds = clip
-      wedgeMask.contentsScale = scale
-      wedgeMask.path = g
       edge.mask = wedgeMask
       layer.addSublayer(edge)
       borderLayers.append(edge)
     }
   }
-
 }
 
 // Keep separate layers only for borders the backing layer cannot draw.
@@ -257,9 +228,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   private var layers: [CALayer] = []
   private var mask: CAShapeLayer?
 
-  init(_ border: MacBoxBorder) {
-    self.border = border
-  }
+  init(_ border: MacBoxBorder) { self.border = border }
 
   func clear() {
     for layer in layers { layer.removeFromSuperlayer() }
@@ -278,11 +247,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     scale = nextScale
     guard !bounds.isEmpty else { return }
     if !border.sameRadius {
-      let shape = mask ?? CAShapeLayer()
-      MacBoxBorder.suppress(shape)
-      shape.frame = bounds
-      shape.contentsScale = scale
-      shape.path = border.outerPath(bounds.size)
+      let shape = MacBoxBorder.shapeLayer(bounds, scale: scale, path: border.outerPath(bounds.size))
       layer.mask = shape
       mask = shape
     }

@@ -166,16 +166,30 @@ class SceneBoxView: SceneIdentifiedView {
       groupedLines.paint(layer, fillLayer, dark)
       CATransaction.commit()
     }
-    guard let p = paint else {
-      layer.backgroundColor = headerFace.ground(dark)
+    func resetLayerBox(_ background: CGColor? = nil) {
+      layer.backgroundColor = background
       layer.borderWidth = 0
       layer.borderColor = nil
       layer.cornerRadius = 0
+    }
+    func installFill(shape: Bool, scale: CGFloat) -> CALayer {
+      let existing: CALayer? =
+        shape
+        ? (fillLayer as? CAShapeLayer)
+        : (fillLayer != nil && !(fillLayer is CAShapeLayer) ? fillLayer : nil)
+      let fill = existing ?? (shape ? CAShapeLayer() : CALayer())
+      MacBoxBorder.suppress(fill)
+      fill.frame = bounds
+      fill.contentsScale = scale
+      if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
+      fillLayer = fill
+      return fill
+    }
+    guard let p = paint else {
+      resetLayerBox(headerFace.ground(dark))
       fillLayer = nil
       clearBorderLayers()
-      if clipMaskLayer == nil {
-        layer.mask = nil
-      }
+      if clipMaskLayer == nil { layer.mask = nil }
       return
     }
     let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
@@ -183,81 +197,47 @@ class SceneBoxView: SceneIdentifiedView {
     let h = bounds.height
     let bg = dark ? p.background_dark : p.background_light
     let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedNSColor(bg).cgColor
-
     let border = MacBoxBorder(p, dark: dark)
     let t = border.widths[0]
-    let sideRgba = border.sideRgba
     let clips = layer.masksToBounds || clipMaskLayer != nil
-
-    // Fast path 1: uniform circular corner radius & uniform border (zero extra shape layers).
     if border.uniform {
       clearBorderLayers()
       let clampedR = min(border.maxRadius, min(w, h) * 0.5)
+      let target: CALayer
       if clampedR > 0 && !clips {
-        // Unclipped rounded box: paint fill+border on an underlying `fillLayer` so AppKit's
-        // backing layer does not force `masksToBounds = true` on overflowing children (`Trap 20`).
-        layer.backgroundColor = nil
-        layer.borderWidth = 0
-        layer.borderColor = nil
-        layer.cornerRadius = 0
-        let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        MacBoxBorder.suppress(fill)
-        fill.frame = bounds
-        fill.backgroundColor = bgColor
-        fill.cornerRadius = clampedR
-        fill.cornerCurve = .continuous
-        fill.borderWidth = t
-        fill.borderColor = t > 0 ? packedNSColor(sideRgba[0]).cgColor : nil
-        fill.contentsScale = scale
-        if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
-        fillLayer = fill
+        // Paint unclipped rounded boxes on a fill sublayer so backing layers never clip children.
+        resetLayerBox()
+        target = installFill(shape: false, scale: scale)
       } else {
         fillLayer = nil
-        layer.backgroundColor = bgColor
-        layer.cornerRadius = clampedR
-        layer.cornerCurve = .continuous
-        layer.borderWidth = t
-        layer.borderColor = t > 0 ? packedNSColor(sideRgba[0]).cgColor : nil
+        target = layer
       }
+      target.backgroundColor = bgColor
+      target.cornerRadius = clampedR
+      target.cornerCurve = .continuous
+      target.borderWidth = t
+      target.borderColor = t > 0 ? packedNSColor(border.sideRgba[0]).cgColor : nil
       return
     }
-
-    // General path: per-corner radii and/or per-side border widths/colours (exact CSS border geometry).
-    layer.backgroundColor = nil
-    layer.borderWidth = 0
-    layer.borderColor = nil
-    layer.cornerRadius = 0
+    resetLayerBox()
     clearBorderLayers()
-
-    // Background fill (with exact per-corner rounded path when any radius is nonzero).
     if bgColor != nil || backgroundTransition.active || NativeGradient.current(self) != nil, w > 0,
       h > 0
     {
       if border.anyRadius {
-        let shape = (fillLayer as? CAShapeLayer) ?? CAShapeLayer()
-        MacBoxBorder.suppress(shape)
-        shape.frame = bounds
-        shape.contentsScale = scale
+        let shape = installFill(shape: true, scale: scale) as! CAShapeLayer
         shape.path = border.outerPath(bounds.size)
         shape.fillColor = bgColor
         shape.strokeColor = nil
-        if shape.superlayer !== layer { layer.insertSublayer(shape, at: 0) }
-        fillLayer = shape
       } else {
-        let fill = (fillLayer != nil && !(fillLayer is CAShapeLayer)) ? fillLayer! : CALayer()
-        MacBoxBorder.suppress(fill)
-        fill.frame = bounds
+        let fill = installFill(shape: false, scale: scale)
         fill.backgroundColor = bgColor
         fill.cornerRadius = 0
         fill.borderWidth = 0
-        fill.contentsScale = scale
-        if fill.superlayer !== layer { layer.insertSublayer(fill, at: 0) }
-        fillLayer = fill
       }
     } else {
       fillLayer = nil
     }
-
     border.draw(on: layer, bounds: bounds, scale: scale, layers: &borderLayers)
   }
 
@@ -283,20 +263,16 @@ class SceneBoxView: SceneIdentifiedView {
       let radii: [(CGFloat, CGFloat)] = [
         (CGFloat(max(0, p.top_left_x - p.left)), CGFloat(max(0, p.top_left_y - p.top))),
         (CGFloat(max(0, p.top_right_x - p.right)), CGFloat(max(0, p.top_right_y - p.top))),
-        (
-          CGFloat(max(0, p.bottom_right_x - p.right)),
-          CGFloat(max(0, p.bottom_right_y - p.bottom))
-        ),
+        (CGFloat(max(0, p.bottom_right_x - p.right)), CGFloat(max(0, p.bottom_right_y - p.bottom))),
         (CGFloat(max(0, p.bottom_left_x - p.left)), CGFloat(max(0, p.bottom_left_y - p.bottom))),
       ]
       return MacBoxBorder.roundedBoxPath(
         CGFloat(c.x), CGFloat(c.y), CGFloat(c.width), CGFloat(c.height), radii)
-    } else {
-      return CGPath(
-        rect: CGRect(
-          x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.width), height: CGFloat(c.height)),
-        transform: nil)
     }
+    return CGPath(
+      rect: CGRect(
+        x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.width), height: CGFloat(c.height)),
+      transform: nil)
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
@@ -317,43 +293,32 @@ class SceneBoxView: SceneIdentifiedView {
     }
   }
 
-  // Serve the initial group and enabled state without allocating AppKit attribute storage.
+  // Serve role, subrole, label and enabled state directly without AppKit attribute storage.
   override func accessibilityRole() -> NSAccessibility.Role? { axRole }
+  override func accessibilitySubrole() -> NSAccessibility.Subrole? { assignedSubrole }
+  override func accessibilityLabel() -> String? { axLabel.isEmpty ? nil : axLabel }
   override func isAccessibilityEnabled() -> Bool { axEnabled }
-
-  override func setAccessibilityRole(_ value: NSAccessibility.Role?) {
-    axRole = value
-    super.setAccessibilityRole(value)
-    assignedSubrole = accessibilitySubrole()
-  }
-
-  override func setAccessibilityEnabled(_ value: Bool) {
-    axEnabled = value
-    super.setAccessibilityEnabled(value)
-  }
-
+  override func setAccessibilityRole(_ value: NSAccessibility.Role?) { axRole = value }
   override func setAccessibilitySubrole(_ value: NSAccessibility.Subrole?) {
     assignedSubrole = value
-    super.setAccessibilitySubrole(value)
   }
+  override func setAccessibilityLabel(_ value: String?) { axLabel = value ?? "" }
+  override func setAccessibilityEnabled(_ value: Bool) { axEnabled = value }
 
   func syncAccessibility(
     role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
     identifier: String, enabled: Bool, hidden: Bool = false
   ) {
-    if axRole != role { setAccessibilityRole(role) }
-    if assignedSubrole != subrole { setAccessibilitySubrole(subrole) }
-    if !axLabel.utf8.elementsEqual(label.utf8) {
-      axLabel = label
-      setAccessibilityLabel(label.isEmpty ? nil : label)
-    }
+    axRole = role
+    assignedSubrole = subrole
+    axLabel = label
     syncMacIdentifier(identifier)
     syncAccessibilityState(enabled: enabled, hidden: hidden)
   }
 
   func syncAccessibilityState(enabled: Bool, hidden: Bool) {
     axHidden = hidden
-    if axEnabled != enabled { setAccessibilityEnabled(enabled) }
+    axEnabled = enabled
   }
 
   override func isAccessibilityElement() -> Bool {
@@ -369,7 +334,7 @@ class SceneBoxView: SceneIdentifiedView {
   }
 
   func enclosingSessionView() -> SessionView? {
-    var cur: NSView? = superview
+    var cur = superview
     while let v = cur {
       if let s = v as? SessionView { return s }
       cur = v.superview
@@ -379,14 +344,9 @@ class SceneBoxView: SceneIdentifiedView {
       if let s = parentWin.contentView as? SessionView { return s }
       ancestor = parentWin.sheetParent
     }
-    if let app = NSApp {
-      for win in app.windows {
-        if let s = win.contentView as? SessionView, s.views[nodeId] === self {
-          return s
-        }
-      }
+    return NSApp?.windows.lazy.compactMap { $0.contentView as? SessionView }.first {
+      $0.views[nodeId] === self
     }
-    return nil
   }
 
   override func layout() {
@@ -409,28 +369,21 @@ class SceneBoxView: SceneIdentifiedView {
     // CSS `opacity: 0` stays hittable; only `isHidden` stops traversal.
     guard !isHidden else { return nil }
     let local = convert(point, from: superview)
-    let maskClipped: Bool = {
-      guard let mask = clipMaskLayer, let path = mask.path else { return false }
-      let ptInMask = layer?.convert(local, to: mask) ?? local
-      return !path.contains(ptInMask)
-    }()
-    // CSS `pointer-events: none` skips this view itself while still allowing descendants
-    // with `pointer-events: auto` to receive hits (`apps/apple-appearance`).
+    let maskClipped =
+      clipMaskLayer.flatMap { mask in
+        mask.path.map { !$0.contains(layer?.convert(local, to: mask) ?? local) }
+      } ?? false
     if !maskClipped && (!(layer?.masksToBounds ?? false) || bounds.contains(local)) {
       let kids = (macGlassContent(self) ?? self).subviews
       if kids.count > 1 && kids.contains(where: { ($0.layer?.zPosition ?? 0) != 0 }) {
-        let ordered = kids.enumerated().sorted { a, b in
-          let za = a.element.layer?.zPosition ?? 0
-          let zb = b.element.layer?.zPosition ?? 0
-          return za == zb ? a.offset > b.offset : za > zb
+        let ordered = kids.enumerated().sorted {
+          let za = $0.element.layer?.zPosition ?? 0
+          let zb = $1.element.layer?.zPosition ?? 0
+          return za == zb ? $0.offset > $1.offset : za > zb
         }
-        for entry in ordered {
-          if let hit = entry.element.hitTest(local) { return hit }
-        }
+        for entry in ordered { if let hit = entry.element.hitTest(local) { return hit } }
       } else {
-        for child in kids.reversed() {
-          if let hit = child.hitTest(local) { return hit }
-        }
+        for child in kids.reversed() { if let hit = child.hitTest(local) { return hit } }
       }
     }
     guard !maskClipped, !pointerEventsNone, expandedHitBounds.contains(local),
@@ -679,11 +632,7 @@ final class SceneProgressView: SceneBoxView {
       setAccessibilityValue(next)
     }
     indicator.isHidden = next != nil
-    if next == nil {
-      indicator.startAnimation(nil)
-    } else {
-      indicator.stopAnimation(nil)
-    }
+    if next == nil { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
     layoutIndicator()
     needsDisplay = true
   }
@@ -691,22 +640,21 @@ final class SceneProgressView: SceneBoxView {
   private func layoutIndicator() {
     if let progressFraction {
       let h = max(4, min(bounds.height, 8))
-      let y = floor((bounds.height - h) * 0.5)
       let r = h * 0.5
-      let trackFrame = NSRect(x: 0, y: max(0, y), width: bounds.width, height: h)
-      let fillW = max(0, bounds.width * CGFloat(progressFraction))
       CATransaction.begin()
       CATransaction.setDisableActions(true)
-      trackLayer.frame = trackFrame
+      trackLayer.frame = NSRect(
+        x: 0, y: max(0, floor((bounds.height - h) * 0.5)), width: bounds.width, height: h)
       trackLayer.cornerRadius = r
-      fillLayerBar.frame = NSRect(x: 0, y: 0, width: fillW, height: h)
+      fillLayerBar.frame = NSRect(
+        x: 0, y: 0, width: max(0, bounds.width * CGFloat(progressFraction)), height: h)
       fillLayerBar.cornerRadius = r
       CATransaction.commit()
     } else {
       let side = max(16, min(bounds.width, bounds.height))
-      let x = floor((bounds.width - side) * 0.5)
-      let y = floor((bounds.height - side) * 0.5)
-      let target = NSRect(x: max(0, x), y: max(0, y), width: side, height: side)
+      let target = NSRect(
+        x: max(0, floor((bounds.width - side) * 0.5)),
+        y: max(0, floor((bounds.height - side) * 0.5)), width: side, height: side)
       if indicator.frame != target { indicator.frame = target }
     }
   }
@@ -717,26 +665,20 @@ final class SceneProgressView: SceneBoxView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    if progressFraction != nil {
-      let dark = macViewIsDark(self)
-      if trackLayer.superlayer !== layer {
-        layer.addSublayer(trackLayer)
-      }
-      if fillLayerBar.superlayer !== trackLayer {
-        trackLayer.addSublayer(fillLayerBar)
-      }
-      trackLayer.masksToBounds = true
-      trackLayer.backgroundColor =
-        hasAuthoredPaint
-        ? NSColor.clear.cgColor
-        : (dark
-          ? NSColor(white: 1, alpha: 0.16).cgColor
-          : NSColor(white: 0, alpha: 0.10).cgColor)
-      fillLayerBar.backgroundColor = NSColor.controlAccentColor.cgColor
-      layoutIndicator()
-    } else {
+    guard progressFraction != nil else {
       trackLayer.removeFromSuperlayer()
+      return
     }
+    if trackLayer.superlayer !== layer { layer.addSublayer(trackLayer) }
+    if fillLayerBar.superlayer !== trackLayer { trackLayer.addSublayer(fillLayerBar) }
+    trackLayer.masksToBounds = true
+    trackLayer.backgroundColor =
+      hasAuthoredPaint
+      ? NSColor.clear.cgColor
+      : NSColor(white: macViewIsDark(self) ? 1 : 0, alpha: macViewIsDark(self) ? 0.16 : 0.10)
+        .cgColor
+    fillLayerBar.backgroundColor = NSColor.controlAccentColor.cgColor
+    layoutIndicator()
   }
 
   override func layout() {

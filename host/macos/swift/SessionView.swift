@@ -279,42 +279,30 @@ final class SessionView: NSView {
   func bootIfNeeded() {
     guard !retired, session == nil else { return }
     if macosUsesOrigin {
-      if originStartupStorage == nil {
-        startAppOriginSession(self)
-      }
+      if originStartupStorage == nil { startAppOriginSession(self) }
       return
     }
     let w = Float(max(1, bounds.width))
     let h = Float(max(1, bounds.height))
     let font = Float(NSFont.systemFontSize)
-    let raw: UnsafeMutableRawPointer?
-    if let appHandle {
-      raw = createAppSessionInApp(
-        self, appHandle, sessionId, isPrimaryWindow, rootedWindow, w, h, font, startURL)
-    } else {
-      raw = planData.withUnsafeBytes { buf -> UnsafeMutableRawPointer? in
-        let ptr = buf.bindMemory(to: UInt8.self).baseAddress
-        return createAppSession(ptr, buf.count, sessionId, w, h, font, false)
+    let raw: UnsafeMutableRawPointer? =
+      if let appHandle {
+        createAppSessionInApp(
+          self, appHandle, sessionId, isPrimaryWindow, rootedWindow, w, h, font, startURL)
+      } else {
+        planData.withUnsafeBytes { buf in
+          createAppSession(
+            buf.bindMemory(to: UInt8.self).baseAddress, buf.count, sessionId, w, h, font, false)
+        }
       }
-    }
-    guard let raw else {
-      presentRefusal("exact_session_create returned null")
-      return
-    }
+    guard let raw else { return presentRefusal("exact_session_create returned null") }
     session = raw
     updateWindowTextScale()
     guard startMacCalls(self, planData) else { return }
     applyAppFixturesIfRequested(raw)
-    if !installAppInputs(raw) {
-      presentRefusal(sessionError())
-      return
-    }
+    guard installAppInputs(raw) else { return presentRefusal(sessionError()) }
     viewport.start(self, raw)
-    if viewport.opening {
-      resizeViewport(raw)
-    } else {
-      finishBoot(raw)
-    }
+    if viewport.opening { resizeViewport(raw) } else { finishBoot(raw) }
   }
 
   func finishBoot(_ raw: UnsafeMutableRawPointer) {
@@ -322,18 +310,12 @@ final class SessionView: NSView {
     installAppClock(self, raw)
     attachAppTransport(self, raw)
     if appHandle == nil || macCoreOffMain {
-      let opened = openAppSession(self, raw, startURL)
-      if !opened {
-        presentRefusal(sessionError())
-        return
-      }
+      guard openAppSession(self, raw, startURL) else { return presentRefusal(sessionError()) }
     } else {
       _ = exact_session_run(raw)
     }
     if isWindowKey { publishWindowPage(self) }
-    if isPrimaryWindow {
-      startMacControlServerIfRequested(self)
-    }
+    if isPrimaryWindow { startMacControlServerIfRequested(self) }
     take()
   }
 
@@ -342,14 +324,10 @@ final class SessionView: NSView {
     updateWindowTextScale()
     viewport.start(self, raw)
     installAppClock(self, raw)
-    let urlBytes = Array(startURL.utf8)
-    let opened = urlBytes.withUnsafeBufferPointer {
+    let opened = Array(startURL.utf8).withUnsafeBufferPointer {
       exact_session_open(raw, $0.baseAddress, $0.count)
     }
-    if !opened {
-      presentRefusal(sessionError())
-      return
-    }
+    guard opened else { return presentRefusal(sessionError()) }
     if isWindowKey { publishWindowPage(self) }
     startMacControlServerIfRequested(self)
     take()
@@ -410,9 +388,7 @@ final class SessionView: NSView {
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     updateWindowTextScale()
-    if session != nil {
-      rearmAppClock(self)
-    }
+    if session != nil { rearmAppClock(self) }
   }
 
   func sessionError() -> String {
@@ -479,6 +455,7 @@ final class SessionView: NSView {
       // Commit the selected row and its immediate scroll in the same frame.
       do {
         CATransaction.begin()
+        CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         try apply(revision)
         let accepted = acknowledgeAppRevision(self, session, &ack)
@@ -558,21 +535,16 @@ final class SessionView: NSView {
         break
       }
       applyWindowScheme(UInt32(scheme))
-    case 10...15, 53:
-      sharing.apply(self, kind, arg)
-    case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...:
-      reveal.apply(self, arg, kind)
-    case 2:
-      focusMacNodeById(arg, notifyEngine: true)
-    case 60:
-      selectMacFieldText(self, arg)
+    case 10...15, 53: sharing.apply(self, kind, arg)
+    case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...: reveal.apply(self, arg, kind)
+    case 2: focusMacNodeById(arg, notifyEngine: true)
+    case 60: selectMacFieldText(self, arg)
     case 3:
       let prevId = activeFocusedMacNodeId()
       let owner = macInputWindow(self)
       _ = owner?.makeFirstResponder(owner === window ? self : nil)
       if let prevId { deliverMacNodeFocus(prevId, focused: false) }
-    default:
-      applyMacWindowCommand(self, kind, arg)
+    default: applyMacWindowCommand(self, kind, arg)
     }
   }
 
@@ -670,13 +642,6 @@ final class SessionView: NSView {
     return args.firstIndex(of: flag).flatMap { args.dropFirst($0 + 1).first }
   }
 
-  /// Optional outside-process verification probe (`--exact-probe <path>`), emitting launch time,
-  /// work-law counters, and mounted node summary once the first frame has presented (`P16`).
-  /// Supports optional `--exact-script <ops>` (semicolon-separated: `press:<testId>`,
-  /// `type:<testId>:<val>`, `scroll:<testId>:<y>`, `scroll-settle:<testId>`, `hover:<testId>`,
-  /// `scheme:light|dark`, `resize:<w>:<h>`, `wait:<ms>`, `tab`, `key:<chars>:<keyCode>`,
-  /// `request-close:<testId>`, `bench-press:<testId>:<count>`) executed asynchronously across
-  /// main-queue turns so `URLCarrier` deliveries and timers dispatch naturally (`Wave 4c B6`).
   private func emitProbeIfRequested() {
     guard isPrimaryWindow else { return }
     let args = ProcessInfo.processInfo.arguments
@@ -693,15 +658,12 @@ final class SessionView: NSView {
     }
     let png = destination("--exact-snapshot-png")
     if args.contains("--exact-snapshot-png") {
-      guard let png else {
-        return presentRefusal("provide --exact-snapshot-png <image.png>")
-      }
-      let directory = report.deletingLastPathComponent()
-      let volume = try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
-      // Resolving the full path can leave directory aliases intact until the file exists.
+      guard let png else { return presentRefusal("provide --exact-snapshot-png <image.png>") }
+      let volume = try? report.deletingLastPathComponent().resourceValues(
+        forKeys: [.volumeSupportsCaseSensitiveNamesKey])
       func outputPath(_ url: URL) -> String {
-        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
-        return parent.appendingPathComponent(url.lastPathComponent).path
+        url.deletingLastPathComponent().resolvingSymlinksInPath()
+          .appendingPathComponent(url.lastPathComponent).path
       }
       let reportPath = outputPath(report)
       let imagePath = outputPath(png)
@@ -790,9 +752,7 @@ final class SessionView: NSView {
         return t
       },
     ]
-    if !scriptMetrics.isEmpty {
-      payload["script"] = scriptMetrics
-    }
+    if !scriptMetrics.isEmpty { payload["script"] = scriptMetrics }
     if let transportMetrics = appTransportProbeMetrics(self) {
       payload["transport"] = transportMetrics
     }
@@ -812,29 +772,22 @@ final class SessionView: NSView {
         }
       }
     }
-    // A reader can use the report as the signal that the requested PNG is ready.
+    // Write the report last so readers can use it as the signal that the PNG is ready.
     do {
-      let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-      try data.write(to: report, options: .atomic)
+      try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]).write(
+        to: report, options: .atomic)
     } catch {
       return presentRefusal("could not save --exact-probe, choose a writable JSON path")
     }
     if ProcessInfo.processInfo.arguments.contains("--exact-exit-after-probe") {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-        // Dismiss any active foreground modal sheet before terminating so `NSApp.terminate`
-        // cannot stall waiting on a modal sheet run loop (`B7`).
-        if let win = self.window {
-          for sheet in win.sheets { win.endSheet(sheet) }
-        }
+        // Dismiss any active foreground modal sheet before terminating so NSApp.terminate cannot stall.
+        if let win = self.window { for sheet in win.sheets { win.endSheet(sheet) } }
         NSApp.terminate(nil)
       }
     }
   }
 
-  /// Renders the live AppKit view hierarchy (`cacheDisplay`) to a PNG file for automated
-  /// visual/pixel verification (`P16`). Flushes every `wantsUpdateLayer` descendant first so
-  /// cached CoreText `CGImage`s, `CAShapeLayer`s, `fillLayer`s, and dev Metal world still layers
-  /// are populated before capture. Returns whether mounted Metal worlds supplied pixels.
   func captureSnapshotPNG(to url: URL) throws -> Bool {
     let content = routeSheets.front?.contentView ?? self
     content.layoutSubtreeIfNeeded()
@@ -863,8 +816,7 @@ final class SessionView: NSView {
     CATransaction.flush()
     let prevBg = content.layer?.backgroundColor
     if prevBg == nil {
-      let ap = content.effectiveAppearance
-      ap.performAsCurrentDrawingAppearance {
+      content.effectiveAppearance.performAsCurrentDrawingAppearance {
         content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
       }
     }
@@ -922,12 +874,22 @@ final class SessionView: NSView {
         let parts = rawStep.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
           .map(String.init)
         guard let op = parts.first, !op.isEmpty else { continue }
+        func timed(_ body: () -> Void) {
+          let t0 = CFAbsoluteTimeGetCurrent()
+          body()
+          timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+          stepsRun += 1
+        }
+        func record(_ ok: Bool) {
+          if ok { stepsRun += 1 } else { missedSteps.append(rawStep) }
+        }
+        func targetId() -> UInt32? { parts.count >= 2 ? nodeByTestId(parts[1]) : nil }
+        func withTarget(_ body: (UInt32) -> Void) {
+          if let id = targetId() { body(id) } else { missedSteps.append(rawStep) }
+        }
         switch op {
         case "wait":
           if parts.count >= 2, let ms = Double(parts[1]), ms > 0 {
-            // Yield back to the top-level main run loop via `asyncAfter` instead of nesting
-            // `RunLoop.main.run`, so `DispatchQueue.main` transport deliveries (`URLCarrier`)
-            // and `CFRunLoopObserver(.beforeWaiting)` fire cleanly (`Wave 4c B6`).
             pumpAppTransport(self)
             stepsRun += 1
             let resumeIndex = i
@@ -939,38 +901,19 @@ final class SessionView: NSView {
             return
           }
         case "press":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            let t0 = CFAbsoluteTimeGetCurrent()
-            _ = performAccessiblePress(id)
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          withTarget { id in timed { _ = performAccessiblePress(id) } }
         case "bench-press":
           if parts.count >= 3, let count = Int(parts[2]) {
             for _ in 0..<count {
-              if let id = nodeByTestId(parts[1]) {
-                let t0 = CFAbsoluteTimeGetCurrent()
-                _ = performAccessiblePress(id)
-                timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-                stepsRun += 1
-              }
+              if let id = nodeByTestId(parts[1]) { timed { _ = performAccessiblePress(id) } }
             }
           }
         case "type":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]),
-            let session, let snapshot, let node = snapshot.node(id)
-          {
-            // Allow empty value (`type:<testId>:`) so scripts can clear fields and verify
-            // empty-state transitions (`B16`).
+          if let id = targetId(), let session, let snapshot, let node = snapshot.node(id) {
             let val = parts.count >= 3 ? parts[2] : ""
-            let t0 = CFAbsoluteTimeGetCurrent()
             let target = ExactSceneTarget(
               revision: snapshot.header.revision, node: id, generation: node.generation)
-            if postAppText(session, target, val, snapshot) { take() }
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-            stepsRun += 1
+            timed { if postAppText(session, target, val, snapshot) { take() } }
           } else {
             missedSteps.append(rawStep)
           }
@@ -997,85 +940,53 @@ final class SessionView: NSView {
             }
           }
         case "scroll-settle":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            if scriptAppScrollSettle(self, id) {
-              stepsRun += 1
-            }
-          }
+          if let id = targetId(), scriptAppScrollSettle(self, id) { stepsRun += 1 }
         case "hover":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]), let v = views[id],
-            v.window === pointerRoot.window
-          {
+          if let id = targetId(), let v = views[id], v.window === pointerRoot.window {
             let mid = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
             updatePointerTarget(windowPoint: mid)
             stepsRun += 1
           }
         case "key":
-          if parts.count >= 2 {
-            let chars = parts[1]
-            let code: UInt16 = parts.count >= 3 ? (UInt16(parts[2]) ?? 0) : 0
-            if let ev = NSEvent.keyEvent(
+          if parts.count >= 2,
+            let ev = NSEvent.keyEvent(
               with: .keyDown, location: .zero, modifierFlags: [],
               timestamp: ProcessInfo.processInfo.systemUptime,
-              windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars,
-              charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
-            {
-              let t0 = CFAbsoluteTimeGetCurrent()
-              _ = dispatchMacKeyEvent(ev)
-              timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-              stepsRun += 1
-            }
+              windowNumber: window?.windowNumber ?? 0, context: nil, characters: parts[1],
+              charactersIgnoringModifiers: parts[1], isARepeat: false,
+              keyCode: parts.count >= 3 ? (UInt16(parts[2]) ?? 0) : 0)
+          {
+            timed { _ = dispatchMacKeyEvent(ev) }
           }
         case "submit":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
-            let t0 = CFAbsoluteTimeGetCurrent()
-            deliverAppFieldSubmit(self, id)
-            timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          withTarget { id in timed { deliverAppFieldSubmit(self, id) } }
         case "focus":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
+          withTarget { id in
             focusMacNodeById(id, notifyEngine: true)
             stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
           }
         case "blur":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
+          withTarget { id in
             _ = window?.makeFirstResponder(self)
             deliverMacNodeFocus(id, focused: false)
             stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
           }
         case "select":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]),
-            let v = views[id], scriptMacSelectControl(v, parts[2])
-          {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          record(
+            parts.count >= 3
+              && nodeByTestId(parts[1]).flatMap { views[$0] }
+                .map { scriptMacSelectControl($0, parts[2]) } == true
+          )
         case "toggle":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]),
-            let v = views[id], scriptMacToggleControl(v)
-          {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          record(targetId().flatMap { views[$0] }.map { scriptMacToggleControl($0) } == true)
         case "range":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]),
-            let v = views[id], scriptMacRangeControl(v, parts[2])
-          {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          record(
+            parts.count >= 3
+              && nodeByTestId(parts[1]).flatMap { views[$0] }
+                .map { scriptMacRangeControl($0, parts[2]) } == true
+          )
         case "contextmenu":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]), let v = views[id] {
+          if let id = targetId(), let v = views[id] {
             let pt = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: self)
             _ = triggerContextMenu(for: id, at: pt)
             stepsRun += 1
@@ -1083,17 +994,11 @@ final class SessionView: NSView {
             missedSteps.append(rawStep)
           }
         case "shortcut":
-          if parts.count >= 2, dispatchAppShortcutSpec(self, parts[1]) {
-            stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
-          }
+          record(parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]))
         case "request-close":
-          if parts.count >= 2, let id = nodeByTestId(parts[1]) {
+          withTarget { id in
             requestCloseAppDialog(self, id)
             stepsRun += 1
-          } else {
-            missedSteps.append(rawStep)
           }
         case "tab":
           window?.selectNextKeyView(nil)
