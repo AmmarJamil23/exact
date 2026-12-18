@@ -1212,7 +1212,7 @@ fn build_at(
         );
         has_acceptance = hooks.has_acceptance();
         hooks.select_header_search(search && origin.is_none(), &mut sources);
-        hooks.select_chrome_badges(nav_chrome, &mut sources);
+        hooks.select_chrome_extras(nav_chrome, &plan, reloadable, &mut sources);
         hooks.select_menus(
             &mut registry,
             &mut sources,

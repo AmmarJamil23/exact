@@ -583,10 +583,16 @@ component Counter(label: string):
     .unwrap();
     let mut sessions = pair(&p, FRAMES);
     assert_eq!(p.component_defs.len(), 1);
-    for id in ["left", "right", "left", "show-left", "show-right"] {
+    for id in ["left", "right", "left"] {
+        let [fast, full] = &mut sessions;
+        local_write_tests::force(full, id);
+        assert_eq!(local_write_tests::press(fast, id), 0);
+        assert!(local_write_tests::press(full, id) > 0);
+        compare(&mut sessions);
+    }
+    for id in ["show-left", "show-right"] {
         let skipped = saved_nodes(&mut sessions, |s| {
-            let target = s.target(id).unwrap();
-            s.dispatch(target, EventKind::Press, None).unwrap();
+            local_write_tests::press(s, id);
         });
         assert_eq!(skipped, 5 + usize::from(id == "show-right"));
     }

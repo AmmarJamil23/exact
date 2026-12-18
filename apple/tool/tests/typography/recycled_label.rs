@@ -224,6 +224,8 @@ final class SessionView: UIView {
   }
   func canPoolLayer(_ layer: CALayer) -> Bool { true }
   func viewShapeFlags() -> UInt32 { 0 }
+  var barOwnedReadout: UIView?
+  func rowRecycleShapeFlags() -> UInt32 { 0 }
   func resetRecycledAccess(_ id: UInt32, _ view: UIView) {}
   func resetRecycledHover(_ view: UIView) {}
   func resetRecycledColourScope(_ id: UInt32, _ view: UIView) {}
@@ -241,6 +243,11 @@ final class SessionView: UIView {
 @MainActor @inline(__always)
 func clearAttributedForTypography(_ view: SessionView, _ label: UILabel) {
   view.clearAttributedWithoutKernScan(label)
+}
+
+@MainActor @inline(__always)
+func chromeOwnsReadoutView(_ view: SessionView, _ id: UInt32, _ child: UIView) -> Bool {
+  view.barOwnedReadout === child
 }
 
 @MainActor @inline(__always)
@@ -634,6 +641,42 @@ struct RecycledLabelMain {
       }
     }
 
+    if shouldRun("readout_recycle") {
+      // Two equal-shape old/new pairs where one old label is bar-owned.
+      // Only the non-bar pair may enter the recycle plan; releasing bar ownership admits both.
+      let barLabel = UILabel()
+      let plainLabel = UILabel()
+      host.views[90] = barLabel
+      host.views[91] = plainLabel
+      host.barOwnedReadout = barLabel
+      snap.nodesMap[90] = ExactSceneNode(node: 90, generation: 1, kind: 2, tier: 2)
+      snap.nodesMap[91] = ExactSceneNode(node: 91, generation: 1, kind: 2, tier: 2)
+      let rev = Revision()
+      rev.header = ExactSceneHeader(whole: 0)
+      rev.nodes = [
+        ExactSceneNode(node: 92, generation: 2, kind: 2, tier: 2),
+        ExactSceneNode(node: 93, generation: 2, kind: 2, tier: 2),
+      ]
+      rev.replaces = [
+        ExactSceneReplace(from: 90, node: 92),
+        ExactSceneReplace(from: 91, node: 93),
+      ]
+      let plan = host.prepareRowRecycle(snap, rev, [90, 91])
+      check(
+        plan.count == 1 && plan[0].old == 91 && plan[0].new == 93,
+        "bar-owned readout must be excluded from paired row recycle plan (got \(plan))")
+      let detached = host.detachRecycledViews(plan)
+      check(
+        detached.count == 1 && host.views[90] === barLabel,
+        "detaching recycled rows must leave bar-owned readout view untouched")
+      host.views[91] = plainLabel
+      host.barOwnedReadout = nil
+      let openPlan = host.prepareRowRecycle(snap, rev, [90, 91])
+      check(
+        openPlan.count == 2,
+        "releasing bar ownership must allow both equal-shape pairs to recycle")
+    }
+
     print("RECYCLED_LABEL_PASSED")
     exit(0)
   }
@@ -863,6 +906,15 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
         &button_seed_bin,
     );
 
+    // W1 seed 7: removing the RowRecycle.swift bar-owned readout guard MUST fail readout_recycle.
+    let readout_guard_old = "!(views[old].map { chromeOwnsReadoutView(self, old, $0) } ?? false),";
+    assert_eq!(recycle_src.matches(readout_guard_old).count(), 1);
+    let readout_seed_src = recycle_src.replacen(readout_guard_old, "true,", 1);
+    let readout_seed_path = tmp.path().join("RowRecycleReadoutSeed.swift");
+    let readout_seed_bin = tmp.path().join("recycled_label_readout_seed");
+    fs::write(&readout_seed_path, &readout_seed_src).unwrap();
+    compile_recycle(&readout_seed_path, &readout_seed_bin);
+
     let sim = Simulator::fresh_named("recycled-label").expect("owned simulator");
     let run = |path: &Path, extra_args: &[&str]| -> exact_apple_tool::Result<String> {
         let mut args = vec!["spawn", &sim.id, path.to_str().unwrap()];
@@ -946,5 +998,12 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     assert!(
         button_err.contains("legacy title writes must leave material buttons alone"),
         "unexpected button seed error: {button_err}"
+    );
+    let readout_err = run(&readout_seed_bin, &["--only=readout_recycle"])
+        .expect_err("W1 readout-recycle guard seed MUST fail")
+        .to_string();
+    assert!(
+        readout_err.contains("bar-owned readout must be excluded from paired row recycle plan"),
+        "unexpected readout recycle seed error: {readout_err}"
     );
 }

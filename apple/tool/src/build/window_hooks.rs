@@ -846,6 +846,20 @@ impl super::SwiftHooks {
         }
     }
 
+    pub(crate) fn select_chrome_extras(
+        &mut self,
+        chrome: bool,
+        plan: &exact_plan::Plan,
+        reloadable: bool,
+        sources: &mut Vec<PathBuf>,
+    ) {
+        self.select_chrome_badges(chrome, sources);
+        self.chrome_readouts = chrome && (reloadable || crate::selection::status_role(plan));
+        if self.chrome_readouts {
+            sources.push(crate::root().join("apple/swift/ChromeReadout.swift"));
+        }
+    }
+
     fn sidebar_lists(&self) -> bool {
         self.grouped_rows
             && self.owner.inspector

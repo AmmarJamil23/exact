@@ -416,6 +416,25 @@ final class NavigationChecks {
       if let nav = h.navigation.values.first {
         check(nav.viewControllers.count == 2, "derived stack")
         check(nav.topViewController?.title == "Detail", "detail title")
+        nav.view.layoutIfNeeded()
+        nav.navigationBar.layoutIfNeeded()
+        let bar = nav.navigationBar
+        let trailing = nav.topViewController?.navigationItem.rightBarButtonItems ?? []
+        let presented: (UIView) -> Bool = { v in
+          let rect = bar.convert(v.bounds, from: v)
+          return v.window != nil && v.isDescendant(of: bar) && !v.isHidden
+            && !v.isUserInteractionEnabled
+            && v.bounds.width > 0 && v.bounds.height > 0 && !bar.bounds.intersection(rect).isEmpty
+        }
+        let moveLabel = trailing.compactMap { $0.customView as? UILabel }.first {
+          $0.text == "1 move"
+        }
+        check(moveLabel.map(presented) == true, "detail move count readout not presented in bar")
+        let readyImg = trailing.compactMap { $0.customView as? UIImageView }.first {
+          ($0.image?.size.width ?? 0) > 0 && ($0.image?.size.height ?? 0) > 0
+            && ($0.accessibilityLabel == "Ready" || $0.superview?.accessibilityLabel == "Ready")
+        }
+        check(readyImg.map(presented) == true, "detail symbol readout not presented in bar")
         nav.popViewController(animated: false)
       }
     case 6:

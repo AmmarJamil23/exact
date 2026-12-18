@@ -241,6 +241,7 @@ pub(super) struct SwiftHooks {
     pub pinned_headers: bool,
     pub grouped_rows: bool,
     pub chrome_badges: bool,
+    pub chrome_readouts: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,

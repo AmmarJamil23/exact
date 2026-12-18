@@ -1041,11 +1041,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             | indicators
             | helpers::header_flags::<SELECT>(&self.plan, site, row)
             | if rtl { exact_scene::flag::LAYOUTRTL } else { 0 }
-            | if kind == Kind::Field {
-                helpers::editor_flags(row)
-            } else {
-                0
-            };
+            | helpers::editor_flags(kind, row);
         #[cfg(exact_native)]
         let flags =
             if presentation.target && row.layout.is_some_and(|layout| layout.pinned_bottom()) {

@@ -80,7 +80,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, Site,
+    needs_clips, needs_date_picker, Site,
 };
 pub use sites::{button_size, button_sizes, measured_button_style};
 pub mod visibility;

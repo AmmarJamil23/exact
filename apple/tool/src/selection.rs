@@ -989,6 +989,15 @@ pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
 }
 
+pub fn status_role(plan: &exact_plan::Plan) -> bool {
+    let roles = ["status".to_owned()];
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == exact_schema::PropId::AccessibilityRole as u16
+            && names_role(plan, b.expr, &roles)
+    })
+}
+
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json"))

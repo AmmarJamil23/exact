@@ -790,6 +790,37 @@ final class SessionView: UIView {
       (interactiveDivergedNavs, interactiveChromeCoords) = ([:], [:])
     #endif
   }
+  func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
+    #if ACCESSIBILITY
+      return accessibleTree(root, forAutomation: forAutomation)
+    #else
+      return baseAccessibility(root, forAutomation: forAutomation)
+    #endif
+  }
+  #if APPEARANCE
+    func scrollContainsFocusable(_ scrollId: UInt32, _ snapshot: Snapshot) -> Bool {
+      var stack = snapshot.children(scrollId)
+      while let id = stack.popLast() {
+        if let v = views[id],
+          v is UITextField || v is UITextView || v is UIButton || v.canBecomeFocused
+        {
+          return true
+        }
+        stack.append(contentsOf: snapshot.children(id))
+      }
+      return false
+    }
+  #endif
+  func platformFont(_ id: UInt32) -> UIFont {
+    if let heading = headingFont(id) {
+      return resolveFontFamilyHook(self, id, styledFont(id, heading))
+    }
+    let body = bodyFont ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+    bodyFont = body
+    let size = snapshot?.font(id) ?? Float(body.pointSize)
+    let base = bodyTextFont(self, body, size)
+    return resolveFontFamilyHook(self, id, styledFont(id, base))
+  }
 }
 @inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
@@ -854,3 +885,11 @@ private func closeAuthHost<T: UIView>(_: T) {}
 @MainActor @inline(__always) private func updateWakelockWindow<T: UIView>(_: T) {}
 
 @inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
+@inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)
+  -> UIFont
+{ f }
+@inline(__always) private func bodyTextFont<T: UIView>(_: T, _ body: UIFont, _ size: Float)
+  -> UIFont
+{
+  size == Float(body.pointSize) ? body : body.withSize(CGFloat(size))
+}

@@ -21,6 +21,8 @@ use std::process::Command;
 
 #[path = "navigation/bar_title_arrangement.rs"]
 mod bar_title_arrangement;
+#[path = "navigation/readout_bar_seeds.rs"]
+mod readout_bar_seeds;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1022,6 +1024,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
     let arr_bar_path = repo_root().join("apple/swift/ArrangementBar.swift");
+    let readout_path = repo_root().join("apple/swift/ChromeReadout.swift");
     let control_path = repo_root().join("apple/swift/Control.swift");
     let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
     let compile_chrome = |a: &Path, b: &Path, out: &Path| {
@@ -1030,6 +1033,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
                 a,
                 b,
                 &arr_bar_path,
+                &readout_path,
                 &control_path,
                 &identifiers,
                 &harness_path,
@@ -1071,7 +1075,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         "expected missing bar items to fail: {seeded_err}"
     );
     let badge_src = fs::read_to_string(&badge_path).unwrap();
-    for (from, to, failure) in [
+    let bar_seeds = [
         (
             "orderParents.contains(ObjectIdentifier(parent))\n        {",
             "true\n        {",
@@ -1187,30 +1191,24 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "_ = old.image",
             "removed badge retained a stale image",
         ),
-    ] {
-        if from == "touched.contains(title.subtitle)" && !stdout.contains("CHROME_NATIVE_SUBTITLE")
-        {
-            continue;
-        }
-        let (source, other) = if chrome_src.contains(from) {
-            (&chrome_src, &badge_path)
-        } else {
-            (&badge_src, &chrome_path)
-        };
-        assert_eq!(source.matches(from).count(), 1, "{from}");
-        fs::write(&seed, source.replace(from, to)).unwrap();
-        compile_chrome(&seed, other, &mutant);
-        let result = run_on_sim(&sim, &mutant);
-        let error = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            !result.status.success() && error.contains(failure),
-            "bar seed {from:?} should fail at {failure}: {error}"
-        );
-    }
+    ];
+    readout_bar_seeds::run_seeds(
+        &bar_seeds,
+        &stdout,
+        &chrome_src,
+        &badge_src,
+        &chrome_path,
+        &badge_path,
+        &seed,
+        &mutant,
+        compile_chrome,
+        |bin| run_on_sim(&sim, bin),
+    );
     let sources = [
         chrome_path.as_path(),
         badge_path.as_path(),
         arr_bar_path.as_path(),
+        readout_path.as_path(),
         control_path.as_path(),
         identifiers.as_path(),
     ];

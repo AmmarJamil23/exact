@@ -1,5 +1,66 @@
 use super::*;
 
+#[test]
+fn select_chrome_extras_links_readouts_only_for_status_or_reloadable_chrome_plans() {
+    use super::super::SwiftHooks;
+
+    let plain_src = r#"
+routes nav:
+  home "/"
+component App:
+  view:
+    main width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            header:
+              h1 "Home"
+            text "Body"
+"#;
+    let status_src = plain_src.replace(
+        "              h1 \"Home\"",
+        "              h1 \"Home\"\n              text \"Live\" role=\"status\"",
+    );
+    let dynamic_no_literal_src = r#"
+routes nav:
+  home "/"
+component App:
+  state kind = "none"
+  view:
+    main width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` navigationBar="auto":
+            header:
+              h1 "Home"
+              text "Live" role=kind
+            text "Body"
+"#;
+    let plain = contract::compile(plain_src).unwrap();
+    let status = contract::compile(&status_src).unwrap();
+    let dynamic = contract::compile(dynamic_no_literal_src).unwrap();
+    let app_nav =
+        contract::compile_path(&crate::root().join("apps/apple-navigation/app.contract")).unwrap();
+
+    let count = |chrome: bool, plan: &exact_plan::Plan, reloadable: bool| -> (bool, usize) {
+        let mut hooks = SwiftHooks::default();
+        let mut sources = Vec::new();
+        hooks.select_chrome_extras(chrome, plan, reloadable, &mut sources);
+        let n = sources
+            .iter()
+            .filter(|p| p.ends_with("ChromeReadout.swift"))
+            .count();
+        (hooks.chrome_readouts, n)
+    };
+
+    assert_eq!(count(true, &plain, false), (false, 0));
+    assert_eq!(count(true, &status, false), (true, 1));
+    assert_eq!(count(true, &dynamic, false), (true, 1));
+    assert_eq!(count(true, &app_nav, false), (true, 1));
+    assert_eq!(count(true, &plain, true), (true, 1));
+    assert_eq!(count(false, &status, false), (false, 0));
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn routed_haptic_update_selects_one_release_for_every_window() {
