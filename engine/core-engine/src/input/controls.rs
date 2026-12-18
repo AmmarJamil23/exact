@@ -242,6 +242,19 @@ where
         match action {
             Focus | Change(_) | Blur | Submit => {}
             #[cfg(feature = "form-controls")]
+            Hover(entered) => {
+                let kind = exact_plan::EventKind::Hover;
+                if session.handler(id, kind).is_none()
+                    || session
+                        .core()
+                        .computed_style(id)
+                        .is_none_or(|style| style.interactive() == Some(false))
+                {
+                    return Verdict::Dropped;
+                }
+                return self.deliver_action(id, kind, Some(Value::Bool(*entered)), writes);
+            }
+            #[cfg(feature = "form-controls")]
             Dialog(input) => return self.dispatch_dialog(id, input, writes),
             #[cfg(feature = "form-controls")]
             _ => return self.dispatch_shown_control(node, id, action, writes),
@@ -251,6 +264,9 @@ where
         let Some((Kind::Field, _)) = self.view.sites.site(session.core(), id) else {
             return Verdict::Dropped;
         };
+        if matches!(action, Focus | Blur) {
+            return self.dispatch_focus(id, matches!(action, Focus), writes, Verdict::Dropped);
+        }
         let kind = super::field_kind(action);
         if session.handler(id, kind).is_none() {
             return Verdict::Dropped;
@@ -381,7 +397,7 @@ where
             return Dropped;
         };
         let site = self.view.sites.site(session.core(), id);
-        let (Some((Kind::File, _)), Some(mount)) = (site, self.visible_mount(id)) else {
+        let (Some((Kind::File, _)), Some(mount)) = (site, self.focusable_mount(id)) else {
             return Dropped;
         };
         let props = session.reader().get(id).expect("visible mount").properties;
@@ -407,7 +423,7 @@ where
             id,
             events,
             |engine, props| {
-                engine.visible_mount(id) == Some(mount)
+                engine.focusable_mount(id) == Some(mount)
                     && props.flag(PropId::Editable as u16) != Some(false)
             },
             files,

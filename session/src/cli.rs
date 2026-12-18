@@ -73,7 +73,7 @@ pub fn test_with_builder(request: &Request, build: AppBuilder) -> Outcome {
 }
 
 fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
-    use crate::test_driver::{self, run_case};
+    use crate::test_driver;
     let mut file = PathBuf::from(request.target.as_deref().unwrap_or("app.test.contract"));
     if request.cwd.join(&file).is_dir() {
         file.push("app.test.contract");
@@ -124,21 +124,12 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     let mut failed = 0;
     let mut unknown = 0;
     let mut findings = Vec::new();
-    let read = |client: &mut Client, result| {
-        let Answer::Record(record) = client
-            .call(Op::Record(Range::Since(None)))
-            .map_err(|r| r.message)?
-        else {
-            return Err("the session did not return the test record".into());
-        };
-        let inputs: Vec<_> = record
-            .into_iter()
-            .map(|turn| turn.input.to_string())
-            .collect();
-        Ok((result, inputs, client.checkpoint()))
+    let cases = test_driver::TestApp {
+        path: &app,
+        fixtures,
+        carrying: &crate::built_carrier(),
+        suite: Some(&suite),
     };
-    let carrier = crate::built_carrier();
-    let roots = (app.as_path(), fixtures);
     for test in tests {
         if let Some(reason) = test_driver::host_requirement(&test) {
             unknown += 1;
@@ -152,15 +143,16 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
             }));
             continue;
         }
-        let result = run_case(roots, carrier.clone(), &test, mode, Some(&suite), read);
-        let (mut result, inputs, checkpoint, said) = match result {
-            Ok(((result, inputs, checkpoint), said)) => (result, inputs, Some(checkpoint), said),
-            Err(why) => {
-                let mut refused = test_driver::TestResult::default();
-                refused.failures.push(why);
-                (refused, vec![], None, vec![])
-            }
-        };
+        let (mut result, said) = cases.authored(&test).unwrap_or_else(|why| {
+            let mut refused = crate::test_driver::TestResult::default();
+            refused.failures.push(why);
+            (refused, vec![])
+        });
+        let inputs: Vec<_> = result
+            .turns
+            .into_iter()
+            .map(|turn| turn.input.to_string())
+            .collect();
         let hits: Vec<_> = result
             .hits
             .into_iter()
@@ -183,7 +175,7 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         }
         let mut row = json!({
             "name": test.name, "failures": result.failures, "injected": hits,
-            "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": checkpoint,
+            "carrier_asks": result.carrier_asks, "inputs": inputs, "checkpoint": result.checkpoint,
         });
         if !said.is_empty() {
             row["closed"] = json!(said);
@@ -1334,18 +1326,16 @@ const VERIFY_WAIT_MS: u64 = 5_000;
 /// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
 pub fn verify(request: &Request) -> Outcome {
     acted(app(request).and_then(|app| start(&app)), |client| {
-        let depth = request.integer("depth").map(|d| d as u32);
-        let states = request.integer("states").map(|n| n as u64);
-        let merge = request.string("merge").map(String::from);
         let op = Op::StartVerify {
-            depth,
-            states,
-            merge,
+            depth: request.integer("depth").map(|d| d as u32),
+            states: request.integer("states").map(|n| n as u64),
+            merge: request.string("merge").map(String::from),
         };
         let info = ask(client, op, pick!(Answer::Handle, h => h))?;
-        let at_once = request.flags.get("handle").copied().unwrap_or(false);
-        let within_ms = if at_once { 0 } else { VERIFY_WAIT_MS };
-        match wait_handle(client, info.handle.clone(), within_ms) {
+        if request.flag("handle") {
+            return Ok(handle_outcome(info, client.checkpoint()));
+        }
+        match wait_handle(client, info.handle.clone(), VERIFY_WAIT_MS) {
             Err(d) if d.id == ids::SESSION_WAIT_MISSED.name => {
                 let handles = ask(client, Op::Handles, pick!(Answer::Handles, h => h))?;
                 let now = handles.into_iter().find(|h| h.handle == info.handle);
