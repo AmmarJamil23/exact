@@ -74,7 +74,7 @@ function ensureSymlink(linkPath, target) {
  * (`!game.own`) have their standalone `Cargo.toml`, `rust-toolchain.toml`, and `Cargo.lock`
  * prepared as for a new game so both forms share one locked build path.
  */
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
@@ -140,10 +140,12 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     if (!before?.equals(lock)) filesChanged++;
   }
 
+  const digest = hash.digest('hex');
+  if (expected && digest !== expected) throw new Error('game inputs changed during the build; write generated files under OUT_DIR or target');
   return {
     snapshotDir: dstDir,
     manifestPath: join(dstDir, 'Cargo.toml'),
-    digest: hash.digest('hex'),
+    digest,
     fileCount: game.own ? files.size : files.size + 1,
     filesChanged,
     filesDeleted,

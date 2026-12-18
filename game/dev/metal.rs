@@ -48,13 +48,10 @@ fn main() -> Result<(), String> {
     let table = renderer.shader_table(exact_gpu_manifest::shader_text_key)?;
     let capture = capture_from_frames("standalone", &[frame], table)?;
     let report = bake_captured("standalone", &capture, target, &backend)?;
-    let checked =
-        verify_bundle_with_captured("standalone", &report.bundle, &capture, target, None)?;
+    verify_bundle_with_captured("standalone", &report.bundle, &capture, target, None)?;
     std::fs::write(out, &report.bundle).map_err(|e| e.to_string())?;
     println!(
-        "ship: verified shaders {}, layouts {}, {} bytes",
-        checked.shader_count,
-        checked.layout_count,
+        "ship: verified {} bytes of Metal shaders",
         report.bundle.len()
     );
     Ok(())

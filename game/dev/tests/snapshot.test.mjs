@@ -154,6 +154,19 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(captureSnapshot({ ...game, dir: checked }, player, { delivery: true }).digest).not.toBe(first.digest);
   });
 
+  test('a release build cannot replace the level that passed the proof', () => {
+    const dir = makeTemp('exact-levels-');
+    const out = makeTemp('exact-verify-');
+    const game = { dir, own: true, engine: ENGINE };
+    const check = expected => captureSnapshot(game, out, { delivery: true, expected });
+    const level = join(dir, 'levels.bin');
+    writeFileSync(level, 'tested');
+    const { digest } = check();
+    expect(check(digest).digest).toBe(digest);
+    writeFileSync(level, 'generated during the player build');
+    expect(() => check(digest)).toThrow(/changed/);
+  });
+
   test('a test linked from elsewhere is never silently omitted from a delivery', () => {
     const dir = makeTemp('exact-linked-'), out = makeTemp('exact-checked-');
     mkdirSync(join(dir, 'tests'));

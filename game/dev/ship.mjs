@@ -50,10 +50,7 @@ export function macResult({ exitCode, stderr, stdout }, image) {
 /** Freeze one source for both builds. Only the copy opts out of the host's fallback screen. */
 export async function macSnapshot(game, dir, testedDigest) {
   const { captureSnapshot } = await import('./snapshot.mjs');
-  const { manifestPath, digest } = captureSnapshot(game, dir, { delivery: true });
-  if (testedDigest && digest !== testedDigest) {
-    throw new Refusal('the game changed during its tests or proof', 'write test outputs under target and run ship again');
-  }
+  const { manifestPath } = captureSnapshot(game, dir, { delivery: true, expected: testedDigest });
   const manifest = readGame(dir).manifest;
   const native = manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
     ?? manifest.dependencies?.['exact-game-native'];
@@ -136,6 +133,9 @@ export async function shipMac(game, seams = {}) {
     mkdirSync(join(contents, 'Resources'));
     const source = await macSnapshot(checked, join(work, 'source'), digest);
     const pins = macLock(checked, source.dir, env);
+    const { captureSnapshot } = await import('./snapshot.mjs');
+    const check = expected => captureSnapshot(source, join(work, 'check'), { delivery: true, expected });
+    const frozen = check().digest;
     const tools = join(work, 'baker');
     mkdirSync(tools);
     const manifest = join(tools, 'Cargo.toml');
@@ -146,9 +146,11 @@ export async function shipMac(game, seams = {}) {
       CARGO_BUILD_BUILD_DIR: cargoEnv(checked).CARGO_TARGET_DIR,
     });
     await run([bake, shaders], { cwd, env });
+    check(frozen);
     const player = await build(source.file, name, {
       ...cargoEnv(game, ['--cfg', 'exact_baked_shaders'], seams.env), CARGO_TARGET_DIR: join(base, 'player'),
     });
+    check(frozen);
     copyFileSync(player, bin);
     writeFileSync(join(contents, 'Info.plist'), `<plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>${name}</string>
