@@ -1,106 +1,93 @@
 import UIKit
 
-final class SceneDatePicker: UIDatePicker {
-  private let iso = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
-  private var applying = false
-  private weak var host: SessionView?
+/// Keep an empty field distinct from the month the calendar opens on.
+final class SceneDatePicker: ScenePickerButton, UICalendarSelectionSingleDateDelegate,
+  UIPopoverPresentationControllerDelegate
+{
+  private weak var sheet: UINavigationController?
+  private weak var selection: UICalendarSelectionSingleDate?
+  private var target: NativeTarget?
+  private var value: PickerValue?
 
-  func apply(_ view: SessionView, _ id: UInt32, _ snapshot: Snapshot) {
-    applying = true
-    defer { applying = false }
-    let isTime = snapshot.node(id)?.kind == SceneKind.time.rawValue
-    if host == nil || (datePickerMode == .time) != isTime {
-      minimumDate = nil
-      maximumDate = nil
-      datePickerMode = isTime ? .time : .date
-    }
+  func apply(_ view: SessionView, _ id: UInt32) {
+    guard let snapshot = view.snapshot else { return }
     if host == nil {
-      host = view
-      preferredDatePickerStyle = .compact
-      var gregorian = Calendar(identifier: .gregorian)
-      gregorian.timeZone = .gmt
-      calendar = gregorian
-      timeZone = .gmt
-      addAction(UIAction { [weak self] _ in self?.changed() }, for: .valueChanged)
+      configuration = .gray()
+      addTarget(self, action: #selector(openCalendar), for: .primaryActionTriggered)
     }
-
-    // ColourScopes applies accent-color to tintColor, including inherited and dynamic colours.
+    let day = PickerValue(
+      isTime: false, text: snapshot.text(id), bounds: snapshot.row(id, .formcontrol))
+    if let input = target?.target,
+      input.node != id || host !== view || !snapshot.acceptsTarget(id, generation: input.generation)
+        || snapshot.inert(id) || day != value
+    {
+      close()
+    }
+    host = view
+    value = day
+    let title =
+      day.valid
+      ? day.chosen.formatted(
+        Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: day.calendar)) : nil
+    configuration?.title = title
+    configuration?.image = day.valid ? nil : UIImage(systemName: "calendar")
     accessibilityLabel = snapshot.name(id)
-    let bounds: ExactSceneFormControl? = snapshot.row(id, .formcontrol)
-    func bound(_ bit: UInt32, _ raw: Float?) -> Date? {
-      guard let raw, let bounds, bounds.flags & bit != 0 else { return nil }
-      return Date(timeIntervalSince1970: Double(raw) * (isTime ? 60 : 86_400))
-    }
-    let lower = bound(8, bounds?.min)
-    var upper = bound(16, bounds?.max)
-    if let lower, let end = upper, end < lower { upper = nil }
-    if minimumDate != lower || maximumDate != upper {
-      minimumDate = nil
-      maximumDate = upper
-      minimumDate = lower
-    }
-
-    let value = snapshot.text(id)
-    let valid = isTime ? parseTime(value) : parseDay(value)
-    func localNow() -> Date? {
-      var local = Calendar(identifier: .gregorian)
-      local.timeZone = Calendar.current.timeZone
-      if isTime {
-        let now = Date()
-        return clock(local.component(.hour, from: now), local.component(.minute, from: now))
-      }
-      return calendar.date(from: local.dateComponents([.year, .month, .day], from: Date()))
-    }
-    guard var chosen = valid ?? localNow() else { return }
-    if let lower { chosen = max(chosen, lower) }
-    if let upper { chosen = min(chosen, upper) }
-    if date != chosen { setDate(chosen, animated: false) }
-    accessibilityValue = valid == nil ? nil : display(chosen)
+    accessibilityValue = title
   }
 
-  private func parseDay(_ value: String) -> Date? {
-    guard value.utf8.count == 10, !value.hasPrefix("0000"), let day = try? iso.parse(value),
-      iso.format(day) == value
-    else { return nil }
-    return day
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { close() }
   }
 
-  // Anchor wall times and their bounds on the same UTC day, even across DST transitions.
-  private func clock(_ hour: Int, _ minute: Int) -> Date {
-    Date(timeIntervalSince1970: Double(hour * 60 + minute) * 60)
-  }
-
-  private func parseTime(_ value: String) -> Date? {
-    guard value.utf8.count == 5, let h = Int(value.prefix(2)), let m = Int(value.suffix(2)),
-      (0..<24).contains(h), (0..<60).contains(m)
-    else { return nil }
-    let time = clock(h, m)
-    return display(time) == value ? time : nil
-  }
-
-  private func display(_ value: Date) -> String {
-    guard datePickerMode == .time else { return iso.format(value) }
-    return String(
-      format: "%02d:%02d", calendar.component(.hour, from: value),
-      calendar.component(.minute, from: value))
-  }
-
-  private func changed() {
-    guard !applying, isEnabled, let host, let id = UInt32(exactly: tag),
-      host.views[id] === self, let snapshot = host.snapshot, !snapshot.inert(id),
-      let input = snapshot.nativeTarget(id),
-      snapshot.acceptsTarget(id, generation: input.target.generation)
+  @objc private func openCalendar() {
+    guard sheet == nil, let value, let range = value.availableDays,
+      let (owner, input) = presentation()
     else { return }
-    let value = display(date)
-    accessibilityValue = value
-    guard host.nativeInput(input, .controlinput, value: value) else { return }
-    host.nativeInput(input, .controlchange, value: value)
+    let days = UICalendarView()
+    days.calendar = value.calendar
+    days.timeZone = value.calendar.timeZone
+    days.backgroundColor = .systemBackground
+    days.availableDateRange = range
+    let components = value.calendar.dateComponents([.year, .month, .day], from: value.chosen)
+    days.visibleDateComponents = components
+    let choice = UICalendarSelectionSingleDate(delegate: self)
+    days.selectionBehavior = choice
+    choice.selectedDate = value.valid ? components : nil
+    let page = UIViewController()
+    page.view = days
+    page.title = accessibilityLabel
+    page.edgesForExtendedLayout = []
+    page.navigationItem.rightBarButtonItem = UIBarButtonItem(
+      barButtonSystemItem: .cancel, target: self, action: #selector(close))
+    let panel = UINavigationController(rootViewController: page)
+    panel.modalPresentationStyle = .popover
+    panel.preferredContentSize = days.intrinsicContentSize
+    panel.presentationController?.delegate = self
+    sheet = panel
+    selection = choice
+    target = input
+    present(panel, from: owner)
   }
-}
 
-extension SessionView {
-  func syncDatePicker(_ id: UInt32) {
-    guard let picker = views[id] as? SceneDatePicker, let snapshot else { return }
-    picker.apply(self, id, snapshot)
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    if presentationController.presentedViewController === sheet { close() }
+  }
+
+  @objc private func close() {
+    let panel = sheet
+    sheet = nil
+    target = nil
+    selection = nil
+    if panel?.presentingViewController != nil { panel?.dismiss(animated: true) }
+  }
+
+  func dateSelection(_ selection: UICalendarSelectionSingleDate, didSelectDate day: DateComponents?)
+  {
+    guard self.selection === selection, let sheet, sheet.presentingViewController != nil,
+      !sheet.isBeingDismissed, let target
+    else { return }
+    close()
+    if let day, let text = value?.selectedDay(day) { deliver(target, text) }
   }
 }

@@ -13,9 +13,7 @@ use exact_loader::Loader;
 #[cfg(exact_native)]
 use exact_scene::{FieldHints, Gesture};
 use exact_scene::{Snapshot, Target};
-#[cfg(all(exact_native, exact_native_views))]
-use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod core_engine;
 #[cfg(any(not(exact_core_product), exact_clock))]
@@ -52,6 +50,8 @@ pub mod transforms;
 pub mod vectors;
 #[cfg(all(exact_native, exact_video))]
 pub mod video;
+#[cfg(any(exact_wall_clock, not(exact_core_product)))]
+pub mod wall_clock;
 pub mod window;
 
 pub use delta::wire_role;
@@ -68,6 +68,8 @@ pub use http::{
     decode_http_headers, encode_http_headers, encode_http_requests, failure_kind_from_wire,
     launch_requests, launch_urls, preload_stands_in, PendingHttp,
 };
+#[cfg(any(exact_wall_clock, not(exact_core_product)))]
+pub use wall_clock::WallClockSample;
 
 /// Maximum accepted HTTP API response body size (1 MiB, aligned with Apple per `LLP 1172.000` E16 / `LLP 1240.001` D4).
 pub const BODY_CEILING: usize = 1_048_576;
@@ -85,6 +87,10 @@ const _: () = assert!(
     exact_scene::flag::FIELDMULTILINE == 1 << 19
         && exact_scene::flag::IMAGELAZY == NODE_WIRE_FLAGS_MASK + 1
 );
+
+/// Wire flag bit (`1 << 17`, repurposing `AUTHOREDINERT`, which travels in `inert: u8`)
+/// forwarding `exact_scene::flag::FIELDBARE` onto Android `SceneNode.flags`.
+pub const FLAG_FIELD_BARE: u32 = 1 << 17;
 
 /// Wire flag bits (`20..=24`, `27..=31`) projecting `exact_scene::Authored::state` onto Android
 /// `SceneNode.flags` (`LLP 1209.005` D1/D3).
@@ -145,7 +151,7 @@ pub struct Session {
     pub(crate) snapshot: Snapshot,
     pub(crate) roots: Vec<u32>,
     pub(crate) cover_roots: BTreeSet<u32>,
-    pub(crate) prev_quiet: HashMap<u32, (u32, u32)>,
+    pub(crate) prev_quiet: BTreeMap<u32, (f32, f32, bool)>,
     pub(crate) sent_nodes: HashMap<u32, u32>,
     pub(crate) sent_children: HashMap<u32, Vec<u32>>,
     pub(crate) sent_inert: BTreeSet<u32>,
@@ -158,7 +164,6 @@ pub struct Session {
     pub(crate) prev_gesture_styles: HashMap<u32, (u8, [u32; 6])>,
     pub(crate) test_id_cursor: Option<(u64, u64)>,
     pub(crate) test_ids: HashMap<u32, String>,
-    scrollables: BTreeSet<u32>,
     pub(crate) delta_buf: Vec<u8>,
     dark: bool,
     pub(crate) pending_theme_refresh: bool,
@@ -177,6 +182,8 @@ pub struct Session {
     pub(crate) snapshot_back_guarded: bool,
     #[cfg(any(not(exact_core_product), exact_clock))]
     pub(crate) deadline: deadlines::DeadlineState,
+    #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+    pub(crate) wall_clock: exact_core_plan::host_facts::HostFacts,
     pub(crate) error: String,
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     pub(crate) tier2_delta: tier2_text::Tier2DeltaState,
@@ -208,6 +215,17 @@ pub struct Session {
     seed_force_full_delta: bool,
     pub(crate) seed_eager_ack: bool,
     pub(crate) seed_skip_encoder_reset_on_refuse: bool,
+}
+
+/// Optional inputs owned or borrowed by one attempt to open a session.
+#[derive(Default)]
+pub struct BootInputs<'a> {
+    #[cfg(exact_material_type)]
+    pub material: Option<exact_core::style_ir::BodyFont>,
+    pub kept: Option<&'a [u8]>,
+    pub ibc: Option<Vec<u8>>,
+    #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+    pub wall_clock: Option<WallClockSample>,
 }
 
 impl Session {
@@ -272,22 +290,49 @@ impl Session {
         kept: Option<&[u8]>,
         ibc: Option<Vec<u8>>,
     ) -> Result<Self, String> {
-        let engine = core_engine::boot(
+        Self::boot_with_inputs(
+            plan,
+            session_id,
+            viewport,
+            insets,
+            measure,
+            BootInputs {
+                kept,
+                ibc,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Consume the launch inputs even if decoding the plan fails.
+    pub fn boot_with_inputs<M: AndroidMeasure>(
+        plan: &[u8],
+        session_id: u64,
+        viewport: Viewport,
+        insets: SafeAreaInsets,
+        measure: M,
+        inputs: BootInputs<'_>,
+    ) -> Result<Self, String> {
+        let (engine, _) = core_engine::boot_with_plan(
             plan,
             session_id,
             Box::new(CachedMeasure::new(measure)),
             viewport,
         )?;
-        Self::finish_boot(engine, viewport, insets, kept, ibc)
+        Self::finish_boot(engine, viewport, insets, inputs)
     }
 
     pub(crate) fn finish_boot(
         mut engine: core_engine::CoreEngine,
         viewport: Viewport,
         insets: SafeAreaInsets,
-        kept: Option<&[u8]>,
-        ibc: Option<Vec<u8>>,
+        inputs: BootInputs<'_>,
     ) -> Result<Self, String> {
+        let BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        let wall_clock = wall_clock::launch_facts(&mut engine, inputs.wall_clock);
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         #[cfg(feature = "ibex-carrier")]
         let carrier = core_engine::open_ibc_carrier(&engine, ibc)?;
         #[cfg(not(feature = "ibex-carrier"))]
@@ -306,7 +351,11 @@ impl Session {
                 .open("/")
                 .map_err(|error| format!("open /: {error:?}"))?,
         };
-        let mut out = Self::from_engine(engine);
+        let mut out = Self::from_engine(
+            engine,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
+        );
         #[cfg(feature = "ibex-carrier")]
         {
             out.ibex = carrier;
@@ -315,7 +364,11 @@ impl Session {
         Ok(out)
     }
 
-    pub(crate) fn from_engine(#[allow(unused_mut)] mut engine: core_engine::CoreEngine) -> Self {
+    pub(crate) fn from_engine(
+        #[allow(unused_mut)] mut engine: core_engine::CoreEngine,
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        wall_clock: exact_core_plan::host_facts::HostFacts,
+    ) -> Self {
         #[cfg(exact_native)]
         let shown_identity = exact_engine_api::ShownInputs::shown_identity(&mut engine);
         #[cfg(all(exact_native, exact_dialogs))]
@@ -346,7 +399,7 @@ impl Session {
             snapshot: Snapshot::default(),
             roots: Vec::new(),
             cover_roots: BTreeSet::new(),
-            prev_quiet: HashMap::new(),
+            prev_quiet: BTreeMap::new(),
             sent_nodes: HashMap::with_capacity(512),
             sent_children: HashMap::with_capacity(256),
             sent_inert: BTreeSet::new(),
@@ -359,7 +412,6 @@ impl Session {
             prev_gesture_styles: HashMap::new(),
             test_id_cursor: None,
             test_ids: HashMap::with_capacity(256),
-            scrollables: BTreeSet::new(),
             delta_buf: Vec::with_capacity(16 * 1024),
             dark: false,
             pending_theme_refresh: false,
@@ -378,6 +430,8 @@ impl Session {
             snapshot_back_guarded: false,
             #[cfg(any(not(exact_core_product), exact_clock))]
             deadline,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
             error: String::new(),
             #[cfg(all(feature = "tier2-text", exact_tier2_text))]
             tier2_delta: tier2_text::Tier2DeltaState::default(),
@@ -707,20 +761,7 @@ impl Session {
                 request: 0,
                 value,
             };
-            let identity = self.shown_identity;
-            if exact_engine_api::ShownInputs::post_shown(
-                &mut self.engine,
-                identity,
-                revision,
-                generation,
-                exact_engine_api::ShownInput::from(ev),
-            ) != Verdict::Queued
-            {
-                return false;
-            }
-            let v = self.drain_engine();
-            self.pump_loader(now_ms);
-            matches!(v, Verdict::Accepted | Verdict::Idle)
+            self.run_displayed(revision, generation, ev.into(), now_ms, false)
         }
         #[cfg(not(exact_native))]
         {
@@ -730,10 +771,10 @@ impl Session {
     }
 
     /// Post and run a scroll offset update for a scroll or list container.
-    pub fn scroll(&mut self, node: u32, offset_y: f64, now_ms: u64) -> bool {
+    pub fn scroll(&mut self, node: u32, offset: f64, now_ms: u64) -> bool {
         let event = Event::Scroll {
             node,
-            motion: ScrollMotion::Offset(offset_y),
+            motion: ScrollMotion::Offset(offset),
             position: None,
         };
         if self.engine_mut().post(event) != Verdict::Queued {

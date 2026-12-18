@@ -779,6 +779,8 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         let activities = if let Some(make) = service {
             let mut service = make();
             service.origin = origin;
+            #[cfg(all(feature = "drawing-activities", feature = "signed-network"))]
+            service.subscribe(channels.input.clone());
             if core.set_activities(true, None) != Verdict::Accepted {
                 return Err("cannot link the activity display".into());
             }
@@ -862,7 +864,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
         ))]
         if let (Some(active), Some(cancelled)) = (active, live) {
             return active.control(channels.input.clone(), cancelled, |control| {
-                worker::controlled::<false, _>(
+                worker::drive::<false, _>(
                     session,
                     worker::Interactions {
                         routed,
@@ -877,7 +879,7 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
                 )
             });
         }
-        worker::drive::<false>(
+        worker::drive::<false, _>(
             session,
             worker::Interactions {
                 routed,
@@ -888,6 +890,8 @@ fn present<D: DrawingSource + Send + 'static, P: Into<Motion> + 'static>(
             font.row,
             origin,
             channels,
+            #[cfg(feature = "signed-live")]
+            None,
         )
     });
     #[cfg(all(feature = "signed-network", feature = "vulkan-canvas"))]
@@ -1427,7 +1431,7 @@ impl FieldEvents {
             {
                 engine.terminal_hover(t.node, over)?;
             }
-            Action::Submit(t) if current(t) => engine.terminal_submit(t.node)?,
+            Action::Submit(t, _) if current(t) => engine.terminal_submit(t.node)?,
             _ => {}
         }
         Ok(())

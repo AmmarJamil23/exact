@@ -443,7 +443,7 @@ fn scrolling_one_row_does_not_copy_the_retained_window_keys() {
         let (_, bytes) = crate::state::work_tests::allocation_work(|| {
             if copy {
                 let old = s.list(id).unwrap();
-                for m in &old.mounted {
+                for m in old.mounted.iter() {
                     std::hint::black_box(old.key(m.child));
                 }
             }
@@ -458,8 +458,54 @@ fn scrolling_one_row_does_not_copy_the_retained_window_keys() {
     let long = cost(1025, false);
     let copied = cost(1025, true);
     eprintln!("one row scroll: {short} short, {long} long, {copied} copied");
+    assert!(
+        short <= 100 * 1024,
+        "one row refill allocated {short} bytes"
+    );
     let bound = short + 32 * 1024;
     assert!(long <= bound && copied > bound);
+}
+
+#[test]
+fn seeded_scrolling_matches_rows_and_spaces_without_a_key_table() {
+    let plan = contract::compile(DOC).unwrap();
+    let mut s = boot(&plan);
+    let id = s.target("list").unwrap();
+    s.action(ActionsId(0), &[numbers(0..200)]).unwrap();
+    settle(&mut s, id, 2400.);
+    let old = s.list(id).unwrap();
+    let mut next = old.clone();
+    let wanted = [
+        Child::Row(0),
+        Child::Space(0, 1.),
+        Child::Row(100),
+        Child::Row(101),
+        Child::Space(1, 2.),
+        Child::Row(199),
+    ];
+    let expected = wanted.map(|child| {
+        old.mounted
+            .iter()
+            .position(|m| old.mount_key(m.child) == old.mount_key(child))
+    });
+    assert!(expected[0].is_none() && expected[5].is_none());
+    assert!(expected[1..5].iter().all(Option::is_some));
+    let cost = |list: &List| {
+        crate::state::work_tests::allocations(|| {
+            assert_eq!(wanted.map(list.prior_mounts(old)), expected);
+        })
+    };
+    assert_eq!(cost(&next), 0);
+    // Force the key table with a separate copy of the same membership.
+    next.items = Rc::new((*old.items).clone());
+    assert!(cost(&next) > 0);
+    Rc::make_mut(&mut next.items).swap(100, 101);
+    let pair = [Child::Row(100), Child::Row(101)];
+    assert_eq!(pair.map(next.prior_mounts(old)), [expected[3], expected[2]]);
+
+    next = old.clone();
+    next.staged_prefix.push(old.row(199).clone());
+    assert_eq!(pair.map(next.prior_mounts(old))[1], expected[2]);
 }
 
 #[test]

@@ -31,12 +31,12 @@ pub use code::{
     resource_evaluation_order, ClipboardSite,
 };
 mod code;
-#[cfg(exact_host_appkit)]
+#[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
 pub use code::{
     active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
-    closed_values, closed_words, display_toggles, has_press_action, literal_numbers,
-    optional_displays,
+    closed_values, closed_words, display_toggles, fixed_template, has_press_action,
+    literal_numbers, optional_displays,
 };
 mod computed;
 pub mod paint;
@@ -44,8 +44,9 @@ mod paint_field;
 pub use computed::{
     bind_border, bind_guarded_border, bind_guarded_style, bind_painted_style, bind_scalar_style,
     bind_selected_style, bind_style, display_forms, flex_columns, forms, guard_calls,
-    guarded_forms, literal_value, math_px, open_style_supported, parse_scalar_open, solvers,
-    BoundStyle, Declaration, GridLink, StyleLink, StyleUnit, SCALAR_STYLES,
+    guarded_forms, literal_value, math_px, may_return_unit, open_line_height, open_style_supported,
+    parse_scalar_open, solvers, themed_line_height, BoundStyle, Declaration, GridLink, LineHeights,
+    StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -77,7 +78,7 @@ pub use exact_core::layout_seam::read_border;
 pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
-    needs_clips, Site,
+    needs_clips, needs_date_picker, Site,
 };
 pub use sites::{button_size, button_sizes, measured_button_style};
 pub mod visibility;
@@ -87,12 +88,25 @@ pub use exact_scroll_placement::{
 #[cfg(not(exact_core_no_std))]
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, is_carryable_root_slot, mouse_record,
-    needs_session, types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock,
-    Session, TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,
+    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
+    TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// Validate a geometry declaration and project it before a native view is mounted.
+pub fn unmounted_geometry(
+    plan: &exact_plan::Plan,
+    row: &exact_plan::ResourcesRow,
+) -> Option<exact_plan::Value> {
+    use state::geometry;
+    if !matches!(plan.str(row.source), "exactGeometry" | "exactNativeChain") {
+        return None;
+    }
+    geometry::checked(plan, row, Some(geometry::project))
+}
 
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
@@ -116,20 +130,31 @@ pub use exact_core_data::terminal_surface;
 pub use exact_core_data::viewport as viewport_data;
 pub use links::{
     bound_clips, keyed_regions_with, needs_layout, regions_with, BodyLink, ClipUnit, IntoPlan,
-    KeptLinks, LaunchRoute, PlanRef, Product, RegionOccurrence, RegionOccurrences, RegionRender,
-    RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink, BORDERS,
-    BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS, COMPONENTS,
-    CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT, HOST_COMMANDS,
-    HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS, MOUNTED_STYLE,
-    NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS, REGIONS,
-    ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL, STYLED,
-    TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    KeptLinks, LaunchRoute, PlanInput, PlanRef, Product, RegionOccurrence, RegionOccurrences,
+    RegionRender, RegionShape, Repeated, RouteLinks, RouterCheck, RunLink, SourceLinks, ThemeLink,
+    BORDERS, BOUND_STYLE, CALL_SENDS, CARRIED, CENTERED_CAPTION, CLIPBOARD_WRITER, CLIPS,
+    COMPONENTS, CONTROLS, DECODE_COMPONENTS, DISPLAY_TOGGLE, GUARD_CALLS, HIDDEN_TEXT,
+    HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS,
+    MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS,
+    REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL,
+    STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
-pub use theme::{family as theme_family, fixed_literal as theme_fixed_literal, FULL_THEME};
+pub use theme::{
+    family as theme_family, fixed_literal as theme_fixed_literal,
+    fixed_scalar as theme_fixed_scalar, FULL_THEME,
+};
 mod theme;
 use columns::rule_of;
+
+/// Keep admission and execution together when a host replaces an evaluator.
+/// Dynamic readers admit by opcode and call in the census instead.
+#[derive(Clone, Copy)]
+pub struct Bodies {
+    pub admits: Option<fn(&[u8]) -> bool>,
+    pub lower: BodyLink,
+}
 
 #[derive(Clone, Copy)]
 pub struct Links {
@@ -144,7 +169,7 @@ pub struct Links {
     /// native bar, or declares a tab. The bits are [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`],
     /// [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`], [`DISPLAY_TOGGLE`], [`OPTIONAL_DISPLAY`], [`NATIVE_BAR`], [`TABS`] and [`HIDDEN_TEXT`].
     pub property_mask: u32,
-    pub body: BodyLink,
+    pub body: Bodies,
     /// The opcode names admission accepts: the evaluator's own table where admission is
     /// dynamic. A product passes every name and links no table: its bodies are selected
     /// from its own plan's instructions, and an instruction of another plan is in a body
@@ -265,8 +290,22 @@ impl Links {
         }
     }
 
-    fn admits_pages<const SELECT: u32>(&self) -> bool {
-        SELECT & self.property_mask & PAGINATED != 0 && self.data.is_some_and(|link| link.paginated)
+    pub const fn inspection_tables<const SELECT: u32>(&self) -> u128 {
+        if self.admits_pages::<SELECT>() {
+            exact_plan::table_id::ALL_MASK
+        } else {
+            exact_plan::table_id::ALL_MASK & !exact_plan::table_id::PAGINATED_MASK
+        }
+    }
+
+    const fn admits_pages<const SELECT: u32>(&self) -> bool {
+        SELECT & self.property_mask & PAGINATED != 0
+            && matches!(self.data, Some(link) if link.paginated)
+    }
+
+    /// Use the same presenter for scene publication and admission.
+    pub fn uikit_scene(self) -> bool {
+        native_tables::uikit_scene(self.admission_host(), self.style_column)
     }
 
     fn admission_host(self) -> AdmissionHost {
@@ -288,6 +327,7 @@ impl Links {
     ) -> impl Fn(&str) -> Option<Lower> {
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
+        let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         move |key| {
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
@@ -296,6 +336,9 @@ impl Links {
             {
                 return Some(Lower::Metadata);
             }
+            let selected = SELECT & self.property_mask;
+            let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
+            let terminal = self.style_column == Some(StyleColumn::Terminal);
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
@@ -311,51 +354,28 @@ impl Links {
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
                 .or_else(|| self.wake_lookup(host, key))
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
+                .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {
                     (appkit && matches!(key,
                         "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup"
-                        | "command.stopPropagation" | "timers.wait.2"))
+                        | "timers.wait.2"))
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| {
-                    (SELECT & self.property_mask & HOST_COMMANDS != 0
+                    (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL"))
-                            || (appkit && key == "command.selectText")
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
-                .or_else(|| {
-                    (SELECT & self.property_mask & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY)
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| {
-                    (self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key))
-                        .then_some(Lower::Metadata)
-                })
-                .or_else(|| {
-                    (self.style_column == Some(StyleColumn::Terminal))
-                        .then(|| terminal::lookup(key))
-                        .flatten()
-                })
-                .or_else(|| {
-                    if SELECT & LISTS != 0 && self.property_mask & LISTS != 0 {
-                        lists::lookup(key)
-                    } else {
-                        None
-                    }
-                })
+                .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
+                .or_else(|| terminal.then(|| terminal::lookup(key)).flatten())
+                .or_else(|| (selected & LISTS != 0).then(|| lists::lookup(key)).flatten())
                 .or_else(|| theme::lookup_extra::<SELECT>(self, key))
-                .or_else(|| {
-                    (SELECT & self.property_mask & HIDDEN_TEXT != 0
-                        && key == support::VISIBILITY_KEY)
-                        .then_some(Lower::Metadata)
-                })
+                .or_else(|| metadata(selected & HIDDEN_TEXT != 0 && key == support::VISIBILITY_KEY))
                 // A row with no unit is in the table of the links that select it.
-                .or_else(|| {
-                    support::unread_key::<SELECT>(self.property_mask, key)
-                        .then_some(Lower::Metadata)
-                })
+                .or_else(|| metadata(support::unread_key::<SELECT>(self.property_mask, key)))
         }
     }
 
@@ -389,7 +409,7 @@ impl Links {
         site: impl FnMut(AdmissionSite, &str),
     ) -> Result<Admission, String> {
         inspect_selected::<true, { u32::MAX }>(
-            p,
+            p.into(),
             self.target_lookup::<{ u32::MAX }>(host),
             host,
             &mut code::Scan::default(),
@@ -429,8 +449,15 @@ impl Links {
         self,
         p: &Plan,
     ) -> Result<Admission, String> {
+        self.inspect_input::<DATA, SELECT>(p.into())
+    }
+
+    fn inspect_input<const DATA: bool, const SELECT: u32>(
+        self,
+        input: exact_plan::input::PlanView<'_>,
+    ) -> Result<Admission, String> {
         inspect_selected::<DATA, SELECT>(
-            p,
+            input,
             self.lookup::<SELECT>(),
             self.admission_host(),
             &mut code::Scan::default(),

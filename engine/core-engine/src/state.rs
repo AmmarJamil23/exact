@@ -8,9 +8,10 @@ use super::*;
 
 /// Boxed layout environment and fold state owned by `WindowState` (`LLP 1245.000` S1).
 /// Allocated lazily on non-default regions/fold/keyboard so `apps/hello` pays `+0 B`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct BoxedEnv {
-    pub(super) frames: Option<exact_engine_api::WindowFrames>,
+    pub(super) chain: Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+    pub(super) keyboard_reported: bool,
     pub(super) announced_keyboard: f32,
     pub(super) preferences: u32,
     pub(super) env: exact_core::layout_seam::LayoutEnv,
@@ -110,6 +111,8 @@ pub(super) struct WindowState {
     pub(super) insets: [i32; 4],
     /// The host's body font, which the session's roots are styled at.
     pub(super) body: BodyFont,
+    #[cfg(exact_material_type)]
+    pub(super) next_font: Option<BodyFont>,
 }
 
 impl WindowState {
@@ -139,6 +142,8 @@ impl WindowState {
             points,
             insets: [0; 4],
             body,
+            #[cfg(exact_material_type)]
+            next_font: None,
         }
     }
 
@@ -146,7 +151,14 @@ impl WindowState {
     pub(super) fn sibling(&self) -> Self {
         Self {
             viewport: self.viewport,
-            env: self.env.as_deref().copied().map(Box::new),
+            // A sibling has its own native view hierarchy from the first frame.
+            env: self.env.as_deref().map(|env| {
+                Box::new(BoxedEnv {
+                    chain: None,
+                    keyboard_reported: false,
+                    ..*env
+                })
+            }),
             rooted: self.rooted,
             back_to_first_tab: self.back_to_first_tab,
             webpage_origin: self.webpage_origin.clone(),
@@ -162,6 +174,8 @@ impl WindowState {
             points: self.points,
             insets: self.insets,
             body: self.body,
+            #[cfg(exact_material_type)]
+            next_font: None,
         }
     }
 
@@ -303,6 +317,10 @@ impl HostConfig {
         }
         #[cfg(exact_host_appkit)]
         {
+            #[cfg(exact_mac_markdown)]
+            {
+                inputs.markdown_runs = Some(crate::carried::markdown::runs);
+            }
             // Keep cached CoreText advances display independent. Only the
             // layout receipt belongs to this particular window's pixel grid.
             let measure = self.measure.clone();
@@ -420,6 +438,9 @@ pub(super) struct PublicationState<const SELECT: u32> {
     pub(super) sites: publication::Sites<SELECT>,
     pub(super) numbers: exact_core::scene_names::NodeNumbers,
     pub(super) last: Option<publication::Projection>,
+    /// Live reader epoch used with the last publication and current scroll offsets.
+    #[cfg(not(exact_core_no_std))]
+    pub(super) frame_epoch: Option<u64>,
     pub(super) entries: routing::Entries,
     pub(super) covered: covered::Covered,
     #[cfg(exact_native)]
@@ -455,6 +476,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             sites,
             numbers: Default::default(),
             last: None,
+            #[cfg(not(exact_core_no_std))]
+            frame_epoch: None,
             entries: Default::default(),
             covered: Default::default(),
             #[cfg(exact_native)]
@@ -474,6 +497,13 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             dialogs: dialogs::DialogState::default(),
             #[cfg(not(target_os = "android"))]
             row_pairs: None,
+        }
+    }
+
+    pub(super) fn forget_frames(&mut self) {
+        #[cfg(not(exact_core_no_std))]
+        {
+            self.frame_epoch = None;
         }
     }
 

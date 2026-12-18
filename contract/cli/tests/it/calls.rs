@@ -1072,10 +1072,41 @@ component Child:
     contract::compile(record).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// What an action prop was curried with is a hidden parameter of every
-/// lifted action of the use (D7). One action a handler binds types it for
-/// its siblings, one nothing binds included; when none is bound or called,
-/// the refusal names the prop's binding, never the capture.
+#[test]
+fn a_curried_argument_reaches_earlier_actions_through_two_forwarders() {
+    let mut r = boot(
+        r#"component App:
+  state last = ""
+  action record(label: string):
+    last = label
+  view:
+    column:
+      text last testId="out"
+      Panel(tell=record("ok"))
+component Panel(tell: action):
+  action report:
+    tell()
+  view:
+    Row(sendIt=report)
+component Row(sendIt: action):
+  action fire:
+    sendIt()
+  view:
+    Leaf(go=fire)
+component Leaf(go: action):
+  action tap:
+    go()
+  view:
+    button "Go" press=tap testId="go"
+"#,
+    );
+    press(&mut r, "go");
+    assert_eq!(text_of(&r, "out"), "ok");
+}
+
+/// A bound action gives its siblings a scope for typing curried arguments,
+/// even when the bound action takes none of them. Without a binding, the
+/// refusal points to the action prop.
 #[test]
 fn a_childs_hidden_capture_is_typed_by_any_bound_sibling_and_never_named() {
     let src = r#"component App
@@ -1111,6 +1142,18 @@ component Leaf
     let mut r = boot(src);
     press(&mut r, "go");
     assert_eq!(text_of(&r, "last"), "Panel a");
+    let idle = src.replace("press=go", "press=idle");
+    contract::compile(&idle).unwrap();
+    let forwarded = idle.replace(
+        r#"button "Go" press=idle testId="go""#,
+        r#"Trigger(run=idle)
+component Trigger(run: action):
+  action tap:
+    run()
+  view:
+    button "Go" press=tap"#,
+    );
+    contract::compile(&forwarded).unwrap();
     // Nothing binds or calls any of Leaf's actions: one refusal, at
     // `tell=note`, naming the first action that calls `tell`.
     let unbound = src.replace(" press=go", "");
@@ -1390,4 +1433,28 @@ fn a_derive_named_like_an_app_fn_leaves_action_body_calls_alone() {
             assert_eq!(text_of(&r, "result"), format!("{value} {expected}"));
         }
     }
+}
+
+#[test]
+fn shared_dispatch_counts_bindings_separately() {
+    let body = "    record(1, 2)\n".repeat(512);
+    let at_limit = format!(
+        "component App
+  state result = 0
+  action record(a: number, b: number)
+    result = a + b
+  action triple(a: number, b: number, c: number)
+    result = a + b + c
+  action go
+{body}{BUTTON}"
+    );
+    contract::compile(&at_limit).unwrap_or_else(|e| panic!("{e}"));
+    let over = at_limit.replace("  view\n", "    result = 0\n  view\n");
+    assert_eq!(refused(&over).id, "syntax-call-size");
+    let wide = at_limit.replacen("record(1, 2)", "triple(1, 2, 3)", 1);
+    let err = refused(&wide);
+    assert_eq!(err.id, "syntax-call-size");
+    assert!(err.message.contains("1024 argument bindings"), "{err}");
+    let wrong = at_limit.replacen("record(1, 2)", "record(1, false)", 1);
+    assert_eq!(refused(&wrong).id, "type-argument");
 }

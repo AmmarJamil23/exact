@@ -36,37 +36,39 @@ fn seeded_workspace_requires_one_unique_binding_per_divider() {
 }
 
 #[test]
-fn keep_running_selects_primary_window_retention_only_when_requested() {
+fn window_flags_are_independent_and_opt_in() {
     use exact_macos::build::{emit_links, select_for_plan};
 
     let plan = contract::compile("component App:\n  view:\n    text \"Window\"\n").unwrap();
-    let parse = |window| {
-        MacosAppConfig::parse_json(
-            &json!({"host":{"macos":{"window":window}}}).to_string(),
-            "sample",
-        )
+    let parse = |window: &Value| {
+        let input = json!({"host":{"macos":{"window":window}}});
+        MacosAppConfig::parse_json(&input.to_string(), "sample")
     };
     for window in [
         json!({}),
-        json!({"keepRunning":false}),
+        json!({"keepRunning":false, "compactToolbar":false}),
         json!({"keepRunning":true}),
+        json!({"compactToolbar":true}),
+        json!({"keepRunning":true, "compactToolbar":true}),
     ] {
-        let config = parse(window.clone()).unwrap();
+        let config = parse(&window).unwrap();
         let keep = window["keepRunning"] == true;
         assert_eq!(config.window.keep_running, keep);
-        assert_eq!(
-            render_info_plist(&config)
-                .unwrap()
-                .contains("<key>keepRunning</key>"),
-            keep
-        );
+        let xml = render_info_plist(&config).unwrap();
+        for key in ["keepRunning", "compactToolbar"] {
+            let tag = format!("<key>{key}</key>");
+            assert_eq!(xml.contains(&tag), window[key] == true);
+        }
         let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
         assert_eq!(links.contains("applicationShouldHandleReopen"), keep);
+        assert!(!links.contains("unifiedCompact"));
     }
-    for bad in [json!(null), json!(1), json!("true")] {
-        assert!(parse(json!({"keepRunning":bad}))
-            .unwrap_err()
-            .contains("window.keepRunning"));
+    for key in ["keepRunning", "compactToolbar"] {
+        for bad in [json!(null), json!(1), json!("true")] {
+            assert!(parse(&json!({(key):bad}))
+                .unwrap_err()
+                .contains(&format!("window.{key}")));
+        }
     }
 }
 
@@ -136,6 +138,53 @@ fn seeded_workspace_native_rules() {
         .unwrap();
     assert!(status.success());
     assert!(Command::new(&bin).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "executes native AppKit layer, placement, key-listener and scroll-extent parity"]
+fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
+    use std::{fs, process::Command};
+    let text = include_str!("../swift/Text.swift");
+    let ap_start = text.find("/// Resolves the drawing appearance").unwrap();
+    let appearance = &text[ap_start..];
+    let links = include_str!("../src/links_optional.rs");
+    let key_start = links
+        .find("typealias MacKeyListeners = MacProjectionIndex<UInt32>")
+        .unwrap();
+    let key_end = links[key_start..].find("\n\"#,").unwrap();
+    let key_sync = &links[key_start..key_start + key_end];
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.swift");
+    fs::write(
+        &source,
+        [
+            include_str!("../swift/IdentifiedView.swift"),
+            include_str!("../swift/Borders.swift"),
+            include_str!("../swift/Controls.swift"),
+            include_str!("../swift/WorkspaceRules.swift"),
+            include_str!("../swift/Scroll.swift"),
+            include_str!("../swift/NoInspectorReader.swift"),
+            include_str!("../swift/SectionHeaders.swift"),
+            include_str!("../swift/GroupedLines.swift"),
+            include_str!("../swift/Applier.swift"),
+            appearance,
+            key_sync,
+            include_str!("HotPathParity.swift"),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let output = Command::new("xcrun")
+        .arg("swift")
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

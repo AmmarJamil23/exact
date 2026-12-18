@@ -90,3 +90,101 @@ component App:
         assert_eq!(host.text("route").as_deref(), Some(screen));
     }
 }
+
+#[test]
+fn seeded_package_releases_the_input_when_decode_returns() {
+    use std::rc::Rc;
+    for result in [Ok(42), Err(String::from("invalid package"))] {
+        let bytes: Rc<[u8]> = Rc::from([42]);
+        let input = Rc::downgrade(&bytes);
+        let package = Package(bytes);
+        let decoded = package.decode(|data| {
+            assert_eq!(data, &[42]);
+            result.clone()
+        });
+        assert_eq!(decoded, result);
+        assert!(input.upgrade().is_none());
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_window_needs_a_back_button_only_for_routes_or_dialogs() {
+    use gtk4::prelude::*;
+    use std::{cell::Cell, rc::Rc, sync::mpsc};
+
+    let page = "component App:\n  view:\n    main:\n      text \"Home\"\n";
+    let routed = format!("routes nav:\n  home \"/\":\n    note \"/note\"\n{page}");
+    let dialog = r#"component App:
+  view:
+    column:
+      text "Page"
+      dialog id="sheet" width=200 height=100:
+        text "Details"
+"#;
+    for (source, needs_back) in [(page, false), (routed.as_str(), true), (dialog, true)] {
+        let plan = contract::compile(source).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = api::describe(dir.path(), &plan, false).unwrap();
+        let options = super::super::Options::single(&app, &plan, LaunchUrl::default(), false);
+        let window = new_window("Title");
+        let (tx, rx) = mpsc::channel();
+        let visit = Rc::new(Cell::new(None));
+        let button = back_button(&window, options.system_titlebar, tx, visit.clone());
+        assert_eq!(window.titlebar().is_some(), needs_back, "{source}");
+        assert_eq!(button.is_some(), needs_back);
+        if let Some(back) = button {
+            assert!(!back.is_visible());
+            back.emit_clicked();
+            assert!(rx.try_recv().is_err());
+            for id in [1, 7] {
+                visit.set(Some(id));
+                back.emit_clicked();
+                assert!(matches!(rx.try_recv(), Ok(super::super::Action::Back(v)) if v == id));
+            }
+        }
+        window.destroy();
+    }
+}
+
+#[test]
+fn seeded_large_package_prepares_the_display_on_the_caller() {
+    let caller = std::thread::current().id();
+    let little = Package(vec![0; (1 << 20) - 1]);
+    let id = little
+        .prepare(
+            |_| Ok(std::thread::current().id()),
+            || panic!("eager display"),
+        )
+        .unwrap();
+    assert_eq!(id, caller);
+
+    // Neither step may finish before both have started.
+    let limit = std::time::Duration::from_secs(5);
+    let (ready, reading) = std::sync::mpsc::channel();
+    Package(vec![0; 1 << 20])
+        .prepare(
+            |_| {
+                assert_ne!(std::thread::current().id(), caller);
+                let (resume, paused) = std::sync::mpsc::channel();
+                ready.send(resume).unwrap();
+                paused.recv_timeout(limit).unwrap();
+                Ok(())
+            },
+            || {
+                assert_eq!(std::thread::current().id(), caller);
+                reading.recv_timeout(limit).unwrap().send(()).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn seeded_large_package_reports_the_package_error_first() {
+    let run = |result: Result<u32, String>| {
+        Package(vec![0; 1 << 20]).prepare(|_| result.clone(), || Err("display".into()))
+    };
+    assert_eq!(run(Err("package".into())), Err("package".into()));
+    assert_eq!(run(Ok(42)), Err("display".into()));
+}

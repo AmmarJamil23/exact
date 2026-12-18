@@ -4,6 +4,7 @@ use super::{CoreFault, CoreSession};
 #[derive(Default)]
 pub struct HostPublication {
     dirty: bool,
+    offset_only: bool,
     route: bool,
     #[cfg(exact_tier2_text)]
     force_whole: bool,
@@ -13,14 +14,28 @@ pub struct HostPublication {
 }
 impl HostPublication {
     pub fn changed(&mut self, route: bool) {
+        self.offset_only = false;
         self.dirty = true;
         self.route |= route;
     }
     #[cfg(exact_tier2_text)]
     pub fn force_whole_projection(&mut self) {
+        self.offset_only = false;
         self.dirty = true;
         self.force_whole = true;
     }
+    /// Scroll offsets live outside the reader. Keep geometry preparation
+    /// scheduled, but leave input on the published rows until a window
+    /// changes a row or an order, or any other writer dirties the host.
+    pub fn scrolled(&mut self, core: &CoreSession) {
+        self.offset_only = (!self.dirty || self.offset_only) && !core.scene.pending.any();
+        self.dirty = true;
+    }
+
+    pub fn offset_only(&self, core: &CoreSession) -> bool {
+        self.offset_only && !self.recovering() && !self.route && !core.scene.pending.any()
+    }
+
     pub fn dirty(&self) -> bool {
         self.dirty
     }
@@ -42,12 +57,21 @@ impl HostPublication {
     pub fn in_flight(&self) -> bool {
         self.flight.is_some()
     }
+    /// Preparation may inspect the scene before geometry readers have settled.
+    /// Only the publication step can discard a change with no visible delta.
+    pub fn has_scene(&self, core: &CoreSession) -> bool {
+        self.flight.is_none()
+            && self.dirty
+            && (self.route || self.recovering() || core.has_revision())
+    }
+
     pub fn ready(&mut self, core: &CoreSession) -> bool {
-        if self.flight.is_some() || !self.dirty {
-            return false;
+        let ready = self.has_scene(core);
+        if self.flight.is_none() {
+            self.dirty = ready;
+            self.offset_only &= ready;
         }
-        self.dirty = self.route || self.recovering() || core.has_revision();
-        self.dirty
+        ready
     }
     pub fn taken(
         &mut self,
@@ -59,6 +83,7 @@ impl HostPublication {
             self.flight = Some((revision, epoch));
             self.recovery = None;
         }
+        self.offset_only = false;
         self.dirty = false;
         self.route = false;
         #[cfg(exact_tier2_text)]
@@ -86,6 +111,7 @@ impl HostPublication {
         } else {
             self.recovery = Some(core.republish_whole(epoch)?);
             self.acknowledged = 0;
+            self.offset_only = false;
             self.dirty = true;
         }
         self.flight = None;

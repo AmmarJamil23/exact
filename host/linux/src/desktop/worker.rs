@@ -7,95 +7,9 @@ use exact_scene::{flag, state, Authored, Role, Text};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-// A drawing reload opens another session in the same process. Retire this
-// window's pipe watch with it so no reader waits on behalf of a closed window.
-pub(super) fn watch_parent(
-    fd: std::os::fd::RawFd,
-    quit: futures_channel::mpsc::UnboundedSender<Result<(), String>>,
-) -> glib::Source {
-    use glib::IOCondition;
-    glib::source::unix_fd_source_new(
-        fd,
-        IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
-        None,
-        glib::Priority::DEFAULT,
-        move |_, _| {
-            let _ = quit.unbounded_send(Ok(()));
-            glib::ControlFlow::Break
-        },
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Target {
-    pub visit: u64,
-    pub node: u32,
-    pub generation: u32,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct Receipt {
-    pub id: u64,
-    #[cfg(feature = "world-trial")]
-    pub canvas: Option<world::Key>,
-    hold: Option<(Target, u64)>,
-}
-
-impl Receipt {
-    pub fn accepts(self, target: Target, origin: u64) -> bool {
-        origin == self.id || self.hold == Some((target, origin))
-    }
-}
-
-pub(super) enum Action {
-    #[cfg(feature = "signed-live")]
-    Live(Update),
-    #[cfg(feature = "activities")]
-    Activity(activity::Event),
-    #[cfg(feature = "providers")]
-    Child(Target, views::Message),
-    #[cfg(feature = "drag-trial")]
-    Transfer(Box<drag::Event>),
-    #[cfg(feature = "world-trial")]
-    Canvas(world::Event),
-    #[cfg(feature = "reader-trial")]
-    Approve(Box<reader::Grant>, futures_channel::oneshot::Sender<bool>),
-    #[cfg(feature = "reader-trial")]
-    Measured(Box<reader::Measurement>),
-    #[cfg(feature = "guest-trial")]
-    Message(Box<reader::Message>),
-    #[cfg(feature = "commands")]
-    Active(bool),
-    #[cfg(feature = "commands")]
-    Open(String),
-    Presented(u64),
-    Appearance(appearance::System),
-    Image(String, u64, Option<api::Raster>),
-    Wake,
-    Size(i32, i32),
-    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    CanvasSize(canvas::WindowSample),
-    Back(u64),
-    Scroll(Target, exact_engine_api::ScrollPosition),
-    Press(Target),
-    Menu(Target, Box<layers::Command>),
-    Dismiss(u64, u64, usize),
-    #[cfg(feature = "commands")]
-    Choose(Target, u64, Box<exact_core_engine::forms::Choice>),
-    #[cfg(feature = "commands")]
-    Control(Target, exact_core_engine::forms::ControlEdit),
-    #[cfg(feature = "commands")]
-    Command(Target, Option<commands::Chord>),
-    Submit(Target),
-    Hover(Target, bool),
-    Height(Target, Box<height::Event>),
-    Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
-    #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
-    FieldKey(Target, String),
-    Editor(Target, u64, bool),
-    Edit(Target, u64, String),
-    End,
-}
+mod input;
+use input::Visits;
+pub(super) use input::{watch_parent, Action, Receipt, Target};
 
 pub(super) struct Port {
     pub extent: (i32, i32),
@@ -120,10 +34,12 @@ pub(super) struct Control {
     #[cfg(feature = "providers")]
     child: Option<String>,
     #[cfg(feature = "commands")]
+    pub picker: Option<std::sync::Arc<exact_core_engine::forms::Picker>>,
+    #[cfg(feature = "commands")]
     pub form: Option<Box<exact_core_engine::forms::FormState>>,
     #[cfg(feature = "commands")]
     pub choices: Option<std::sync::Arc<exact_core_engine::forms::Choices>>,
-    #[cfg(feature = "drag-trial")]
+    #[cfg(feature = "transfers")]
     pub transfer: Option<Box<drag::Site>>,
     #[cfg(feature = "reader-trial")]
     pub document: Option<Box<reader::Packet>>,
@@ -153,6 +69,7 @@ pub(super) struct Control {
     pub hidden: bool,
     pub parent: Option<Target>,
     pub group: bool,
+    pub passive: bool,
     pub modal: bool,
     pub font: Option<f32>,
     pub ink: Option<u32>,
@@ -206,6 +123,8 @@ pub(super) struct Frame {
     pub screen: account::Screen,
     #[cfg(feature = "commands")]
     pub commands: commands::Bindings,
+    #[cfg(feature = "commands")]
+    pub epoch: u64,
     pub title: Option<String>,
     pub url: String,
     pub live: Vec<(Target, bool, String)>,
@@ -251,28 +170,6 @@ struct Pictures<'a> {
     images: &'a [exact_core_engine::ImageNodeRow],
 }
 
-#[derive(Clone, Copy, Default)]
-struct Visits {
-    serial: u64,
-    page: u64,
-    active: u64,
-}
-
-impl Visits {
-    fn change(&mut self, new_page: bool, modal: bool) {
-        if new_page {
-            self.serial += 1;
-            self.page = self.serial;
-        }
-        self.active = if modal {
-            self.serial += 1;
-            self.serial
-        } else {
-            self.page
-        };
-    }
-}
-
 #[cfg(test)]
 #[path = "../../tests/desktop/projection.rs"]
 mod tests;
@@ -296,7 +193,7 @@ fn limit_fills(frame: &mut crate::Frame, fills: &mut Vec<paint::Quad>) {
     }
 }
 
-fn project(
+fn project<const MOTION: bool>(
     fills: &mut Vec<paint::Quad>,
     host: &Surface<'_>,
     ground: Option<crate::Frame>,
@@ -322,7 +219,7 @@ fn project(
     let companion = host.view.companion;
     for meta in companion.nodes.values() {
         if let Some(data) = &meta.dataset {
-            api::check_dataset(data, meta.has_gesture)?;
+            api::check_dataset_for::<MOTION>(data, meta.has_gesture)?;
         }
     }
     let symbol_ink = images
@@ -426,6 +323,7 @@ fn project(
         let mut photo = photos.remove(&node);
         let mut graphic = drawings.remove(&node);
         let mut group = false;
+        let mut passive = false;
         let mut port = None;
         let mut ancestor = scene.parent(node);
         let root = companion.menu_root(node);
@@ -448,7 +346,7 @@ fn project(
             {
                 in_port = true;
                 if meta.sticky {
-                    if let Some(&(owner, _)) = groups.get(&id) {
+                    if let Some(&(owner, _, _)) = groups.get(&id) {
                         let parent = scene.parent(node).and_then(|p| scene.item(p)).unwrap();
                         let travel = (parent.node.height - item.node.y - item.node.height).max(0.);
                         sticky = Some(scroll::Sticky { owner, top, travel });
@@ -490,9 +388,9 @@ fn project(
         let bound = region.is_some();
         #[cfg(not(feature = "showcase"))]
         let bound = false;
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let transfer = drag::Site::read(host.engine, node, kind);
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let bound = bound || transfer.is_some();
         #[cfg(feature = "commands")]
         let bound = bound
@@ -511,7 +409,19 @@ fn project(
             }
             paint::label(scene, node)
         };
+        #[cfg(feature = "commands")]
+        let mut picker = None;
         let title = match kind {
+            #[cfg(feature="commands")]
+            Kind::Date | Kind::Time | Kind::File => {
+                let Some(field) = host.engine.picker(node) else {
+                    unsupported = Some(kind);
+                    return false;
+                };
+                let title = field.value.clone();
+                picker = Some(std::sync::Arc::new(field));
+                title
+            }
             #[cfg(feature = "providers")]
             Kind::NativeView => String::new(),
             Kind::Text => {
@@ -608,7 +518,7 @@ fn project(
             Kind::Field => paint::field_value(scene, companion, host.view.typed, node).to_owned(),
             _ if symbol.is_some() || photo.is_some() || graphic.is_some() => String::new(),
             Kind::Box if flags & (flag::SCROLLS | flag::EDITABLE | flag::PRESSABLE) == 0 => {
-                if background.is_none()
+                passive = background.is_none()
                     && material(palette, &meta).is_none()
                     && sticky.is_none()
                     && !parts.contains_key(&node)
@@ -617,16 +527,8 @@ fn project(
                     && !meta.has_hover
                     && !bound
                     && meta.id.is_none()
-                    && meta.live.is_none()
-                    && !matches!(
-                        role,
-                        Role::Tablist
-                            | Role::Tabpanel
-                            | Role::Radiogroup
-                            | Role::Group
-                            | Role::Alertdialog
-                    )
-                {
+                    && meta.live.is_none();
+                if passive && native::structure(role).is_none() {
                     return false;
                 }
                 group = true;
@@ -657,7 +559,8 @@ fn project(
         }
         let mut offset = dialog.as_ref().filter(|_| !root).map(|d| d.rect);
         while let Some(id) = ancestor {
-            if let Some(&(owner, origin)) = groups.get(&id) {
+            if let Some(&(owner, origin, concealed)) = groups.get(&id) {
+                hidden |= concealed;
                 parent = Some(owner);
                 offset = Some(origin);
                 break;
@@ -668,7 +571,7 @@ fn project(
             ancestor = scene.parent(id);
         }
         if group {
-            groups.insert(node, (target, rect));
+            groups.insert(node, (target, rect, hidden));
             // Shift the port while keeping children relative to its original origin.
             if let Some((_, amount)) = host.nav.expand.iter().find(|(id, _)| *id == node) {
                 rect.y -= amount;
@@ -703,6 +606,9 @@ fn project(
             flags & flag::FIELDMULTILINE != 0 || meta.semantic_tag.as_deref() == Some("textarea");
         let menu = layers::Command::read(host, node);
         let resolved = root || meta.popover.is_none() || menu.is_some();
+        // A draggable link can lift even without a router.
+        #[cfg(feature = "transfers")]
+        let routed = routed || transfer.as_ref().is_some_and(|s| s.source.is_some());
         controls.push(Control {
             palette,
             #[cfg(all(feature = "providers", not(exact_native)))]
@@ -718,13 +624,15 @@ fn project(
             },
             menu,
             #[cfg(feature = "commands")]
+            picker,
+            #[cfg(feature = "commands")]
             form: matches!(kind, Kind::Checkbox | Kind::Switch | Kind::Range)
                 .then(|| host.engine.form_state(node))
                 .flatten()
                 .map(Box::new),
             #[cfg(feature = "commands")]
             choices: exact_core_engine::forms::Choices::read(scene, node).map(std::sync::Arc::new),
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             transfer,
             #[cfg(feature = "reader-trial")]
             document: documents
@@ -756,6 +664,7 @@ fn project(
                 && flags & flag::DISABLED == 0
                 && (routed || meta.href.as_deref().is_none_or(api::web_link) || meta.has_press),
             group,
+            passive,
             modal: in_dialog,
             font,
             ink,
@@ -826,6 +735,8 @@ fn project(
 }
 
 pub(super) struct Channels {
+    pub scale: i32,
+    pub drain_on_close: bool,
     pub system: appearance::System,
     pub entry: LaunchUrl,
     #[cfg(feature = "commands")]
@@ -841,6 +752,7 @@ pub(super) struct Channels {
 pub(super) struct Interactions {
     pub(super) routed: bool,
     pub(super) reorder: bool,
+    pub(super) first: Option<Action>,
 }
 
 mod start;
@@ -851,36 +763,16 @@ pub(super) use start::work_session;
 #[cfg(feature = "signed-live")]
 use updates::live::{Control as DeliveryControl, Event as Update, Step};
 
-pub(super) fn drive<const MOTION: bool>(
-    host: impl Backend,
-    interactions: Interactions,
-    catalogue: vector::Catalogue,
-    images: api::Images,
-    symbol_size: f32,
-    origin: Instant,
-    channels: Channels,
-) -> Result<(), String> {
-    controlled::<MOTION, _>(
-        host,
-        interactions,
-        catalogue,
-        images,
-        symbol_size,
-        origin,
-        channels,
-        #[cfg(feature = "signed-live")]
-        None,
-    )
-}
-
-pub(super) fn controlled<const MOTION: bool, B: Backend>(
+pub(super) fn drive<const MOTION: bool, B: Backend>(
     mut host: B,
-    Interactions { routed, reorder }: Interactions,
+    mut interactions: Interactions,
     catalogue: vector::Catalogue,
-    images: api::Images,
+    images: impl Into<raster::Opening>,
     symbol_size: f32,
     origin: Instant,
     Channels {
+        scale: _,
+        drain_on_close,
         entry: _,
         mut system,
         input,
@@ -893,8 +785,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
     }: Channels,
     #[cfg(feature = "signed-live")] mut update: Option<&mut DeliveryControl<'_, B>>,
 ) -> Result<(), String> {
+    #[cfg(feature = "commands")]
+    let ticket = windows::Ticket::for_port(port.as_ref());
     let mut live = LiveRegions::default();
-    let symbols = vector::symbols(&images)?;
+    let images = images.into();
+    let symbols = vector::symbols(&images.inputs)?;
     let mut cache = raster::Cache::new(images, input);
     let clock = move || origin.elapsed().as_secs_f64() * 1000.;
     let mut serial = 0;
@@ -909,8 +804,12 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             id: *serial,
             ..Default::default()
         };
-        #[cfg(feature = "drag-trial")]
+        #[cfg(feature = "transfers")]
         let mut transfers = drag::Session::default();
+        #[cfg(feature = "commands")]
+        let mut pickers = input::Pickers::default();
+        #[cfg(feature = "commands")]
+        cache.revoke();
         let mut pending = None;
         let mut displayed = paint::Palette::default();
         let mut last_positions = None;
@@ -921,6 +820,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
         let mut previous = None;
         let mut activated = false;
         let mut changed = false;
+        #[cfg(feature = "commands")]
+        let mut epoch = ticket.epoch();
         let mut draining = false;
         let mut flushing = false;
         #[cfg(feature = "account")]
@@ -937,7 +838,26 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             // A press with no revision must not advance a later background update.
             let activation = std::mem::take(&mut activated);
             #[cfg(feature = "commands")]
+            let Some(turn) = ticket.enter()?
+            else {
+                return Ok(());
+            };
+            #[cfg(feature = "commands")]
             if let Some(port) = &mut port {
+                if epoch != ticket.epoch() {
+                    epoch = ticket.epoch();
+                    queued.clear();
+                    pending = None;
+                    previous = None;
+                    hold = None;
+                    edit = 0;
+                    changed = true;
+                    resume_input = false;
+                    live = LiveRegions::default();
+                    cache.revoke();
+                    pickers = input::Pickers::default();
+                    host.revoke()?;
+                }
                 host.report(port);
             }
             #[cfg(feature = "account")]
@@ -948,6 +868,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
                     displayed = paint::Palette::default();
+                    #[cfg(feature = "commands")]
+                    {
+                        cache.revoke();
+                        pickers = input::Pickers::default();
+                    }
                     queued.clear();
                     resume_input = false;
                     previous = None;
@@ -971,6 +896,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     match account::wait(&events, host.deadline(), clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
+                        Action::Image(url, serial, image) => cache.finish(url, serial, image),
                         size @ Action::Size(..) => host.input(size)?,
                         _ => host.settle()?,
                     }
@@ -1011,28 +937,50 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             } else {
                 None
             };
+            #[cfg(feature = "commands")]
+            {
+                drop(turn);
+                if ticket.retired() {
+                    return Ok(());
+                }
+                if ticket.epoch() != epoch {
+                    continue;
+                }
+            }
             let surface = host.surface();
             let scope = (
                 surface.nav.visit,
                 surface.nav.panels.clone(),
                 surface.view.companion.open_modals.last().cloned(),
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                surface.modal_serial,
             );
             if previous.as_ref() != Some(&scope) {
                 let new_page = previous
                     .as_ref()
                     .is_none_or(|old| old.0 != scope.0 || old.1 != scope.1);
-                visits.change(new_page, scope.2.is_some());
-                previous = Some(scope);
-                #[cfg(feature = "drag-trial")]
-                if transfers.active() {
-                    host.transfer(&mut transfers, drag::Event::Close)?;
+                #[cfg(feature = "transfers")]
+                if transfers.leaves(scope.0, scope.2.is_some()) {
+                    host.transfer(&mut transfers, drag::Event::Revoke)?;
                     changed = true;
                     continue;
                 }
+                visits.change(new_page, scope.2.is_some());
+                previous = Some(scope);
             }
             let active = visits.active;
             // A turn can move passive leaves without publishing a new scene.
             let positions = surface.engine.presentation_offsets().map(|(id, _)| id);
+            // A reply can change a handler while its old scene waits for paint.
+            // Even a reply with identical pixels ends the contact.
+            if MOTION && receipt.deliveries != host.deliveries() {
+                changed = true;
+                hold = None;
+            }
+            #[cfg(feature = "transfers")]
+            if can_stage && !changed && ground.is_none() && !host.stale() {
+                changed = transfers.lifts_changed(surface.engine);
+            }
             if can_stage
                 && (ground.is_some() || host.stale() || changed || positions != last_positions)
             {
@@ -1043,7 +991,18 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     .media
                     .map(|(r, v)| (r.as_slice(), v.as_slice()))
                     .unwrap_or_default();
-                let (photos, sizes) = cache.resolve(host.provider(), scene, rows, symbol_size);
+                let (photos, sizes) = {
+                    #[cfg(feature = "commands")]
+                    let _images = if rows.is_empty() {
+                        None
+                    } else {
+                        let Some(turn) = ticket.enter()? else {
+                            return Ok(());
+                        };
+                        Some(turn)
+                    };
+                    cache.resolve(host.provider(), scene, rows, symbol_size)
+                };
                 #[cfg(feature = "canvas-trial")]
                 let photos = {
                     let mut photos = photos;
@@ -1072,7 +1031,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 let outcomes = cache.outcomes(scene, rows, &drawings);
                 let mut parts = HashMap::new();
-                if MOTION && reorder {
+                if MOTION && interactions.reorder {
                     use exact_core_engine::ReorderPart::*;
                     for part in surface.engine.terminal_reorders() {
                         let (List { node, .. } | Row { node, .. } | Handle { node, .. }) = part;
@@ -1080,12 +1039,12 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                 }
                 let mut fills = Vec::new();
-                let (staged, controls, dialog) = project(
+                let (staged, controls, dialog) = project::<MOTION>(
                     &mut fills,
                     &surface,
                     ground,
                     visits,
-                    routed,
+                    interactions.routed,
                     &parts,
                     Pictures {
                         palette,
@@ -1105,6 +1064,13 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(feature = "world-trial")]
                     &mut receipt,
                 )?;
+                #[cfg(feature = "commands")]
+                let controls = pickers.stage(controls, active);
+                #[cfg(feature = "transfers")]
+                transfers.remember_lifts(&controls);
+                if MOTION {
+                    receipt.deliveries = host.deliveries();
+                }
                 receipt.id += 1;
                 *serial = receipt.id;
                 receipt.hold = hold.take();
@@ -1114,6 +1080,8 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                     reload: false,
                     activation,
+                    #[cfg(feature = "commands")]
+                    epoch,
                     #[cfg(feature = "account")]
                     screen: screen.clone(),
                     #[cfg(feature = "commands")]
@@ -1160,7 +1128,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
             if ready.is_none() {
                 flushing = false;
             }
-            let action = if let Some(action) = ready {
+            let action = if let Some(action) = ready.or_else(|| interactions.first.take()) {
                 action
             } else if draining {
                 break;
@@ -1170,6 +1138,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 )) {
                     Ok(a) => a,
                     Err(RecvTimeoutError::Timeout) => {
+                        #[cfg(feature = "commands")]
+                        let Some(_turn) = ticket.enter()?
+                        else {
+                            return Ok(());
+                        };
                         host.wake(clock())?;
                         continue;
                     }
@@ -1177,6 +1150,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
             } else {
                 events.recv().unwrap_or(Action::End)
+            };
+            #[cfg(feature = "commands")]
+            let Some(_turn) = ticket.enter()?
+            else {
+                return Ok(());
             };
             // The worker must not wait on the frame clock. Hold only inputs that
             // might refer to the incoming frame until the display confirms it.
@@ -1208,7 +1186,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 // No more frames are guaranteed. Finish earlier user actions in order,
                 // still checking each against the displayed and mounted controls.
-                Action::End if host.durable() && !queued.is_empty() => {
+                Action::End if drain_on_close && !queued.is_empty() => {
                     draining = true;
                     continue;
                 }
@@ -1218,14 +1196,16 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     continue;
                 }
                 Action::End => {
-                    #[cfg(feature = "drag-trial")]
+                    #[cfg(feature = "transfers")]
                     if transfers.active() {
                         host.transfer(&mut transfers, drag::Event::Close)?;
                     }
                     break;
                 }
                 #[cfg(feature = "commands")]
-                Action::Active(_) | Action::Open(_) => {
+                Action::Open(issuing, _) if issuing != epoch => continue,
+                #[cfg(feature = "commands")]
+                Action::Active(_) | Action::Open(..) => {
                     host.input(action)?;
                     continue;
                 }
@@ -1235,7 +1215,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     {
                         changed |= host.provider().documents().is_some();
                     }
-                    #[cfg(feature = "drag-trial")]
+                    #[cfg(feature = "transfers")]
                     {
                         changed |= transfers.active();
                     }
@@ -1318,7 +1298,7 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     t.visit == active && i.node.generation == t.generation && !surface.inert(t.node)
                 })
             };
-            #[cfg(feature = "drag-trial")]
+            #[cfg(feature = "transfers")]
             if let Action::Transfer(event) = action {
                 if event.current(receipt.id, live) {
                     changed |= !matches!(*event, drag::Event::Preview { .. });
@@ -1336,6 +1316,16 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 Kind::of(n.kind)
             };
+            #[cfg(feature = "commands")]
+            if let Action::Files(job) = action {
+                if shown(job.target) == Some(Kind::File)
+                    && pickers.current(job.target, &job.field)
+                    && surface.engine.picker(job.target.node).as_ref() == Some(&job.field)
+                {
+                    changed |= cache.import(*job, port.as_ref(), host)?;
+                }
+                continue;
+            }
             match &action {
                 #[cfg(feature = "world-trial")]
                 Action::Canvas(event) if event.current(receipt.canvas) => {}
@@ -1357,18 +1347,20 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 Action::Scroll(t, _) | Action::Hover(t, _) if live(*t) => {}
                 Action::Height(t, _) if MOTION && live(*t) => {}
                 Action::Gesture(t, frame, kind)
-                    if t.visit == active && receipt.accepts(*t, *frame) =>
+                    if MOTION
+                        && live(*t)
+                        && !changed
+                        && !host.stale()
+                        && receipt.accepts(*t, *frame) =>
                 {
-                    use exact_motion::gesture::GestureCommitKind::{
-                        LongPress, PanRelease, TransformRelease,
-                    };
+                    use exact_motion::gesture::GestureCommitKind::{LongPress, PanRelease};
                     if *frame != receipt.id && !matches!(kind, PanRelease { .. }) {
                         continue;
                     }
                     if *kind == LongPress {
                         hold = Some((*t, *frame));
                     }
-                    changed |= matches!(kind, LongPress | TransformRelease { .. });
+                    changed = true;
                 }
                 Action::Dismiss(v, serial, depth)
                     if *v == active
@@ -1381,20 +1373,11 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                         && layers::Command::read(&surface, t.node).as_ref() == Some(binding) => {}
                 Action::Back(v) if active == *v => {}
                 Action::Press(t) if matches!(shown(*t), Some(Kind::Button | Kind::Pressable)) => {
-                    if surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
-                        .is_some_and(|m| m.popover.is_some())
-                    {
+                    let meta = surface.view.companion.nodes.get(&t.node);
+                    if meta.is_some_and(|m| m.popover.is_some()) {
                         continue;
                     }
-                    let link = surface
-                        .view
-                        .companion
-                        .nodes
-                        .get(&t.node)
+                    let link = meta
                         .filter(|meta| !meta.has_press)
                         .and_then(|meta| meta.href.as_deref())
                         .filter(|url| api::web_link(url));
@@ -1423,10 +1406,22 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                     }
                 }
                 #[cfg(feature = "commands")]
-                Action::Control(t, _)
+                Action::Control(t, edit)
                     if matches!(shown(*t), Some(Kind::Checkbox | Kind::Switch | Kind::Range)) =>
                 {
+                    // An intermediate range sample with no input handler has
+                    // no revision. Restaging the old value would move the thumb.
+                    use exact_core_engine::forms::ControlEdit::Adjust;
+                    changed |= !matches!(edit, Adjust { commit: false, .. });
+                }
+                #[cfg(feature = "commands")]
+                Action::Pick(t, picker, text) => {
                     changed = true;
+                    if shown(*t) != Some(picker.kind)
+                        || !pickers.take(*t, picker, text, surface.engine)
+                    {
+                        continue;
+                    }
                 }
                 #[cfg(feature = "commands")]
                 Action::Choose(t, frame, _) => {
@@ -1437,11 +1432,29 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
                 }
                 #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
                 Action::FieldKey(t, _) if shown(*t) == Some(Kind::Field) => {}
-                Action::Editor(t, _, true) | Action::Submit(t)
+                Action::RefreshField(t) if live(*t) => {
+                    changed = true;
+                    continue;
+                }
+                Action::Editor(t, _, true) | Action::Submit(t, _)
                     if shown(*t) == Some(Kind::Field) => {}
+                #[cfg(feature = "origin")]
+                Action::Editor(t, n, false) if shown(*t) == Some(Kind::Field) => {
+                    if let Some(value) = host.take_change(*t, *n) {
+                        // A change can retire the field. Check the blur against its result.
+                        host.input(Action::Change(*t, value))?;
+                        queued.push_front(action);
+                        continue;
+                    }
+                }
                 Action::Editor(t, _, false) if live(*t) => {}
-                Action::Edit(t, n, _) if shown(*t) == Some(Kind::Field) => {
+                Action::Edit(t, n, _) if t.visit == active || t.visit == visits.page => {
+                    // A field may have become disabled or covered since GTK sent the edit.
                     edit = *n;
+                    changed = true;
+                    if shown(*t) != Some(Kind::Field) {
+                        continue;
+                    }
                 }
                 _ => continue,
             }
@@ -1474,6 +1487,10 @@ pub(super) fn controlled<const MOTION: bool, B: Backend>(
         }
         break result;
     };
-    let finish = host.finish(&events);
+    let finish = host.finish(
+        &events,
+        #[cfg(feature = "commands")]
+        &ticket,
+    );
     result.and(finish)
 }

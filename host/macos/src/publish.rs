@@ -44,9 +44,6 @@ fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
     (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
 }
 
-// Keep the import path stable for Swift's job keys. Only the compiler stores
-// may survive a change of app. In particular an old module must never satisfy
-// a new import. Hold the lock until the linker has consumed the archives.
 pub(super) fn native_workspace(
     workspace: &Path,
     output: &Path,
@@ -59,15 +56,15 @@ pub(super) fn native_workspace(
         let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(4)
-            .max(1);
+            .filter(|&count| count > 0)
+            .unwrap_or(4);
         use sha2::Digest;
         let key = sha2::Sha256::digest(links.as_bytes()).into();
         let (slot, guard) = exact_native_cache::workspace_with_index(
             &core.join("cores"),
             key,
             slots,
-            &core.join(".mac-build.lock"),
+            fs::File::open(&core).ok()?,
         )
         .ok()?;
         let swift = slot.join("imports");
@@ -150,15 +147,14 @@ fn install(from: &Path, to: &Path, existed: bool) -> std::io::Result<()> {
     }
 }
 
-/// All artifacts are siblings. On an error, reverse each completed rename
+/// Each pair names a staged artifact and its destination directory. On an error, reverse each completed rename
 /// while the previous generation is still available in the staging directory.
 pub(super) fn publish(
     stage: tempfile::TempDir,
-    dest: &Path,
-    artifacts: &[&Path],
+    artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
     let mut paths: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for from in artifacts {
+    for &(from, dest) in artifacts {
         if from.parent() != Some(stage.path()) {
             return Err("release artifact is outside its staging directory".into());
         }

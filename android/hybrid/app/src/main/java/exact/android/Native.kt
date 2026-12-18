@@ -4,7 +4,9 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 object Native {
     @Volatile
@@ -24,23 +26,12 @@ object Native {
     @JvmStatic external fun launchUrls(planBytes: ByteArray, url: String): Array<String>
     @JvmStatic external fun launchRequests(planBytes: ByteArray, url: String): ByteArray?
 
-    @JvmStatic external fun create(
-        planBytes: ByteArray,
-        width: Float,
-        height: Float,
-        font: Float,
-        insetTop: Float,
-        insetRight: Float,
-        insetBottom: Float,
-        insetLeft: Float,
-        measurer: TextMeasurer,
-    ): Long
     @JvmStatic external fun createWithKept(
         planBytes: ByteArray,
         keptBytes: ByteArray?,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -77,14 +68,14 @@ object Native {
     @JvmStatic external fun submit(handle: Long, revision: Long, node: Int, generation: Int, nowMs: Long): Boolean
     @JvmStatic external fun fieldEditQueued(handle: Long, revision: Long, node: Int, generation: Int): Boolean
     @JvmStatic external fun nativeEvent(handle: Long, revision: Long, node: Int, generation: Int, wireKind: Int, value: String, nowMs: Long): Boolean
-    @JvmStatic external fun scroll(handle: Long, node: Int, offsetY: Float, nowMs: Long): Boolean
+    @JvmStatic external fun scroll(handle: Long, node: Int, offset: Float, nowMs: Long): Boolean
     @JvmStatic external fun quietInterval(handle: Long, node: Int, out: FloatArray): Boolean
     @JvmStatic external fun back(handle: Long, nowMs: Long, expectedVisit: Long): Boolean
     @JvmStatic external fun resizeWindow(
         handle: Long,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -163,7 +154,7 @@ object Native {
         keptBytes: ByteArray?,
         width: Float,
         height: Float,
-        font: Float,
+        font: WindowFont,
         insetTop: Float,
         insetRight: Float,
         insetBottom: Float,
@@ -323,6 +314,7 @@ open class TextMeasurer(
         lineHeight: Float,
         tabularNums: Boolean,
         maxWidth: Float,
+        maxLines: Int,
         out: FloatArray,
     ) {
         val entry = measuredPaint(fontSize, fontWeight, fontFamily, italic, tabularNums)
@@ -334,45 +326,121 @@ open class TextMeasurer(
             }
             if (natural <= width) {
                 val fm = entry.metrics
-                out[0] = ceil(natural / density)
-                val height = if (lineHeight > 0f) lineHeight * density else fm.descent - fm.ascent
-                out[1] = ceil(height / density)
-                out[2] = -fm.ascent / density
+                singleLineMetrics(natural, fm.ascent, fm.descent, lineHeight, density, out)
                 return
             }
         }
-        measureLines(text, paint, width, lineHeight, out)
+        measureLines(text, paint, width, lineHeight, maxLines, out)
+    }
+
+    internal fun layout(
+        text: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int,
+        align: Layout.Alignment = Layout.Alignment.ALIGN_NORMAL, ellipsize: Boolean = maxLines > 1,
+    ): StaticLayout {
+        val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(1))
+            .setAlignment(align)
+            .setIncludePad(false)
+        if (maxLines > 0) {
+            builder.setMaxLines(maxLines)
+            if (ellipsize) builder.setEllipsize(TextUtils.TruncateAt.END)
+        }
+        if (lineHeight.isFinite() && lineHeight > 0f) {
+            // StaticLayout advances in whole pixels. Round the target before subtracting the face's advance.
+            val natural = paint.getFontMetricsInt(null)
+            val pitch = (lineHeight * density).roundToInt()
+            if (natural > 0) builder.setLineSpacing((pitch - natural).toFloat(), 1f)
+        }
+        return builder.build()
     }
 
     protected fun measureLines(
-        content: CharSequence,
-        paint: TextPaint,
-        widthPx: Int,
-        lineHeight: Float,
-        out: FloatArray,
+        content: CharSequence, paint: TextPaint, widthPx: Int, lineHeight: Float, maxLines: Int, out: FloatArray,
     ) {
         val fm = paint.fontMetrics
-        val naturalLinePx = fm.descent - fm.ascent
-        val targetLinePx = if (lineHeight > 0f) lineHeight * density else naturalLinePx
-        val builder = StaticLayout.Builder.obtain(content, 0, content.length, paint, widthPx.coerceAtLeast(1))
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setIncludePad(false)
-        if (lineHeight > 0f && naturalLinePx > 0f) {
-            builder.setLineSpacing(targetLinePx - naturalLinePx, 1f)
-        }
-        val layout = builder.build()
+        val layout = layout(content, paint, widthPx, lineHeight, maxLines)
         var widest = 0f
         for (i in 0 until layout.lineCount) {
             val lw = layout.getLineWidth(i)
             if (lw > widest) widest = lw
         }
-        val heightPx = paragraphHeight(
-            layout.height, layout.lineCount, targetLinePx, lineHeight > 0f, content is android.text.Spanned,
+        val firstBaseline = if (layout.lineCount > 0) layout.getLineBaseline(0) else 0
+        multilineMetrics(
+            widest,
+            layout.height,
+            layout.lineCount,
+            firstBaseline,
+            fm.ascent,
+            fm.descent,
+            lineHeight,
+            content is android.text.Spanned,
+            density,
+            out,
         )
-        out[0] = ceil(widest / density)
-        out[1] = ceil(heightPx / density)
-        out[2] = layout.getLineBaseline(0) / density
     }
+}
+
+internal fun clampBaseline(baseline: Float, height: Float): Float {
+    if (!baseline.isFinite() || !height.isFinite() || height <= 0f || baseline <= 0f) return 0f
+    return if (baseline < height) baseline else height
+}
+
+internal fun lineLeadingShiftPx(ascentPx: Float, descentPx: Float, targetLinePx: Float): Float {
+    val naturalPx = descentPx - ascentPx
+    if (!naturalPx.isFinite() || !targetLinePx.isFinite() || naturalPx <= 0f || targetLinePx <= 0f) return 0f
+    return (targetLinePx - naturalPx) * 0.5f
+}
+
+internal fun singleLineMetrics(
+    naturalWidthPx: Float,
+    ascentPx: Float,
+    descentPx: Float,
+    lineHeight: Float,
+    density: Float,
+    out: FloatArray,
+) {
+    val scale = if (density.isFinite() && density > 0f) density else 1f
+    val explicit = lineHeight.isFinite() && lineHeight > 0f
+    val height = if (explicit) {
+        ceil(lineHeight)
+    } else {
+        ceil(((descentPx - ascentPx) / scale).coerceAtLeast(0f))
+    }
+    val baselinePx = if (explicit) {
+        -ascentPx + lineLeadingShiftPx(ascentPx, descentPx, lineHeight * scale)
+    } else {
+        -ascentPx
+    }
+    out[0] = ceil((naturalWidthPx / scale).coerceAtLeast(0f))
+    out[1] = height
+    out[2] = clampBaseline(baselinePx / scale, height)
+}
+
+internal fun multilineMetrics(
+    widestPx: Float,
+    layoutHeightPx: Int,
+    lines: Int,
+    firstBaselinePx: Int,
+    ascentPx: Float,
+    descentPx: Float,
+    lineHeight: Float,
+    styled: Boolean,
+    density: Float,
+    out: FloatArray,
+) {
+    val scale = if (density.isFinite() && density > 0f) density else 1f
+    val explicit = lineHeight.isFinite() && lineHeight > 0f
+    val targetLinePx = if (explicit) lineHeight * scale else descentPx - ascentPx
+    val heightPx = paragraphHeight(layoutHeightPx, lines, targetLinePx, explicit, styled)
+    val height = if (explicit && !styled) {
+        ceil((lines * lineHeight).coerceAtLeast(0f))
+    } else {
+        ceil((heightPx / scale).coerceAtLeast(0f))
+    }
+    val shiftPx = if (explicit && !styled) lineLeadingShiftPx(ascentPx, descentPx, targetLinePx) else 0f
+    val rawBaselinePx = if (lines > 0) firstBaselinePx.toFloat() + shiftPx else 0f
+    out[0] = ceil((widestPx / scale).coerceAtLeast(0f))
+    out[1] = height
+    out[2] = clampBaseline(rawBaselinePx / scale, height)
 }
 
 internal fun paragraphHeight(

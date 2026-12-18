@@ -23,7 +23,8 @@ fn lease(dir: &Path) -> io::Result<File> {
 /// Use an exclusive cache directory. Only digest-named children are eligible for eviction.
 /// The key selects a working directory. The compiler still validates its complete graph.
 pub fn workspace(root: &Path, key: [u8; 32], slots: usize) -> io::Result<(PathBuf, File)> {
-    workspace_with_index(root, key, slots, &root.join(".index"))
+    fs::create_dir_all(root)?;
+    workspace_with_index(root, key, slots, lease(root)?)
 }
 
 /// Share the index lock with older builders that already own this workspace.
@@ -31,11 +32,10 @@ pub fn workspace_with_index(
     root: &Path,
     key: [u8; 32],
     slots: usize,
-    index: &Path,
+    index: File,
 ) -> io::Result<(PathBuf, File)> {
     fs::create_dir_all(root)?;
     let active = root.join(super::hex(key));
-    let index = File::options().create(true).append(true).open(index)?;
     loop {
         index.lock()?;
         fs::create_dir_all(&active)?;

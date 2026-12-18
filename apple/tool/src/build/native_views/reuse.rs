@@ -81,15 +81,18 @@ fn host_command(
     args: &[String],
     sources: &[PathBuf],
 ) -> Result<(Vec<String>, PathBuf)> {
-    let api = out.join("HostAPI");
-    fs::create_dir_all(&api).map_err(|e| e.to_string())?;
-    for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
-        let filename = format!("{name}.swiftinterface");
-        let dest = api.join(&filename);
-        let bytes = fs::read(out.join(&filename)).map_err(|e| format!("read {filename}: {e}"))?;
+    let stage = |dir: &Path, filename: &str| -> Result<()> {
+        let dest = dir.join(filename);
+        let bytes = fs::read(out.join(filename)).map_err(|e| format!("read {filename}: {e}"))?;
         if fs::read(&dest).ok().as_ref() != Some(&bytes) {
             fs::write(dest, bytes).map_err(|e| e.to_string())?;
         }
+        Ok(())
+    };
+    let api = out.join("HostAPI");
+    fs::create_dir_all(&api).map_err(|e| e.to_string())?;
+    for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
+        stage(&api, &format!("{name}.swiftinterface"))?;
     }
     let mut command = Vec::new();
     let mut it = args.iter().peekable();
@@ -100,6 +103,10 @@ fn host_command(
             command.extend(strings(&["-Xcc", "-I", "-Xcc"]));
             command.push(out.display().to_string());
         }
+    }
+    if args.windows(2).any(|pair| pair == ["-D", "TRANSPORT"]) {
+        let dir = sdk_directory(out, "ExactTransport", &mut command)?;
+        stage(&dir, "ExactTransport.swiftmodule")?;
     }
     command.extend(sources.iter().map(|s| s.display().to_string()));
     let path = out.join("ExactHost.o");
@@ -114,6 +121,6 @@ fn host_command(
     Ok((command, path))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 #[path = "reuse_tests.rs"]
 mod tests;

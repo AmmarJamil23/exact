@@ -84,18 +84,18 @@ fn refused(view: &str, hint: &str, mapped: bool) {
 
 // Plans emitted by the legacy spellings in their matching SVG contexts.
 const SVG_DIGESTS: &[&str] = &[
-    "ff427d9cca2e3838398153a9ccbb96f56448e3b6b05f1ae978db25bc0dcb2d8c",
-    "494b716a8b5d4bd319c9faf9907e4226bbdc951a52b552c268ff93d3940eced8",
-    "94d1122ac679dd19ebc47c60c2078430fad61d689db828b143b8c97c0c52b678",
-    "4bc918504114d2553abff621461848db69b9e377dcf5ea8644458e1d95511cd8",
-    "367c192f53555d3a18146d918a6078895480d806cf4a019164eec02a3db54d75",
-    "851dd243ca4957f87e1e57989287cd1c52270f8031298f970555342529a8bdb5",
-    "f37b1ee5c3985b30e6896517c1028facd55f18550a7fa91d4408e983bcac3a59",
-    "c749b1e3e45e7c18f1dffe872fc65cecd79689fc83b6f4ce26c90aea9740a163",
-    "59997ba88c8b97f5bc403a7e69c794441c8b3e18c8006c1f12e0449e98f264e1",
-    "13f22c6d42242e3db0852f0192186b039c97ec1ea20406e2d9fbb92ffea648c5",
-    "5192dee98b57716d68b6a23422863d9b82696256bf27e742ef5936768179fa6e",
-    "0cbb2b905ad8b33906ce2b13295cbe8cf006feb1f349f7a63866f4bcb381ce55",
+    "27451bc743131190c5a1b1a3c47a98058482eaa148f0325d6cb3703950c4d8ba",
+    "780b95bbc5ffc22023b742b69e761e0a7e9d31bd47f601439fd5677eb788468e",
+    "e3e4ce613e4dbd79a76716783292817e17d04901a344ef8cf011a43e9f4a2df5",
+    "247dceefd7cf02ed000ee39d329c8906bdadfc580ff6b24ed43b2bab64d32dba",
+    "6dce932bc6a691be32555f863f1868dec786c6e3be0f35e6fb7a97cb73e037b9",
+    "98037dc79732984247f893bfbf76e51e2194fa4229fcf848644377562f57f684",
+    "f1acdcc4d3d07e6e72cbacb8e39df007ae29fcd92cc1454a2725d94e61e04e90",
+    "2587eef505c2c60b24087cc36bfb053ab7547db3fe872d869f486426b451d82d",
+    "b9ced46bfc7c31b4a2d5dce250d5027bc89cc53ad18e72394990273115003982",
+    "27f5b48fc6b158a79d0122f9935454df9df3117e3caddb1ac01a0a4dfaff2fd6",
+    "9e761ecfd6392463a87707b04a57e5a4eeb79fb3b732d1db1ddeefc20ca5632c",
+    "048b1c737f10057bb4607728bdca079297e26bbc3c79e4a51dc705ae555cd550",
 ];
 
 #[test]
@@ -128,7 +128,7 @@ component App
         let (plan, sites) = compile_with_sites(source, mapped).unwrap();
         assert_eq!(
             sha(&plan),
-            "b6cbbfca69b76870b5a64b78283980fd804c4a2ba5ca4e3524dfb84ef04daf98",
+            "2460e41aa8e035d431af79432aeed7ecfcbf663511970b23497b5e33b8d01805",
         );
         if mapped {
             let sites = sites.unwrap();
@@ -339,7 +339,7 @@ fn authatt2_retired_spellings_are_refused_with_replacements() {
 
 /// The plan `list appearance="none"` lowered to before `listStyle` held the
 /// projection choice (the base control's build of the same view).
-const OWN_ROWS_DIGEST: &str = "da17b06569b36a5186bf0337be20eb8790c9722298efcead2ed36248a8870878";
+const OWN_ROWS_DIGEST: &str = "27e4ac31b5b54e4c0b616bd1f7dcd5336aa400bee1d4383e39c01beabad1da4a";
 
 #[test]
 fn a_lists_projection_is_its_list_style() {
@@ -404,22 +404,22 @@ const PRESS_FIXTURES: &[(&str, &str, &str)] = &[
     (
         "press",
         include_str!("fixtures/press.contract"),
-        "5168e639dbfece6f1737940bd00eab9b1659724915fb5139dde3009e3c34ca6b",
+        "237b9cbbc9d0e84911d6d2231643b23387c2375cc8fd5595e4eaaf507dd25c53",
     ),
     (
         "press-paint",
         include_str!("fixtures/press-paint.contract"),
-        "d6ac6702de64a7575e210f9f653df714df7ede09e62f1c65e7fef4ce482f1cd1",
+        "15f953ce3bbbb2766b830f0c1f2dcf719a8aff54457ac84f64fc2cf4fb45b3a0",
     ),
     (
         "rowsmore",
         include_str!("fixtures/rowsmore.contract"),
-        "45362c7792b26abf8eb00a6e43f11757bdd3e090553839fa9a2bb150e468d0b9",
+        "ba7af88990d9f29286a48ff13e9cfd082af12568d699b6d290c3c92bedc4e150",
     ),
     (
         "motion-feel",
         include_str!("../../corpus/motion-feel.contract"),
-        "c2080c87a092eb33d826d73045ad87e19e6c9f0fd7df29a9319360b0e3df4572",
+        "f7dbfe6fe3962f56c9753ccf05d84010a42a86b07a20aac9bebb30e9c975105c",
     ),
 ];
 

@@ -132,6 +132,42 @@ fn a_list_populated_and_revealed_in_one_turn_publishes_the_requested_row() {
     );
 }
 
+#[cfg(any(exact_host_appkit, target_os = "ios"))]
+#[test]
+fn select_text_targets_the_newly_presented_field_and_then_the_unchanged_field() {
+    use super::*;
+    use crate::failure_tests::{Host, Op};
+
+    let plan = contract::compile(
+        r#"component App:
+  state searching = false
+  action find:
+    searching = true
+    selectText("query")
+  view:
+    column:
+      button "Find" press=find testId="find"
+      if searching:
+        input id="query" testId="editor" value="Soup" aria-label="Search"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("find"));
+    host.apply(&Op::Take);
+    assert!(host.engine.take_host_commands().is_empty());
+    let ack = host.last.take().unwrap();
+    assert_eq!(host.engine.acknowledge(ack), Verdict::Accepted);
+    let selection = [HostCommand::SelectText(host.node("editor"))];
+    assert_eq!(host.engine.take_acknowledged_host_commands(ack), selection);
+
+    host.apply(&Op::Press("find"));
+    assert!(host.engine.take_revision().unwrap().is_none());
+    assert_eq!(host.engine.take_host_commands(), selection);
+}
+
 #[cfg(exact_host_appkit)]
 #[test]
 fn computed_icon_names_match_literal_symbols_in_the_window_and_its_rows() {
@@ -329,5 +365,44 @@ component App
         assert_eq!(h.engine.view.owner_modal_route(&h.scene, node, reads), None);
         assert_eq!(reads.get() - before, depth as u64);
         h.engine.view.last = Some(held);
+    }
+}
+
+#[test]
+fn world_canvas_sites_are_independent_of_accessible_names() {
+    use crate::failure_tests::{Host, Op};
+    use exact_engine_api::Engine;
+
+    let plan = contract::compile(
+        r#"component App
+  view
+    column
+      canvas surface=world() aria-label="Five dice" width=100 height=100
+      for i in range(2) key=i
+        canvas surface=other() aria-label="world" width=100 height=100
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    host.engine.open("/").unwrap();
+    host.apply(&Op::Present);
+    let children = &host.scene.item(host.scene.roots()[0]).unwrap().children;
+    let [first, second, third] = children[..] else {
+        panic!("expected three canvases, found {children:?}")
+    };
+    for (node, label, name) in [
+        (first, "Five dice", "world"),
+        (second, "world", "other"),
+        (third, "world", "other"),
+    ] {
+        assert_eq!(host.scene.name(node).as_deref(), Some(label));
+        let site = host
+            .scene
+            .row::<exact_scene::Site>(node)
+            .expect("canvas site")
+            .0
+            .site;
+        let surface = plan.node(exact_plan::NodesId(site)).surface.unwrap();
+        assert_eq!(plan.str(plan.surface(surface).name), name);
     }
 }

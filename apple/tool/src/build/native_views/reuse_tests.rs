@@ -1,7 +1,39 @@
 use super::*;
-use crate::{run, strings};
-use std::fs;
 
+#[test]
+fn host_reuse_imports_transport_only_with_its_host() {
+    let work = tempfile::tempdir().unwrap();
+    let out = work.path();
+    for name in ["ExactModules", "ExactAppModules", "ExactRegistration"] {
+        fs::write(out.join(format!("{name}.swiftinterface")), "").unwrap();
+    }
+    let flags = strings(&["swiftc", "-I", out.to_str().unwrap(), "-cache-compile-job"]);
+    let mut with_transport = flags.clone();
+    with_transport.extend(strings(&["-D", "TRANSPORT"]));
+    // AppKit builds its own TransportHost.swift with the carrier source.
+    let sources = [out.join("TransportHost.swift")];
+    let imports = |args: &[String], module: &str| {
+        let (command, _) = host_command(out, args, &sources).unwrap();
+        command
+            .windows(2)
+            .filter(|pair| pair[0] == "-I" && pair[1] != "-Xcc")
+            .find_map(|pair| fs::read(Path::new(&pair[1]).join(module)).ok())
+    };
+    let transport = "ExactTransport.swiftmodule";
+    let provider = "LocalSecret.swiftmodule";
+    fs::write(out.join(provider), "private").unwrap();
+    for version in ["first", "second"] {
+        fs::write(out.join(transport), version).unwrap();
+        assert_eq!(
+            imports(&with_transport, transport),
+            Some(version.as_bytes().to_vec())
+        );
+        assert_eq!(imports(&with_transport, provider), None);
+        assert_eq!(imports(&flags, transport), None);
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "uses the installed Swift driver and macOS SDK"]
 fn host_reuse_tracks_transitive_headers_and_private_imports() {

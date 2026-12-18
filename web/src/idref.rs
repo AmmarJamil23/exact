@@ -5,6 +5,17 @@ use exact_kernel_style::PropId;
 use exact_plan::{Code, NodesId, RegionKind};
 use std::collections::BTreeMap;
 
+type MountedView = (
+    exact_core_engine::SsrViewId,
+    Vec<exact_core_engine::SsrInstanceStep>,
+);
+
+#[derive(Default)]
+pub(crate) struct MountedIds {
+    pub(in crate::projection) names: Vec<String>,
+    pub(super) by_site: std::cell::OnceCell<std::collections::BTreeMap<usize, Vec<MountedView>>>,
+}
+
 fn parent_arms(
     plan: &Plan,
     parent: Option<exact_plan::NodesId>,
@@ -38,8 +49,18 @@ pub(crate) fn site_scope(
     parent: Option<exact_plan::NodesId>,
     arm: Option<exact_plan::ArmsId>,
 ) -> Scope {
+    site_scope_cached(plan, parent, arm, &mut [])
+}
+/// Sites in one analysis pass share a failure classification per match region.
+/// Keep the cache local to the pass so script emission still selects its helpers.
+pub(crate) fn site_scope_cached(
+    plan: &Plan,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+    failures: &mut [Option<bool>],
+) -> Scope {
     arm.or_else(|| parent.and_then(|node| crate::projection::enclosing_arm(plan, node)))
-        .map(|a| Scope::at_arm(plan, a))
+        .map(|a| Scope::with_arm_cache(plan, a, failures))
         .unwrap_or_default()
 }
 pub(crate) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {

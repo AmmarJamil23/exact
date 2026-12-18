@@ -1,6 +1,7 @@
 //! Evidence for the last successful Mac development build (LLP 1258.002 D2).
 use super::{macos_target_triple, prebuilt, select, MacosAppConfig, PresentedApp};
 use serde_json::{json, Value};
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use sha2::Digest;
 use std::{
     fs,
@@ -94,23 +95,21 @@ pub(super) fn seal(dir: &Path, executable: &Path, manifest: &Value) -> Result<()
 }
 
 pub(super) fn record(
-    cache: &Path,
+    stage: &Path,
     mut report: Value,
     action: &str,
     plan: &str,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     report["action"] = json!(action);
     report["plan"] = json!(plan);
-    let file = tempfile::NamedTempFile::new_in(cache).map_err(|e| e.to_string())?;
-    fs::write(file.path(), report.to_string()).map_err(|e| e.to_string())?;
-    file.persist(cache.join("host-decision.json"))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let path = stage.join("host-decision.json");
+    fs::write(&path, report.to_string()).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 // Local freshness only. The device, inode and change time also catch replacements
 // and edits that preserve a file's length and modification time.
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.metadata().ok()?;
@@ -125,13 +124,24 @@ fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
     Some(meta.ctime())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Option<super::Sha256> {
     let mut hash = super::Sha256::new();
     // A source edited during Cargo validation must not get a fresh stamp.
     let elapsed = started.duration_since(SystemTime::UNIX_EPOCH).ok()?;
     let cutoff = elapsed.as_secs() as i64;
     let mut source = |path: &Path| (stamp(&mut hash, path)? < cutoff).then_some(());
+    let data = visit_inputs(deps, root, &mut source)?;
+    hash.update(data.as_bytes());
+    Some(hash)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn visit_inputs(
+    deps: &Path,
+    root: &Path,
+    mut source: impl FnMut(&Path) -> Option<()>,
+) -> Option<String> {
     let data = fs::read_to_string(deps).ok()?;
     let (_, files) = data.trim_end().split_once(": ")?;
     if files.is_empty() || files.contains(['\\', '\n']) {
@@ -158,8 +168,39 @@ pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Opti
             }
         }
     }
-    hash.update(data.as_bytes());
-    Some(hash)
+    Some(data)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn archive_path(work: &Path) -> PathBuf {
+    work.join("rust-core-dynamic")
+        .join(macos_target_triple())
+        .join("release/libexact_apple_inputs.a")
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn prepare_archive(work: &Path, root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let archive = archive_path(work);
+    let Ok(meta) = archive.metadata() else {
+        return Ok(());
+    };
+    let built = (meta.mtime(), meta.mtime_nsec());
+    // Cargo can return a fresh archive for a replacement with an old mtime.
+    // Reset only the dynamic compiler cache, under its lock, before asking Cargo.
+    let mut restored = false;
+    visit_inputs(&archive.with_extension("d"), root, |file| {
+        let input = file.metadata().ok()?;
+        restored |= (input.ctime(), input.ctime_nsec()) > built
+            && (input.mtime(), input.mtime_nsec()) <= built;
+        Some(())
+    });
+    if restored {
+        let old = tempfile::tempdir_in(work).map_err(|e| e.to_string())?;
+        fs::rename(work.join("rust-core-dynamic"), old.path().join("stale"))
+            .map_err(|e| format!("reset stale Mac development archive: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -172,10 +213,7 @@ pub(super) fn snapshot(
 ) -> Option<(String, Value)> {
     use std::env;
     let root = super::root();
-    let archive = work
-        .join("rust-core-dynamic")
-        .join(macos_target_triple())
-        .join("release/libexact_apple_inputs.a");
+    let archive = archive_path(work);
     let record = fs::read(current.join(".host-key")).ok()?;
     let host: Value = serde_json::from_slice(&record).ok()?;
     let manifest = host.get("manifest")?;

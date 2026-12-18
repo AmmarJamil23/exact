@@ -837,6 +837,15 @@ where
         self.update_viewport(|core| core.resize_placed(sample, gap))
     }
 
+    pub fn resize_placed_chain(
+        &mut self,
+        sample: exact_engine_api::ViewportSample,
+        gap: f32,
+        bands: &[exact_core_plan::NativeBand],
+    ) -> Verdict {
+        self.update_viewport(|core| core.resize_placed_chain(sample, gap, bands))
+    }
+
     pub fn keyboard_settled(&mut self, height: f32) -> Verdict {
         self.update_viewport(|core| core.keyboard_settled(height))
     }

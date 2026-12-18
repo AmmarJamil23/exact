@@ -1,4 +1,5 @@
-use super::api;
+use super::{api, Action, Cell, Rc, Sender};
+use gtk4::prelude::*;
 use std::ffi::OsString;
 
 /// Immutable launch input. The running engine owns the current URL.
@@ -56,9 +57,74 @@ impl LaunchUrl {
     }
 }
 
+pub(super) struct Package<B = Vec<u8>>(B);
+
+impl<B: AsRef<[u8]>> Package<B> {
+    pub(super) fn decode<T>(
+        self,
+        read: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, String> {
+        read(self.0.as_ref())
+    }
+}
+
+impl Package {
+    pub(super) fn open<const MOTION: bool>(
+        self,
+        provider: api::Provider,
+        dev: bool,
+        entry: &LaunchUrl,
+    ) -> Result<(api::App, exact_plan::Plan), String> {
+        self.prepare(
+            |bytes| {
+                const DATA: bool = cfg!(any(feature = "reads", feature = "local"));
+                let (app, plan) = api::open_window::<MOTION, DATA>(bytes)?;
+                if provider != app.provider(&plan) || (dev && !app.dev) {
+                    return Err("wrong Linux host or launch mode".into());
+                }
+                entry.check(&plan)?;
+                Ok((app, plan))
+            },
+            || {
+                gtk4::init().map_err(|e| e.to_string())?;
+                // The first widget would otherwise wait for GTK to load the theme.
+                let _ = gtk4::Settings::default();
+                Ok(())
+            },
+        )
+    }
+
+    // Only the caller touches GTK. Leave small packages on the ordinary
+    // path where the first window initializes the display.
+    fn prepare<T: Send>(
+        self,
+        read: impl Fn(&[u8]) -> Result<T, String> + Sync,
+        init: impl FnOnce() -> Result<(), String>,
+    ) -> Result<T, String> {
+        if self.0.len() < 1024 * 1024 {
+            return self.decode(read);
+        }
+        std::thread::scope(|scope| {
+            let builder = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+            let Ok(check) = builder.spawn_scoped(scope, || read(&self.0)) else {
+                return read(&self.0);
+            };
+            let display = init();
+            let app = check.join().unwrap()?;
+            display.map(|()| app)
+        })
+    }
+}
+
 pub(super) fn package(
     provider: api::Provider,
-) -> Result<Option<(Vec<u8>, bool, LaunchUrl)>, String> {
+) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
+    package_for::<false>(provider)
+}
+
+pub(super) fn package_for<const MOTION: bool>(
+    provider: api::Provider,
+) -> Result<Option<(Package, bool, LaunchUrl)>, String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (entry, args) = LaunchUrl::split(&args)?;
     if args.len() == 1 && args[0] == "--protocol" {
@@ -70,6 +136,11 @@ pub(super) fn package(
         .map_err(|e| e.to_string())?
         .with_file_name("app.exact");
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(feature = "origin")]
+    if provider.base() == api::Provider::Origin && args.len() == 1 && args[0] == "--verify" {
+        super::origin::decode(&bytes, provider)?;
+        return Ok(None);
+    }
     #[cfg(feature = "activities")]
     if provider == api::Provider::Activities && args.len() == 1 && args[0] == "--verify" {
         api::activity::decode(&bytes)?;
@@ -98,23 +169,69 @@ pub(super) fn package(
         return Ok(None);
     }
     #[cfg(feature = "script")]
-    if matches!(provider, api::Provider::Script | api::Provider::Documents)
-        && args.len() == 1
+    if matches!(
+        provider.base(),
+        api::Provider::Script | api::Provider::Documents
+    ) && args.len() == 1
         && args[0] == "--verify"
     {
-        api::script::decode_for(&bytes, provider)?;
+        api::script::decode_window::<MOTION>(&bytes, provider)?;
         return Ok(None);
     }
     #[cfg(feature = "providers")]
     if provider == api::Provider::Providers && args.len() == 1 && args[0] == "--verify" {
-        return Ok(Some((bytes, false, entry)));
+        return Ok(Some((Package(bytes), false, entry)));
     }
     if !args.is_empty() && !dev {
         return Err("unexpected Linux host arguments".into());
     }
-    Ok(Some((bytes, dev, entry)))
+    Ok(Some((Package(bytes), dev, entry)))
 }
 
 #[cfg(test)]
 #[path = "../../tests/desktop/entry.rs"]
 mod tests;
+
+pub(super) fn new_window(name: &str) -> gtk4::Window {
+    gtk4::Window::builder()
+        .title(name)
+        .default_width(540)
+        .default_height(480)
+        .build()
+}
+
+// GTK needs the title bar before the window is realized. A later route
+// or dialog can need Back even if the first frame does not.
+pub(super) fn system_titlebar(plan: &exact_plan::Plan) -> bool {
+    plan.router.is_none()
+        && !plan.bindings.iter().any(|binding| {
+            binding.kind == exact_plan::BindingKind::Prop
+                && binding.id == exact_core_plan::vocab::PropId::SemanticTag as u16
+                && exact_core_plan::literal_value(plan, &binding)
+                    .as_ref()
+                    .and_then(|value| value.as_str())
+                    .is_none_or(|tag| tag == "dialog")
+        })
+}
+
+pub(super) fn back_button(
+    window: &gtk4::Window,
+    system_titlebar: bool,
+    input: Sender<Action>,
+    visit: Rc<Cell<Option<u64>>>,
+) -> Option<gtk4::Button> {
+    if system_titlebar {
+        return None;
+    }
+    let header = gtk4::HeaderBar::new();
+    let back = gtk4::Button::with_label("Back");
+    back.set_visible(false);
+    header.pack_start(&back);
+    window.set_titlebar(Some(&header));
+    back.connect_clicked(move |_| {
+        if let Some(v) = visit.get() {
+            let _ = input.send(Action::Back(v));
+        }
+    });
+    Some(back)
+}

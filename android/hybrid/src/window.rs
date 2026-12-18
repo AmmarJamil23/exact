@@ -8,7 +8,12 @@ use crate::{AndroidMeasure, Session};
 use exact_engine_api::{Engine, SafeAreaInsets, SegmentRect, Viewport, ViewportFold, WindowIntent};
 use std::sync::Arc;
 
+#[cfg(any(test, exact_root_settings))]
+pub(crate) mod settings;
+
 pub struct AndroidApp {
+    #[cfg(any(test, exact_root_settings))]
+    pub(crate) settings: Option<Arc<dyn exact_core_plan::RootSettings>>,
     pub app: Arc<exact_core_engine::ExactApp>,
 }
 
@@ -17,6 +22,8 @@ impl AndroidApp {
         let plan = exact_plan::Plan::decode(plan_bytes).map_err(|e| e.to_string())?;
         Ok(Self {
             app: exact_core_engine::ExactApp::new(plan),
+            #[cfg(any(test, exact_root_settings))]
+            settings: None,
         })
     }
 
@@ -195,8 +202,11 @@ impl Session {
             rooted,
             initial_url,
             saved_nav,
-            kept.filter(|_| is_primary && !rooted),
-            ibc,
+            crate::BootInputs {
+                kept,
+                ibc,
+                ..Default::default()
+            },
             viewport,
             insets,
             measure,
@@ -233,8 +243,7 @@ impl Session {
             rooted,
             initial_url,
             saved_nav,
-            None,
-            None,
+            Default::default(),
             viewport,
             insets,
             measure,
@@ -246,60 +255,15 @@ impl Session {
         )
     }
 
-    /// Boot a multi-window Tier-2 session attached to a shared `AndroidApp` using the live
-    /// Android JNI `Tier2Shaper` bridge, installed before `engine.open` (`LLP 1236.000` D4).
-    #[cfg(all(target_os = "android", feature = "tier2-text", exact_tier2_text))]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) unsafe fn new_in_app_tier2_jni<M: AndroidMeasure>(
+    pub(crate) fn new_in_app_with_hook<M: AndroidMeasure>(
         app: &AndroidApp,
         session_id: u64,
         is_primary: bool,
         rooted: bool,
         initial_url: &str,
         saved_nav: Option<&[u8]>,
-        kept: Option<&[u8]>,
-        ibc: Option<Vec<u8>>,
-        viewport: Viewport,
-        insets: SafeAreaInsets,
-        measure: M,
-        wake: impl Fn() + Send + Sync + 'static,
-        vm: *const *const *const std::ffi::c_void,
-        env: *const *const *const std::ffi::c_void,
-        measurer: *mut std::ffi::c_void,
-    ) -> Result<Self, String> {
-        let app_plan = app.app.plan().clone();
-        Self::new_in_app_with_hook(
-            app,
-            session_id,
-            is_primary,
-            rooted,
-            initial_url,
-            saved_nav,
-            kept.filter(|_| is_primary && !rooted),
-            ibc,
-            viewport,
-            insets,
-            measure,
-            wake,
-            move |engine| {
-                if !crate::tier2_text::install_jni(engine, Some(&app_plan), vm, env, measurer) {
-                    return Err("failed to initialize Android Tier-2 JNI shaper bridge".into());
-                }
-                Ok(())
-            },
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_in_app_with_hook<M: AndroidMeasure>(
-        app: &AndroidApp,
-        session_id: u64,
-        is_primary: bool,
-        rooted: bool,
-        initial_url: &str,
-        saved_nav: Option<&[u8]>,
-        kept: Option<&[u8]>,
-        ibc: Option<Vec<u8>>,
+        inputs: crate::BootInputs<'_>,
         viewport: Viewport,
         insets: SafeAreaInsets,
         measure: M,
@@ -316,6 +280,15 @@ impl Session {
             wake,
         )
         .map_err(|r| format!("the session refused the plan: {r}"))?;
+        let crate::BootInputs { kept, ibc, .. } = inputs;
+        #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+        let wall_clock = crate::wall_clock::launch_facts(&mut engine, inputs.wall_clock);
+        #[cfg(any(test, exact_root_settings))]
+        if let Some(settings) = &app.settings {
+            engine.set_root_settings(settings.clone());
+        }
+        #[cfg(exact_material_type)]
+        engine.stage_window_font(inputs.material);
         before_open(&mut engine)?;
         #[cfg(feature = "ibex-carrier")]
         let carrier = crate::core_engine::open_ibc_carrier(&engine, ibc)?;
@@ -333,7 +306,7 @@ impl Session {
         }
         #[cfg(not(exact_native))]
         let _ = insets;
-        let open_res = match kept.filter(|b| !b.is_empty()) {
+        let open_res = match kept.filter(|b| is_primary && !rooted && !b.is_empty()) {
             Some(bytes) => exact_engine_api::KeptAnswers::open_kept(&mut engine, url, bytes),
             None => engine.open(url),
         };
@@ -348,7 +321,11 @@ impl Session {
         if let Some(bytes) = saved_nav.filter(|b| !b.is_empty()) {
             let _ = engine.restore_nav_snapshot(bytes);
         }
-        let mut session = Self::from_engine(engine);
+        let mut session = Self::from_engine(
+            engine,
+            #[cfg(any(exact_wall_clock, not(exact_core_product)))]
+            wall_clock,
+        );
         #[cfg(feature = "ibex-carrier")]
         {
             session.ibex = carrier;
@@ -491,6 +468,9 @@ impl Session {
 }
 
 #[cfg(test)]
+mod boot_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::entries_delta::{
         columns_disjoint_for_occlusion, decode_entries_tail, encode_entries_tail,
@@ -513,54 +493,6 @@ mod tests {
             let size = r.runs.first().map_or(16.0, |run| run.style.font_size);
             let chars: usize = r.runs.iter().map(|run| run.text.chars().count()).sum();
             Metrics::new(chars as f32 * size * 0.5, size * 1.2, size * 0.8)
-        }
-    }
-
-    #[test]
-    fn keyboard_policy_keeps_ime_separate_and_counts_safe_placement_once() {
-        let window = Viewport {
-            width: 402.,
-            height: 874.,
-            font: 16.,
-        };
-        let bars = exact_engine_api::SafeAreaInsets {
-            top: 62.,
-            bottom: 34.,
-            ..Default::default()
-        };
-        for (widget, shrinks) in [
-            ("resizes-content", true),
-            ("resizes-visual", false),
-            ("overlays-content", false),
-        ] {
-            let source = format!("component App\n  view\n    main interactive-widget=\"{widget}\" width=\"100%\" height=\"100%\"\n      text \"Keys\"\n");
-            let plan = contract::compile(&source).unwrap().encode();
-            for safe in [true, false] {
-                let mut host =
-                    crate::Session::boot(&plan, 1, window, bars, crate::FixedMeasure).unwrap();
-                for keyboard in [0., 328., 328., 0.] {
-                    let padding = host.resize_window(window, bars, keyboard, safe, 0).unwrap();
-                    assert_eq!(padding, if shrinks { keyboard.max(34.) } else { 34. });
-                    let sample = host.engine().viewport_sample();
-                    let keyboard_up = shrinks && keyboard > 0.;
-                    assert_eq!(sample.keyboard_height, keyboard, "{widget}");
-                    let expected = match (safe, keyboard_up) {
-                        (true, true) => 484.,
-                        (true, false) => 778.,
-                        (false, true) => 546.,
-                        (false, false) => 874.,
-                    };
-                    assert_eq!(sample.height, expected, "{widget} safe={safe}");
-                    assert_eq!(
-                        sample.safe_area.bottom,
-                        if safe || keyboard_up { 0. } else { 34. }
-                    );
-                    assert_eq!(sample.safe_area.top, if safe { 0. } else { 62. });
-                }
-                let before = host.engine().viewport_sample();
-                assert_eq!(host.resize_window(window, bars, -1., safe, 0), None);
-                assert_eq!(host.engine().viewport_sample(), before);
-            }
         }
     }
 
