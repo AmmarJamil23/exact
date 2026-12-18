@@ -155,6 +155,13 @@ fn seeded_fenced_code_keeps_markdown_edits_local() -> Result<()> {
 }
 
 #[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_checklist_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("- [ ] *Report* on visits to the museum")
+}
+
+#[cfg(feature = "markdown")]
 fn markdown_edit(first_row: &str) -> Result<()> {
     use exact_windows_editor::tsf::{Binding, Motion};
     use std::fmt::Write;
@@ -188,15 +195,21 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
     let fenced = first_row.starts_with("~~~");
+    let prefix = if first_row.starts_with("- [ ] ") {
+        "- [ ] "
+    } else {
+        ""
+    };
+    let row = format!("{prefix}*Report* on visits to the museum");
     for i in 1..16384 {
         if fenced && i == 16383 {
             writeln!(source, "{:<63}", "~~~").unwrap();
             break;
         }
-        writeln!(source, "{:<58}{i:05}", "*Report* on visits to the museum").unwrap();
+        writeln!(source, "{row:<58}{i:05}").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);
-    let point = 8192 * 64 + 2;
+    let point = 8192 * 64 + prefix.len() + 2;
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
@@ -249,7 +262,11 @@ fn markdown_edit(first_row: &str) -> Result<()> {
         assert_eq!(runs[0].rgba, 0x126553ff);
     } else {
         assert!(view.context(8192).len() <= 64);
-        assert_eq!(runs.iter().find(|s| s.italic).unwrap().range, 1..7);
+        let start = prefix.len() + 1;
+        assert_eq!(
+            runs.iter().find(|s| s.italic).unwrap().range,
+            start..start + 6
+        );
     }
     Ok(())
 }

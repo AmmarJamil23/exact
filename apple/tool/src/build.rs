@@ -339,7 +339,8 @@ fn build_at(
     let simulator_checks = simulator && !own.module_host;
     let observed = simulator_checks || own.observed();
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
-    let accessibility_fixture = matches!(app, "product-tabs" | "hidden-row-access");
+    let accessibility_fixture =
+        matches!(app, "product-tabs" | "hidden-row-access" | "inline-access");
     let notes_checks = development && app == "notes" && resident.is_none();
     let captured_input_checks = simulator
         && matches!(
@@ -750,14 +751,10 @@ fn build_at(
         let plan_paints = crate::selection::emits_paint(&plan);
         box_paint = plan_paints || reloadable || notes_checks;
         routed_paint = navigation && (reloadable || plan_paints);
-        text_styles = field
-            || canvas
-            || resident.is_some()
-            || dynamic_core
-            || crate::selection::text_styles(&plan)
-            || typography;
         typography |= canvas;
-        swift_link::text_sources(&mut sources, text_styles, typography, &plan, reloadable);
+        text_styles = field || typography || crate::selection::text_styles(&plan);
+        let inline_controls =
+            swift_link::text_sources(&mut sources, text_styles, typography, &plan, reloadable);
         if paragraphs {
             registry += include_str!("../../swift/InlineParagraph.swift");
         }
@@ -973,8 +970,8 @@ fn build_at(
         }
         heading = navigation || crate::selection::heading(&plan);
         button = reloadable || crate::selection::native(&plan, "Button");
-        let scroll_touch =
-            scroll && (button || hrefs || crate::selection::native(&plan, "Pressable"));
+        let scroll_touch = scroll
+            && (button || hrefs || inline_controls || crate::selection::native(&plan, "Pressable"));
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
             sources.push(root().join("apple/swift/RowRecycle.swift"));
@@ -1102,6 +1099,7 @@ fn build_at(
             heading,
             text_styles,
             typography,
+            inline_controls,
             button,
             field,
             padded_fields,

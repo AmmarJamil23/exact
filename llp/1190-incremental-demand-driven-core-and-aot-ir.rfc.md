@@ -162,6 +162,8 @@ Removing a slot present in the acknowledged snapshot or the frozen in-flight pre
 
 The reader holds a separate immutable, slot-paged **scene projection**. Mutating a session column cannot change a reader page. Publication shares untouched pages and directory branches across epochs. The fallible prepare phase reserves and constructs the touched pages, including bounded page-directory paths, before the swap. Copy bytes, directory work, disposal on refusal and eventual reclamation are charged to the turns that incur them. A test holds an old reader across an edit, a removal and a refusal and compares its bytes throughout.
 
+A write updates each branch count by the change in its edited child’s count. Sibling counts stay valid even when a page splits from a held reader. Composition borrows the previous edit and the original scene row for comparison and releases both borrows before writing to their pools. Only an unpublished update needs to retain its original row. Resolving a host number checks the slot generation in place. It borrows the reader row without retaining its text or style handles.
+
 ### C2. Phase snapshots and guarded demand
 
 `Revision` is a session-wide `u64` evaluation clock. Scene epochs and acknowledgements have their own identities. Each turn obtains a fresh per-slot deduplication stamp from a strictly increasing clock. Per-column first-touch and dedup mark arrays live in non-rollback bookkeeping outside `TxnJournal`, so journal replay never restores burned marks. Neither clock nor its issued marks rewinds on refusal. Reserve sufficient stamp space and bounded protocol outcome storage **before admission consumes the completion**; a failed reservation is an admission refusal that consumes nothing, runs no turn and skips both refusal steps. Retire the issuing session before wraparound.
@@ -834,6 +836,10 @@ keeps ordinary dispatch and the upper bounds limit preparation work.
 Map jump targets to the emitted operations after removing steps that
 only bind a register. Arithmetic can read a register directly in place
 of an adjacent copy if no branch enters between the copy and its use.
+When a local goes out of scope, its register can hold the result of
+the preceding instruction directly. That instruction must write the
+top value, and no branch may enter at the move. Otherwise keep the
+move so both paths use the result they produced.
 Load up to eight literal numbers into separate read-only registers
 per evaluation. Later constants use ordinary literal operations.
 Keep all 32 stack registers available, even in a binding with literals.
