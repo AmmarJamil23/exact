@@ -924,6 +924,38 @@ for await (const chunk of Bun.stdin.stream()) {
     }
   });
 
+  test('a failed first web build picks up a repair before any watcher notification', async () => {
+    for (const edit of ['fixed', 'unchanged', 'still broken']) {
+      const game = makeFakeGame();
+      const cacheRoot = makeTemp('exact-startup-repair-');
+      const file = join(game.dir, 'src/lib.rs');
+      const artifactPath = join(cacheRoot, 'built.wasm');
+      writeFileSync(file, 'broken');
+      const builds = [], events = [];
+      const loop = createWebBuildLoop({
+        game,
+        cacheRoot,
+        webServer: { broadcast: name => events.push(name) },
+        compileWasm: async ({ snapshotDir }) => {
+          const source = readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8');
+          builds.push(source);
+          if (source === 'fixed') {
+            writeFileSync(artifactPath, source);
+            return { ok: true, artifactPath };
+          }
+          if (edit !== 'unchanged') writeFileSync(file, builds.length === 1 ? edit : 'fixed');
+          return { ok: false, stderr: source };
+        },
+        generateSchema: async () => ({ ok: true, schemaSource: '' }),
+      });
+      const result = await loop.trigger();
+      expect(builds).toEqual(edit === 'unchanged' ? ['broken'] : ['broken', edit]);
+      expect(result.ok).toBe(edit === 'fixed');
+      expect(events).toEqual(edit === 'fixed' ? ['generation'] : ['diagnostic']);
+      expect(loop.idle()).toBeNull();
+    }
+  });
+
   test('web dev watches a standalone starter during the first broken build, while --once refuses it', async () => {
     const root = makeTemp('exact-web-watch-');
     const env = { EXACT_GAME_DEV_CACHE: join(root, 'cache') };

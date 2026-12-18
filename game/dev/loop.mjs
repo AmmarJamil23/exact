@@ -697,11 +697,7 @@ export function createLoopController({
   };
 }
 
-/**
- * Loopback HTTP + SSE server for web `game dev` (`LLP 1183.009` O6–O15; `LLP 1229` D4 Slice 4).
- * Serves immutable `/gen/<n>/*` artifacts, `/dev/web-shell.mjs`, `/dev/web-worker.mjs`,
- * `/dev/reload/stream` SSE, and mounts `tuneHandler` (`/tune/*`) when `looks` are declared.
- */
+// Serve immutable web generations and stream updates on loopback (LLP 1183.009 O7).
 export function startWebReloadServer({
   game,
   cacheRoot,
@@ -847,10 +843,6 @@ window.addEventListener('load', async () => {
   };
 }
 
-/**
- * Reads optional `keyMap` (`keys`) and `defaultArgs` (`start({})`) from `<game.dir>/page.mjs`
- * so the web dev shell binds keyboard controls and initial arguments automatically.
- */
 export async function loadPageShellOptions(gameDir) {
   const pageFile = join(gameDir, 'page.mjs');
   if (!existsSync(pageFile)) return { keyMap: {}, defaultArgs: undefined };
@@ -862,11 +854,7 @@ export async function loadPageShellOptions(gameDir) {
   return { keyMap, defaultArgs };
 }
 
-/**
- * Serialized, coalescing web build + generation broadcaster used by default `game dev`.
- * Ensures only one generation uses `snapshotDir` at a time, writes both `fixture.wasm` and
- * `schema.mjs` into each immutable `/gen/<id>/`, and broadcasts generations strictly in order.
- */
+// Coalesce edits while the compilers share one snapshot. Publish the Wasm and schema together.
 export function createWebBuildLoop({
   game,
   cacheRoot,
@@ -884,6 +872,8 @@ export function createWebBuildLoop({
   let currentRun = null;
   let pending = false;
   let published = null;
+  let starting = !singleBuild;
+  const capture = () => captureSnapshot(game, snapshotDir, { engineCommit, env });
 
   async function runOnce() {
     let stage = 'snapshot';
@@ -904,7 +894,7 @@ export function createWebBuildLoop({
       }
     }
     try {
-      const { digest, snapshotMs } = captureSnapshot(game, snapshotDir, { engineCommit, env });
+      const { digest, snapshotMs } = capture();
       if (digest === published?.digest) {
         webServer.broadcast('retry');
         if (published.failedEdit) webServer.broadcast('diagnostic', { message: null });
@@ -928,7 +918,15 @@ export function createWebBuildLoop({
         }
         built = wasm.value;
       } else {
-        built = await timed(compileWasm, 'compileMs');
+        built = await timed(compileWasm, 'compileMs').catch(error => {
+          // A repair can reach disk before the first watcher notification.
+          if (starting && !pending && !signal?.aborted) {
+            stage = 'snapshot';
+            pending = capture().digest !== digest;
+            stage = 'build';
+          }
+          throw error;
+        });
       }
       if (pending || signal?.aborted) return;
       // The schema runs game code. Only run it for a current, successful build.
@@ -962,6 +960,8 @@ export function createWebBuildLoop({
       console.error(`game dev: ${message}`);
       webServer.broadcast('diagnostic', { stage, message, ...timings });
       return { ok: false, stage, message, ...timings };
+    } finally {
+      starting = false;
     }
   }
 
