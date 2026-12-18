@@ -11,7 +11,9 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
         styles: Some(&StyleUnit {
             parse: |plan, binding, value| {
                 if value.as_str() == Some("24px") {
-                    Some(Declaration::EmptyShadow)
+                    Some(Declaration::Set(exact_core::style_ir::StyleValue::Length(
+                        -1,
+                    )))
                 } else {
                     (LINKS.styles.unwrap().parse)(plan, binding, value)
                 }
@@ -56,9 +58,10 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
     toggle(&mut session);
     assert_eq!(height(&session), 40.);
 
-    assert!(session
+    let error = session
         .replace_design_plan(PlanRef::new(design("3")), REFUSE_SECOND, &[root])
-        .is_err());
+        .unwrap_err();
+    assert!(error.starts_with("replace_design_plan refused:"), "{error}");
     assert_eq!(height(&session), 40.);
     toggle(&mut session);
     toggle(&mut session);
