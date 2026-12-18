@@ -1,9 +1,10 @@
 // `game ship` (LLP 1183.009 O4), the one command of a game's directory that builds
 // deliveries. It is apart from the others so that their checks link no page build.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { constants, copyFileSync, cpSync, existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { assertLock, cargoEnv, holds, readGame, Refusal, sourced } from './line.mjs';
 import { seedLock } from './new.mjs';
+import { captureSnapshot } from './snapshot.mjs';
 import { deliveries, prove, run, test } from './tool.mjs';
 
 /** What a first stable record may read over `tier`: what the engine's records allow its starter
@@ -49,7 +50,6 @@ export function macResult({ exitCode, stderr, stdout }, image) {
 
 /** Freeze one source for both builds. Only the copy opts out of the host's fallback screen. */
 export async function macSnapshot(game, dir, testedDigest) {
-  const { captureSnapshot } = await import('./snapshot.mjs');
   captureSnapshot(game, dir, { delivery: true, expected: testedDigest });
   const source = readGame(dir);
   const native = source.manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
@@ -96,11 +96,37 @@ export function writeMacBaker(game, file, pins) {
   return name;
 }
 
-export async function freezeMac(game, cwd, work) {
+async function macInputs(work) {
+  const engine = join(realpathSync(work), 'pin');
+  // Git filters can change the bytes Cargo reads at the same commit.
+  const paths = await Bun.$`find . -mindepth 1 -path ./.git -prune -o -print0`.cwd(engine).text();
+  const files = new Set(paths.split('\0').slice(0, -1).sort().map(file => join(engine, file)));
+  const hash = new Bun.CryptoHasher('sha256');
+  for (const file of files) {
+    const stat = lstatSync(file);
+    const target = stat.isSymbolicLink() ? realpathSync(file) : file;
+    const single = stat.nlink === 1 && (stat.isFile() || (stat.isSymbolicLink() && (target === engine || files.has(target))));
+    if (!stat.isDirectory() && !single) throw new Refusal(`${file} is a special file or linked outside the private checkout`, 'use files or internal symlinks');
+    const bytes = stat.isDirectory() ? '' : stat.isSymbolicLink() ? readlinkSync(file, 'buffer') : readFileSync(file);
+    hash.update(JSON.stringify([file, target, stat.mode, bytes.length])).update(bytes);
+  }
+  return { files, key: hash.digest('hex') + '-' };
+}
+
+export async function freezeMac(game, work) {
   const engine = join(work, 'pin');
   await run(['git', 'clone', '--quiet', '--no-checkout', realpathSync(game.engine), engine]);
   await run(['git', '-C', engine, 'checkout', '--quiet', '--detach', game.line]);
-  return (await import('./snapshot.mjs')).captureSnapshot({ ...game, engine }, cwd, { delivery: true });
+  const { files, key } = await macInputs(work);
+  const cache = join(dirname(work), readdirSync(dirname(work)).find(name => name.startsWith(key)) ?? key + crypto.randomUUID());
+  const cwd = join(work, basename(cache).slice(-24), 'source');
+  if (lstatSync(cache, { throwIfNoEntry: false })?.isDirectory() &&
+      !(await Bun.$`find . ! -type d ! -type f ! '(' -type l -path ./source/engine ')'`.cwd(cache).text())) {
+    cpSync(cache, dirname(cwd), { recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE, filter: (_, to) => dirname(to) !== cwd || to === join(cwd, 'target') });
+    for (const file of files) lutimesSync(file, 1, 1);
+  }
+  if (lstatSync(cache, { throwIfNoEntry: false })) renameSync(cache, join(work, 'retired'));
+  return { ...captureSnapshot({ ...game, engine }, cwd, { delivery: true }), cache, cwd };
 }
 
 export function checkMacPin(pin, ...games) {
@@ -111,27 +137,24 @@ export async function shipMac(game, seams = {}) {
   const { cargoArtifact } = await import('../scripts/artifact.mjs');
   const { decodePng } = await import('./inspect.mjs');
   const env = cargoEnv(game, [], seams.env);
-  const base = join(env.CARGO_TARGET_DIR, 'mac');
-  const cwd = join(base, 'source');
-  const name = game.name;
-  if (!/^[a-z][a-z0-9_-]*$/.test(name)) throw new Refusal('invalid package name for a Mac app', 'use a lowercase Cargo name');
-  mkdirSync(base, { recursive: true });
-  // Cargo reuses both build paths. Hold them until the signed copy has drawn its frame.
-  const work = join(base, 'building');
+  const work = join(env.CARGO_TARGET_DIR, 'mac', 'building');
+  if (!/^[a-z][a-z0-9_-]*$/.test(game.name)) throw new Refusal('invalid package name for a Mac app', 'use a lowercase Cargo name');
+  mkdirSync(dirname(work), { recursive: true });
+  // Only the builder holding this directory may take or return compiler outputs.
   try { mkdirSync(work); }
   catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    throw new Refusal(`another Mac build holds ${work}`, 'retry after it finishes, or move that directory aside if the build was interrupted');
+    throw new Refusal(`another Mac build holds ${work}`, 'retry after it finishes. After a crash, wait for Cargo and all build scripts to exit before moving the directory aside');
   }
   try {
-    const { digest, engineRoot: pin } = await freezeMac(game, cwd, work);
+    const { digest, engineRoot: pin, cache, cwd } = await freezeMac(game, work);
     const checked = readGame(cwd);
     checkMacPin(pin, checked);
     await test(checked, [], seams);
     await prove(checked, [], seams);
     const out = join(work, 'product');
-    const app = join(out, name + '.app'), contents = join(app, 'Contents');
-    const bin = join(contents, 'MacOS', name), shaders = join(contents, 'Resources', 'game.shaders');
+    const app = join(out, game.name + '.app'), contents = join(app, 'Contents');
+    const bin = join(contents, 'MacOS', game.name), shaders = join(contents, 'Resources', 'game.shaders');
     const build = (file, name, env) => cargoArtifact(['build', '--release', '--locked', '--manifest-path', file, '--bin', name],
       { name, kind: 'bin', executable: true }, { cwd, env, inherit: false });
     mkdirSync(join(contents, 'MacOS'), { recursive: true });
@@ -139,36 +162,27 @@ export async function shipMac(game, seams = {}) {
     checkMacPin(pin, checked);
     const source = await macSnapshot(checked, join(work, 'source'), digest);
     const pins = macLock(checked, source.dir, env);
-    const { captureSnapshot } = await import('./snapshot.mjs');
     const check = expected => {
       checkMacPin(pin, checked, source);
       return captureSnapshot(source, join(work, 'check'), { delivery: true, expected });
     };
     const frozen = check().digest;
-    const tools = join(work, 'baker');
-    mkdirSync(tools);
-    const manifest = join(tools, 'Cargo.toml');
+    const manifest = join(mkdtempSync(join(work, 'baker-')), 'Cargo.toml');
     const baker = writeMacBaker(source, manifest, pins);
-    macLock(checked, tools, env);
+    macLock(checked, dirname(manifest), env);
     const bake = await build(manifest, baker, {
-      ...env, CARGO_TARGET_DIR: join(base, 'baker'),
+      ...env, CARGO_TARGET_DIR: join(dirname(cwd), 'baker'),
       CARGO_BUILD_BUILD_DIR: cargoEnv(checked).CARGO_TARGET_DIR,
     });
     await run([bake, shaders], { cwd, env });
     check(frozen);
-    const player = await build(source.file, name, {
-      ...cargoEnv(game, ['--cfg', 'exact_baked_shaders'], seams.env), CARGO_TARGET_DIR: join(base, 'player'),
+    const player = await build(source.file, game.name, {
+      ...cargoEnv(game, ['--cfg', 'exact_baked_shaders'], seams.env), CARGO_TARGET_DIR: join(dirname(cwd), 'player'),
     });
     check(frozen);
     copyFileSync(player, bin);
-    writeFileSync(join(contents, 'Info.plist'), `<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>${name}</string>
-<key>CFBundleName</key><string>${name}</string>
-<key>CFBundleIdentifier</key><string>game.exact.${name.replaceAll('_', '-')}</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>NSHighResolutionCapable</key><true/>
-</dict></plist>`);
+    const info = readFileSync(join(pin, 'game/dev/Info.plist'), 'utf8').trimEnd();
+    writeFileSync(join(contents, 'Info.plist'), info.replaceAll('APP_NAME', game.name).replace('APP_SLUG', game.name.replaceAll('_', '-')));
     await run(['/usr/bin/codesign', '--force', '--sign', '-', app], { cwd, env });
     await run(['/usr/bin/codesign', '--verify', '--strict', app], { cwd, env });
     const png = join(out, 'first.png');
@@ -180,11 +194,11 @@ export async function shipMac(game, seams = {}) {
     process.stderr.write(stderr);
     const image = existsSync(png) && decodePng(readFileSync(png));
     const hash = macResult({ exitCode, stdout, stderr }, image.width === 640 && image.height === 360);
-    const zip = name + '-Mac.zip';
+    const zip = game.name + '-Mac.zip';
     await run(['/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', '--noextattr', app, join(out, zip)], { cwd, env });
     checkMacPin(pin, checked, source);
     holds(checked);
-    const release = publishMac(game, out, base);
+    const release = await publishMac(game, out, dirname(cwd), cache);
     console.log(`ship: direct Metal, tick 2, hash ${hash}, preview ${join(release, 'first.png')}`);
     console.log(`ship: signed locally without notarization\nship: publish ${join(release, zip)}`);
   } catch (error) {
@@ -195,9 +209,11 @@ export async function shipMac(game, seams = {}) {
   }
 }
 
-export function publishMac(game, out, base) {
+export async function publishMac(game, out, build, cache) {
+  if (!basename(cache).startsWith((await macInputs(dirname(out))).key)) throw new Error('engine inputs changed during Mac delivery');
   holds(game);
-  const release = join(mkdtempSync(join(base, 'delivery-')), 'Play');
+  const release = join(mkdtempSync(join(dirname(cache), 'delivery-')), 'Play');
+  renameSync(build, cache);
   renameSync(out, release);
   return release;
 }
