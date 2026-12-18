@@ -329,6 +329,15 @@ impl Links {
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         move |key| {
+            // Only the authored runner installs UIKIT_TEST. A native presenter
+            // still needs its own source of resize events.
+            #[cfg(not(exact_native))]
+            if host == AdmissionHost::UIKit
+                && key == "handlers.event.resize"
+                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)

@@ -17,6 +17,7 @@ mod authored_scroll;
 mod menus;
 mod named;
 mod offline_images;
+mod viewport;
 
 /// One turn's detail, beside the turn of the same index.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -192,6 +193,7 @@ pub(super) struct DevState {
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
     offline_images: Option<Box<offline_images::Images>>,
+    sizes: Option<Box<viewport::Sizes>>,
     #[cfg(debug_assertions)]
     visits: core::cell::Cell<usize>,
 }
@@ -211,8 +213,24 @@ impl DevState {
             viewport,
             scroll_requests: None,
             offline_images: None,
+            sizes: None,
             #[cfg(debug_assertions)]
             visits: Default::default(),
+        }
+    }
+
+    pub(super) fn opened(&mut self) {
+        self.focused_field = None;
+        self.tracks_context = false;
+        self.open_menu = None;
+        if let Some(images) = self.offline_images.as_mut() {
+            **images = Default::default();
+        }
+        if let Some(sizes) = self.sizes.as_mut() {
+            **sizes = Default::default();
+        }
+        if let Some(requests) = self.scroll_requests.as_mut() {
+            requests.clear();
         }
     }
 
@@ -403,9 +421,17 @@ impl CoreEngine {
         };
         let mut dev = app.dev.clone();
         dev.authored = test;
-        dev.scroll_requests = (test && authored_scroll::bound(&app.plan)).then(BTreeMap::new);
         if test {
+            dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
             dev.offline_images = offline_images::configured(&app.plan);
+            if app
+                .plan
+                .handlers
+                .iter()
+                .any(|h| h.event == EventKind::Resize)
+            {
+                dev.sizes = Some(Box::default());
+            }
         }
         engine.inspect.dev = Some(Box::new(dev));
         Ok(engine)
@@ -661,10 +687,7 @@ where
         Some(Self::snapshot_slots(&self.plan, self.session.as_ref()?))
     }
 
-    pub(super) fn snapshot_slots(
-        plan: &Plan,
-        session: &Session<DATA, SELECT>,
-    ) -> Vec<(String, String)> {
+    fn snapshot_slots(plan: &Plan, session: &Session<DATA, SELECT>) -> Vec<(String, String)> {
         (0..plan.slots.len())
             .filter_map(|i| {
                 let slot = SlotsId(i as u32);
@@ -674,15 +697,11 @@ where
             .collect()
     }
 
-    pub(super) fn record_dev_detail(&mut self, pos: usize) {
-        // Only the last turn of a clock batch owns the final projection.
-        if pos + 1 == self.log.turns.len() && self.log.turns[pos].verdict == Verdict::Accepted {
-            self.settle_offline_images();
-        }
+    pub(super) fn record_dev_detail(&mut self) {
         let Some(dev) = &mut self.inspect.dev else {
             return;
         };
-        let turn = &self.log.turns[pos];
+        let turn = self.log.turns.last().expect("recorded turn");
         let refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
@@ -694,19 +713,16 @@ where
             ..Detail::default()
         };
         dev.details.insert(turn.index, detail);
-        self.apply_authored_offsets();
     }
 
-    pub(super) fn patch_dev_detail(
+    pub(super) fn describe_last_turn(
         &mut self,
-        pos: usize,
         target: Option<String>,
         handler: Option<String>,
         old_slots: Vec<(String, String)>,
         secure: bool,
     ) {
-        let turn = &self.log.turns[pos];
-        let Some(dev) = &mut self.inspect.dev else {
+        let (Some(turn), Some(dev)) = (self.log.turns.last(), &mut self.inspect.dev) else {
             return;
         };
         let Some(detail) = dev.details.get_mut(&turn.index) else {
