@@ -162,6 +162,12 @@ fn a_baked_factor_cannot_supply_the_live_line_height_reader() {
     )))
     .unwrap();
     check(product!(plan, LINKS), None, [(40., 20.)]);
+    let height = include_str!(concat!(env!("OUT_DIR"), "/factor-leading.with.rs"));
+    let width = include_str!(concat!(env!("OUT_DIR"), "/factor-leading.without.rs"));
+    for reader in ["parse_scalar_open_with", "bind_scalar_style"] {
+        assert!(!height.contains(reader), "line height selected {reader}");
+        assert!(width.contains(reader), "width omitted {reader}");
+    }
     assert_eq!(LINKS.selection(), WIDTH.selection());
     refuses_incomplete::<{ WIDTH.selection() }>(&plan, WIDTH);
 }

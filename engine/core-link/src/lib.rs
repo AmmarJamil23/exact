@@ -1110,7 +1110,6 @@ fn style_entries(
             if closed {
                 line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
             } else {
-                open_scalar = true;
                 body |= exact_core_plan::may_return_unit(p, &b, "rem");
                 line_height = Some(style::line_height_reader(p));
             }
@@ -1228,7 +1227,7 @@ fn style_entries(
     }
     let selected = |enabled, item| if enabled { item } else { "None" };
     let borders = selected(borders, "Some(exact_core_plan::read_border)");
-    let scalar = arms.is_empty() && metrics.is_empty() && !open_scalar;
+    let scalar = arms.is_empty() && metrics.is_empty() && !open_scalar && line_height.is_none();
     let named = match (named, lengths, body) {
         (true, true, _) => "named: Some(exact_core::style_ir::named::WITH_LENGTHS), ",
         (false, true, _) => "named: Some(exact_core::style_ir::named::LENGTHS_ONLY), ",
