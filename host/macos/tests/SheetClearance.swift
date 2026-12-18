@@ -144,12 +144,10 @@ MainActor.assumeIsolated {
     }
     list.contentView.scrollToPosition(CGPoint(x: 0, y: start))
     let center = NotificationCenter.default
+    let dragging = change == .knob || change == .knobUp || change == .knobAway
+    if dragging { knobEvent(.leftMouseDown, in: window) }
     center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
-    if change == .knob || change == .knobUp || change == .knobAway {
-      list.isKnobDragging = true
-      list.knobShownAtEnd = true
-      list.knobShownOrigin = list.contentView.bounds.origin
-    }
+    if dragging { knobEvent(.leftMouseDragged, in: window) }
     if change == .swapped {
       // Redistribute the same clearance before extending the range.
       pane.additionalSafeAreaInsets = NSEdgeInsets(top: 18, left: 0, bottom: 18, right: 0)
@@ -214,15 +212,9 @@ MainActor.assumeIsolated {
       expected = end
     }
     list.updateExtent(size)
+    if dragging { knobEvent(.leftMouseUp, in: window) }
     if change == .knobUp {
       // AppKit can jump the clip during mouse-up, before ending the gesture.
-      let up = NSEvent.mouseEvent(
-        with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0,
-        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
-      NSApp.postEvent(up, atStart: true)
-      _ = NSApp.nextEvent(
-        matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
-      precondition(NSApp.currentEvent?.type == .leftMouseUp)
       list.contentView.scrollToPosition(CGPoint(x: 0, y: end - 40))
     }
     center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
@@ -1031,5 +1023,107 @@ MainActor.assumeIsolated {
     precondition(strip.contentView.contentInsets.right == inset.right)
     precondition(
       strip.contentView.scrollPosition == position, "a policy-only change moved the reader")
+  }
+}
+
+@MainActor private func knobEvent(_ type: NSEvent.EventType, in window: NSWindow) {
+  let event = NSEvent.mouseEvent(
+    with: type, location: .zero, modifierFlags: [], timestamp: 0,
+    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+  NSApp.postEvent(event, atStart: true)
+  _ = NSApp.nextEvent(
+    matching: .init(rawValue: 1 << type.rawValue), until: .distantPast,
+    inMode: .default, dequeue: true)
+  precondition(NSApp.currentEvent?.type == type)
+}
+
+private final class HeldScroller: NSScroller {
+  override var hitPart: NSScroller.Part { .knob }
+}
+
+// Both axes travel only because the pane supplies safe insets.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 240, 40)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  let band = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 84)
+  let center = NotificationCenter.default
+  enum Drag: CaseIterable { case horizontal, vertical, insetChange, growing, away }
+  for drag in Drag.allCases {
+    let horizontal = drag != .vertical
+    let grows = drag == .growing || drag == .away
+    let changing = drag == .insetChange || grows
+    let starts = changing ? [CGPoint(x: 28, y: 0)] : [CGPoint(x: 28, y: 6), CGPoint(x: 79, y: 19)]
+    for start in starts {
+      for jump in [false, true] {
+        pane.additionalSafeAreaInsets =
+          changing ? NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 84) : band
+        let host = SessionView()
+        let page = SceneScrollView(nodeId: 33, frame: pane.bounds)
+        host.views[33] = page
+        page.host = host
+        pane.addSubview(page)
+        defer { page.removeFromSuperview() }
+        page.updateExtent(CGSize(width: 220, height: 40))
+        page.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+        pane.layoutSubtreeIfNeeded()
+        let clip = page.contentView
+        precondition(clip.scrollRange.size == CGSize(width: 80, height: changing ? 0 : 20))
+        if !changing { page.reportAxis = horizontal ? 1 : 2 }
+        precondition(page.mainAxis().across == horizontal)
+        let shown = horizontal ? CGPoint(x: 80, y: start.y) : CGPoint(x: start.x, y: 20)
+        // A held scroller identifies the drag even when the other coordinate
+        // moves farther in the same bounds change.
+        if !changing && jump {
+          if horizontal {
+            page.horizontalScroller = HeldScroller(frame: NSMakeRect(0, 0, 240, 12))
+          } else {
+            page.verticalScroller = HeldScroller(frame: NSMakeRect(0, 0, 12, 40))
+          }
+          clip.scrollToPosition(horizontal ? CGPoint(x: 78, y: 0) : .zero)
+        } else {
+          clip.scrollToPosition(start)
+        }
+        host.flushMacScrollReports()
+        host.ends.removeAll()
+        knobEvent(.leftMouseDown, in: window)
+        center.post(name: NSScrollView.willStartLiveScrollNotification, object: page)
+        knobEvent(.leftMouseDragged, in: window)
+        clip.scrollToPosition(shown)
+        precondition(clip.scrollPosition == shown)
+        var expected = shown
+        if changing {
+          var newBand = band
+          if grows { newBand.right += 14 }
+          pane.additionalSafeAreaInsets = newBand
+          pane.layoutSubtreeIfNeeded()
+          precondition(clip.scrollPosition == shown && clip.scrollRange.height == 20)
+          if grows {
+            precondition(clip.scrollRange.width == 94)
+            expected.x = 94
+          }
+          if drag == .away {
+            expected.x = 45
+            clip.scrollToPosition(expected)
+          }
+        } else {
+          page.reportAxis = horizontal ? 2 : 1
+        }
+        precondition(page.mainAxis().across != horizontal)
+        knobEvent(.leftMouseUp, in: window)
+        if jump {
+          clip.scrollToPosition(.zero)
+          precondition(clip.scrollPosition == expected, "mouse-up exposed the wrong position")
+        }
+        center.post(name: NSScrollView.didEndLiveScrollNotification, object: page)
+        precondition(
+          clip.scrollPosition == expected,
+          "after \(drag) expected \(expected), got \(clip.scrollPosition)")
+        precondition(
+          host.ends == [Double(horizontal ? expected.y : expected.x)],
+          "wrong final listener offset: \(host.ends)")
+      }
+    }
   }
 }

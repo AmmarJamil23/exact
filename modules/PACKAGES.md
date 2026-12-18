@@ -36,7 +36,7 @@ refuses a call on those targets with `contract-module-target-unsupported`.
 | [`@exact/notifications`](#exactnotifications) | Local reminders | `scheduleLocal` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
-| [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | Sign-ins fail at runtime |
+| [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | Sign-in requires the provider's browser SDK |
 | [`@exact/webview`](#exactwebview) | Web view storage partitions | Refused |
 
 Contract imports a package's operations and result shapes. It cannot
@@ -337,12 +337,17 @@ identity token for the app's server.
 userId: string }`, where `provider` is `"apple"` or `"google"`. Pass a new
 nonce of 16 to 256 bytes to each sign-in. The Apple operations need
 `apple.clientId` under `config["@exact/sign-in"]`, and the Google operation
-needs `google.serverClientId`. Android refuses `signInWithApple` and
-`getAppleCredentialState` with `contract-module-target-unsupported`. On the
-web, `signInWithApple` and `signInWithGoogle` pass `exact check` but fail
-at runtime with `ClientIdGrantDenied`, because the web provider does not
-receive these settings; `getAppleCredentialState` returns `"not-found"`.
-Not on Linux.
+needs `google.serverClientId` in the same object.
+
+On the web, load Sign in with Apple JS (`AppleID.auth`) or Google Identity
+Services (`google.accounts.id`) before calling the corresponding operation.
+The page includes the client ID for each provider the app uses. A sign-in
+call fails with `Unavailable` if its SDK is missing.
+`getAppleCredentialState` reports `"authorized"` for a user who signed in
+with Apple in this session and `"not-found"` for an unknown user.
+
+Android refuses `signInWithApple` and `getAppleCredentialState` with
+`contract-module-target-unsupported`. Not on Linux.
 
 ### `@exact/webview`
 

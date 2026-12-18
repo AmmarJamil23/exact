@@ -429,7 +429,6 @@ impl CoreEngine {
         dev.authored = test;
         if test {
             dev.scroll_requests = authored_scroll::bound(&app.plan).then(BTreeMap::new);
-            dev.offline_images = offline_images::configured(&app.plan);
             if app
                 .plan
                 .handlers
@@ -547,7 +546,8 @@ where
     ) -> Verdict {
         use exact_core_plan::vocab::PropId;
         use exact_plan::Value;
-        if props.flag(PropId::Editable as u16) == Some(false) || self.visible_mount(id).is_none() {
+        if props.flag(PropId::Editable as u16) == Some(false) || self.focusable_mount(id).is_none()
+        {
             return Verdict::Dropped;
         }
         let (text, input_type) = if paste {
@@ -656,6 +656,7 @@ where
                 )
             }
             Event::Field { node, action } => (*node, crate::input::field_kind(action)),
+            Event::Enter { node } => (*node, EventKind::Submit),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } | Event::Paste { node, .. } => (*node, EventKind::Input),
@@ -664,28 +665,24 @@ where
             Event::Scroll { node, .. } => (*node, EventKind::Reachend),
             _ => (0, EventKind::Press),
         };
+        let old = Self::snapshot_slots(&self.plan, session);
         let reader = session.reader();
-        let (target, handler) = match self.view.numbers.resolve(&reader, node) {
-            Some(id) if node != 0 => {
-                let target = reader
-                    .get(id)
-                    .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
-                let kind = match event {
-                    Event::Text { .. } => self
-                        .edit_kind(id)
-                        .unwrap_or_else(|| self.authored_kind(id, kind)),
-                    Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
-                    Event::Press { .. } => self.authored_kind(id, kind),
-                    _ => kind,
-                };
-                let handler = session
-                    .handler(id, kind)
-                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
-                (target, handler)
-            }
-            _ => (None, None),
+        let Some(id) = reader.resolve(node) else {
+            return Some((None, None, old));
         };
-        Some((target, handler, Self::snapshot_slots(&self.plan, session)))
+        let target = reader
+            .get(id)
+            .and_then(|row| row.properties.owned(StringProperty::TestId).ok().flatten());
+        let kind = match event {
+            Event::Text { .. } => self.authored_kind(id, self.edit_kind(id).unwrap_or(kind)),
+            Event::Paste { .. } => self.edit_kind(id).unwrap_or(kind),
+            Event::Press { .. } => self.authored_kind(id, kind),
+            _ => kind,
+        };
+        let handler = session
+            .handler(id, kind)
+            .map(|action| self.plan.str(self.plan.action(action).name).to_string());
+        Some((target, handler, old))
     }
 
     pub(super) fn dev_snapshot_slots(&self) -> Option<Vec<(String, String)>> {

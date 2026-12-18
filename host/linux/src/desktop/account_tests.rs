@@ -34,66 +34,6 @@ fn seeded_account_open_observes_close_and_latest_size() {
     );
 }
 
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
-fn seeded_account_wait_cannot_acknowledge_a_retired_screen() {
-    let window = Window::new();
-    let root = gtk4::Overlay::new();
-    let ground: Ground = glib::Object::new();
-    root.set_child(Some(&ground));
-    window.set_child(Some(&root));
-    let clock = ground.imp();
-    clock.start_account(None, &window, &root);
-    assert!(clock.opening.get().is_none());
-    assert!(clock.can_present());
-
-    clock.start_account(Some(Rc::default()), &window, &root);
-    let wait = clock.opening.get().unwrap();
-    assert!(!wait.status.get_visible());
-    assert!(!clock.can_present());
-    let first = Arc::new(());
-    let stale = Screen::Active(Arc::downgrade(&first));
-    assert!(wait.mount(&stale));
-    assert!(clock.can_present());
-    assert!(wait.delay.take().is_none());
-    drop(first);
-    assert!(!clock.can_present());
-
-    assert!(wait.mount(&Screen::Waiting));
-    window.present();
-    let (tx, rx) = futures_channel::oneshot::channel();
-    let shown = Cell::new(Some(tx));
-    wait.status.connect_visible_notify(move |label| {
-        if label.get_visible() {
-            shown.take().unwrap().send(()).unwrap();
-        }
-    });
-    glib::MainContext::default().block_on(async {
-        let timeout = glib::timeout_future(Duration::from_secs(5));
-        assert!(matches!(
-            select(rx, timeout).await,
-            Either::Left((Ok(()), _))
-        ));
-    });
-    assert!(!wait.mount(&stale));
-    assert!(wait.status.get_visible());
-    assert_eq!(wait.status.accessible_role(), gtk4::AccessibleRole::Status);
-    let text = wait.status.first_child().and_downcast::<Label>().unwrap();
-    assert_eq!(text.accessible_role(), gtk4::AccessibleRole::Label);
-    assert_eq!(text.label(), "Opening account…");
-    assert!(!wait.status.is_focusable());
-    assert!(!wait.status.can_target());
-    assert!(!clock.can_present());
-
-    let next = Arc::new(());
-    assert!(wait.mount(&Screen::Active(Arc::downgrade(&next))));
-    assert!(!wait.status.get_visible());
-    assert!(clock.can_present());
-    assert!(!wait.mount(&stale));
-    assert!(clock.can_present());
-    window.close();
-}
-
 fn signed_in(
     source: &str,
     check: impl FnOnce(&Sender<Action>, &mut Pages, Frame, u64, &SharedStore<OAuthMemoryStore>),
@@ -665,5 +605,43 @@ fn seeded_field_group_only_sees_the_live_account_visit() {
         input.send(Action::Size(520, 460)).unwrap();
         let log = wait_for(input, pages, |f| f.size == (520, 460));
         assert!(target(&log, "Trace +draft-draft").is_some());
+    });
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_text_commands_ignore_a_retired_account() {
+    let source = fixture::NOTES
+        .replace(
+            "  action typeDraft",
+            "  action choose:\n    setRangeText(\"note\", \"Oak\")\n  action typeDraft",
+        )
+        .replace("input value=draft ", "input id=\"note\" value=draft ")
+        .replace(
+            "    column gap=8:",
+            "    column gap=8:\n      button \"Choose\" press=choose",
+        );
+    signed_in(&source, |input, pages, list, retired, _| {
+        let press = target(&list, "Choose").unwrap();
+        let field = target(&list, "New note").unwrap();
+        input
+            .send(Action::Press(Target {
+                visit: retired,
+                ..press
+            }))
+            .unwrap();
+        input.send(Action::Size(520, 460)).unwrap();
+        let resized = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(resized.aim.is_empty());
+        input.send(Action::Presented(resized.receipt.id)).unwrap();
+        input.send(Action::Press(press)).unwrap();
+        let command = page(pages);
+        use crate::host::Aimed;
+        use exact_core_engine::EditorCommand;
+        let [(node, Aimed::Edit(EditorCommand::Replace(edit)))] = command.aim.as_slice() else {
+            panic!("expected one replacement");
+        };
+        assert_eq!(*node, field.node);
+        assert_eq!(edit.text, "Oak");
     });
 }

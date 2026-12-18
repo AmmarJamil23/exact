@@ -532,7 +532,7 @@ fn a_resize_can_mount_an_image_whose_error_changes_the_size_again() {
         image "https://unserved.invalid/icon.jpg" width=20 height=20 error=fail
 "#;
     let (_dir, mut engine) = open(source, true);
-    engine.inspect.dev.as_mut().unwrap().offline_images = Some(Box::default());
+    engine.test_offline_images();
     press(&mut engine, "show");
     assert_eq!(engine.state(&["h".into()]).unwrap(), ["120"]);
     let turns = engine.turns(1);

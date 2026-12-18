@@ -121,6 +121,8 @@ pub mod drag;
 pub mod forms;
 #[cfg(not(exact_core_no_std))]
 mod host_commands;
+#[cfg(not(exact_core_no_std))]
+pub use host_commands::EditorCommand;
 mod input;
 mod journal;
 #[cfg(not(exact_core_no_std))]
@@ -727,8 +729,7 @@ where
         self.record_with_arrival(cause, verdict, writes, None)
     }
 
-    /// Sample Unix milliseconds and minutes east of UTC at the first elapsed
-    /// reading. The same sample can supply the device's time zone and locale.
+    /// Sample Unix milliseconds, UTC offset and place at open and on host refresh.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
         if DATA && self.admitted.used().contains_key("resource.exactTime") {
@@ -810,16 +811,11 @@ where
         #[cfg(exact_core_no_std)]
         let boot_now = self.timing.boot_clock;
         #[cfg(any(exact_wall_clock, feature = "development"))]
-        if let Some(sample) = self.timing.wall_clock {
-            let facts = self.host.facts.get_or_insert_with(Default::default);
-            let (epoch, offset) = sample(facts).map_err(|detail| Refusal {
-                reason: Reason::Missing,
-                detail: detail.into(),
-                fix: "check the device date and time zone and reopen",
-            })?;
-            facts.epoch_at_zero = epoch - boot_now;
-            facts.utc_offset = offset;
-        }
+        self.sample_wall_clock(boot_now).map_err(|detail| Refusal {
+            reason: Reason::Missing,
+            detail: detail.into(),
+            fix: "check the device date and time zone and reopen",
+        })?;
         let opened = self.admitted.boot_with_kept(
             inputs,
             self.window.viewport,

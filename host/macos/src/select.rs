@@ -399,37 +399,6 @@ fn uses_shared_editor(plan: &Plan) -> bool {
     })
 }
 
-// An action prop can forward a press through several component uses.
-// Only the shortest bound prefix for each action can expose a trailing parameter.
-fn takes_mouse_record(plan: &Plan) -> bool {
-    let mut pending: Vec<_> = plan
-        .handlers
-        .iter()
-        .filter(|h| h.event == exact_plan::EventKind::Press)
-        .map(|h| (h.action, h.args.len))
-        .collect();
-    let mut seen = std::collections::BTreeMap::new();
-    while let Some((action, bound)) = pending.pop() {
-        if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
-            continue;
-        }
-        seen.insert(action.0, bound);
-        if let Some((def, slot)) = plan.component_action_prop(action) {
-            for frame in plan.component_use_frames.iter() {
-                if plan.component_use(frame.use_id).def == def {
-                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
-                        let arg = plan.component_use_action(id);
-                        pending.push((arg.target, bound.saturating_add(arg.curried.len)));
-                    }
-                }
-            }
-        } else if plan.action(action).params.len > bound {
-            return true;
-        }
-    }
-    false
-}
-
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
     use exact_apple_tool::build::native_views::local;
@@ -524,7 +493,7 @@ pub(crate) fn select_with_modules(
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let viewport =
         page_zoom || window_content_insets || screen_insets || selection::appkit_viewport(plan);
-    let mouse_press = takes_mouse_record(plan);
+    let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
             .iter()

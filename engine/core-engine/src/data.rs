@@ -7,7 +7,7 @@ use crate::input::WindowCommit;
 use crate::no_std_prelude::*;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
-use exact_core_plan::{ActionError, Due, TicketState, WorkCapability};
+use exact_core_plan::{host_facts::HostFacts, ActionError, Due, TicketState, WorkCapability};
 
 #[derive(Clone, Debug)]
 pub struct Capability {
@@ -223,6 +223,56 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
+    /// Pair the wall sample with the session's elapsed reading without advancing
+    /// the session clock or spending its armed deadline.
+    #[cfg(any(exact_wall_clock, feature = "development"))]
+    pub fn refresh_wall_clock(&mut self) -> Result<(), &'static str> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let now = session.now();
+        #[cfg(not(exact_core_no_std))]
+        let now = self.read_live_now().unwrap_or(now);
+        self.sample_wall_clock(now)
+    }
+
+    #[cfg(any(exact_wall_clock, feature = "development"))]
+    pub(super) fn sample_wall_clock(&mut self, elapsed: f64) -> Result<(), &'static str> {
+        let Some(sample) = self.timing.wall_clock else {
+            return Ok(());
+        };
+        self.try_update_host_facts(|facts| {
+            let (epoch, offset) = sample(facts)?;
+            facts.epoch_at_zero = epoch - elapsed;
+            facts.utc_offset = offset;
+            Ok(())
+        })
+    }
+
+    fn try_update_host_facts(
+        &mut self,
+        update: impl FnOnce(&mut HostFacts) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut next = self
+            .host
+            .facts
+            .as_deref()
+            .or_else(|| self.session.as_ref().and_then(|s| s.host_facts()))
+            .cloned()
+            .unwrap_or_default();
+        update(&mut next)?;
+        if let Some(session) = self.session.as_mut() {
+            let changed = session
+                .update_host_facts(next.clone())
+                .map_err(|_| "host facts refused; check the observing resources")?;
+            if changed {
+                self.view.status.changed(false);
+            }
+        }
+        self.host.facts = Some(Box::new(next));
+        Ok(())
+    }
+
     /// Deliver each committed clipboard argument in action order.
     pub fn take_clipboard_writes(&mut self, mut write: impl FnMut(&str)) {
         if let Some(session) = self.session.as_mut() {
@@ -1197,30 +1247,12 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Transactionally update host-owned facts (`exactTime`, `exactDelivery`,
     /// `exactActivities`, `exactSurface`, and `<time datetime=...>` context) and
     /// re-settle any observing resources or live time elements.
-    pub fn update_host_facts(
-        &mut self,
-        update: impl FnOnce(&mut exact_core_plan::host_facts::HostFacts),
-    ) -> Verdict {
-        let mut next = self
-            .host
-            .facts
-            .as_deref()
-            .or_else(|| self.session.as_ref().and_then(|s| s.host_facts()))
-            .cloned()
-            .unwrap_or_default();
-        update(&mut next);
-        let Some(session) = self.session.as_mut() else {
-            self.host.facts = Some(Box::new(next));
-            return Verdict::Accepted;
-        };
-        match session.update_host_facts(next.clone()) {
-            Ok(changed) => {
-                self.host.facts = Some(Box::new(next));
-                if changed {
-                    self.view.status.changed(false);
-                }
-                Verdict::Accepted
-            }
+    pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
+        match self.try_update_host_facts(|facts| {
+            update(facts);
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
             Err(_) => Verdict::CommitRefused,
         }
     }
