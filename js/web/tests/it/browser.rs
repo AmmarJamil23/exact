@@ -223,6 +223,7 @@ const startupStub=()=>{
       exact_compat:()=>out({inputs:{app:'test.startup'}}),exact_logic:()=>out(rustOnly?null:{appId:'test.startup',grants:''}),
       ...(rustOnly?{}:{exact_module_artifact:()=>0}),
       exact_plan:()=>out([]),exact_plan_fonts:()=>out([]),exact_boot:()=>out(batch),exact_boot_plan:()=>out(batch),
+      exact_store:()=>0,exact_resize:()=>out({ops:[]}),
       exact_set_screen_reader:()=>{},exact_agent:()=>out({nodes:[]}),
       exact_data_ready:()=>{startup.activations++;startup.activated=true;startup.painted=!!document.getElementById('exact-root').dataset.frameCallbackMs;return out({ops:[
         {op:'props',id:7,set:{disabled:'true'},clear:[]},
@@ -701,9 +702,12 @@ try {
       ['worker',await workerInvoke('work',['upload','app:/data/photo.jpg'],[],['session'])]];
     for(const [where,up] of uploads)if(up.request?.body_from!=='app:/data/photo.jpg'||up.request.body||up.request.body_base64)throw new Error(`${where}: exactBodyFrom's request ${JSON.stringify(up.request)}`);
     // `exactBodyRange` crosses beside the path, as `[offset, length]`, from either realm.
-    const parts=[['main',await invoke(storage,'work',['upload-part','app:/data/photo.jpg 3 4'],[],['session'])],
-      ['worker',await workerInvoke('work',['upload-part','app:/data/photo.jpg 3 4'],[],['session'])]];
-    for(const [where,up] of parts)if(up.request?.body_from!=='app:/data/photo.jpg'||JSON.stringify(up.request.body_range)!=='[3,4]')throw new Error(`${where}: exactBodyRange's request ${JSON.stringify(up.request)}`);
+    const part=['upload-part','app:/data/photo.jpg 3 4'];
+    for(const [where,ask] of [['main',invoke.bind(null,storage)],['worker',workerInvoke]]){
+      const up=await ask('work',part,[],['session']);
+      if(up.request?.body_from!=='app:/data/photo.jpg'||JSON.stringify(up.request.body_range)!=='[3,4]')throw new Error(`${where}: exactBodyRange's request ${JSON.stringify(up.request)}`);
+      if((await ask('work',part,[],['session'],response('part'))).value?.text!=='200 part')throw new Error(`${where}: exactBodyRange reply`);
+    }
     if((await invoke(storage,'work',['upload','app:/data/photo.jpg'],[],['session'],response('ok'))).value?.text!=='200 ok'
       ||(await workerInvoke('work',['upload','app:/data/photo.jpg'],[],['session'],response('ok'))).value?.text!=='200 ok')throw new Error('exactBodyFrom reply');
     if((await invoke(storage,'work',['upload-refusals',''],[],['session'])).value?.text!==bodyFromRefusals)throw new Error('main: exactBodyFrom refusals');
