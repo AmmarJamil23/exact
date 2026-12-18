@@ -6,6 +6,7 @@
 
 use exact_js_api::{
     BytecodeFormat, CallSignature, CompiledModule, EngineConfig, JsEngine, RuntimeFault,
+    StatelessGrants,
 };
 use exact_js_ibex::{verify_ibc_bytes, IbexEngine};
 use exact_js_ibex_compile::compile_module;
@@ -125,7 +126,8 @@ fn deterministic_unix_epoch_host_clock_survives_pair_c_template_resets() {
         }
         "#,
     )
-    .expect("compile clock");
+    .expect("compile clock")
+    .with_grants(StatelessGrants::CLOCK);
     let fixed_ms = 1_700_000_000_000i64; // 2023-11-14T22:13:20.000Z
     let mut engine = IbexEngine::new(EngineConfig::default())
         .expect("engine")
