@@ -276,6 +276,23 @@ component App:
         "20px",
     ),
     (
+        "helper-branch-leading",
+        r#"fn leading(on: bool) -> string = on ? "calc(2rem + 4px)" : "calc(3rem + 2px)"
+component App:
+  state height = "20px"
+  action change:
+    height = leading(height == "20px")
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height=height
+      if true:
+        text "B" testId="mounted" line-height=height
+"#,
+        "calc(2rem + 4px)",
+        "20px",
+    ),
+    (
         "owned-leading",
         r#"component App:
   view:

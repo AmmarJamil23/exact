@@ -936,6 +936,16 @@ fn line_height_collects_literals_after_a_branch_and_on_both_paths() {
 }
 
 #[test]
+fn helper_cleanup_preserves_both_line_height_writes() {
+    columns!(
+        "helper-branch-leading",
+        _base,
+        &["direct", "mounted"],
+        &[20., 38., 53.]
+    );
+}
+
+#[test]
 fn framed_heights_keep_their_local_initializer_and_writer() {
     columns!("owned-leading", _base, &["owned"], &[38., 53.]);
 }

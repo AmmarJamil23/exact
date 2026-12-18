@@ -750,7 +750,10 @@ mod domain {
                         None => return None,
                     }
                 }
-                last = literal(p, op, args[0]);
+                // An inlined helper drops its parameters but leaves the result on the stack.
+                if !height || op != Opcode::DropLocal {
+                    last = literal(p, op, args[0]);
+                }
             }
         }
         closed.then_some(())
@@ -765,6 +768,7 @@ mod domain {
             let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
             match op {
                 Opcode::Jump if args[0] > target => target = args[0],
+                Opcode::DropLocal => target += r.position() as u64,
                 Opcode::StoreSlot => return Some(args[0]),
                 _ => return None,
             }
