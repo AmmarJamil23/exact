@@ -123,6 +123,28 @@ fn a_record_is_built_and_copied_wherever_an_expression_goes() {
     assert_eq!(text(&r, "title"), "Inline");
 }
 
+#[test]
+fn record_defaults_reach_let_values_and_template_expressions() {
+    let source = r#"type Note = { title: string, count: number = 3 }
+fn count() -> number:
+  let item = Note(title="first")
+  item.count
+component App:
+  view:
+    text `${count()} ${Note(title="next").count} ${Note(title="last", count=0).count}` testId="counts"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let runner = Runner::boot(
+        Plan::decode(&plan.encode()).unwrap(),
+        Echo,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert_eq!(text(&runner, "counts"), "3 3 0");
+}
+
 const SHAPES: &str = "type F = {\n  a: string,\n  b: number,\n  c: bool,\n}\ncomponent App:\n  state f = F(a=\"q\", b=1, c=true)\n  state s = \"x\"\n";
 
 fn refused(derive: &str) -> contract::CompileError {
@@ -135,7 +157,7 @@ fn a_record_names_every_field_once_and_nothing_else() {
     let e = refused("F(a=\"x\")");
     assert_eq!(e.id, "type-record-missing", "{e}");
     assert!(e.message.contains("`b`, `c` are missing"), "{e}");
-    assert!(e.message.contains("never defaulted"), "{e}");
+    assert!(e.message.contains("no declared default"), "{e}");
     assert_eq!((e.span.line, e.span.col), (9, 14));
     let e = refused("F(a=\"x\", b=1, c=true, d=2)");
     assert_eq!(e.id, "type-record-unknown-field", "{e}");
