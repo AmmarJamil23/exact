@@ -189,7 +189,7 @@ For each reachable node, check every possible explicit role against the AppKit s
 
 ### D3. Performance-First AppKit Architecture & AppKit-Correct Mechanics
 
-Apply the authored `display: none` bit and closed-dialog state before configuring any view kind. The session records only views it hid for display. Clearing the bit restores those views, and retirement drops the record before reuse. A closed dialog remains hidden until the dialog host opens it. A hidden view has no mounted outer shadow carrier because that sibling would otherwise remain visible.
+Apply the authored `display: none` bit, route visibility and closed-dialog state before configuring any view kind. An entry change reconfigures each root whose visibility changed even when its node is unchanged. A selected root stays hidden while collapsed or authored with `display: none`. The session restores only views it hid for display or routing, and retirement drops the record before reuse. A closed dialog remains hidden until the dialog host opens it. A hidden view has no mounted outer shadow carrier because that sibling would otherwise remain visible.
 
 Every structural bottleneck observed in exact2's AppKit host is prevented by design while respecting AppKit's actual view, layer, responder, scrolling, and accessibility contracts:
 

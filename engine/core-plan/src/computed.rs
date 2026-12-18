@@ -385,19 +385,18 @@ pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<De
     open_line_height(resolved.as_ref().unwrap_or(value))
 }
 
-/// Read live px and rem lengths, numeric factors, normal and inherited clears.
+/// Read live px and rem lengths, numeric and em factors, normal and inherited clears.
 /// The caller tries exact linked declarations before using this reader.
 pub fn open_line_height(value: &Value) -> Option<Declaration> {
-    if let Value::Number(n) = value {
-        let factor = *n as f32;
-        return (*n >= 0. && factor.is_finite())
-            .then_some(Declaration::Set(StyleValue::Factor(factor.to_bits())));
-    }
-    line_height_word(value.as_str()?)
-}
-
-fn line_height_word(word: &str) -> Option<Declaration> {
     use Declaration::{Clear, Set};
+    fn factor(n: f64) -> Option<Declaration> {
+        let value = n as f32;
+        (n >= 0. && value.is_finite()).then_some(Set(StyleValue::Factor(value.to_bits())))
+    }
+    if let Value::Number(n) = value {
+        return factor(*n);
+    }
+    let word = value.as_str()?;
     // The kernel trims Unicode whitespace for keywords and pixels, CSS whitespace for rem.
     let s = word.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("unset") || s.eq_ignore_ascii_case("inherit") {
@@ -409,6 +408,9 @@ fn line_height_word(word: &str) -> Option<Declaration> {
     let css = word.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
     if let Some(number) = strip_unit(css, "rem") {
         return literal::rem_line_height(number).map(Set);
+    }
+    if let Some(number) = strip_unit(css, "em") {
+        return factor(parse_css_number_open(number)?);
     }
     let px = parse_css_number_open(strip_unit(s, "px")?)? as f32;
     literal::pixel_line_height(px).map(Set)
@@ -786,7 +788,8 @@ fn parse_scalar(
         }
     }
     let property = crate::rule_of(b, None)?.style()?;
-    if !open_style_supported(property) {
+    // The selected line-height reader distinguishes numeric factors from unitless text.
+    if property == P::LINE_HEIGHT || !open_style_supported(property) {
         return None;
     }
     let percentage = value

@@ -31,7 +31,11 @@ fn display_none_and_closed_dialogs_hide_every_view_kind_and_its_shadow() {
     assert!(shared < box_only);
     let hiding = section(applier, "let displayNone =", "    // AppKit can draw");
     assert!(hiding.contains("isClosedAppDialog(self, id, snapshot)"));
-    let display = section(hiding, "else if displayNone {", "    } else");
+    let display = section(
+        hiding,
+        "else if displayNone || routeRoots.hides(id, in: snapshot) {",
+        "    } else",
+    );
     assert!(section(display, "if !view.isHidden {", "}").contains("displayNoneHidden.insert(id)"));
     // Only a view this rule hid is shown again, so other owners of `isHidden` keep theirs.
     assert!(hiding.contains("} else if displayNoneHidden.remove(id) != nil {"));

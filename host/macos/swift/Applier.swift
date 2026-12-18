@@ -595,7 +595,6 @@ extension SessionView {
 
     lastApplyReorderParentCount = reorderSubviews(
       in: snapshot, revision: revision, onlyParents: whole ? nil : dirtyParentViews)
-    if macosHasRouter { syncEntryVisibility(in: snapshot) }
     transitions.apply(self, snapshot)
     fades.apply(self, snapshot, updates)
     let reordered = !reorderedParents.isEmpty
@@ -880,7 +879,7 @@ extension SessionView {
     if closedDialog {
       displayNoneHidden.remove(id)
       if !view.isHidden { view.isHidden = true }
-    } else if displayNone {
+    } else if displayNone || routeRoots.hides(id, in: snapshot) {
       if !view.isHidden {
         view.isHidden = true
         displayNoneHidden.insert(id)

@@ -104,3 +104,44 @@ fn open_paint_and_text_bindings_parse_runtime_values() {
         );
     }
 }
+
+#[test]
+fn open_line_height_rejects_unitless_text_without_publishing() {
+    let plan = contract::compile(
+        r#"component App
+  state unit = "40px"
+  action change(next: string)
+    unit = next
+  view
+    text "A" line-height=(unit)
+"#,
+    )
+    .unwrap();
+    let links = Links {
+        styles: Some(&StyleUnit {
+            parse: parse_scalar_open_with::<false>,
+            bind: Some(bind_scalar_style),
+            line_height: Some(LineHeights::PLAIN),
+            named: Some(exact_core::style_ir::named::BODY_READERS),
+            ..SCALAR_STYLES
+        }),
+        ..DYNAMIC
+    };
+    let space = exact_core::layout_seam::Constraints::new(320 * 64, 640 * 64);
+    let mut session = boot_selected(&plan, 1, space, "/", 0., links).unwrap();
+    let epoch = session.reader().epoch();
+    for word in ["1.5", "40.px", "1.1px", "3e37rem", "-1em"] {
+        assert!(
+            session
+                .action(exact_plan::ActionsId(0), &[Value::str(word)])
+                .is_err(),
+            "{word}"
+        );
+        assert_eq!(session.reader().epoch(), epoch);
+    }
+    for word in ["1.5em", "1.25rem", "normal", "inherit", "40px"] {
+        session
+            .action(exact_plan::ActionsId(0), &[Value::str(word)])
+            .unwrap();
+    }
+}
