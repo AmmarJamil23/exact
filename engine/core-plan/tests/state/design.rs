@@ -247,8 +247,13 @@ component App:
     assert_eq!(session.journal().len(), 1);
     session.action(ActionsId(0), &[]).unwrap();
     let original = session.journal().to_vec();
-    assert_eq!(original.len(), 2);
-    assert_ne!(original[0], original[1]);
+    assert_eq!(
+        original,
+        [
+            r#"view 2: invalid line-height value "1.5"; unset"#,
+            r#"view 3: invalid line-height value "1.5"; unset"#,
+        ]
+    );
     session
         .replace_design_plan(
             PlanRef::new(plan.clone()),

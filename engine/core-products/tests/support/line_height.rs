@@ -1007,49 +1007,42 @@ fn persisted_line_height_keeps_its_initial_calculation_and_writer() {
     refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
 }
 
+macro_rules! helper_height {
+    ($name:literal) => {{
+        columns!($name, base, &["direct", "mounted"], &[26., base]);
+        const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/", $name, ".with.rs"));
+        const OTHER: Links = include!(concat!(env!("OUT_DIR"), "/", $name, ".without.rs"));
+        const STALE: Links = Links {
+            styles: Some(&exact_core_plan::StyleUnit {
+                metric: OTHER.styles.unwrap().metric,
+                ..*LINKS.styles.unwrap()
+            }),
+            ..LINKS
+        };
+        let plan = Plan::decode(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/",
+            $name,
+            ".plan"
+        )))
+        .unwrap();
+        refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
+    }};
+}
+
 #[test]
 fn height_uses_helper_locals_after_an_earlier_store() {
-    columns!(
-        "local-helper-leading",
-        base,
-        &["direct", "mounted"],
-        &[26., base]
-    );
+    helper_height!("local-helper-leading");
 }
 
 #[test]
 fn height_uses_the_selected_template_in_a_helper() {
-    columns!(
-        "branch-helper-leading",
-        base,
-        &["direct", "mounted"],
-        &[26., base]
-    );
+    helper_height!("branch-helper-leading");
 }
 
 #[test]
 fn direct_open_height_uses_the_fixed_helpers_metric() {
-    columns!(
-        "open-helper-leading",
-        base,
-        &["direct", "mounted"],
-        &[26., base]
-    );
-    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/open-helper-leading.with.rs"));
-    const OTHER: Links = include!(concat!(env!("OUT_DIR"), "/open-helper-leading.without.rs"));
-    const STALE: Links = Links {
-        styles: Some(&exact_core_plan::StyleUnit {
-            metric: OTHER.styles.unwrap().metric,
-            ..*LINKS.styles.unwrap()
-        }),
-        ..LINKS
-    };
-    let plan = Plan::decode(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/open-helper-leading.plan"
-    )))
-    .unwrap();
-    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
+    helper_height!("open-helper-leading");
 }
 
 #[test]
