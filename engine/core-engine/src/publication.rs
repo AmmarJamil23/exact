@@ -446,7 +446,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         #[cfg(exact_native)]
-        if let Some(tree) = &navigation {
+        if let Some(tree) = &mut navigation {
             tree.publish(&reader, numbers, &mut tables.sides, &entries.pushed)?;
             self.publish_tab_bars(&reader, numbers, &mut tables);
         }
@@ -622,7 +622,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             core.table_work().count(|c| c.sites_projected += 1);
         }
         #[cfg(exact_native)]
-        if let Some(nav) = &next.nav {
+        if let Some(nav) = &mut next.nav {
             nav.publish(&reader, numbers, &mut next.tables.sides, &entries.pushed)?;
             self.publish_tab_bars(&reader, numbers, &mut next.tables);
         }

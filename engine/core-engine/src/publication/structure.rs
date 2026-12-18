@@ -80,6 +80,8 @@ pub(crate) struct Built {
     #[cfg(exact_native)]
     nav_updates: Vec<(u32, crate::native::NavUpdate)>,
     #[cfg(exact_native)]
+    nav_unchanged: bool,
+    #[cfg(exact_native)]
     dialog_updates: Vec<(u32, crate::native::DialogEntry)>,
     #[cfg(exact_native)]
     has_dialogs: bool,
@@ -94,10 +96,6 @@ pub(crate) struct Built {
 
 use exact_core::scene_delta::TextNode;
 use exact_scene::Node;
-
-#[cfg(test)]
-#[path = "structure_tests.rs"]
-mod tests;
 
 impl Splice {
     fn new(at: usize, end: usize, depth: usize, slots: Vec<Slot>) -> Self {
@@ -228,6 +226,38 @@ impl Built {
             removals,
             replaces: Vec::new(),
         }
+    }
+
+    #[cfg(exact_native)]
+    pub(crate) fn stage_nav(
+        &mut self,
+        last: &Projection,
+        pushed: &BTreeSet<u64>,
+        plan: &exact_plan::Plan,
+        scene: &exact_scene::Snapshot,
+    ) -> bool {
+        let Some(nav) = &last.nav else {
+            return false;
+        };
+        if !self.rows.entries.is_empty()
+            || !self.backs.is_empty()
+            || self.removals.iter().any(|r| r.table == Table::Entry as u32)
+        {
+            return false;
+        }
+        let has_tab_routes = plan.routes.iter().filter(|r| r.tab).nth(1).is_some();
+        let rebuilt: Vec<u32> = self.rebuilt.iter().map(|&(_, n, ..)| n).collect();
+        let ok = nav.unchanged(
+            &self.removed,
+            &rebuilt,
+            &self.nav_updates,
+            pushed,
+            has_tab_routes,
+            &last.tables.sides,
+            scene,
+        );
+        self.nav_unchanged = ok;
+        ok
     }
 
     /// Every changed parent is rebuilt, so checking the held paths covers
@@ -458,7 +488,9 @@ impl Built {
                 for (node, update) in self.nav_updates {
                     nav.apply(node, update);
                 }
-                nav.publish(&core.reader(), numbers, &mut last.tables.sides, pushed)?;
+                if !self.nav_unchanged {
+                    nav.publish(&core.reader(), numbers, &mut last.tables.sides, pushed)?;
+                }
             }
             if self.has_dialogs {
                 for &(_, node, _) in &self.removed {
@@ -593,6 +625,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             held: Vec::new(),
             #[cfg(exact_native)]
             nav_updates: Vec::new(),
+            #[cfg(exact_native)]
+            nav_unchanged: false,
             #[cfg(exact_native)]
             dialog_updates: Vec::new(),
             #[cfg(exact_native)]
@@ -1276,3 +1310,7 @@ fn heaviest_increasing(
     }
     on
 }
+
+#[cfg(test)]
+#[path = "structure_tests.rs"]
+mod tests;

@@ -141,6 +141,40 @@ impl History {
         };
         target.history_visit = self.stack.last().map_or(0, |e| e.0);
     }
+
+    pub(crate) fn unchanged<const DATA: bool, const SELECT: u32>(
+        &self,
+        tables: &exact_scene::Tables,
+        pending: &exact_scene::Sides,
+        numbers: &exact_core::scene_names::NodeNumbers,
+        session: &exact_core_plan::Session<DATA, SELECT>,
+    ) -> bool {
+        let Some(&node) = tables.roots.first() else {
+            return true;
+        };
+        let key = u64::from(node);
+        if pending.pointer_targets.contains_key(&key) {
+            return false;
+        }
+        let Some((target, _)) = tables.sides.pointer_targets.get(&key) else {
+            return true;
+        };
+        let Some(id) = numbers.id(node) else {
+            return false;
+        };
+        let follows_router = session.handler(id, EventKind::Navigate).is_some()
+            || tables
+                .sides
+                .entries
+                .values()
+                .any(|(entry, _)| entry.outlet != 0);
+        let history = if follows_router {
+            self.offered(&session.reader(), id)
+        } else {
+            0
+        };
+        target.history == history && target.history_visit == self.stack.last().map_or(0, |e| e.0)
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
