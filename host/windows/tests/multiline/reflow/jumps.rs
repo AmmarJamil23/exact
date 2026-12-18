@@ -722,6 +722,51 @@ fn seeded_three_way_jumps_respect_the_shared_limit() -> Result<()> {
 
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_shorter_field_keeps_the_caret_or_the_reading_position() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    let tall = RECT {
+        bottom: RECTANGLE.bottom + 27,
+        ..RECTANGLE
+    };
+    let line = Line::new()?;
+    for text in ["line\n".repeat(40) + "W", "🎶🤝 ".repeat(200) + "W"] {
+        let end = text.encode_utf16().count();
+        let doc = Document::new(FIELD, 1, &text).unwrap();
+        let store = Store::multiline(hwnd, doc);
+        let binding = Binding::focus(&store)?;
+        for dpi in [96, 144] {
+            store.navigate(Motion::End, false)?;
+            line.paint(&store, RECTANGLE, dpi)?;
+            let caret = store.owned_caret()?.unwrap();
+            let last = query(&binding, end as i32 - 1)?;
+            assert_eq!(last.2, Some(end as i32 - 1));
+            line.paint(&store, tall, dpi)?;
+            assert!(store.owned_caret()?.unwrap().top > caret.top);
+            line.paint(&store, RECTANGLE, dpi)?;
+            assert_eq!(store.owned_caret()?, Some(caret));
+            assert_eq!(query(&binding, end as i32 - 1)?, last);
+
+            line.paint(&store, tall, dpi)?;
+            line.draw(&store, tall, dpi, -4)?;
+            assert_eq!(store.owned_caret()?, None);
+            let top = store.visible_spans()?[0].start;
+            let first = query(&binding, top as i32)?;
+            assert!(top > 0 && first.1, "expected a clipped row after scrolling");
+            line.paint(&store, RECTANGLE, dpi)?;
+            assert_eq!(store.visible_spans()?[0].start, top);
+            assert_eq!(query(&binding, top as i32)?, first);
+            assert_eq!(store.owned_caret()?, None);
+            assert_eq!(store.selection(), end..end);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_wrapped_reading_position_survives_reflow() -> Result<()> {
     let _desktop = isolated::enter()?;
     let window = window()?;

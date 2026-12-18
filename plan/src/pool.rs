@@ -1,8 +1,11 @@
 //! Interned strings by id.
 //!
-//! A static plan lends its encoded pool. Small owned plans keep one flat
-//! validated string; large owned plans pack strings into 16 KiB LZ4 pages that
-//! decompress lazily on first `&str` read. Later additions keep their ids.
+//! Static and mapped plans borrow pre-validated UTF-8 spans directly from the
+//! input bytes with compact checkpoints and zero per-lookup UTF-8 revalidation.
+//! Owned plans keep flat validated text by default so looking up an id never
+//! scans an owned string again; callers may opt into lazily materialized 16 KiB
+//! LZ4 pages via `PlanInput::decode_paged_strings`. Later additions keep their
+//! ids.
 
 use crate::{
     bytes::{from_utf8, Reader, Writer},
@@ -10,6 +13,7 @@ use crate::{
 };
 use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
 
+const STATIC_PAGE_SHIFT: usize = 13;
 const PAGED_MIN_BYTES: usize = 64 * 1024;
 const PAGED_TARGET_BYTES: usize = 16 * 1024;
 const PAGED_MAX_BYTES: usize = 32 * 1024;
@@ -57,6 +61,136 @@ impl Clone for PagedPool {
             page_raw_len: self.page_raw_len.clone(),
             decoded,
         }
+    }
+}
+
+#[derive(Clone)]
+struct StaticPool {
+    /// Wire records `[len: u32 LE][utf8]` borrowed directly from the plan bytes.
+    raw: &'static [u8],
+    /// Exclusive byte end in `raw` of each record (`[len: u32 LE][utf8]`).
+    ends: Box<[u32]>,
+    /// Pre-validated zero-copy `&'static str` spans covering every string in `raw`.
+    spans: Box<[&'static str]>,
+    /// Start byte offset in `raw` of each span in `spans`.
+    span_starts: Box<[u32]>,
+    /// Last span index with `span_starts[i] <= page_start` for each 8 KiB page of `raw`.
+    page_spans: Box<[u32]>,
+}
+
+impl StaticPool {
+    fn decode(
+        n: usize,
+        r: &mut Reader<'_>,
+        whole: &[u8],
+        lent: &'static [u8],
+    ) -> Result<Self, PlanError> {
+        let start = whole.len() - r.remaining();
+        let mut ends = Vec::with_capacity(r.reserve(n, 4));
+        let mut spans: Vec<&'static str> = Vec::new();
+        let mut span_starts: Vec<u32> = Vec::new();
+        let mut span_start = 0usize;
+        for _ in 0..n {
+            let rec_start = whole.len() - r.remaining() - start;
+            let len = match r.count() {
+                Ok(len) => len,
+                Err(err) => {
+                    if rec_start > span_start
+                        && from_utf8(&lent[start + span_start..start + rec_start]).is_err()
+                    {
+                        return Err(PlanError::BadUtf8);
+                    }
+                    return Err(err);
+                }
+            };
+            if let Err(err) = r.bytes(len) {
+                if rec_start > span_start
+                    && from_utf8(&lent[start + span_start..start + rec_start]).is_err()
+                {
+                    return Err(PlanError::BadUtf8);
+                }
+                return Err(err);
+            }
+            let rec_end = whole.len() - r.remaining() - start;
+            ends.push(u32::try_from(rec_end).map_err(|_| PlanError::BadCount(u32::MAX))?);
+            // A 4-byte LE length with no high bit set is four ASCII bytes, so the
+            // record stays inside the current valid UTF-8 span without breaking.
+            if (len as u32) & 0x8080_8080 != 0 {
+                if rec_start > span_start {
+                    let s = from_utf8(&lent[start + span_start..start + rec_start])
+                        .map_err(|_| PlanError::BadUtf8)?;
+                    spans.push(s);
+                    span_starts.push(span_start as u32);
+                }
+                let s = from_utf8(&lent[start + rec_start + 4..start + rec_end])
+                    .map_err(|_| PlanError::BadUtf8)?;
+                spans.push(s);
+                span_starts.push((rec_start + 4) as u32);
+                span_start = rec_end;
+            }
+        }
+        let pool_end = whole.len() - r.remaining() - start;
+        if pool_end > span_start {
+            let s = from_utf8(&lent[start + span_start..start + pool_end])
+                .map_err(|_| PlanError::BadUtf8)?;
+            spans.push(s);
+            span_starts.push(span_start as u32);
+        }
+        let page_spans = if spans.len() <= 1 {
+            Box::new([])
+        } else {
+            let pages = (pool_end >> STATIC_PAGE_SHIFT) + 1;
+            let mut dir = Vec::with_capacity(pages);
+            let mut cur = 0usize;
+            for p in 0..pages {
+                let page_off = (p << STATIC_PAGE_SHIFT) as u32;
+                while cur + 1 < span_starts.len() && span_starts[cur + 1] <= page_off {
+                    cur += 1;
+                }
+                dir.push(cur as u32);
+            }
+            dir.into_boxed_slice()
+        };
+        Ok(StaticPool {
+            raw: &lent[start..start + pool_end],
+            ends: ends.into_boxed_slice(),
+            spans: spans.into_boxed_slice(),
+            span_starts: span_starts.into_boxed_slice(),
+            page_spans,
+        })
+    }
+
+    #[inline]
+    fn slice_span(&self, text_start: usize, text_end: usize) -> Option<&'static str> {
+        let base0 = self.span_starts[0] as usize;
+        let s0 = self.spans[0];
+        if text_start >= base0 && text_end <= base0 + s0.len() {
+            return s0.get(text_start - base0..text_end - base0);
+        }
+        let p = text_start >> STATIC_PAGE_SHIFT;
+        let lo = *self.page_spans.get(p)? as usize;
+        let idx = if lo + 1 == self.spans.len() || text_start < self.span_starts[lo + 1] as usize {
+            lo
+        } else {
+            let hi = self.page_spans.get(p + 1).map_or(self.spans.len(), |&v| {
+                (v as usize + 1).min(self.spans.len())
+            });
+            let rel = self.span_starts[lo..hi].partition_point(|&off| off as usize <= text_start);
+            lo + rel.checked_sub(1)?
+        };
+        let base = self.span_starts[idx] as usize;
+        self.spans[idx].get(text_start - base..text_end - base)
+    }
+
+    #[inline]
+    fn get(&self, id: usize) -> Option<&'static str> {
+        let text_end = *self.ends.get(id)? as usize;
+        let text_start = if id == 0 {
+            4
+        } else {
+            self.ends[id - 1] as usize + 4
+        };
+        self.slice_span(text_start, text_end)
     }
 }
 
@@ -379,8 +513,8 @@ enum Pool {
     Empty,
     /// Validated flat UTF-8 text without wire lengths.
     Text { text: Box<str>, ends: Vec<u32> },
-    /// Wire records `[len: u32 LE][utf8]` borrowed directly from static plan bytes.
-    Static { raw: &'static [u8], ends: Vec<u32> },
+    /// Pre-validated zero-copy spans sliced directly from static or mapped wire bytes.
+    Static(Box<StaticPool>),
     /// Owned LZ4-compressed 16 KiB pages decompressed lazily on `&str` lookup.
     Paged(Box<PagedPool>),
 }
@@ -447,6 +581,13 @@ impl Strings {
         Self::decode_count(n, r, whole, lent)
     }
 
+    /// Decode an owned string pool with opt-in lazily materialized LZ4 pages.
+    #[cfg(test)]
+    pub(crate) fn decode_paged(r: &mut Reader<'_>) -> Result<Self, PlanError> {
+        let n = r.count()?;
+        Self::decode_paged_count(n, r)
+    }
+
     /// Decode a non-empty string pool signaled by `pool_mask` bit 0 in Format-7.
     pub(crate) fn decode_nonempty(
         r: &mut Reader<'_>,
@@ -460,6 +601,15 @@ impl Strings {
         Self::decode_count(n, r, whole, lent)
     }
 
+    /// Decode a non-empty owned string pool using opt-in lazily materialized LZ4 pages.
+    pub(crate) fn decode_nonempty_paged(r: &mut Reader<'_>) -> Result<Self, PlanError> {
+        let n = r.count()?;
+        if n == 0 {
+            return Err(PlanError::BadCount(0));
+        }
+        Self::decode_paged_count(n, r)
+    }
+
     fn decode_count(
         n: usize,
         r: &mut Reader<'_>,
@@ -469,40 +619,24 @@ impl Strings {
         if n == 0 {
             return Ok(Strings::default());
         }
-        let start = whole.len() - r.remaining();
         if let Some(bytes) = lent {
-            let mut ends = Vec::with_capacity(r.reserve(n, 4));
-            for _ in 0..n {
-                let _ = r.str()?;
-                let end = whole.len() - r.remaining() - start;
-                ends.push(u32::try_from(end).map_err(|_| PlanError::BadCount(u32::MAX))?);
-            }
+            let static_pool = StaticPool::decode(n, r, whole, bytes)?;
             return Ok(Strings {
-                pool: Pool::Static {
-                    raw: &bytes[start..whole.len() - r.remaining()],
-                    ends,
-                },
+                pool: Pool::Static(Box::new(static_pool)),
                 extra: Vec::new(),
             });
         }
         // Count only complete records. The consuming pass must report an
         // earlier UTF-8 error before any later malformed length.
-        let mut total = 0usize;
-        let mut complete = true;
-        {
-            let mut scan = r.clone();
-            for _ in 0..n {
-                let Ok(len) = scan.count() else {
-                    complete = false;
-                    break;
-                };
-                if scan.bytes(len).is_err() {
-                    complete = false;
-                    break;
-                }
-                total += len;
-            }
+        let (total, _) = Self::scan_owned_total(n, r);
+        Self::decode_flat(n, total, r)
+    }
+
+    fn decode_paged_count(n: usize, r: &mut Reader<'_>) -> Result<Self, PlanError> {
+        if n == 0 {
+            return Ok(Strings::default());
         }
+        let (total, complete) = Self::scan_owned_total(n, r);
         if complete && total >= PAGED_MIN_BYTES {
             let pool = PagedPool::decode(n, total, r)?;
             return Ok(Strings {
@@ -510,6 +644,28 @@ impl Strings {
                 extra: Vec::new(),
             });
         }
+        Self::decode_flat(n, total, r)
+    }
+
+    fn scan_owned_total(n: usize, r: &Reader<'_>) -> (usize, bool) {
+        let mut total = 0usize;
+        let mut complete = true;
+        let mut scan = r.clone();
+        for _ in 0..n {
+            let Ok(len) = scan.count() else {
+                complete = false;
+                break;
+            };
+            if scan.bytes(len).is_err() {
+                complete = false;
+                break;
+            }
+            total += len;
+        }
+        (total, complete)
+    }
+
+    fn decode_flat(n: usize, total: usize, r: &mut Reader<'_>) -> Result<Self, PlanError> {
         let mut ends = Vec::with_capacity(r.reserve(n, 4));
         let mut text = String::with_capacity(total);
         for _ in 0..n {
@@ -530,7 +686,8 @@ impl Strings {
     fn pooled_len(&self) -> usize {
         match &self.pool {
             Pool::Empty => 0,
-            Pool::Text { ends, .. } | Pool::Static { ends, .. } => ends.len(),
+            Pool::Text { ends, .. } => ends.len(),
+            Pool::Static(pool) => pool.ends.len(),
             Pool::Paged(pool) => pool.count as usize,
         }
     }
@@ -559,12 +716,9 @@ impl Strings {
                 }
                 None => self.extra.get(id - ends.len()).map(String::as_str),
             },
-            Pool::Static { raw, ends } => match ends.get(id) {
-                Some(&end) => {
-                    let start = if id == 0 { 0 } else { ends[id - 1] as usize };
-                    core::str::from_utf8(raw.get(start + 4..end as usize)?).ok()
-                }
-                None => self.extra.get(id - ends.len()).map(String::as_str),
+            Pool::Static(pool) => match pool.get(id) {
+                Some(s) => Some(s),
+                None => self.extra.get(id - pool.ends.len()).map(String::as_str),
             },
             Pool::Paged(pool) => match pool.get(id) {
                 Some(s) => Some(s),
@@ -578,7 +732,7 @@ impl Strings {
     pub fn contains(&self, needle: &str) -> bool {
         let found = match &self.pool {
             Pool::Empty => false,
-            Pool::Text { .. } | Pool::Static { .. } => {
+            Pool::Text { .. } | Pool::Static(_) => {
                 (0..self.pooled_len()).any(|id| self.get(id) == Some(needle))
             }
             Pool::Paged(pool) => pool.contains(needle),
@@ -599,12 +753,18 @@ impl Strings {
                     start = end;
                 }
             }
-            Pool::Static { raw, .. } => w.bytes(raw),
+            Pool::Static(pool) => w.bytes(pool.raw),
             Pool::Paged(pool) => pool.encode_into(w),
         }
         for s in &self.extra {
             w.string(s);
         }
+    }
+
+    /// Whether the decoded pool uses lazily materialized LZ4 pages.
+    #[inline]
+    pub(crate) fn is_paged(&self) -> bool {
+        matches!(self.pool, Pool::Paged(_))
     }
 
     /// Reusable non-pinning reader for sequential validation passes.
@@ -653,7 +813,7 @@ impl Strings {
     pub fn identity(&self) -> usize {
         match &self.pool {
             Pool::Empty => self.extra.as_ptr() as usize,
-            Pool::Static { raw, .. } => raw.as_ptr() as usize,
+            Pool::Static(pool) => pool.raw.as_ptr() as usize,
             // Even a nonempty pool may consist entirely of empty strings.
             Pool::Text { ends, .. } => ends.as_ptr() as usize,
             Pool::Paged(pool) => pool.compressed.as_ptr() as usize,
@@ -666,7 +826,15 @@ impl Strings {
         match &self.pool {
             Pool::Empty => (false, 0, 0, 0),
             Pool::Text { text, ends } => (false, 0, 0, text.len() + ends.capacity() * 4),
-            Pool::Static { ends, .. } => (false, 0, 0, ends.capacity() * 4),
+            Pool::Static(pool) => (
+                false,
+                0,
+                0,
+                pool.ends.len() * 4
+                    + pool.spans.len() * core::mem::size_of::<&str>()
+                    + pool.span_starts.len() * 4
+                    + pool.page_spans.len() * 4,
+            ),
             Pool::Paged(pool) => {
                 let mut materialized = 0usize;
                 let mut mat_bytes = 0usize;
@@ -686,6 +854,12 @@ impl Strings {
                 (true, pool.decoded.len(), materialized, base + mat_bytes)
             }
         }
+    }
+
+    /// Whether the decoded pool borrows permanent static/mapped bytes.
+    #[doc(hidden)]
+    pub fn is_lent(&self) -> bool {
+        matches!(self.pool, Pool::Static(_))
     }
 }
 
@@ -974,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn large_owned_pool_pages_lazily_and_handles_solo_and_incompressible() {
+    fn large_owned_pool_defaults_flat_and_pages_when_opted_in() {
         let mut words: Vec<String> = (0..4000)
             .map(|i| format!("component/section-{}/button-label-{i}-padding-12px", i / 16))
             .collect();
@@ -983,7 +1157,11 @@ mod tests {
         let refs: Vec<&str> = words.iter().map(String::as_str).collect();
         let bytes = encoded(&refs);
 
-        let pool = Strings::decode(&mut Reader::new(&bytes), &bytes, None).unwrap();
+        let default_flat = Strings::decode(&mut Reader::new(&bytes), &bytes, None).unwrap();
+        assert!(!default_flat.storage_stats().0);
+        assert!(default_flat.iter().eq(refs.iter().copied()));
+
+        let pool = Strings::decode_paged(&mut Reader::new(&bytes)).unwrap();
         let (is_paged, pages, mat, retained) = pool.storage_stats();
         assert!(is_paged && pages > 4 && mat == 0, "{pages} {mat}");
         let raw_text: usize = refs.iter().map(|s| s.len()).sum();
@@ -1035,9 +1213,62 @@ mod tests {
         }
         let rand_refs: Vec<&str> = rand_words.iter().map(String::as_str).collect();
         let rand_bytes = encoded(&rand_refs);
-        let flat = Strings::decode(&mut Reader::new(&rand_bytes), &rand_bytes, None).unwrap();
+        let flat = Strings::decode_paged(&mut Reader::new(&rand_bytes)).unwrap();
         assert!(!flat.storage_stats().0);
         assert!(flat.iter().eq(rand_refs.iter().copied()));
+    }
+
+    #[test]
+    fn static_spans_handle_high_bit_lengths_empty_boundaries_and_multi_page_lookup() {
+        let s128 = "a".repeat(128);
+        let s200 = "é".repeat(100);
+        let s256 = "b".repeat(256);
+        let s384 = "c".repeat(384);
+        let s9000 = "d".repeat(9000);
+        let mut words: Vec<String> = vec![
+            s200.clone(),
+            String::new(),
+            s128.clone(),
+            String::new(),
+            "short".into(),
+            s256.clone(),
+            s384.clone(),
+            s9000.clone(),
+            String::new(),
+        ];
+        for i in 0..600 {
+            words.push(format!("label/section/{i}/item"));
+        }
+        let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        let bytes: &'static [u8] = Box::leak(encoded(&refs).into_boxed_slice());
+        let mut r = Reader::new(bytes);
+        let strings = Strings::decode(&mut r, bytes, Some(bytes)).unwrap();
+        assert!(strings.is_lent());
+        assert_eq!(strings.len(), refs.len());
+        let range = bytes.as_ptr_range();
+        for (i, expected) in refs.iter().enumerate() {
+            let got = strings.get(i).unwrap();
+            assert_eq!(got, *expected, "mismatch at id {i}");
+            assert!(range.contains(&got.as_ptr()), "id {i} not borrowed");
+        }
+        assert!(strings.iter().eq(refs.iter().copied()));
+        assert!(strings.iter().rev().eq(refs.iter().rev().copied()));
+        assert_eq!(encoded(&strings.iter().collect::<Vec<_>>()), bytes);
+    }
+
+    #[test]
+    fn static_pool_reports_bad_utf8_before_later_truncation() {
+        let mut w = Writer::default();
+        w.u32(3);
+        w.u32(2);
+        w.bytes(&[0xff, 0xfe]);
+        w.u32(10);
+        w.bytes(b"short");
+        let bytes: &'static [u8] = Box::leak(w.into_vec().into_boxed_slice());
+        assert_eq!(
+            Strings::decode(&mut Reader::new(bytes), bytes, Some(bytes)).err(),
+            Some(PlanError::BadUtf8)
+        );
     }
 
     #[test]

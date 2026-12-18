@@ -1543,10 +1543,11 @@ access keep Core on main.
 
 The host keeps one immutable mapping of the bundled plan for the process
 lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder lends its bytecode and
-data pools. It keeps decoded rows and strings so a lookup does no extra
-decoding. Other inputs, including delivered plans, retain their own bytes
-and compress large string pools into lazily materialized pages. Both paths
+borrow that mapping across startup. The decoder lends its bytecode, data
+and pre-validated string spans so a lookup does no extra decoding, while
+keeping decoded rows owned. Other inputs, including delivered plans, retain
+their own flat string bytes by default and may opt into lazily materialized
+LZ4 string pages through `PlanInput::decode_paged_strings`. Both paths
 validate the same tables before admission.
 
 The workspace uses its own window worker for input, layout and app

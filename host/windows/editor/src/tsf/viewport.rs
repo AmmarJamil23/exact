@@ -473,6 +473,8 @@ impl Layout {
                     && l.revision == revision
                     && l.selection == selection
                     && l.trailing == trailing
+                    && (matches!(requested, Reveal::Reading { .. })
+                        || bounds.bottom - bounds.top >= l.bounds.bottom - l.bounds.top)
             })
             .and_then(|l| l.paragraphs.iter().find(|p| p.y + p.height > 0.));
         let number = match pinned {
@@ -1046,12 +1048,13 @@ impl Layout {
 
     // The bitmap can scroll only when one tall paragraph owns the view.
     // Otherwise exactly one layout can change and every origin must stay put.
-    pub fn edited_pair<'a>(
+    pub fn repaint_pair<'a>(
         &'a self,
         old: &'a Self,
         colored: bool,
     ) -> Option<(&'a Paragraph, &'a Paragraph)> {
-        if self.revision == old.revision
+        let scrolling = self.revision == old.revision;
+        if (scrolling && (!colored || self.paragraphs.len() != 1))
             || self.bounds != old.bounds
             || self.dpi != old.dpi
             || self.wrap_width != old.wrap_width
@@ -1078,6 +1081,9 @@ impl Layout {
         let (a, b) = (&old.paragraphs[0], &self.paragraphs[0]);
         let tall = self.wrap_width.is_some()
             && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
+        if scrolling {
+            return (tall && a.x == b.x && a.layout == b.layout).then_some((a, b));
+        }
         let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
         (colored && a.x == b.x && (tall || fixed())).then_some((a, b))
     }

@@ -257,6 +257,9 @@ where
         if self.view.status.recovering() || !accepts(&self.view.scene.snapshot(), &target) {
             return None;
         }
+        if self.view.last.is_some() && self.view.status.offset_only(s.core()) {
+            return Some(id);
+        }
         if self.view.status.dirty() && self.plan.router.is_some() {
             // A design replacement discards the base and requires a fresh walk.
             if self.view.last.is_some() {
@@ -1028,6 +1031,9 @@ where
                 return Verdict::CommitRefused;
             }
         };
+        let offset_only = kind == exact_plan::EventKind::Scroll
+            && changed.is_empty()
+            && session.commands().is_empty();
         let mut did_route_change = false;
         #[cfg(all(
             feature = "development",
@@ -1068,7 +1074,11 @@ where
         }
         let (did_reset, opened_windows) =
             Self::collect_window_commit(session, &mut self.view, &self.window);
-        self.view.status.changed(false);
+        if offset_only {
+            self.view.status.scrolled(session.core());
+        } else {
+            self.view.status.changed(false);
+        }
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
         #[cfg(all(

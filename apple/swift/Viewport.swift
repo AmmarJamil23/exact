@@ -1,5 +1,10 @@
 import UIKit
 
+// Folding can turn the interface while switching to a different display.
+func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTransform) -> Bool {
+  !transform.isIdentity && old.width == size.height && old.height == size.width
+}
+
 #if SCROLL && VIEWPORT
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
@@ -25,7 +30,22 @@ import UIKit
         let leavingFit =
           stripReader?.expected == 0 && stripInsets == .zero
           && bounds.width == contentSize.width && newValue.width < bounds.width
+        #if NAV_CHROME
+          let previousTop = super.frame.minY
+        #endif
         super.frame = newValue
+        #if NAV_CHROME
+          // UIKit can host a large title inside its list while it extends under the bar.
+          // Let the bar place the title again when the list moves below it.
+          if previousTop != newValue.minY, let host = insetOwner, let id = UInt32(exactly: tag),
+            let route = host.scrollInsets.routes[id] ?? nil, let entry = host.entryByNode[route],
+            let controller = host.controllers[entry.visit],
+            let bar = controller.navigationController?.navigationBar,
+            bar.prefersLargeTitles, controller.contentScrollView(for: .top) === self
+          {
+            bar.setNeedsLayout()
+          }
+        #endif
         if leavingFit && canRestoreStrip {
           stripReader?.expected = contentOffset.x + adjustedContentInset.left
         }

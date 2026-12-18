@@ -43,11 +43,17 @@ fn build_large_localized_plan() -> Plan {
 }
 
 #[test]
-fn owned_large_plan_validates_localized_texts_without_pinning_string_pages() {
+fn owned_large_plan_defaults_to_flat_and_pages_when_opted_in() {
     let plan = build_large_localized_plan();
     let bytes = plan.encode();
 
-    let input = PlanInput::decode::<ALL_MASK>(&bytes).unwrap();
+    let default_input = PlanInput::decode::<ALL_MASK>(&bytes).unwrap();
+    let default_decoded = default_input.plan();
+    let (default_paged, default_pages, default_mat, _) = default_decoded.strings.storage_stats();
+    assert!(!default_paged && default_pages == 0 && default_mat == 0);
+    assert_eq!(default_decoded.encode(), bytes);
+
+    let input = PlanInput::decode_paged_strings::<ALL_MASK>(&bytes).unwrap();
     let decoded = input.plan();
     let (is_paged, pages, materialized, retained) = decoded.strings.storage_stats();
     assert!(is_paged && pages >= 4);
@@ -81,7 +87,7 @@ fn owned_paged_working_set_sweep_retains_served_pages_and_is_idempotent() {
     let flat_bytes: usize =
         plan.strings.iter().map(str::len).sum::<usize>() + plan.strings.len() * 4;
 
-    let input = PlanInput::decode::<ALL_MASK>(&bytes).unwrap();
+    let input = PlanInput::decode_paged_strings::<ALL_MASK>(&bytes).unwrap();
     let decoded = input.plan();
     let n = decoded.strings.len();
     let (is_paged, pages, cold_loaded, cold_retained) = decoded.strings.storage_stats();
@@ -130,11 +136,11 @@ fn owned_paged_decoder_refuses_corrupted_utf8_before_later_truncation() {
     bad[at] = 0xff;
 
     assert_eq!(
-        PlanInput::decode::<ALL_MASK>(&bad).err(),
+        PlanInput::decode_paged_strings::<ALL_MASK>(&bad).err(),
         Some(PlanError::BadUtf8)
     );
     assert_eq!(
-        PlanInput::decode::<ALL_MASK>(&bad[..at + needle.len() + 2]).err(),
+        PlanInput::decode_paged_strings::<ALL_MASK>(&bad[..at + needle.len() + 2]).err(),
         Some(PlanError::BadUtf8)
     );
 }

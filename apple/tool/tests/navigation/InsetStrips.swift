@@ -640,6 +640,53 @@ extension FoldHostProbeMain {
     check(list.contentOffset.y == 73, "an append kept the old inspector clamp")
   }
 
+  static func rotatingOwner() {
+    let rect = CGRect(x: 0, y: 0, width: 844, height: 390)
+    let host = SessionView(frame: rect)
+    let window = UIWindow(frame: rect)
+    window.addSubview(host)
+    host.viewport = CGSize(width: 390, height: 844)
+    let turn = CGAffineTransform(rotationAngle: .pi / 2)
+    check(
+      rotatesViewport(from: host.viewport, to: rect.size, transform: turn),
+      "a quarter turn lost its window")
+    check(
+      !rotatesViewport(from: host.viewport, to: rect.size, transform: .identity),
+      "a plain resize became a rotation")
+    let open = CGSize(width: 951, height: 669)
+    let closed = CGSize(width: 466, height: 678)
+    check(
+      !rotatesViewport(from: open, to: closed, transform: turn)
+        && !rotatesViewport(from: closed, to: open, transform: turn.inverted()),
+      "a display change became a rotation")
+    let controller = UIViewController()
+    let page = SceneContent(frame: rect)
+    page.tag = 7
+    controller.view = page
+    let nav = UINavigationController(rootViewController: controller)
+    host.navigation[1] = nav
+    host.controllers[42] = controller
+    nav.view.frame = rect
+    host.addSubview(nav.view)
+    nav.view.layoutIfNeeded()
+    page.host = host
+    host.scheduleOwnerReport(page)
+    let prior = probe_owner_calls()
+    flushWindowOwner(host)
+    check(probe_owner_calls() == prior, "ordinary layout forced an owner report")
+    UIView.animate(withDuration: 0.3) {
+      flushWindowOwner(host)
+      check(probe_owner_calls() == prior, "nonrotating resize forced an owner report")
+      host.rotatingFrom = host.viewport
+      flushWindowOwner(host)
+      check(probe_owner_calls() == prior + 1, "rotation waited for the next turn")
+      check(
+        probe_owner().width == 844 && probe_owner().height == 390, "rotation reported an old size")
+    }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check(probe_owner_calls() == prior + 1, "rotation submitted a second owner report")
+  }
+
   static func movingScrollGroup() {
     returningList()
     changedLeadingInsets()
@@ -1056,5 +1103,46 @@ extension FoldHostProbeMain {
     host.policy = nil
     host.applyReportedInsets()
     check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "retained a signed margin")
+  }
+}
+
+private final class TitleLayoutBar: UINavigationBar {
+  var requests = 0
+  override func setNeedsLayout() {
+    requests += 1
+    super.setNeedsLayout()
+  }
+}
+
+extension FoldHostProbeMain {
+  static func exerciseTitleLayout() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let page = UIViewController()
+    let content = SceneContent(frame: host.bounds)
+    content.tag = 7
+    page.view = content
+    let nav = UINavigationController(navigationBarClass: TitleLayoutBar.self, toolbarClass: nil)
+    nav.viewControllers = [page]
+    let bar = nav.navigationBar as! TitleLayoutBar
+    bar.prefersLargeTitles = true
+    page.navigationItem.largeTitleDisplayMode = .always
+    host.controllers[42] = page
+    let list = ViewportScroll(frame: content.bounds)
+    list.tag = 11
+    host.views[11] = list
+    content.addSubview(list)
+    host.locateScrollInset(11, under: content)
+    page.setContentScrollView(list, for: .top)
+    bar.requests = 0
+    list.frame = CGRect(x: 0, y: 153, width: 390, height: 657)
+    check(bar.requests > 0, "contained list clipped the large title without a bar layout")
+    bar.requests = 0
+    list.frame.size.height -= 40
+    check(bar.requests == 0, "bottom clearance invalidated the large title")
+    let other = UIScrollView()
+    page.setContentScrollView(other, for: .top)
+    bar.requests = 0
+    list.frame.origin.y = 0
+    check(bar.requests == 0, "unselected list invalidated the large title")
   }
 }

@@ -239,6 +239,54 @@ impl Plan {
         }
         // The format slot comes with format data in every row, as the
         // compiler bakes it (LLP 1054.000.003 D6).
+        if !self.strings.is_paged() {
+            let formats = self
+                .locales
+                .iter()
+                .filter(|row| !self.str(row.format).is_empty())
+                .count();
+            match self.format {
+                Some(id) => {
+                    let slot = self.slot(id);
+                    if self.type_(slot.ty).kind != TypeKind::String
+                        || slot.owner.is_some()
+                        || slot.late
+                        || slot.persist
+                        || self.locale == Some(id)
+                        || formats != self.locales.len()
+                        || formats == 0
+                    {
+                        return Err(bad("header", 0, "format"));
+                    }
+                }
+                None if formats > 0 => return Err(bad("locales", 0, "format")),
+                None => {}
+            }
+            for (i, row) in self.locales.iter().enumerate() {
+                let name = self.str(row.name);
+                if name.is_empty()
+                    || self.locales[..i]
+                        .iter()
+                        .any(|other| self.str(other.name).eq_ignore_ascii_case(name))
+                {
+                    return Err(bad("locales", i, "name"));
+                }
+                let texts = &self.texts[row.texts.start as usize..][..row.texts.len as usize];
+                if texts
+                    .iter()
+                    .any(|text| validate_message(self.str(text.text)).is_err())
+                {
+                    return Err(bad("locales", i, "texts"));
+                }
+                if texts
+                    .windows(2)
+                    .any(|pair| self.str(pair[0].key) >= self.str(pair[1].key))
+                {
+                    return Err(bad("locales", i, "texts"));
+                }
+            }
+            return Ok(());
+        }
         let mut reader = self.strings.reader();
         let formats = self
             .locales
