@@ -106,6 +106,14 @@ grapheme before [recording history](../host/windows/editor/tests/history.rs)
 or [drawing the private field](../host/windows/password/tests/password.rs).
 Leave selection to the text service during a write lock or composition.
 
+An identical replacement still places the caret at the end of the
+range. End the current undo group and forget the column saved for
+vertical movement. Keep Redo and leave tracked text ranges intact.
+[Set the same value](../host/windows/editor/tests/tsf.rs) between
+two Backspaces at different positions. Undo each separately and
+check the range between them. In a [text service write](../host/windows/tests/multiline/reflow/composition.rs),
+replace 京 with itself. The next Down Arrow must follow the new caret.
+
 A text service can set the final selection after replacing text or
 ending composition. At the end of its write lock, save the range and
 active end for Redo on the last edit committed in that lock. A service

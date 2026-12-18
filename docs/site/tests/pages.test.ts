@@ -72,6 +72,8 @@ test('a page answers at its path, and every other spelling of it redirects there
   expect(await get('/docs/')).toMatchObject({ status: 301, location: '/docs' });
   expect(await get('/docs/start')).toEqual(page);
   expect(await get('/docs/learn/contract-for-humans')).toEqual(page);
+  expect(await get('/docs/learn/contract-for-humans/values-and-types')).toEqual(page);
+  expect(await get('/learn/contract-for-humans/navigation-and-documents')).toMatchObject({ status: 301, location: '/docs/learn/contract-for-humans/routes-and-overlays' });
   expect(await get('/docs/learn/contract-for-humans/run-an-app')).toMatchObject({ status: 301, location: '/docs/start' });
   expect(await get('/docs/exact2/learn/contract-for-humans/run-an-app')).toEqual(page);
   expect(await get('/docs/start/')).toMatchObject({ status: 301, location: '/docs/start' });
@@ -125,6 +127,7 @@ test('old Markdown URLs and Accept: text/markdown on old root paths 301 redirect
     ['/start.md', '/docs/start.md'],
     ['/start-here.md', '/docs/start.md'],
     ['/recipes/website.md', '/docs/start-site.md'],
+    ['/learn/contract-for-humans/values-and-types.md', '/docs/learn/contract-for-humans/values-and-types.md'],
     ['/agents.md', '/docs/agents.md'],
     ['/docs/latest.md', '/docs.md'],
     ['/docs/latest/start-site.md', '/docs/start-site.md'],

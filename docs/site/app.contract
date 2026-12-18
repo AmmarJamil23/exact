@@ -18,6 +18,16 @@ routes nav:
   startHereSite "/docs/start-site" render=build
   migration "/docs/migrate" render=build
   contractForHumans "/docs/learn/contract-for-humans" render=build
+  docsLearnContractForHumansYourFirstComponent "/docs/learn/contract-for-humans/your-first-component" render=build
+  docsLearnContractForHumansFilesIndentationAndLiterals "/docs/learn/contract-for-humans/files-indentation-and-literals" render=build
+  docsLearnContractForHumansValuesAndTypes "/docs/learn/contract-for-humans/values-and-types" render=build
+  docsLearnContractForHumansExpressionsAndFunctions "/docs/learn/contract-for-humans/expressions-and-functions" render=build
+  docsLearnContractForHumansStateDerivesAndActions "/docs/learn/contract-for-humans/state-derives-and-actions" render=build
+  docsLearnContractForHumansViewsAndRepeatedContent "/docs/learn/contract-for-humans/views-and-repeated-content" render=build
+  docsLearnContractForHumansComponentsProvidersAndSlots "/docs/learn/contract-for-humans/components-providers-and-slots" render=build
+  docsLearnContractForHumansRoutesAndOverlays "/docs/learn/contract-for-humans/routes-and-overlays" render=build
+  docsLearnContractForHumansResourcesAndMutations "/docs/learn/contract-for-humans/resources-and-mutations" render=build
+  docsLearnContractForHumansTimeAndLocalization "/docs/learn/contract-for-humans/time-and-localization" render=build
   webData "/docs/learn/data" render=build
   webInteractions "/docs/learn/interactions" render=build
   modules "/docs/modules" render=build

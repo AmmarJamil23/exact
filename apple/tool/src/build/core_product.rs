@@ -553,6 +553,7 @@ impl Selected {
             debug_info: false,
             appkit_host: false,
             mac_reader: false,
+            mac_markdown: false,
             host_requires_std,
             ibex_carrier: self.ibex_carrier,
             app_modules: self.packages.calls,
@@ -975,6 +976,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub mac_markdown: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
     pub host_requires_std: bool,
     pub ibex_carrier: bool,
@@ -1045,6 +1047,9 @@ pub fn core_archive_recipe(
         if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
             extra_cfgs.extend([SELECTS, DYNAMIC]);
         }
+        if plan.mac_markdown {
+            extra_cfgs.push("exact_mac_markdown");
+        }
         if plan.mac_reader {
             extra_cfgs.push("exact_mac_reader");
         }
@@ -1090,7 +1095,7 @@ pub fn build_target_dynamic_core_archive(
     let directory = out.join(DYNAMIC_DIRECTORY);
     let mut cfgs = vec!["exact_no_scene_colours"];
     if target.ends_with("-darwin") {
-        cfgs.push("exact_host_appkit");
+        cfgs.extend(["exact_host_appkit", "exact_mac_markdown"]);
     }
     let mut args = dynamic_recipe(archive_path(&directory)?, target, catalogue, piece, &cfgs);
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;

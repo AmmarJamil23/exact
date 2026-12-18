@@ -101,6 +101,7 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
+        mac_markdown: true,
         host_requires_std: true,
         ibex_carrier: false,
         app_modules: false,
@@ -528,9 +529,9 @@ pub(crate) fn select_with_modules(
     let hover = handles(&[Hover]);
     let key_capture = handles(&[Keycapture]);
     let field_keys = key_capture || handles(&[Key, Focus, Blur]);
-    let text_input_has = |prop| {
+    let node_has = |kind: NodeType, prop| {
         plan.nodes.iter().any(|n| {
-            n.node_type == NodeType::TextInput as u8
+            n.node_type == kind as u8
                 && n.bindings.iter().any(|id| {
                     let b = plan.binding(id);
                     b.kind == exact_plan::BindingKind::Prop
@@ -543,6 +544,8 @@ pub(crate) fn select_with_modules(
                 })
         })
     };
+    let text_input_has = |prop| node_has(NodeType::TextInput, prop);
+    let markdown_reader = node_has(NodeType::Text, PropId::Markup);
     let markdown_editor = text_input_has(PropId::Markup);
     let focus_ring_override = config.store
         || plan
@@ -563,6 +566,7 @@ pub(crate) fn select_with_modules(
         || image_events.any()
         || growing_textarea
         || focus_ring_override
+        || markdown_reader
         || markdown_editor
         || selection::native_hints(plan)
         || text_input_has(PropId::Type)
@@ -631,7 +635,9 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_reader: false,
+        mac_markdown: markdown_reader,
         host_requires_std: webview
+            || markdown_reader
             || markdown_editor
             || custom_fonts
             || multi_window
@@ -712,7 +718,7 @@ pub(crate) fn select_with_modules(
         typography,
         custom_fonts,
         worker_font_weights: worker_font_weights(plan),
-        font_families: custom_fonts || has_style(StyleId::FontFamily),
+        font_families: custom_fonts || markdown_reader || has_style(StyleId::FontFamily),
         native_hints,
         scene_admission,
         caret_color: field && has_style(StyleId::CaretColor),
@@ -818,7 +824,7 @@ pub(crate) fn select_with_modules(
         box_shadow,
         gradient: exact_core_link::plan_uses_gradient(plan),
         text_selection: exact_core_plan::uses_text_selection(plan),
-        inline_paragraphs: selection::inline_paragraphs(plan),
+        inline_paragraphs: markdown_reader || selection::inline_paragraphs(plan),
         transform,
         fades,
         transitions,
