@@ -1346,46 +1346,21 @@ impl crate::CoreSession {
     /// `None` when a node joins or leaves the root list, or loses its parent and stays,
     /// which only a walk of the head can publish.
     pub fn pending_change(&self) -> Option<PendingChange> {
-        let pending = &self.scene.pending;
         let mut change = PendingChange::default();
-        for i in 0..pending.edits.len() {
-            let EditRecord {
-                edit,
-                directed,
-                promoted,
-                ..
-            } = pending.edits.select(i)?;
-            match edit {
-                _ if promoted => return None,
-                StoredEdit::Updated(node) => change.updated.push(node.read(Clone::clone)),
-                StoredEdit::Created(node) if directed => change.created.push(node.read(|n| n.id)),
-                StoredEdit::Removed(id) if directed => change.removed.push(id),
-                StoredEdit::Created(_) | StoredEdit::Removed(_) => return None,
+        self.visit_pending(|item| {
+            match item {
+                PendingItem::Updated(row) => change.updated.push(row.clone()),
+                PendingItem::Created(row) => change.created.push(row.id),
+                PendingItem::Removed(id) => change.removed.push(id),
+                PendingItem::Parent(id) => change.parents.push(id),
             }
-        }
-        let created = |id: SlotId| {
-            let edit = pending.edits.get(id.slot);
-            matches!(
-                edit,
-                Some(EditRecord {
-                    edit: StoredEdit::Created(_),
-                    ..
-                })
-            )
-        };
-        for t in pending.children.iter() {
-            for i in 0..t.len() {
-                let parent = t.select(i)?.parent();
-                if self.scene.reader.get(parent).is_some() && !created(parent) {
-                    change.parents.push(parent);
-                }
-            }
-        }
+            true
+        })?;
         Some(change)
     }
+
     /// Visit every directed pending edit and changed parent without cloning rows.
-    /// Returns `None` when a root joins or leaves, or a node is promoted; returns
-    /// `Some(false)` when `visit` stops early.
+    /// A root change or promotion returns `None`. The first `false` stops the visit.
     pub fn visit_pending(&self, mut visit: impl FnMut(PendingItem<'_>) -> bool) -> Option<bool> {
         let pending = &self.scene.pending;
         for i in 0..pending.edits.len() {

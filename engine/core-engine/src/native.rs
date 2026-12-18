@@ -91,12 +91,13 @@ impl Navigation {
     }
 
     pub fn extract(
-        host: &HostRow,
+        node: u32,
+        row: &exact_core::scene_delta::TextNode,
         site: Site,
         plan: &exact_plan::Plan,
         children: Option<Vec<u32>>,
     ) -> Result<NavUpdate, String> {
-        let props_read = &host.row.properties;
+        let props_read = &row.properties;
         let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
         let role = owned(StringProperty::RoleTokens)?;
         let semantic_tag = owned(StringProperty::SemanticTag)?;
@@ -129,8 +130,8 @@ impl Navigation {
             has_popover,
             id: None,
             navigation_bar: bar.as_deref(),
-            display_none: host.row.layout.is_some_and(|l| l.display == Display::None),
-            authored_appearance_none: host.row.layout.is_some_and(|l| l.appearance & 0x0b == 10),
+            display_none: row.layout.is_some_and(|l| l.display == Display::None),
+            authored_appearance_none: row.layout.is_some_and(|l| l.appearance & 0x0b == 10),
             disabled,
             press: site.press,
             opens,
@@ -150,7 +151,7 @@ impl Navigation {
             )?;
             let back = owned(StringProperty::NavigationBack)?;
             Some(NavRoute {
-                node: host.node,
+                node,
                 key: key.and_then(|s| s.parse().ok()),
                 back,
                 mode,
@@ -184,7 +185,13 @@ impl Navigation {
         site: Site,
         plan: &exact_plan::Plan,
     ) -> Result<(), String> {
-        let update = Self::extract(host, site, plan, Some(host.children.clone()))?;
+        let update = Self::extract(
+            host.node,
+            &host.row,
+            site,
+            plan,
+            Some(host.children.clone()),
+        )?;
         self.apply(host.node, update);
         Ok(())
     }
@@ -226,16 +233,6 @@ impl Navigation {
                 self.routes.remove(&node);
             }
         }
-    }
-
-    pub fn is_watched_ancestor(&self, scene: &exact_scene::Snapshot, ancestor: u32) -> bool {
-        self.watched_names.iter().any(|name| {
-            self.names.get(name).is_some_and(|nodes| {
-                nodes.iter().any(|&node| {
-                    core::iter::successors(Some(node), |&n| scene.parent(n)).any(|n| n == ancestor)
-                })
-            })
-        })
     }
 
     pub fn remove(&mut self, node: u32) {

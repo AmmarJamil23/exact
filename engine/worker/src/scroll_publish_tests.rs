@@ -68,6 +68,15 @@ fn appkit_scroll_completion_publishes_past_queued_observers_and_deliveries() {
 
 #[test]
 fn appkit_acknowledge_mid_scroll_publishes_deferred_refill_without_starvation() {
+    deferred_refill(false);
+}
+
+#[test]
+fn appkit_acknowledgement_after_scroll_completion_releases_the_last_refill() {
+    deferred_refill(true);
+}
+
+fn deferred_refill(completed: bool) {
     struct RefillEngine {
         dirty: u8,
         published: u8,
@@ -162,7 +171,11 @@ fn appkit_acknowledge_mid_scroll_publishes_deferred_refill_without_starvation() 
     assert_eq!(rev1.revision.unwrap().unwrap().utf8, [1]);
 
     // While rev 1 is still in flight, seq 2 mutates the list (deferred refill).
-    let seq2 = worker.post_scroll_or_wake(motion(1, 4, 200.)).unwrap();
+    let target = exact_scene::Target::new(4, 7, 1);
+    let (record, value) = scroll_observation(1, 1, target, 200., 900., completed);
+    let seq2 = worker
+        .post_scroll_or_wake(Event::Observed { record, value })
+        .unwrap();
     d2_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
     // When rev 1 is acknowledged while more scroll motion and deliveries are queued,
@@ -170,13 +183,15 @@ fn appkit_acknowledge_mid_scroll_publishes_deferred_refill_without_starvation() 
     let ack_seq = worker.acknowledge(ack(1)).unwrap();
     ack_entered.recv_timeout(Duration::from_secs(2)).unwrap();
     let _ = wakes.try_iter().count();
-    let seq3 = worker.post_scroll_or_wake(motion(1, 4, 300.)).unwrap();
-    worker.deliver(3, reply()).unwrap();
+    if !completed {
+        worker.post_scroll_or_wake(motion(1, 4, 300.)).unwrap();
+    }
+    let delivery = worker.deliver(3, reply()).unwrap();
     release_ack.send(()).unwrap();
 
     wakes.recv_timeout(Duration::from_secs(2)).unwrap();
     let rev2 = worker.drain();
-    assert!(seq2 < ack_seq && ack_seq < seq3);
+    assert!(seq2 < ack_seq && ack_seq < delivery);
     assert_eq!(rev2.revision_through, ack_seq);
     assert_eq!(rev2.revision.unwrap().unwrap().utf8, [2]);
     drop(worker);

@@ -614,7 +614,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
                 let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                let update = crate::native::Navigation::extract(&host, site, &self.plan, None)?;
+                let update =
+                    crate::native::Navigation::extract(node, &host.row, site, &self.plan, None)?;
                 nav.apply(node, update);
             }
             #[cfg(exact_native)]
