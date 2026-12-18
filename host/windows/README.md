@@ -254,8 +254,11 @@ Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
 alternate with Han or Hangul. Even shorter paragraphs use the worker
-when they contain at least 256 units of Nko or Mandaic in total.
-Try 128 copies of `ߞߊ߲ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
+when 256 UTF-16 units come from [scripts that can take longer to
+measure](editor/src/tsf/fallback.rs), including Sinhala, Tibetan,
+Mongolian, Nko, Mandaic, Adlam, Gurung Khema and Miao. One Adlam
+letter counts for two units. Try 128 copies of `ߞߊ߲ `, 80 copies of
+`བོད་ཡིག་ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
 `A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
 `1호선 2호선 3호선 4호선 `. Type two letters at the end, select
 across languages and check the selection after delete and undo.
@@ -297,10 +300,24 @@ check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
 
+Try the same steps with “école”. Here the e and its accent are
+separate characters. Right moves over both. Shift+Left selects both.
+Typing X should give “Xcole”. Undo should restore the letter with
+its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
+and Shift+Right. Check that replacing or restoring the letter also
+replaces or restores its vowel mark.
+
 Repeat with a separate first paragraph containing a direction
 override. The edit can still go through while the word wraps.
 If the override is in the same paragraph as the word, the arrows
 wait for Windows to place the letters.
+
+An isolate keeps a passage from changing the direction of the text
+around it. For example, a pasted price can carry an isolate in a
+paragraph that mixes Hebrew and English. You can still step into
+the first letter of a word and select it as above while Windows
+wraps the paragraph. Moving past punctuation or collapsing a
+selection can require the new layout.
 
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
@@ -810,6 +827,16 @@ cargo test -p exact-windows-editor --test words -- --nocapture
 cargo test --release -p exact-windows-editor --test words repeated_word_movement_cost -- --ignored --nocapture
 ```
 
+Compare one request to move across a Japanese note with pressing
+Ctrl+Right or Ctrl+Left one word at a time. Check both directions.
+Windows can supply different word counts depending on the installed
+dictionary. Each grouped move must reach the same word as the
+individual steps on that machine.
+
+```powershell
+cargo test --release -p exact-windows-editor --test words japanese_word_movement_cost -- --ignored --nocapture
+```
+
 On an interactive Windows desktop, check composition, readback and the
 position of the first character through the system text services.
 
@@ -934,6 +961,17 @@ when running over SSH.
 
 ```powershell
 cargo test --release -p exact-windows --test multiline seeded_dense_paragraph -- --ignored --nocapture
+```
+
+To compare [the edited field](tests/multiline/reflow/dense.rs)
+with a fresh layout, run this test in a signed-in session. It types
+one letter at a time, selects the paragraph and scrolls up twenty
+rows and back at four scales. It checks the pixels, caret, text
+service hits, selection bounds and the ranges used by UI Automation.
+It runs on its own desktop.
+
+```powershell
+cargo test --profile host-dev -p exact-windows --features directwrite,quads --test multiline seeded_edit_and_scroll_across_a_wrapped_word -- --ignored
 ```
 
 On an idle desktop, check wrapped lines, CRLF, range geometry after

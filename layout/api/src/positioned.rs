@@ -204,6 +204,9 @@ impl PositionedFit {
         let space = self.space;
         if let Some(inline) = &self.inline {
             return QuestionKind::Intrinsic(IntrinsicInput {
+                // Positioned intrinsic sizing uses the child's inline
+                // axis. The final fit enforces the actual padding floor.
+                orthogonal_flow: false,
                 definite_block: inline.block,
                 ignore_preferred_inline_size: inline.bounds.is_some(),
                 ignore_inline_bounds: inline.bounds.is_some() || space.stretch_fit[0].is_some(),

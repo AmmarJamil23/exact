@@ -91,6 +91,8 @@ The TypeScript checker includes the declarations for `Object.hasOwn`, `String.pr
 
 For hostless app calls, the CLI supplies a build function to the test file. The session and device libraries have no dependency on the build driver. Ibex resolves the entry in memory. A static dependency request after type erasure selects the same application build as native development. Use the plan’s declarations and expected sources, the application package search, grant checks, type checker and admitted bundle. Only the app build reads the imported files. For a standalone or type-only entry, `exact test` checks the source with the app grant parser and admission rules. It needs no external tools. A parse error or forbidden global remains a diagnostic. See LLP 1172.025.000 §1.2 for test isolation.
 
+Named sources receive only their declared arguments. No app links SQLite (LLP 1207 D4), so native and hostless builds refuse a `sqlite.open` grant in `app.ts` before running the source. Mobile and strict preview checks use the same parser to locate the grant declaration without invoking the TypeScript tools.
+
 Both builds carry the stateless grants in the app artifact covered by its digest. After the last Ibex section, the optional Exact section consists of `XG01` and one byte. Bit 0 grants `clock` and bit 1 grants `crypto.random`. Omit the section when neither is granted. The loader rejects an empty mask, unknown bits and any other trailing bytes before initialization. The template key includes the whole artifact. Only the Ibex sections go to the VM.
 
 ### D5. Eight-point production readiness bar

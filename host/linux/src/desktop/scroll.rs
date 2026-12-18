@@ -587,7 +587,13 @@ fn stop_kinetic(port: &Viewport) {
 }
 
 pub(super) fn reveal(widget: &Widget, focus: bool) {
-    if focus {
+    // Asking an already focused entry for focus selects its entire value.
+    if focus
+        && !widget
+            .downcast_ref::<gtk4::Entry>()
+            .and_then(|entry| entry.delegate())
+            .is_some_and(|text| text.is_focus())
+    {
         widget.grab_focus();
     }
     let mut child = widget.clone();

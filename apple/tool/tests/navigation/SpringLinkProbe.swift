@@ -30,8 +30,8 @@ func exact_snapshot_side_text(_ scene: Snapshot, _ table: UInt32, _ id: UInt64, 
   -> UnsafePointer<UInt8>?
 {
   if table == SceneTable.droptarget.rawValue {
-    count = scene.kind.length
-    return scene.kind.bytes.assumingMemoryBound(to: UInt8.self)
+    count = scene.dropBytes.length
+    return scene.dropBytes.bytes.assumingMemoryBound(to: UInt8.self)
   }
   precondition(table == SceneTable.dragoffer.rawValue && id == 9)
   count = scene.bytes.length
@@ -65,7 +65,7 @@ final class Snapshot {
   var offer: ExactSceneDragOffer? = ExactSceneDragOffer()
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneDragOffer? { offer }
   var observeDrops = false
-  let kind = Data("x-exact/test".utf8) as NSData
+  var dropBytes = Data("x-exact/test".utf8) as NSData
   func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneDropTarget? {
     id == 9
       ? ExactSceneDropTarget(
@@ -211,6 +211,27 @@ enum Probe {
     place(CGRect(x: 30, y: 128, width: 290, height: 452), CGPoint(x: 8, y: 61))
     host.dropInteraction(destination, performDrop: drop)
     check(CGPoint(x: 43, y: 79), .localdroppreviewed)
+
+    // A scroll can publish a new exclusion list before the sheet receives the drop.
+    let scene = host.snapshot!
+    let original = scene.dropBytes
+    defer { scene.dropBytes = original }
+    host.actions.removeAll()
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    preview(CGPoint(x: 43, y: 79))
+    host.pendingScroll = {
+      scene.dropBytes = Data("x-exact/test41\n42\n".utf8) as NSData
+    }
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover, .localleave], "sheet accepted a newly excluded item")
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "42")
+    precondition(host.dropInteraction(destination, sessionDidUpdate: drop).operation == .forbidden)
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover, .localleave], "duplicate reopened the preview")
+    drop.items[0].localObject = LocalLinkTransfer(type: "x-exact/test", data: "420")
+    host.dropInteraction(destination, performDrop: drop)
+    precondition(host.actions == [.localover, .localleave, .localdrop])
+    check(CGPoint(x: 43, y: 79), .localdrop)
   }
 
   @MainActor static func main() {

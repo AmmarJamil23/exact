@@ -143,6 +143,7 @@ pub(crate) struct Container {
     pub metrics: BoxMetrics,
     pub content_limits: ContentBlockLimits,
     pub inner: [Option<U>; 2],
+    block_basis: Option<U>,
     pub definite: [bool; 2],
     pub ratio_axis: Option<usize>,
     pub main: usize,
@@ -216,11 +217,14 @@ impl Container {
             FlexDirection::Column | FlexDirection::ColumnReverse
         ));
         let mut content_limits = space.content_block_limits(s);
-        if let Some(target) = space
+        // Descendants resolve percentages against the offer even when
+        // the flex container contributes the extent of its wrapped lines.
+        let offer = space
             .block_measurement_target()
-            .filter(|_| s.has_content_block_limits())
-        {
-            inner[1] = Some((target - metrics.edges[1]).max(ZERO));
+            .map(|v| (v - metrics.edges[1]).max(ZERO));
+        let block_basis = inner[1].filter(|_| definite[1]).or(offer);
+        if let Some(target) = offer.filter(|_| s.has_content_block_limits()) {
+            inner[1] = Some(target);
             definite[1] = true;
             // The line needs the definite target, but its measured extent
             // supplies the contribution for either intrinsic limit.
@@ -240,15 +244,12 @@ impl Container {
             flex_reverse[1] ^ (s.writing.mode == WritingMode::VerticalRl),
         ];
         // The style table indexes gaps by the logical axis in which space is inserted.
-        let gap = resolve_lengths(
-            s.gap,
-            [0, 1].map(|a| inner[a].filter(|_| definite[a])),
-            calc,
-        )?
-        .map(|v| v.unwrap_or(ZERO).max(ZERO));
+        let gap = resolve_lengths(s.gap, [inner[0].filter(|_| definite[0]), block_basis], calc)?
+            .map(|v| v.unwrap_or(ZERO).max(ZERO));
         Ok(Self {
             metrics,
             content_limits,
+            block_basis,
             inner,
             definite,
             ratio_axis,
@@ -311,6 +312,7 @@ impl Container {
                 self.ratio_axis = Some(1);
             }
             self.inner[1] = Some(block);
+            self.block_basis = Some(block);
             self.definite[1] = true;
             self.gap[1] = resolve_length(style.gap[1], Some(block), calc)?
                 .unwrap_or(ZERO)
@@ -319,10 +321,10 @@ impl Container {
         Ok(())
     }
     pub fn basis(&self) -> [Option<U>; 2] {
-        [0, 1].map(|a| self.inner[a].filter(|_| self.definite[a]))
+        [self.inner[0].filter(|_| self.definite[0]), self.block_basis]
     }
     pub fn item_basis(&self) -> [Option<U>; 2] {
-        [self.inner[0], self.inner[1].filter(|_| self.definite[1])]
+        [self.inner[0], self.block_basis]
     }
     pub fn sides(&self, axis: usize) -> [usize; 2] {
         let mut sides = self.writing.axis_sides(axis);

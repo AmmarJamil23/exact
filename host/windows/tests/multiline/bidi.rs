@@ -382,12 +382,30 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
         ("A", "東京", false),
         ("A", "𠮷い", false),
         ("e\u{301}", "x", false),
+        ("x", "école", false),
+        ("x", "e\u{301}cole", false),
+        ("b", "e\u{301}", false),
+        ("א", "𠮷\u{e0100}い", false),
+        ("\u{2067}", "α\u{313}\u{301}λφα\u{2069}", false),
+        ("א", "и\u{306}", false),
+        ("A", "か\u{3099}く", false),
+        ("A", "ס\u{5b5}פ\u{5b6}ר", true),
+        ("\u{2066}", "ك\u{64f}تب\u{2069}", true),
+        ("ب", "ل\u{64e}ا", true),
         ("\u{600}a", "b", false),
         ("o", "ffice", false),
         ("ab", "אב", true),
         ("a(", "א", true),
         ("A", "كتب", true),
         ("ب", "لا", true),
+        ("\u{2067}123\u{2069}", "draft", false),
+        ("\u{2066}🦊\u{2069} ", "שלום", true),
+        ("\u{2068}", "كتب\u{2069}", true),
+        ("\u{2067}", "AB!", false),
+        ("\u{2066}X\u{2067}", "𠮷い\u{2069}\u{2069}", false),
+        ("\u{2067}אב", "cd", false),
+        ("\u{202b}", "AB\u{202c}", false),
+        ("\u{202a}", "בית\u{202c}", true),
     ] {
         let text = format!("{body}{prefix}{word}");
         let start = body.encode_utf16().count() + prefix.encode_utf16().count();
@@ -441,6 +459,18 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
                     assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
                 }
                 assert_eq!(actual.selection(), start..start);
+                if word == "AB!" {
+                    // The cached answer for A cannot resolve ! or order AB.
+                    for range in [start + 3..start + 3, start..start + 2] {
+                        actual.select_span(range)?;
+                        let target = actual.edit_target();
+                        assert_eq!(
+                            actual.navigate(Motion::Left, false).unwrap_err().code(),
+                            TS_E_NOLAYOUT
+                        );
+                        assert!(actual.edit_target() == target);
+                    }
+                }
             }
         }
     }

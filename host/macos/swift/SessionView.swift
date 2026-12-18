@@ -120,6 +120,7 @@ final class SessionView: NSView {
   func retireWindow() {
     guard !retired else { return }
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     retireMacStatusItems(self)
     callsStorage = nil
@@ -134,6 +135,7 @@ final class SessionView: NSView {
 
   func teardownForTermination() {
     retired = true
+    closeMacWakelock(self)
     retirePointerAndSheets()
     openingKeys.stop()
     shortcutInput.cancel()
@@ -365,6 +367,7 @@ final class SessionView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    syncMacWakelock(self)
     updateWindowTextScale()
     if session != nil { rearmAppClock(self) }
   }
@@ -383,6 +386,7 @@ final class SessionView: NSView {
     guard windowUpdates.drain(self, session) else { return }
     pumpMacCalls(self)
     defer {
+      syncMacWakelock(self)
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)
@@ -495,7 +499,9 @@ final class SessionView: NSView {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
+    var replacement = MacTextReplacement()
     for (kind, arg) in commands {
+      if replacement.consume(self, kind, arg) { continue }
       if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }

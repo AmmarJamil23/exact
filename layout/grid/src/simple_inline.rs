@@ -231,6 +231,7 @@ fn try_answer_cold_grid_inner(
         return None;
     };
     if sp.fragmentainer.is_some()
+        || sp.block_measurement_target().is_some()
         || sp.exclusions.is_some()
         || sp.writing != Writing::default()
         || sp.available[0] == Available::MinContent

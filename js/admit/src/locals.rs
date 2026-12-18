@@ -10,13 +10,14 @@ use oxc_ast::{
 use oxc_parser::Parser;
 use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Locals {
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
     pub numeric_members: HashSet<usize>,
+    pub annotations: HashMap<usize, usize>,
 }
 
 pub(crate) enum Scope {
@@ -29,6 +30,9 @@ pub(crate) enum Scope {
 pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     let allocator = Allocator::default();
     let mut parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
+    if !parsed.diagnostics.is_empty() && matches!(scope, Scope::Module) {
+        parsed = Parser::new(&allocator, src, SourceType::ts()).parse();
+    }
     if !parsed.diagnostics.is_empty() {
         return Locals::default();
     }
@@ -50,9 +54,20 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     if !built.diagnostics.is_empty() {
         return Locals::default();
     }
+    let mut locals = Locals::default();
+    if parsed.program.source_type.is_typescript() {
+        // A type-only declaration cannot establish a runtime binding.
+        for node in built.semantic.nodes().iter() {
+            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
+                locals
+                    .annotations
+                    .insert(annotation.span.start as usize, annotation.span.end as usize);
+            }
+        }
+        return locals;
+    }
     let scoping = built.semantic.scoping();
     let numbers = numeric_references(&built.semantic);
-    let mut locals = Locals::default();
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {

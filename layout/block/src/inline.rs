@@ -424,15 +424,17 @@ impl Paragraph {
                     f.hold(ctx, id);
                     self.fragments.insert(n, id);
                     let h = height + lm.block_start + lm.block_end;
-                    let baseline = if logical::is_orthogonal(parent_writing, s.writing) {
-                        None
-                    } else {
+                    let mode = parent_writing.mode;
+                    let baseline = if mode == s.writing.mode && s.overflow == [Overflow::Visible; 2]
+                    {
                         super::alignment_baseline(s.display, baselines)
-                    };
-                    let base = if s.overflow == [Overflow::Visible; 2] {
-                        baseline.map_or(h, |v| lm.block_start + v)
                     } else {
-                        h
+                        None
+                    };
+                    let base = match baseline {
+                        Some(v) => logical::line_offset(mode, h, lm.block_start + v),
+                        None if mode.is_vertical() => U::from_raw(h.raw() / 2),
+                        None => h,
                     };
                     (width, h, base, width)
                 }
@@ -708,6 +710,7 @@ impl Paragraph {
         }
         if self.configured < self.styles.len() {
             if self.configured == 0 {
+                self.shaper.vertical = ctx.tree.style(ctx.node).writing.mode.is_vertical();
                 self.shaper.services = f.font_services.take();
                 self.shaper.releases = Some(ctx.arena.clone());
             }
@@ -842,6 +845,9 @@ impl Paragraph {
                     Ok(pair) => pair,
                     Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
                 };
+                if shaper.undefined_metrics {
+                    return InlineStep::Work(UnitDiagnostic::NanInput.into());
+                }
                 self.shaper = shaper;
                 self.shaper.preparation = None;
                 self.piece_indices.reserve(
