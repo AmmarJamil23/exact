@@ -109,7 +109,8 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
     if let Some(field) = key.and_then(|k| checked.borrow().get(&k).copied()) {
         return Ok(field);
     }
-    let prepare = |paint| styles.and_then(|(unit, column)| unit.prepare(p, b, paint, column));
+    let prepare =
+        |paint| styles.and_then(|(unit, column)| unit.prepare_for(p, b, paint, column, true));
     let result = (|| match crate::rule_of(b, columns) {
         Some(Lower::Metadata) => Ok(None),
         Some(Lower::ControlType) => {

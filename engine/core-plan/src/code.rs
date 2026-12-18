@@ -675,6 +675,17 @@ mod domain {
         strict_slots: bool,
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
+        known_values::<SELECT, false>(p, b, allow_identical_arms, strict_slots, |v, _| add(v))
+    }
+
+    pub(crate) fn known_values<const SELECT: u32, const TEMPLATES: bool>(
+        p: &Plan,
+        b: &BindingsRow,
+        allow_identical_arms: bool,
+        strict_slots: bool,
+        mut emit: impl FnMut(Value, bool) -> Option<()>,
+    ) -> Option<()> {
+        let mut add = |v| emit(v, true);
         let expr = value_expr(p, b)?;
         let Some(slot) = direct(p.code(expr), Opcode::LoadSlot).map(SlotsId) else {
             let (steps, ret) = decode(p.code(expr))?;
@@ -706,7 +717,16 @@ mod domain {
         match Scan::default().literal(p.code(row.init)) {
             Ok(super::Value::Number(n)) => add(Value::Number(n))?,
             Ok(super::Value::Str(s)) => add(Value::str(p.str(s)))?,
-            _ if height => closed = false,
+            _ if height => {
+                closed = false;
+                if TEMPLATES {
+                    if let Some(value) =
+                        crate::computed::fixed_code(p, p.code(row.init), Opcode::Return)
+                    {
+                        add(value)?;
+                    }
+                }
+            }
             _ => return None,
         }
         'writers: for action in p
@@ -717,6 +737,7 @@ mod domain {
             let code = p.code(action.body);
             let mut r = exact_plan::bytes::Reader::new(code);
             let mut last = None;
+            let mut start = 0;
             while !r.is_empty() {
                 let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
                 if matches!(
@@ -729,7 +750,7 @@ mod domain {
                         && display(b)
                     {
                         for value in display_toggle(p, slot, code)? {
-                            add(value)?;
+                            emit(value, false)?;
                         }
                         continue 'writers;
                     }
@@ -743,9 +764,16 @@ mod domain {
                     Opcode::Jump if last.is_some() => joined_store(code, args[0]),
                     _ => None,
                 };
+                if TEMPLATES && op == Opcode::StoreSlot {
+                    if args[0] == u64::from(slot.0) && last.is_none() {
+                        last = crate::computed::fixed_code(p, &code[start..r.position()], op);
+                        closed = false;
+                    }
+                    start = r.position();
+                }
                 if stores == Some(u64::from(slot.0)) {
                     match last.take() {
-                        Some(value) => add(value)?,
+                        Some(value) => emit(value, false)?,
                         None if height => closed = false,
                         None => return None,
                     }
@@ -830,7 +858,9 @@ mod domain {
 }
 
 pub use domain::{display_toggles, literal_numbers, optional_displays};
-pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
+pub(crate) use domain::{
+    external_slot, known_values, local_display_guard, value_expr, values as binding_values,
+};
 
 /// A slot can belong to an enclosing instance. Late slots and the route
 /// hold do not supply an ordinary state value when a guard first runs.
@@ -1312,56 +1342,8 @@ pub fn closed_values(
 /// A helper can construct a fixed CSS expression after lowering its arguments
 /// to locals. Evaluate only straight-line templates with the plan's own text
 /// conversions. The emitted guard still compares the entire runtime string.
-pub fn fixed_template(
-    p: &exact_plan::Plan,
-    b: &exact_plan::BindingsRow,
-) -> Option<exact_plan::Value> {
-    use exact_core_eval::{op, Scope, Step, Trap};
-    use exact_plan::{Opcode, Stdlib, Value};
-    struct Closed;
-    impl Scope for Closed {
-        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
-            Err(Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            None
-        }
-    }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
-    let mut steps = Vec::new();
-    let mut joined = false;
-    while !reader.is_empty() {
-        let pc = reader.position();
-        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
-        // Select only the template instructions. A product never links the dynamic resolver.
-        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
-            Opcode::Number => op::number,
-            Opcode::Str => op::string,
-            Opcode::BindLocal => op::bind,
-            Opcode::LoadLocal => op::local,
-            Opcode::DropLocal => op::drop_local,
-            Opcode::Neg => op::neg,
-            Opcode::Return => op::finish,
-            Opcode::Call if operand == Stdlib::ToString as u64 => {
-                operand = Stdlib::ToString.arity() as u64;
-                exact_core_eval::calls::to_string
-            }
-            Opcode::Concat => {
-                joined = true;
-                op::concat
-            }
-            _ => return None,
-        };
-        steps.push(Step { run, pc, operand });
-    }
-    if !joined {
-        return None;
-    }
-    exact_core_eval::run(&steps, p, &mut Closed).ok()
+pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
+    crate::computed::fixed_code(p, p.code(b.expr), Opcode::Return)
 }
 
 /// [`closed_values`] with the selected guard calls and display option matches.

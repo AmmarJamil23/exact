@@ -759,6 +759,26 @@ fn restored_line_height_is_open_before_mount_and_on_reveal() {
         generated.set_root_settings(settings);
         verify(generated, expected);
     }
+    // This plan never names a base length. Its generated links cannot
+    // invent a column answer for a setting from a different plan.
+    assert!(LINKS.styles.unwrap().metric.is_none());
+    for (column, base) in [(StyleColumn::Ios, 16.), (StyleColumn::Mac, 10.)] {
+        let settings = Arc::new(Settings("space.md"));
+        let inputs = || HostInputs { column, ..host() };
+        let mut interpreter = CoreEngine::new(&plan, 7, inputs()).unwrap();
+        interpreter.set_root_settings(settings.clone());
+        verify(interpreter, base);
+        let mut generated = CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, inputs(), LINKS.in_column(column))
+        .unwrap();
+        generated.set_root_settings(settings);
+        let refusal = generated.open("/").unwrap_err();
+        assert!(refusal.detail.contains("InvalidPlan"), "{refusal:?}");
+    }
     assert!(CLOSED.styles.unwrap().line_height.is_none());
     refuses_incomplete::<{ LINKS.selection() }>(
         &plan,
@@ -995,6 +1015,21 @@ fn direct_open_height_uses_the_fixed_helpers_metric() {
         &["direct", "mounted"],
         &[26., base]
     );
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/open-helper-leading.with.rs"));
+    const OTHER: Links = include!(concat!(env!("OUT_DIR"), "/open-helper-leading.without.rs"));
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            metric: OTHER.styles.unwrap().metric,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/open-helper-leading.plan"
+    )))
+    .unwrap();
+    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
 }
 
 #[test]

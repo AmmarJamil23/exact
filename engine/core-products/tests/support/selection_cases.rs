@@ -351,13 +351,12 @@ component App:
   view:
     column font-size=20:
       button "Go" testId="go" press=change
-      text "Helper" line-height=named("md")
       text "A" testId="direct" line-height=height
       if true:
         text "B" testId="mounted" line-height=height
 "#,
-        "line-height=named(\"md\")",
-        "line-height=named(\"sm\")",
+        r#"named("md")"#,
+        r#"named("sm")"#,
     ),
     (
         "number-helper-leading",

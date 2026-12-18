@@ -72,7 +72,8 @@ pub struct StyleUnit {
 #[derive(Clone, Copy)]
 pub struct LineHeights {
     pub(crate) open: Option<StyleLink>,
-    prepare: fn(&StyleUnit, &Plan, &BindingsRow, Option<crate::StyleColumn>) -> Option<Binding>,
+    prepare:
+        fn(&StyleUnit, &Plan, &BindingsRow, Option<crate::StyleColumn>, bool) -> Option<Binding>,
 }
 
 impl LineHeights {
@@ -94,13 +95,28 @@ impl LineHeights {
     /// A restored setting can still read its initializer and the plan's literal writes.
     pub fn known(p: &Plan, b: &BindingsRow) -> (Vec<Value>, bool) {
         let mut values = Vec::new();
-        let mut add = |v| {
-            values.push(v);
-            Some(())
-        };
-        let closed = guarded_values::<{ crate::GUARD_CALLS }>(p, b, &mut add)
-            .or_else(|| crate::fixed_template(p, b).and_then(add));
-        (values, closed.is_some())
+        let closed = Self::collect(p, b, |v, _| values.push(v));
+        (values, closed)
+    }
+
+    // A slot initializer can reach the first mount. Writes to an open slot
+    // are checked when the action publishes and may roll back independently.
+    fn collect(p: &Plan, b: &BindingsRow, mut add: impl FnMut(Value, bool)) -> bool {
+        crate::code::known_values::<{ crate::GUARD_CALLS }, true>(
+            p,
+            b,
+            false,
+            false,
+            |v, initial| {
+                add(v, initial);
+                Some(())
+            },
+        )
+        .is_some()
+            || crate::fixed_template(p, b).is_some_and(|v| {
+                add(v, true);
+                true
+            })
     }
     pub fn needs_theme(p: &Plan) -> bool {
         p.theme.iter().any(|row| matches!(row.kind, 1 | 2))
@@ -162,10 +178,21 @@ impl StyleUnit {
         paint: bool,
         column: Option<crate::StyleColumn>,
     ) -> Option<Binding> {
+        self.prepare_for(p, b, paint, column, false)
+    }
+
+    pub(crate) fn prepare_for(
+        &self,
+        p: &Plan,
+        b: &BindingsRow,
+        paint: bool,
+        column: Option<crate::StyleColumn>,
+        mounted: bool,
+    ) -> Option<Binding> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
         if !paint && b.id == crate::vocab::StyleId::LineHeight as u16 {
             if let Some(readers) = self.line_height {
-                return (readers.prepare)(self, p, b, column);
+                return (readers.prepare)(self, p, b, column, mounted);
             }
         }
         bind(p, b, self.parse)
@@ -193,20 +220,20 @@ impl StyleUnit {
         p: &Plan,
         b: &BindingsRow,
         column: Option<crate::StyleColumn>,
+        mounted: bool,
     ) -> Option<Binding> {
         let parse = self.reader(column);
-        let (known, closed) = LineHeights::known(p, b);
+        let mut known = Vec::new();
+        let closed = LineHeights::collect(p, b, |v, initial| known.push((v, initial)));
         let mut forms = Alternatives::default();
-        for v in known {
+        for (v, initial) in known {
             let d = parse(p, b, &v)?;
             match d {
                 Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
                 Declaration::Clear => {}
-                // Regional admission checks enumerated choices separately. A fixed
-                // template has no such check, so keep its existing refusal.
-                Declaration::Invalid(_)
-                    if !closed || p.regions.is_empty() || crate::fixed_template(p, b).is_none() => {
-                }
+                // Only direct sites journal invalid declarations. Regional sites
+                // must be able to mount every known default and closed choice.
+                Declaration::Invalid(_) if !mounted || (!closed && !initial) => {}
                 _ => return None,
             }
             if closed {
@@ -422,6 +449,55 @@ fn strip_unit<'a>(token: &'a str, expected: &str) -> Option<&'a str> {
 pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
     let resolved = crate::theme::line_height(p, value);
     open_line_height(resolved.as_ref().unwrap_or(value))
+}
+
+pub(crate) fn fixed_code(p: &Plan, code: &[u8], end: exact_plan::Opcode) -> Option<Value> {
+    use exact_core_eval::{op, Scope, Step, Trap};
+    use exact_plan::{Opcode, Stdlib, Value};
+    struct Closed;
+    impl Scope for Closed {
+        fn slot(&mut self, _: exact_plan::SlotsId, pc: usize) -> Result<Value, Trap> {
+            Err(Trap::Malformed { pc })
+        }
+        fn executable(&self, _: u32) -> Option<alloc::rc::Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
+    let mut reader = exact_plan::bytes::Reader::new(code);
+    let mut steps = Vec::new();
+    let mut joined = false;
+    while !reader.is_empty() {
+        let pc = reader.position();
+        let (opcode, [mut operand, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+        // Select only the template instructions. A product never links the dynamic resolver.
+        let run: fn(&mut exact_core_eval::Frame<'_>, &Step) -> Result<(), Trap> = match opcode {
+            Opcode::Number => op::number,
+            Opcode::Str => op::string,
+            Opcode::BindLocal => op::bind,
+            Opcode::LoadLocal => op::local,
+            Opcode::DropLocal => op::drop_local,
+            Opcode::Neg => op::neg,
+            // Read the operand of the final store without mutating the slot.
+            terminal if terminal == end && reader.is_empty() => op::finish,
+            Opcode::Call if operand == Stdlib::ToString as u64 => {
+                operand = Stdlib::ToString.arity() as u64;
+                exact_core_eval::calls::to_string
+            }
+            Opcode::Concat => {
+                joined = true;
+                op::concat
+            }
+            _ => return None,
+        };
+        steps.push(Step { run, pc, operand });
+    }
+    if !joined {
+        return None;
+    }
+    exact_core_eval::run(&steps, p, &mut Closed).ok()
 }
 
 /// Read live px and rem lengths, numeric factors, normal and inherited clears.
