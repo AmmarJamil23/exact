@@ -2,7 +2,7 @@
 use super::*;
 use exact_plan::collection::{Admission, CollectionPlan, ORIGIN};
 
-fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
+pub fn plan(bytes: &[u8]) -> Result<CollectionPlan, String> {
     let envelope =
         CollectionPlan::decode_with_account(bytes, Admission::Open, CollectionPlan::decode)
             .map_err(|e| format!("unsupported Linux collection: {e}"))?;
@@ -39,6 +39,14 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
                 .and_then(|b| exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str))
                 .is_some_and(|s| p.str(exact_plan::StrId(s)) == name)
         };
+        if field && prop(PropId::Markup).is_some() {
+            if !tag("textarea") {
+                return Err("Collection markup needs a multiline text field.".into());
+            }
+            if !cfg!(feature = "commands") {
+                return Err("Use a collection command presenter for Markdown editing.".into());
+            }
+        }
         if !cfg!(feature = "commands") && prop(PropId::Command).is_some() {
             return Err("Use a collection command presenter for dialog commands.".into());
         }
@@ -62,7 +70,8 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
         }
         for event in node.handlers.iter().map(|i| p.handler(i).event) {
             match event {
-                Press | Input | Change | Scroll => {}
+                Press | Input | Change | Scroll | Focusin | Focusout => {}
+                Hover if cfg!(feature = "commands") => {}
                 Cancel | Close if cfg!(feature = "commands") && tag("dialog") => {}
                 Focus | Blur if field => {}
                 Submit if field && !tag("textarea") => {}
@@ -97,12 +106,12 @@ pub fn web_links(plan: &Plan) -> impl Iterator<Item = &str> {
 }
 
 pub(super) fn commands(plan: &Plan) -> bool {
-    use exact_plan::EventKind::{Cancel, Close};
+    use exact_plan::EventKind::{Cancel, Close, Hover};
     super::interactions(plan, false).collection_commands
         || plan.nodes.iter().any(|n| {
             n.handlers
                 .iter()
-                .any(|h| matches!(plan.handler(h).event, Cancel | Close))
+                .any(|h| matches!(plan.handler(h).event, Cancel | Close | Hover))
         })
         || plan.bindings.iter().any(|b| {
             b.kind == BindingKind::Prop
@@ -113,10 +122,14 @@ pub(super) fn commands(plan: &Plan) -> bool {
 /// Earlier collection presenters ignored the second handler on a two-handler field.
 pub fn field_actions(plan: &Plan) -> bool {
     use exact_plan::EventKind::*;
-    plan.nodes.iter().any(|n| {
-        let handles = |event| n.handlers.iter().any(|i| plan.handler(i).event == event);
-        handles(Focus) || handles(Blur) || handles(Submit) || (handles(Input) && handles(Change))
-    })
+    field_groups(plan)
+        || plan.nodes.iter().any(|n| {
+            let handles = |event| n.handlers.iter().any(|i| plan.handler(i).event == event);
+            handles(Focus)
+                || handles(Blur)
+                || handles(Submit)
+                || (handles(Input) && handles(Change))
+        })
 }
 
 pub fn describe(root: &Path, bytes: Vec<u8>, dev: bool) -> Result<(App, Plan), String> {

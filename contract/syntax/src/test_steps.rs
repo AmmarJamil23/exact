@@ -74,6 +74,14 @@ macro_rules! steps {
     };
 }
 
+impl Step {
+    /// Separate the launch lines from later steps, including faults changed mid-test.
+    pub fn split_launch(steps: &[Step]) -> (&[Step], &[Step]) {
+        let leading = steps.iter().take_while(|s| crate::is_launch(s)).count();
+        steps.split_at(leading)
+    }
+}
+
 /// The right side of a comparison in viewport points.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutOperand {
@@ -159,6 +167,15 @@ pub enum Step {
         width: f64,
         /// Points down.
         height: f64,
+        /// Where.
+        span: Span,
+    },
+    /// `stored draft "old note"` supplies a persisted root value at first launch.
+    Stored {
+        /// The root state's name.
+        name: String,
+        /// The setting as JSON text.
+        value: String,
         /// Where.
         span: Span,
     },
@@ -471,6 +488,15 @@ pub enum Step {
         /// The text.
         value: String,
         /// Where.
+        span: Span,
+    },
+    /// `expect name "testId" == "value"` reads a control's accessible name.
+    ExpectName {
+        /// The control's test ID.
+        target: String,
+        /// The whole nonblank name.
+        value: String,
+        /// Source extent.
         span: Span,
     },
     /// Inspect a mounted source without starting a drag (LLP 1263.003 D1).

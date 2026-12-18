@@ -2433,6 +2433,7 @@ dependencies = [
  "ibex-seam",
  "ibex-value",
  "ibex-vm",
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",

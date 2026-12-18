@@ -24,12 +24,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         numbers: &NodeNumbers,
         tables: &mut Tables,
     ) {
-        // Portable hosts draw the authored tabs. A native bar replaces them.
-        #[cfg(exact_canvas_images)]
-        let emit_covered = !self.portable_symbols;
-        #[cfg(not(exact_canvas_images))]
-        let emit_covered = true;
-        publish(&self.plan, reader, numbers, tables, emit_covered);
+        publish(&self.plan, reader, numbers, tables, !self.drawn_bars);
     }
 }
 
@@ -65,44 +60,47 @@ impl crate::native::Navigation {
         {
             return false;
         }
-        let hits_rebuilt = |mut cur: u32| loop {
-            if rebuilt.contains(&cur) {
-                return true;
-            }
-            let Some(p) = scene.parent(cur) else {
-                return false;
-            };
-            cur = p;
-        };
-        if self.routes.keys().any(|&r| hits_rebuilt(r))
+        rebuilt
+            .iter()
+            .all(|&node| !self.touches_chrome(node, has_tab_routes, sides, scene))
+    }
+
+    pub(super) fn touches_chrome(
+        &self,
+        node: u32,
+        has_tab_routes: bool,
+        sides: &exact_scene::Sides,
+        scene: &exact_scene::Snapshot,
+    ) -> bool {
+        let ancestor_of =
+            |tip: u32| core::iter::successors(Some(tip), |&n| scene.parent(n)).any(|n| n == node);
+        if self.routes.keys().any(|&r| ancestor_of(r))
             || sides
                 .chrome
                 .values()
-                .any(|(c, _)| c.back != 0 && hits_rebuilt(c.back))
+                .any(|(c, _)| c.back != 0 && ancestor_of(c.back))
         {
-            return false;
+            return true;
         }
-        rebuilt.iter().all(|&node| {
-            let (mut cur, mut in_entry) = (node, false);
-            loop {
-                if self
-                    .nodes
-                    .get(&cur)
-                    .is_some_and(|n| n.props.facts & exact_schema::bars::fact::HEADER != 0)
-                    || sides.covered.contains_key(&u64::from(cur))
-                    || sides.chrome_items.contains_key(&u64::from(cur))
-                {
-                    return false;
-                }
-                if has_tab_routes && cur != node {
-                    in_entry |= sides.entries.values().any(|(e, _)| e.node == cur);
-                }
-                let Some(p) = scene.parent(cur) else {
-                    return !has_tab_routes || in_entry;
-                };
-                cur = p;
+        let (mut cur, mut in_entry) = (node, false);
+        loop {
+            if self
+                .nodes
+                .get(&cur)
+                .is_some_and(|n| n.props.facts & exact_schema::bars::fact::HEADER != 0)
+                || sides.covered.contains_key(&u64::from(cur))
+                || sides.chrome_items.contains_key(&u64::from(cur))
+            {
+                return true;
             }
-        })
+            if has_tab_routes && cur != node {
+                in_entry |= sides.entries.values().any(|(e, _)| e.node == cur);
+            }
+            let Some(p) = scene.parent(cur) else {
+                return has_tab_routes && !in_entry;
+            };
+            cur = p;
+        }
     }
 }
 
