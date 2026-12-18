@@ -706,3 +706,62 @@ fn linked_line_height_reads_the_current_column_and_theme() {
         .missing;
     assert!(missing.contains_key("style.value-unlinked"), "{missing:?}");
 }
+
+#[test]
+fn restored_line_height_is_open_before_mount_and_on_reveal() {
+    use exact_plan::{SlotsId, Value};
+    use std::sync::Arc;
+    struct Settings(&'static str);
+    impl exact_core_plan::RootSettings for Settings {
+        fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
+            (plan.str(plan.slot(id).name) == "height").then(|| Value::str(self.0))
+        }
+        fn save(&self, _: &Plan, _: SlotsId, _: &Value) {
+            panic!("revealing a row must not rewrite preferences")
+        }
+    }
+    fn verify(mut engine: impl Engine, expected: f32) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let direct = find(&mut engine, "direct");
+        assert_eq!(scene.item(direct).unwrap().node.height, expected);
+        let node = find(&mut engine, "go");
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        drain_scene(&mut engine, &mut scene);
+        for id in [direct, find(&mut engine, "mounted")] {
+            assert_eq!(scene.item(id).unwrap().node.height, expected);
+        }
+    }
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/restored-leading.with.rs"));
+    const CLOSED: Links = include!(concat!(env!("OUT_DIR"), "/restored-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/restored-leading.plan"
+    )))
+    .unwrap();
+    for (raw, expected) in [("40px", 40.), ("1.5rem", 25.5)] {
+        let settings = Arc::new(Settings(raw));
+        let mut interpreter = CoreEngine::new(&plan, 7, host()).unwrap();
+        interpreter.set_root_settings(settings.clone());
+        verify(interpreter, expected);
+        let mut generated = CoreEngine::<
+            { LINKS.data.is_some() },
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, host(), LINKS)
+        .unwrap();
+        generated.set_root_settings(settings);
+        verify(generated, expected);
+    }
+    assert!(CLOSED.styles.unwrap().line_height.is_none());
+    refuses_incomplete::<{ LINKS.selection() }>(
+        &plan,
+        Links {
+            styles: CLOSED.styles,
+            ..LINKS
+        },
+    );
+}

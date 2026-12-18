@@ -219,6 +219,23 @@ component App:
         "width=`${size}px`",
     ),
     (
+        "restored-leading",
+        r#"component App:
+  state height = "20px" persist
+  state visible = false
+  action reveal:
+    visible = true
+  view:
+    column font-size=20:
+      button "Go" testId="go" press=reveal
+      text "A" testId="direct" line-height=height
+      if visible:
+        text "B" testId="mounted" line-height=height
+"#,
+        " persist",
+        "",
+    ),
+    (
         "metric-leading",
         r#"component App:
   state h = "26px"

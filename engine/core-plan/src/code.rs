@@ -695,7 +695,12 @@ mod domain {
             return values.into_iter().try_for_each(add);
         };
         let row = p.slot(slot);
-        if Some(slot) == p.router || row.owner.is_some() || (strict_slots && host_supplied(p, slot))
+        // A restored line height can introduce a unit absent from the plan's writers.
+        let line_height = b.kind == exact_plan::BindingKind::Style
+            && b.id == crate::vocab::StyleId::LineHeight as u16;
+        if Some(slot) == p.router
+            || row.owner.is_some()
+            || ((strict_slots || line_height) && host_supplied(p, slot))
         {
             return None;
         }
