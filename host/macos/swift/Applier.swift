@@ -65,10 +65,6 @@ func includeMacOwners(
   }
 }
 
-protocol MacAccessibilityLeaf: AnyObject {
-  var axHidden: Bool { get set }
-}
-
 // Matched rows keep their hierarchy. Only detached leaves reach these stacks.
 @MainActor struct MacRetiredViews {
   private static let limit = 128
@@ -189,6 +185,11 @@ private struct MacRetirePool {
     }
   }
 }
+
+protocol MacAccessibilityLeaf: AnyObject {
+  var axHidden: Bool { get set }
+}
+
 extension SessionView {
   var rowRecycleAllowed: Bool {
     !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
@@ -973,8 +974,8 @@ extension SessionView {
     let defaultLinkLight: UInt32 = 0x0066_CCFF
     let defaultLinkDark: UInt32 = 0x409C_FFFF
     func configureText(
-      _ tv: SceneTextView, text: String, link: @autoclosure () -> Bool,
-      runs: MacInlineRuns = MacInlineRuns()
+      _ tv: SceneTextView, text: String, link: Bool,
+      ink: ExactSceneTextColour?, runs: MacInlineRuns = MacInlineRuns()
     ) {
       let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
       let clampInfo =
@@ -983,15 +984,13 @@ extension SessionView {
           clamp: 0, overflow: 0, decoration: 0, numeric: 0, spacing: 0, lineHeightSet: 0,
           lineHeight: 0, slant: 0, whitespace: 0, family: 0)
       let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
-      let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-      let isLink = ink == nil && link()
       let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       tv.configure(
         text: text, font: font,
-        lightInk: ink?.light ?? (isLink ? defaultLinkLight : 0),
-        darkInk: ink?.dark ?? (isLink ? defaultLinkDark : 0),
-        hasInk: ink != nil || isLink, alignment: macTextAlignment(ts),
+        lightInk: ink?.light ?? (link ? defaultLinkLight : 0),
+        darkInk: ink?.dark ?? (link ? defaultLinkDark : 0),
+        hasInk: ink != nil || link, alignment: macTextAlignment(ts),
         decoration: clampInfo.decoration, spacing: clampInfo.spacing, lineHeight: lh,
         clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace,
         paint: snapshot.row(id, .paint), runs: runs)
@@ -1010,7 +1009,9 @@ extension SessionView {
 
     if let linkText = view as? SceneLinkTextView {
       linkText.textView.axHidden = true
-      configureText(linkText.textView, text: snapshot.text(id), link: true)
+      configureText(
+        linkText.textView, text: snapshot.text(id), link: true,
+        ink: snapshot.row(id, .textcolour))
       linkText.paint = nil
       applyBoxInput(linkText)
       let role = mapAppKitRole(snapshot.role(id), pressable: true).0
@@ -1026,16 +1027,18 @@ extension SessionView {
       textView.backgroundTransition.configure(snapshot, node)
       let rawText = snapshot.text(id)
       let runs = rawText.isEmpty ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
-      func isInsideLink() -> Bool {
+      let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
+      let isInsideLink: Bool = {
+        if ink != nil { return false }
         var at = snapshot.parent(id)
         while at >= 0 {
           if snapshot.role(UInt32(at)) == .link { return true }
           at = snapshot.parent(UInt32(at))
         }
         return false
-      }
+      }()
       textView.axHidden = axHidden
-      configureText(textView, text: rawText, link: isInsideLink(), runs: runs)
+      configureText(textView, text: rawText, link: isInsideLink, ink: ink, runs: runs)
       textView.syncMacIdentifier(identifier ?? "")
       MacParagraph.configure(self, textView, snapshot, id, !inert && !disabled, pointerNone)
       return

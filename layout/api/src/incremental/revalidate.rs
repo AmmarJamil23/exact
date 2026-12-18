@@ -414,7 +414,8 @@ impl HeldMarks {
 
 impl Drop for HeldMarks {
     fn drop(&mut self) {
-        self.reclaim();
+        self.queued.retire(&self.arena);
+        self.solved_roots.retire(&self.arena);
     }
 }
 

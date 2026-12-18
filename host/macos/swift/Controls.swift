@@ -325,16 +325,18 @@ class SceneBoxView: SceneIdentifiedView {
     role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
     identifier: String, enabled: Bool, hidden: Bool = false
   ) {
-    axRole = role
-    assignedSubrole = subrole
-    axLabel = label
+    if axRole != role { setAccessibilityRole(role) }
+    if assignedSubrole != subrole { setAccessibilitySubrole(subrole) }
+    if !axLabel.utf8.elementsEqual(label.utf8) {
+      setAccessibilityLabel(label.isEmpty ? nil : label)
+    }
     syncMacIdentifier(identifier)
     syncAccessibilityState(enabled: enabled, hidden: hidden)
   }
 
   func syncAccessibilityState(enabled: Bool, hidden: Bool) {
     axHidden = hidden
-    axEnabled = enabled
+    if axEnabled != enabled { setAccessibilityEnabled(enabled) }
   }
 
   override func isAccessibilityElement() -> Bool {

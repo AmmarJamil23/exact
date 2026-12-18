@@ -195,10 +195,12 @@ fn row_storage_borrows_plain_labels_from_the_receipt() {
             let receipt = common::receipt(&s, p, vec![edit]);
             let allocations = s
                 .turn(|t| {
-                    REQUEST.set(Some((BYTES, usize::MAX)));
+                    LEAST.set(BYTES);
+                    REQUEST.set(Some((0, usize::MAX)));
                     let receipt = if copy { receipt.clone() } else { receipt };
                     let result = t.apply_keyed(receipt);
                     let (_, left) = REQUEST.replace(None).unwrap();
+                    LEAST.set(0);
                     result.map(|()| usize::MAX - left)
                 })
                 .unwrap();

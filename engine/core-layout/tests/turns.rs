@@ -671,12 +671,8 @@ fn set_text_runs_rolls_back_and_commits_whole() {
 fn isolated_rows_reuse_question_storage_after_rollback() {
     let mut page = Page::new();
     let rows = page.leaves.len();
-    // Each row has one (solver, answer) pair, sized in incremental/observe.rs.
-    let bytes = if cfg!(target_pointer_width = "64") {
-        24
-    } else {
-        16
-    };
+    // Each row has one packed (solver, answer) entry (16 B in incremental/observe.rs).
+    let bytes = 16;
     let mut previous = None;
     for units in [1, u32::MAX] {
         page.job.begin_txn();

@@ -72,7 +72,7 @@ pub(crate) struct Built {
     backs: Vec<(u32, bool)>,
     /// The held records the revision carries, each with its place.
     items: Vec<(usize, Item)>,
-    rows: Sides,
+    pub(crate) rows: Sides,
     removals: Vec<Removal>,
     /// Every held range a splice's run keeps, by its old place: start, end, the splice
     /// and the range's offset in that splice's run.

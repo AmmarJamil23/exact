@@ -624,6 +624,20 @@ impl NodeMarks {
         }
         self.clear();
     }
+
+    /// Hand all retained mark storage to `arena` when a `NodeMarks` is being dropped
+    /// rather than recycled, keeping synchronous drop work bounded.
+    #[inline(never)]
+    pub fn retire(&mut self, arena: &crate::FragmentArena) {
+        if self.dense.len() > 1 {
+            self.touched.clear();
+            arena.retire_steps(core::mem::take(&mut self.dense).into_iter());
+        }
+        if self.chunks.len() > 1 {
+            arena.retire_steps(core::mem::take(&mut self.chunks).into_iter());
+        }
+        self.clear();
+    }
 }
 
 impl<V> Pages<V> {

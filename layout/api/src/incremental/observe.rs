@@ -176,13 +176,32 @@ impl ObservedQuestions {
             }
         }
     }
-    pub(crate) fn set_from_vec(&mut self, list: Vec<ObservedEntry>) -> Vec<ObservedEntry> {
+    pub(crate) fn set_from_vec(&mut self, mut list: Vec<ObservedEntry>) -> Vec<ObservedEntry> {
         let old = match core::mem::take(self) {
-            Self::Many(v) => v,
+            Self::Many(mut v) => {
+                v.clear();
+                v
+            }
             Self::Empty | Self::One(_) | Self::Two(_) => Vec::new(),
         };
-        *self = Self::from_vec(list);
-        old
+        match list.len() {
+            0 => *self = Self::Empty,
+            1 => *self = Self::One(list.pop().unwrap()),
+            2 => {
+                let b = list.pop().unwrap();
+                let a = list.pop().unwrap();
+                *self = Self::Two([a, b]);
+            }
+            _ => {
+                *self = Self::Many(list);
+                return old;
+            }
+        }
+        if list.capacity() >= old.capacity() {
+            list
+        } else {
+            old
+        }
     }
 }
 

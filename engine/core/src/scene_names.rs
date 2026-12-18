@@ -233,57 +233,130 @@ impl<T: Copy> NumberIndex<T> {
 }
 
 const SLOT_MAP_CHUNK: usize = 256;
+const SLOT_MAP_DENSE_MIN: usize = 32;
 
 #[derive(Clone, Debug)]
-struct SlotMap<T>(Vec<Vec<Option<T>>>);
+enum SlotMap<T> {
+    Sparse(NumberIndex<T>),
+    Dense(Vec<Option<Arc<Vec<Option<T>>>>>),
+}
 
 impl<T> Default for SlotMap<T> {
     fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<T: PartialEq> PartialEq for SlotMap<T> {
-    fn eq(&self, other: &Self) -> bool {
-        let len = self.0.len().max(other.0.len());
-        for c in 0..len {
-            let a = self.0.get(c).map(Vec::as_slice).unwrap_or(&[]);
-            let b = other.0.get(c).map(Vec::as_slice).unwrap_or(&[]);
-            let n = a.len().max(b.len());
-            for i in 0..n {
-                if a.get(i).and_then(Option::as_ref) != b.get(i).and_then(Option::as_ref) {
-                    return false;
-                }
-            }
-        }
-        true
+        Self::Sparse(NumberIndex::default())
     }
 }
 
 impl<T: Copy> SlotMap<T> {
-    #[inline]
-    fn get(&self, slot: u32) -> Option<T> {
-        let s = slot as usize;
-        self.0
-            .get(s / SLOT_MAP_CHUNK)?
-            .get(s % SLOT_MAP_CHUNK)
-            .copied()
-            .flatten()
+    fn iter(&self) -> alloc::vec::IntoIter<(u32, T)> {
+        let mut out = Vec::new();
+        match self {
+            Self::Sparse(idx) => {
+                for p in &idx.0 {
+                    out.extend(p.iter().copied());
+                }
+            }
+            Self::Dense(chunks) => {
+                for (c, chunk) in chunks.iter().enumerate() {
+                    if let Some(entries) = chunk {
+                        let base = (c * SLOT_MAP_CHUNK) as u32;
+                        for (i, v) in entries.iter().enumerate() {
+                            if let Some(val) = *v {
+                                out.push((base + i as u32, val));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.into_iter()
     }
 
     #[inline]
-    fn insert(&mut self, slot: u32, value: T) -> Option<T> {
+    fn get(&self, slot: u32) -> Option<T> {
+        match self {
+            Self::Sparse(idx) => idx.get(slot),
+            Self::Dense(chunks) => {
+                let s = slot as usize;
+                chunks
+                    .get(s / SLOT_MAP_CHUNK)?
+                    .as_deref()?
+                    .get(s % SLOT_MAP_CHUNK)
+                    .copied()
+                    .flatten()
+            }
+        }
+    }
+
+    #[inline]
+    fn insert_dense(
+        chunks: &mut Vec<Option<Arc<Vec<Option<T>>>>>,
+        slot: u32,
+        value: T,
+    ) -> Option<T> {
         let s = slot as usize;
         let c = s / SLOT_MAP_CHUNK;
         let at = s % SLOT_MAP_CHUNK;
-        if c >= self.0.len() {
-            self.0.resize_with(c + 1, Vec::new);
+        if c >= chunks.len() {
+            chunks.resize(c + 1, None);
         }
-        let chunk = &mut self.0[c];
+        let chunk = Arc::make_mut(chunks[c].get_or_insert_with(|| Arc::new(Vec::new())));
         if at >= chunk.len() {
             chunk.resize(at + 1, None);
         }
         chunk[at].replace(value)
+    }
+
+    #[inline]
+    fn insert(&mut self, slot: u32, value: T) -> Option<T> {
+        match self {
+            Self::Sparse(idx) => {
+                let prev = idx.insert(slot, value);
+                if idx.0.len() > 1 || idx.0.first().is_some_and(|p| p.len() >= SLOT_MAP_DENSE_MIN) {
+                    let mut chunks = Vec::new();
+                    for p in &idx.0 {
+                        for &(k, v) in p.iter() {
+                            Self::insert_dense(&mut chunks, k, v);
+                        }
+                    }
+                    *self = Self::Dense(chunks);
+                }
+                prev
+            }
+            Self::Dense(chunks) => Self::insert_dense(chunks, slot, value),
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> PartialEq for SlotMap<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sparse(a), Self::Sparse(b)) => a == b,
+            (Self::Dense(a), Self::Dense(b)) => {
+                let len = a.len().max(b.len());
+                for c in 0..len {
+                    let ca = a
+                        .get(c)
+                        .and_then(Option::as_deref)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let cb = b
+                        .get(c)
+                        .and_then(Option::as_deref)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let n = ca.len().max(cb.len());
+                    for i in 0..n {
+                        if ca.get(i).and_then(Option::as_ref) != cb.get(i).and_then(Option::as_ref)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            _ => self.iter().eq(other.iter()),
+        }
     }
 }
 

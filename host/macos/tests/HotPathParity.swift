@@ -425,6 +425,7 @@ struct MacTransitions {
   init(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
   mutating func placing(_ h: SessionView, _ s: Snapshot, _ id: UInt32) {}
   func apply(_ h: SessionView, _ s: Snapshot) {}
+  static func reset(_ view: NSView) {}
 }
 
 struct MacFades {
