@@ -572,9 +572,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {
-        let link = links
-            .selected_regions::<SELECT>(p)
-            .ok_or("link the declared region")?;
+        let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
         let template = if links.selects_list_shape::<SELECT>(p) {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
@@ -584,13 +582,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (link, program) =
+        let (mut link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
                 crate::lists::cells::select(p, &links, link, program)
             } else {
                 (link, program)
             };
-        let mut link = link;
         let window_link = if const { SELECT & crate::WINDOWS != 0 } {
             crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
         } else {
@@ -876,7 +873,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                 (links, k)
             });
             state.region = Some(MountedRegion {
-                links: region_links,
+                render: region_links.render,
+                tree: region_links.tree,
+                descriptions: region_links.descriptions,
+                kept_links: region_links.kept,
+                #[cfg(not(exact_core_product))]
+                hostless_lists: region_links.hostless_lists,
                 live,
                 program,
                 position: RegionPosition { parent, cut },

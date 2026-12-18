@@ -851,9 +851,30 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
 "#,
         );
     }
-    if (selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus)
-        && selected.native_hints
-    {
+    let has_menu_host =
+        selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
+    if (has_menu_host || selected.nav_chrome) && selected.native_hints {
+        swift.push_str(
+            r#"private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
+  let bytes = Array(raw.utf8)
+  var pos = 0
+  func nextPart() -> String {
+    var colon = pos
+    while colon < bytes.count && bytes[colon] != 58 { colon += 1 }
+    guard colon < bytes.count,
+      let len = Int(String(decoding: bytes[pos..<colon], as: UTF8.self)),
+      len >= 0, colon + 1 + len <= bytes.count
+    else { return "" }
+    let start = colon + 1
+    pos = start + len
+    return String(decoding: bytes[start..<pos], as: UTF8.self)
+  }
+  return (nextPart(), nextPart(), nextPart())
+}
+"#,
+        );
+    }
+    if has_menu_host && selected.native_hints {
         if selected.dock {
             swift.push_str(include_str!("../swift/Dock.swift"));
         } else {
@@ -867,13 +888,8 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
   guard let menuHost = host.menuHostStorage as? MacMenuHost,
     let delegate = NSApp?.delegate as? ExactMacAppDelegate
   else { return }
-  let controller =
-    (delegate.mainMenuControllerStorage as? MacMainMenuController)
-    ?? {
-      let c = MacMainMenuController()
-      delegate.mainMenuControllerStorage = c
-      return c
-    }()
+  let controller = (delegate.mainMenuControllerStorage as? MacMainMenuController) ?? MacMainMenuController()
+  delegate.mainMenuControllerStorage = controller
   controller.activate(menuHost)
 }
 @MainActor func syncAppEditorKeys(_ window: ExactWindow) {
@@ -886,22 +902,6 @@ fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     let controller = delegate.mainMenuControllerStorage as? MacMainMenuController
   else { return }
   controller.deactivate(menuHost)
-}
-private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
-  let bytes = Array(raw.utf8)
-  var pos = 0
-  func nextPart() -> String {
-    var colon = pos
-    while colon < bytes.count && bytes[colon] != 58 { colon += 1 }
-    guard colon < bytes.count,
-      let len = Int(String(decoding: bytes[pos..<colon], as: UTF8.self)),
-      colon + 1 + len <= bytes.count
-    else { return "" }
-    let start = colon + 1
-    pos = start + len
-    return String(decoding: bytes[start..<pos], as: UTF8.self)
-  }
-  return (nextPart(), nextPart(), nextPart())
 }
 @MainActor func syncAppMenuCommands(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool,
@@ -1183,37 +1183,14 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
             swift.push_str("@inline(__always) private func syncNavigationScroll(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, _ th: MacToolbarHost, whole: Bool) {}\n");
         }
         swift.push_str(
-            r#"private func decodeMacChromeSpec(_ raw: String) -> (String, String, String) {
-  let bytes = Array(raw.utf8)
-  var pos = 0
-  func readField() -> String {
-    var len = 0
-    let start = pos
-    while pos < bytes.count, bytes[pos] >= 48, bytes[pos] <= 57 {
-      len = len &* 10 &+ Int(bytes[pos] - 48)
-      pos += 1
-    }
-    guard pos > start, pos < bytes.count, bytes[pos] == 58 else { return "" }
-    pos += 1
-    guard len >= 0, pos + len <= bytes.count else { return "" }
-    let slice = bytes[pos..<(pos + len)]
-    pos += len
-    return String(decoding: slice, as: UTF8.self)
-  }
-  return (readField(), readField(), readField())
-}
-@MainActor func syncAppToolbarChrome(
+            r#"@MainActor func syncAppToolbarChrome(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision, whole: Bool,
   changed: Set<UInt32>, removed: [UInt32], reordered: Bool
 ) {
   guard let win = host.window else { return }
-  let th: MacToolbarHost
-  if let existing = host.toolbarHostStorage as? MacToolbarHost {
-    th = existing
-  } else {
-    th = MacToolbarHost(identifier: "exact.macos.toolbar.\(ObjectIdentifier(host).hashValue)", host: host)
-    host.toolbarHostStorage = th
-  }
+  let th = (host.toolbarHostStorage as? MacToolbarHost)
+    ?? MacToolbarHost(identifier: "exact.macos.toolbar.\(ObjectIdentifier(host).hashValue)", host: host)
+  host.toolbarHostStorage = th
   syncNavigationScroll(host, snapshot, revision, th, whole: whole)
   var candidates = Set(revision.chrome_items.map(\.node))
   var routesChanged = !revision.entries.isEmpty || !revision.chrome.isEmpty
@@ -1246,7 +1223,7 @@ func refreshNavigationInsets(_ host: SessionView, route: UInt32? = nil) {
     let raw = stringBytes {
       exact_snapshot_side_text(snapshot.raw, SceneTable.chromeitem.rawValue, UInt64(id), $0)
     }
-    let (title, symbol, label) = decodeMacChromeSpec(raw)
+    let (title, symbol, label) = decodeLenPrefixed3(raw)
     let display = title.isEmpty ? (label.isEmpty ? "Action" : label) : title
     // The native action replaces its covered header. Scene admission excludes
     // that cover alone while retaining disabled, authored inert and modal checks.

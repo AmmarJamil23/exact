@@ -182,7 +182,7 @@ impl WidgetImpl for PressableData {
         layout.set_width(w.width().saturating_mul(pango::SCALE));
         let (_, logical) = layout.pixel_extents();
         // A right-to-left line already has an offset inside its layout.
-        let x = ((w.width() - logical.width()).div_euclid(2) - logical.x()).max(0);
+        let x = (w.width() - logical.width()).div_euclid(2) - logical.x();
         let y = (w.height() - logical.height()).div_euclid(2) - logical.y();
         snapshot.save();
         snapshot.translate(&graphene::Point::new(x as f32, y as f32));

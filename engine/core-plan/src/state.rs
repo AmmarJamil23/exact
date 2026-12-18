@@ -60,7 +60,12 @@ enum Destination {
     Derive(SlotsId, exact_plan::TypesId, DerivesId),
 }
 struct MountedRegion {
-    links: crate::RegionLinks,
+    render: crate::RegionRender,
+    tree: &'static crate::RegionTree,
+    descriptions: Option<&'static crate::DescriptionMargins>,
+    kept_links: Option<crate::KeptLinks>,
+    #[cfg(not(exact_core_product))]
+    hostless_lists: bool,
     live: Instances<Value>,
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
@@ -879,7 +884,7 @@ impl MountedRegion {
             .and_then(|p| (p.links.rows)(p.program));
         let (nodes, mut live, kept) = Self::whole(
             plan,
-            self.links.render,
+            self.render,
             self.program::<SELECT>(),
             program,
             keyed,
@@ -905,7 +910,7 @@ impl MountedRegion {
                 image.siblings.as_deref(),
             )?;
         } else {
-            (self.links.tree.reconcile)(
+            (self.tree.reconcile)(
                 turn,
                 self.position.parent,
                 nodes,

@@ -10,6 +10,9 @@ pub struct Account {
     pub project: Option<String>,
     #[serde(skip)]
     pub envelope: Vec<u8>,
+    #[cfg(feature = "script")]
+    #[serde(skip)]
+    pub module: Option<Vec<u8>>,
 }
 
 pub fn links(plan: &Plan) -> exact_core_plan::Links {
@@ -23,6 +26,11 @@ impl Account {
     pub(super) fn encode(&self, bytes: &mut Vec<u8>) -> Result<(), String> {
         serde_json::to_writer(&mut *bytes, self).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
+        #[cfg(feature = "script")]
+        if let Some(module) = &self.module {
+            script::pack(bytes, &self.envelope, module);
+            return Ok(());
+        }
         bytes.extend_from_slice(&self.envelope);
         Ok(())
     }
@@ -91,15 +99,29 @@ impl Account {
                 return Err("Linux account requests must read /api/me at the declared issuer with auth.secret".into());
             }
         }
+        #[cfg(feature = "script")]
+        if let Some(module) = &self.module {
+            if !exact_core_plan::has_app_sources(plan) || !plan.modules.is_empty() {
+                return Err("Use declared application calls without native modules for Linux account scripts.".into());
+            }
+            script::IbexAppCarrier::verify_plan_exports(plan, module)?;
+        }
         for (i, source) in plan.sources.iter().enumerate() {
             let name = plan.str(source.name);
+            #[cfg(feature = "script")]
+            if self.module.is_some()
+                && !exact_plan::host_owned_source(name)
+                && plan.fetch_named(name).is_none()
+            {
+                continue;
+            }
             let native = exact_plan::is_account_source(name) || name == "exactTime";
-            if plan
+            let requests = plan
                 .fetches
                 .iter()
                 .filter(|r| r.source.0 as usize == i)
-                .count()
-                != usize::from(!native)
+                .count();
+            if (!native && exact_plan::host_owned_source(name)) || requests != usize::from(!native)
             {
                 return Err(format!("Unsupported Linux account source {name}"));
             }
@@ -131,6 +153,23 @@ pub fn describe(
     auth: AuthConfig,
     dev: bool,
 ) -> Result<(App, Plan), String> {
+    prepare(
+        root,
+        envelope,
+        auth,
+        dev,
+        #[cfg(feature = "script")]
+        None,
+    )
+}
+
+pub fn prepare(
+    root: &Path,
+    envelope: Vec<u8>,
+    auth: AuthConfig,
+    dev: bool,
+    #[cfg(feature = "script")] module: Option<Vec<u8>>,
+) -> Result<(App, Plan), String> {
     let project = if dev {
         let path = root.canonicalize().map_err(|e| e.to_string())?;
         Some(format!(
@@ -144,6 +183,8 @@ pub fn describe(
         auth,
         project,
         envelope,
+        #[cfg(feature = "script")]
+        module,
     };
     let plan = account.plan()?;
     let app = describe_inner(root, &plan, dev, Some(Payload::Account(Box::new(account))))?;
@@ -170,7 +211,19 @@ pub fn decode_with_plan(bytes: &[u8]) -> Result<(App, Plan), String> {
         .ok_or("Missing Linux account record")?;
     let mut account: Account =
         serde_json::from_slice(&payload[..split]).map_err(|_| "Invalid Linux account record")?;
-    account.envelope = payload[split + 1..].to_vec();
+    let bytes = &payload[split + 1..];
+    #[cfg(feature = "script")]
+    let bytes = if header
+        .protocol
+        .starts_with(&Provider::AccountScript.protocol())
+    {
+        let (envelope, module) = script::split_module(bytes)?;
+        account.module = Some(module.to_vec());
+        envelope
+    } else {
+        bytes
+    };
+    account.envelope = bytes.to_vec();
     let plan = account.plan()?;
     check(&header.app, account.project.as_deref())?;
     header.app.payload = Some(Payload::Account(Box::new(account)));

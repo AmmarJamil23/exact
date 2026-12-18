@@ -654,20 +654,18 @@ where
                 if request != 0 || !value.is_empty() {
                     return Verdict::AppRefused;
                 }
-                let (slot, event) = if kind == NativeEvent::DragStart {
-                    (self.live_native_slot(target, true), EventKind::Dragstart)
-                } else {
-                    (
+                let (slot, event) = match kind {
+                    NativeEvent::DragStart => {
+                        (self.live_native_slot(target, true), EventKind::Dragstart)
+                    }
+                    _ => (
                         session.shown_target(&self.view.numbers, target.node, target.generation),
                         EventKind::Dragend,
-                    )
+                    ),
                 };
-                let Some(id) = slot else {
+                let Some(id) = slot.filter(|&id| session.handler(id, event).is_some()) else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, event).is_none() {
-                    return Verdict::Dropped;
-                }
                 self.deliver_action(id, event, None, writes)
             }
             NativeEvent::Contextmenu => {
@@ -696,15 +694,13 @@ where
                 // Field Return goes through submit_field. A native view
                 // supplies its own Submit. Only images can signal an image error.
                 let site = self.view.sites.site(session.core(), id);
-                if kind == NativeEvent::ImageError
+                let node = site.map(|(kind, _)| kind);
+                let bad_image = kind == NativeEvent::ImageError
                     && !site.is_some_and(|(_, n)| {
                         n.node_type == exact_core_plan::vocab::NodeType::Image as u8
-                    })
-                {
-                    return Verdict::Dropped;
-                }
-                let node = site.map(|(kind, _)| kind);
-                if node == Some(Kind::Field)
+                    });
+                if bad_image
+                    || node == Some(Kind::Field)
                     || (kind == NativeEvent::Submit && node != Some(Kind::NativeView))
                 {
                     return Verdict::Dropped;
@@ -789,12 +785,12 @@ where
                 if !self.view.sites.hover {
                     return Verdict::AppRefused;
                 }
-                let Some(id) = self.live_native_slot(target, true) else {
+                let Some(id) = self
+                    .live_native_slot(target, true)
+                    .filter(|&id| session.handler(id, EventKind::Hover).is_some())
+                else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, EventKind::Hover).is_none() {
-                    return Verdict::Dropped;
-                }
                 let entered = kind == NativeEvent::HoverEnter;
                 self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
             }
@@ -903,13 +899,13 @@ where
             }
             _ => return Verdict::Dropped,
         };
-        let has = self
+        let verdict = if self
             .session
             .as_ref()
             .expect("displayed document")
             .handler(id, event)
-            .is_some();
-        let verdict = if has {
+            .is_some()
+        {
             self.deliver_action(id, event, payload, writes)
         } else {
             Verdict::Accepted
@@ -1032,41 +1028,41 @@ where
             Some((None, false))
         };
         if let Some((target_id, reuse)) = resolved {
-            #[cfg(not(exact_core_no_std))]
-            let issued_epoch = self.window.seen_auth_epoch;
-            #[cfg(exact_core_no_std)]
-            let issued_epoch = 0u64;
-            self.window.intents.push(WindowIntent::Open {
-                url: url.to_owned(),
-                target_id,
-                reuse,
-                issued_epoch,
-            });
+            self.push_open_intent(url.to_owned(), target_id, reuse);
             Some(Verdict::Accepted)
         } else {
             Some(Verdict::AppRefused)
         }
     }
 
+    fn push_open_intent(&mut self, url: String, target_id: Option<String>, reuse: bool) {
+        #[cfg(not(exact_core_no_std))]
+        let issued_epoch = self.window.seen_auth_epoch;
+        #[cfg(exact_core_no_std)]
+        let issued_epoch = 0u64;
+        self.window.intents.push(WindowIntent::Open {
+            url,
+            target_id,
+            reuse,
+            issued_epoch,
+        });
+    }
+
     /// Current shared app-level scheme preference (`0 = system`, `1 = light`, `2 = dark`).
     #[cfg(not(exact_core_no_std))]
     pub fn app_scheme(&self) -> u8 {
-        if let Some(app) = self.window.app.as_ref() {
-            app.app_scheme()
-        } else {
-            self.window.local_app_scheme
-        }
+        self.window
+            .app
+            .as_ref()
+            .map_or(self.window.local_app_scheme, |app| app.app_scheme())
     }
 
     /// Drain resolved host commands on command-only turns (when `take_revision` returned `None`)
     /// or after revision acknowledgement (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]
     pub fn take_host_commands(&mut self) -> Vec<HostCommand> {
-        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
-            return Vec::new();
-        }
         // A blocked take also returns None. Keep later commands for the next projection.
-        if self.view.status.in_flight() {
+        if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } || self.view.status.in_flight() {
             return Vec::new();
         }
         self.resolve_host_commands();
@@ -1192,17 +1188,17 @@ where
     }
 
     fn collect_surface_messages(&mut self) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self
+            .session
+            .as_mut()
+            .filter(|session| !session.commands().is_empty())
+        else {
             return;
         };
-        if session.commands().is_empty() {
-            return;
-        }
-        for args in session.drain_named_commands("postMessage") {
-            if let (Some(text), Some(target)) = (
-                args.first().and_then(Value::as_str),
-                args.get(1).and_then(Value::as_str),
-            ) {
+        for (_, args) in
+            session.drain_command_overloads(|name, arity| name == "postMessage" && arity == 2)
+        {
+            if let (Some(text), Some(target)) = (args[0].as_str(), args[1].as_str()) {
                 self.window.surface_messages.push(crate::SurfaceMessage {
                     target: target.to_owned(),
                     text: text.to_owned(),
@@ -1224,17 +1220,8 @@ where
         if did_reset && !self.plan.route_guards.is_empty() {
             self.broadcast_auth_fence_if_attached();
         }
-        #[cfg(not(exact_core_no_std))]
-        let issued_epoch = self.window.seen_auth_epoch;
-        #[cfg(exact_core_no_std)]
-        let issued_epoch = 0u64;
         for (url, target_id, reuse) in opened_windows {
-            self.window.intents.push(WindowIntent::Open {
-                url,
-                target_id,
-                reuse,
-                issued_epoch,
-            });
+            self.push_open_intent(url, target_id, reuse);
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         self.collect_dialog_commands();
@@ -1258,10 +1245,8 @@ where
         if !matches!(
             self.view.sites.site(session.core(), id),
             Some((Kind::Scroll, _))
-        ) {
-            return None;
-        }
-        if session.handler(id, exact_plan::EventKind::Scroll).is_some() {
+        ) || session.handler(id, exact_plan::EventKind::Scroll).is_some()
+        {
             return None;
         }
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
@@ -1349,17 +1334,12 @@ where
             return Verdict::AppRefused;
         }
         #[cfg(not(exact_core_no_std))]
-        {
-            match size {
-                Some(dim) => {
-                    self.host
-                        .image_intrinsics
-                        .insert(node, (id.generation, dim));
-                }
-                None => {
-                    self.host.image_intrinsics.remove(&node);
-                }
-            }
+        if let Some(dim) = size {
+            self.host
+                .image_intrinsics
+                .insert(node, (id.generation, dim));
+        } else {
+            self.host.image_intrinsics.remove(&node);
         }
         self.view.status.changed(false);
         Verdict::Accepted

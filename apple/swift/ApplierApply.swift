@@ -710,20 +710,6 @@ extension SessionView {
       syncAccess(view, id, n, snapshot, inert: inertValue)
       vectorAccessibilitySeed(view)
     }
-    #if VIEWPORT
-      let cover = viewportCover
-      #if SCROLL && NAV_CHROME
-        applyScrollInsets(
-          cover: cover, barChanges: insetBarChanges, positions: positions,
-          checkRoutes: checkScrollRoutes)
-      #elseif SCROLL
-        applyScrollInsets(cover: cover, barChanges: [], positions: positions)
-      #endif
-      #if SCROLL
-        for scroll in shortened { revealResizedEditor(scroll, in: self) }
-      #endif
-    #endif
-    writes.apply(to: views)
     #if NAV_CHROME
       let coverage =
         whole
@@ -773,6 +759,22 @@ extension SessionView {
     #else
       let titleCoverageChanged = false
     #endif
+    // Selecting the bar's scroll view can supply both native insets. Only
+    // add missing clearance after selection, then resolve explicit positions.
+    #if VIEWPORT
+      let cover = viewportCover
+      #if SCROLL && NAV_CHROME
+        applyScrollInsets(
+          cover: cover, barChanges: insetBarChanges, positions: positions,
+          checkRoutes: checkScrollRoutes)
+      #elseif SCROLL
+        applyScrollInsets(cover: cover, barChanges: [], positions: positions)
+      #endif
+      #if SCROLL
+        for scroll in shortened { revealResizedEditor(scroll, in: self) }
+      #endif
+    #endif
+    writes.apply(to: views)
     #if VIEWPORT
       applyViewportFit(cover: cover, revision: revision)
     #endif
