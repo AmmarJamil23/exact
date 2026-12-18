@@ -1123,7 +1123,23 @@ for (const [from, label, path, title] of [
   }));
 }
 
-for (const path of ['/', '/docs', '/docs/start-site', '/dev-components']) {
+test('landing page links thicken their underline without changing colour on hover', () => withPage({}, async page => {
+  await visit(page, '/');
+  const links = page.locator('#landing-header a[href], #landing-actions a[href]');
+  expect(await links.evaluateAll(items => items.map(a => a.pathname))).toEqual(['/docs', '/docs/agents', '/docs']);
+  const appearance = link => link.evaluate(a => {
+    const style = getComputedStyle(a);
+    return [style.color, style.textDecorationLine, style.textDecorationThickness];
+  });
+  for (const link of await links.all()) {
+    const [colour, line, thickness] = await appearance(link);
+    expect([line, thickness]).toEqual(['underline', '1px']);
+    await link.hover();
+    expect(await appearance(link)).toEqual([colour, 'underline', '2px']);
+  }
+}));
+
+for (const path of ['/docs', '/docs/start-site', '/dev-components']) {
   test(`no chrome link on ${path} takes the accent colour or an underline on hover`, () => withPage({}, async page => {
     await visit(page, path);
     const devtools = await page.context().newCDPSession(page);
