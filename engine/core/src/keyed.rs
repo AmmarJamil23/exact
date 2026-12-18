@@ -115,7 +115,6 @@ impl RowBinding {
 const ROW_HAS_TEST_ID: u8 = 1;
 const ROW_HAS_TEXT: u8 = 2;
 
-#[derive(Clone)]
 struct DeclaredRow {
     /// Stored as `Scalar::Utf8` so `KeyedRow::fields()` exposes `&[Scalar]` for `first()` callers.
     key: Scalar,
@@ -222,7 +221,7 @@ impl DeclaredRow {
 
 #[derive(Clone)]
 enum RowFields {
-    Declared(DeclaredRow),
+    Declared(Rc<DeclaredRow>),
     Generic(Rc<[Scalar]>),
 }
 
@@ -910,7 +909,7 @@ impl Turn<'_> {
                             .current_text(id)
                             .filter(|t| !t.with_str(str::is_empty))
                             .cloned();
-                        RowFields::Declared(DeclaredRow::from_fields(fields, text_handle)?)
+                        RowFields::Declared(Rc::new(DeclaredRow::from_fields(fields, text_handle)?))
                     } else {
                         RowFields::Generic(fields.into())
                     };
@@ -957,7 +956,7 @@ impl Turn<'_> {
                             .current_text(id)
                             .filter(|t| !t.with_str(str::is_empty))
                             .cloned();
-                        RowFields::Declared(DeclaredRow::from_fields(fields, text_handle)?)
+                        RowFields::Declared(Rc::new(DeclaredRow::from_fields(fields, text_handle)?))
                     } else {
                         RowFields::Generic(fields.into())
                     };
