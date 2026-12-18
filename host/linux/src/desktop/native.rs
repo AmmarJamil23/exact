@@ -219,6 +219,8 @@ pub(super) struct Native {
     #[cfg(feature = "commands")]
     pub select: Option<forms::Select>,
     #[cfg(feature = "commands")]
+    picker: Option<forms::picker::Field>,
+    #[cfg(feature = "commands")]
     markdown: Option<markdown::Editor>,
     #[cfg(feature = "reader-trial")]
     reader: Option<reader::Mount>,
@@ -823,6 +825,11 @@ impl Native {
         #[cfg(feature = "reader-trial")]
         let reader = (c.kind == Kind::WebView).then(|| reader::Mount::new(tx.clone()));
         #[cfg(feature = "commands")]
+        let picker = c
+            .picker
+            .as_ref()
+            .map(|_| forms::picker::Field::new(target, tx.clone()));
+        #[cfg(feature = "commands")]
         let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
         #[cfg(feature = "providers")]
         let mut child = None;
@@ -850,6 +857,8 @@ impl Native {
                 child = Some(mount);
                 widget
             }
+            #[cfg(feature = "commands")]
+            Kind::Date | Kind::Time => picker.as_ref().unwrap().button.clone().upcast(),
             #[cfg(feature = "commands")]
             Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
             #[cfg(feature = "commands")]
@@ -1000,6 +1009,8 @@ impl Native {
             reader,
             #[cfg(feature = "commands")]
             select,
+            #[cfg(feature = "commands")]
+            picker,
             #[cfg(feature = "commands")]
             markdown: None,
             handle: c
@@ -1227,6 +1238,11 @@ impl Native {
             } else {
                 w.remove_css_class(class)
             }
+        }
+        #[cfg(feature = "commands")]
+        if let (Some(picker), Some(field)) = (&self.picker, &c.picker) {
+            picker.update(c, field);
+            return;
         }
         #[cfg(feature = "commands")]
         if let Some(form) = c.form.as_deref() {

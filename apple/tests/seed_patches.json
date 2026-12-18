@@ -609,8 +609,8 @@
         "skips-descendants"
       ],
       "infrastructure": false,
-      "find": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n",
-      "replace": "    where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n      if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n"
+      "find": "      where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n",
+      "replace": "      where frameSet.contains(id) || orderSet.contains(id) || tailSet.contains(id) {\n        if seeded(\"skips-descendants\") && !touched.contains(id) { continue }\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -618,8 +618,8 @@
         "skips-sibling-outlet-order"
       ],
       "infrastructure": false,
-      "find": "      #if NAVIGATION && NATIVE_HINTS\n        if !whole && (orderSet.contains(id) || tailSet.contains(id)),\n          let outlet = navigation[id]?.view, let parent = outlet.superview\n",
-      "replace": "      #if NAVIGATION && NATIVE_HINTS\n        if !whole && (orderSet.contains(id) || tailSet.contains(id))\n          && !seeded(\"skips-sibling-outlet-order\"),\n          let outlet = navigation[id]?.view, let parent = outlet.superview\n"
+      "find": "        #if NAVIGATION && NATIVE_HINTS\n          if !whole && (orderSet.contains(id) || tailSet.contains(id)),\n            let outlet = navigation[id]?.view, let parent = outlet.superview\n",
+      "replace": "        #if NAVIGATION && NATIVE_HINTS\n          if !whole && (orderSet.contains(id) || tailSet.contains(id))\n            && !seeded(\"skips-sibling-outlet-order\"),\n            let outlet = navigation[id]?.view, let parent = outlet.superview\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -669,7 +669,7 @@
       "replace": "          if view.isUserInteractionEnabled != fieldOn { view.isUserInteractionEnabled = fieldOn }\n        }\n      #endif\n      #if BUTTON\n        if seeded(\"button-keeps-enabled-face\"), let c = view as? UIButton { c.isEnabled = true }\n      #endif\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "Applier.swift",
       "seeds": [
         "keeps-scroll-extent",
         "stops-scroll-at-view"
@@ -679,7 +679,7 @@
       "replace": "        if seeded(\"keeps-scroll-extent\") || seeded(\"stops-scroll-at-view\") { continue }\n        let old = scroll.contentSize\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "Applier.swift",
       "seeds": [
         "keeps-scroll-extent",
         "stops-scroll-at-view"

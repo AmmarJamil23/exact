@@ -171,7 +171,7 @@ fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
                 {
                     commands |= matches!(
                         plan.str(exact_plan::StrId(id)),
-                        "select" | "checkbox" | "switch" | "range"
+                        "select" | "checkbox" | "switch" | "range" | "date" | "time"
                     );
                 }
             }
@@ -819,7 +819,16 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
         if kind == NodeType::Control
             && !matches!(
                 control,
-                Some("button" | "progress" | "select" | "checkbox" | "switch" | "range")
+                Some(
+                    "button"
+                        | "progress"
+                        | "select"
+                        | "checkbox"
+                        | "switch"
+                        | "range"
+                        | "date"
+                        | "time"
+                )
             )
         {
             return Err("unsupported Linux control type".into());

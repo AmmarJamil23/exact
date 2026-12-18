@@ -806,11 +806,20 @@ stands, the ordinary renderer can take the group in place order. Skip
 collecting identities and looking up their positions. Local writes,
 nested changes and window hooks keep their usual selection and release
 order. Without prior frames or input sites, the renderer also skips
-building their removal prefixes. Fields still retire by slot. A group
-of four text rows visits zero reader identities on a shared edit and
-two on an edit read by two occurrences. Both edits build zero removal
-prefixes and give every slot its expected text
+building their removal prefixes. Fields still retire by slot.
+
+With the item and key fixed, a render that keeps the same reads and
+byte charge and has no nested regions before or after can keep the
+occurrence record. Its nodes still publish. In a group of four text
+rows, the shared edit visits zero reader identities. A partial edit
+visits two, then one after a branch stops reading the changed cell.
+A row with unchanged reads and charge keeps its slot storage while
+another row adds a digit to the group charge. Replacing an item under
+the same key updates the item used on the next shared edit
 (`stationary_text_visits_identities_only_for_partial_updates`).
+Nested regions can switch readers even at the same charge, so a render
+that replaces one rebuilds the occurrence record
+(`stationary_row_switches_its_nested_readers_at_equal_charge`).
 
 When every occurrence reads a changed cell and membership stays fixed, a
 stateless row of one style-only leaf may retain its slot and field values.

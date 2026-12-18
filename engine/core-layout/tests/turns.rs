@@ -598,9 +598,10 @@ fn a_long_ascii_run_keeps_one_grapheme_table() {
                 .sum::<usize>(),
             scalars
         );
-        // Breaks are stored directly. Only grapheme offsets and, on 64-bit
-        // hosts, the advance prefix allocate a table of this size.
-        let expected = 1 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
+        // Plain ASCII needs one grapheme table and no line-break projection.
+        // The advance prefix (f64) matches its size on 64-bit hosts. Both
+        // trim tables (u32) match it on 32-bit hosts.
+        let expected = if usize::BITS == 64 { 2 } else { 3 };
         assert_eq!(tables, expected, "{bytes}-byte allocations");
         println!(
             "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",

@@ -945,11 +945,11 @@ by U+200B, median time fell from 15.88 to 9.49 ms. These times
 exclude keyboard hardware and display refresh.
 
 Allow one [worker request](../host/windows/editor/src/tsf/prepare.rs)
-per field. Pass only text and DirectWrite formatting. [Invalidate the
+per field. Pass text, DirectWrite formatting and any Markdown brushes. [Invalidate the
 field](https://learn.microsoft.com/en-us/windows/win32/gdi/invalidating-and-validating-the-update-region)
 on completion. Before scheduling more work, accept a completed layout
-across revisions only for identical text, wrap width, DPI and font
-generation. An unwrapped input has no wrap width. Recompute offsets
+across revisions only for identical text, decorations, wrap width,
+DPI and font generation. An unwrapped input has no wrap width. Recompute offsets
 and placement from the live document and selection.
 
 For deferred text, share an immutable rope slice of the paragraph
@@ -2116,6 +2116,44 @@ dismissal against the picker window itself.
   code and links with DirectWrite on the software target. Links stay inert.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
+  - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
+    and length thresholds as plain fields. Parse styles on the window
+    thread. For each decorated range create a brush on the software
+    target. In a Markdown build, interactive fields use a
+    [multithreaded factory](https://learn.microsoft.com/en-us/windows/win32/direct2d/multi-threaded-direct2d-apps)
+    for this target. The worker can then attach the brushes and font
+    styles before measuring. Only the window draws or changes colors.
+    Attaching the brushes after measurement made DirectWrite measure
+    the same paragraph again on the window thread.
+  - Match both text and every decoration before accepting a layout.
+    An edit above the paragraph can turn emphasis into code without
+    changing a single letter in it. [Open a fence](../host/windows/form/tests/desktop/device.rs)
+    after submitting the paragraph. Compare the first accepted
+    paint, caret, selection and visible ranges with fresh layout at
+    96, 120, 144 and 192 DPI. Repeat after Undo and Redo.
+  - In the [mounted editor](../host/windows/form/tests/desktop/services.rs)
+    paste a paragraph and immediately type W and X. Read the new
+    source through UI Automation while geometry is unavailable.
+    Check the final caret through Undo and Redo.
+  - For timing, let the paste finish before typing W and X.
+    Measure from delivery of W through the return from X and through
+    the local GDI flush. Run four pairs of optimized builds on
+    Windows 11 x64. Reverse order for the middle two pairs.
+    Start each paragraph with a digit and a space, and end it with
+    bold, italic and struck text followed by an emoji. Discard one
+    warmup and keep eight trials per sample and build in each pair.
+
+    | Repeated text | Copies | Dispatch on window, ms | Dispatch with worker, ms | Flush on window, ms | Flush with worker, ms |
+    |---|---:|---:|---:|---:|---:|
+    | `Latin עברית كتب ` | 4,096 | 183.81 | 1.62 | 183.83 | 95.69 |
+    | `Walking through the park with friends. ` | 1,680 | 19.20 | 1.24 | 19.21 | 11.52 |
+    | `**Bold** and *italic*, ~~gone~~. ` | 240 | 21.81 | 1.11 | 21.82 | 12.66 |
+
+    These are medians over 32 trials on build 26300. Both intervals
+    improved in every pair. The mixed paragraph still took 98.63 ms
+    at p95 through flush. Keyboard hardware and presentation are
+    outside both intervals.
+
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
     after each empty line outside fenced code. Record the shared
     parser's fence lines and the code lines between them, including

@@ -19,7 +19,7 @@ enum Place {
     Read,
     /// Called by a solver inside the job's own poll, and by nothing between two.
     Within,
-    /// Made by a caller before there is a job, or for a check of its own.
+    /// Used to configure a job before it runs, or for a separate check.
     Outside,
 }
 use Place::*;
@@ -68,11 +68,11 @@ const PLACES: &[(&str, Place, &[&str])] = &[
         &[
             "arena",
             "tree",
+            "with_lines",
+            "published_child",
             "accepted_root",
             "accepted_fragment",
             "accepted_child_layout",
-            "published_child",
-            "with_lines",
             "consecutive_cancellations",
             "queued_writes",
             "paint_order",
@@ -202,6 +202,11 @@ const PLACES: &[(&str, Place, &[&str])] = &[
     ("LayoutDriver", Operation, &["unmount"]),
     (
         "LayoutDriver",
+        Outside,
+        &["set_text_source", "set_native_button_sizing"],
+    ),
+    (
+        "LayoutDriver",
         Read,
         &[
             "view_regions",
@@ -212,32 +217,24 @@ const PLACES: &[(&str, Place, &[&str])] = &[
     ),
     (
         "LayoutDriver",
-        Outside,
-        &[
-            "set_text_source",
-            "set_native_button_sizing",
-            "tight_text_width",
-        ],
-    ),
-    (
-        "LayoutDriver",
         Part,
         &[
             "begin",
             "mount",
             "place_before",
             "set_style",
+            "set_text",
+            "set_text_runs",
             "set_and_retain_style",
             "set_markdown",
-            "set_button_symbol",
             "set_text_reservation",
+            "set_button_symbol",
             "set_root_font",
             "set_owner",
             "set_view_regions",
-            "set_env_revision",
             "remeasure_text",
-            "set_text",
-            "set_text_runs",
+            "tight_text_width",
+            "set_env_revision",
             "set_kind",
             "set_intrinsic_size",
             "set_table_span",

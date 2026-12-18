@@ -560,33 +560,41 @@ component App:
 #[test]
 fn stationary_text_visits_identities_only_for_partial_updates() {
     let source = r#"component App
+  state items = [9, 11, 2, 0]
   state shared = 0
   state side = 0
   action bump
     shared = shared + 1
   action partial
     side = side + 1
+  action replace
+    items = [9, 19, 2, 0]
   view
     column
-      for i in [9, 11, 2, 0] key=i
-        text (shared + i + (i < 3 ? side : 0)).toString()
+      for i in items key=(i % 8)
+        text (shared + i + (i + shared < 4 ? side : 0)).toString()
 "#;
     let p = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
     let mut session = crate::boot(&p, 1, Default::default()).unwrap();
-    let visits = |s: &mut crate::Session| {
-        let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
-        let rows = super::super::kept(region.rows.as_mut().unwrap().1.as_mut());
-        assert_eq!(rows.replaced, 0);
-        rows.readers.visited()
-    };
+    let rows = installed_rows(&session).0;
+    assert_eq!(rows.replaced, 0);
+    let initial = rows.bytes;
+    let slots = rows.kept[3].slots.as_ptr();
     for (action, n, labels) in [
         (0, 0, ["10", "12", "3", "1"]),
         (1, 2, ["10", "12", "4", "2"]),
-        (0, 0, ["11", "13", "5", "3"]),
+        (0, 0, ["11", "13", "4", "3"]),
+        (1, 1, ["11", "13", "4", "4"]),
+        (2, 0, ["11", "21", "4", "4"]),
+        (0, 0, ["12", "22", "5", "5"]),
     ] {
-        let before = visits(&mut session);
+        let before = installed_rows(&session).0.readers.visited();
         session.action(ActionsId(action), &[]).unwrap();
-        assert_eq!(visits(&mut session) - before, n);
+        let rows = installed_rows(&session).0;
+        assert_eq!(rows.readers.visited() - before, n);
+        assert_eq!(rows.replaced, usize::from(action == 2));
+        assert_eq!(rows.bytes, initial + 1);
+        assert_eq!(rows.kept[3].slots.as_ptr(), slots);
         for (index, expected) in labels.into_iter().enumerate() {
             assert_eq!(
                 session.reader().node_at(index as u32 + 1).unwrap().text,
@@ -702,5 +710,41 @@ component Leaf(id: string):
         } else {
             assert!(s.target("a:1").is_none());
         }
+    }
+}
+
+#[test]
+fn stationary_row_switches_its_nested_readers_at_equal_charge() {
+    let source = r#"component App
+  state swap = false
+  state right = 1
+  state left = 0
+  action switchSide
+    swap = !swap
+  action bump
+    right = right + 1
+  view
+    column
+      for i in [1] key=i
+        column
+          if swap
+            column
+              for j in [2] key=j
+                text (i + j + right).toString()
+          else
+            column
+              for j in [2] key=j
+                text (i + j + left).toString()
+"#;
+    let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
+    let initial = installed_rows(&s).0.bytes;
+    for (action, expected) in [(0, "4"), (1, "5"), (0, "3")] {
+        s.action(ActionsId(action), &[]).unwrap();
+        let rows = installed_rows(&s).0;
+        assert_eq!(rows.bytes, initial);
+        assert_eq!(rows.nested_placed(), 1);
+        let label = rows.kept[0].nested[0].rows.kept[0].slots[0];
+        assert_eq!(s.reader().get(label).unwrap().text, expected);
     }
 }

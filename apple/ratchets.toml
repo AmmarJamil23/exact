@@ -25,7 +25,8 @@ applier_lines = 18500
 # One step covers per-visit bar settings and the applier changes above.
 # One step covers mounted controller and window geometry, adjusted insets and retained scroll placement.
 # One step covers sorted sheet detents and bar refresh settling exclusions.
-swift_lines = 26000
+# One step covers foldable posture spring coordination, paint layer handoffs and target reconciliation (LLP 1245.000).
+swift_lines = 26500
 
 [device.hello]
 owed = 3781968

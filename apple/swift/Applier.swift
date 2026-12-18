@@ -834,6 +834,53 @@ final class SessionView: UIView {
     else { return }
     parent.insertSublayer(layer, below: upper)
   }
+  #if SCROLL || NOTES
+    func preGrowScrollExtents<S: Sequence>(
+      _ extents: S, frameSet: Set<UInt32>, scrolls: inout Set<UInt32>,
+      resize: (UIScrollView, UInt32, CGSize) -> Void
+    ) where S.Element == ExactSceneScrollExtent {
+      for extent in extents {
+        let id = extent.node
+        scrolls.insert(id)
+        // Grow before UIKit clamps to the new frame and shrink after the frame fits.
+        guard frameSet.contains(id), let scroll = views[id] as? UIScrollView,
+          !(scroll is UITextView), scroll.contentSize != .zero
+        else { continue }
+        let old = scroll.contentSize
+        let size = CGSize(
+          width: max(old.width, CGFloat(extent.width)),
+          height: max(old.height, CGFloat(extent.height)))
+        resize(scroll, id, size)
+      }
+    }
+    func syncScrollExtents<S: Sequence>(
+      _ scrolls: inout Set<UInt32>, removals: S, snapshot: Snapshot,
+      resize: (UIScrollView, UInt32, CGSize) -> Void
+    ) where S.Element == ExactSceneRemoval {
+      for removal in removals where removal.table == SceneTable.scrollextent.rawValue {
+        scrolls.insert(UInt32(truncatingIfNeeded: removal.key))
+      }
+      for id in scrolls {
+        if let scroll = views[id] as? UIScrollView, !(scroll is UITextView) {
+          let scrollRow: ExactSceneScrollExtent? = snapshot.row(id, .scrollextent)
+          #if REPORTS
+            (scroll as? ReportingScroll)?.reportAxis = scrollRow?.report_axis ?? 0
+          #endif
+          let dismissal =
+            UIScrollView.KeyboardDismissMode(
+              rawValue: Int(scrollRow?.keyboard_dismissal ?? 0)) ?? .none
+          if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
+          let size = snapshot.scrollExtent(id)
+          resize(scroll, id, size)
+          #if APPEARANCE
+            if let sceneScroll = scroll as? SceneScroll {
+              sceneScroll.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
+            }
+          #endif
+        }
+      }
+    }
+  #endif
 }
 @inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
