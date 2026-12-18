@@ -20,10 +20,12 @@ fn text_range(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
                 Some(v) => Some(v.as_str()?),
                 None => None,
             };
-            if replacement.is_some() && a > b {
+            // Web IDL converts unsigned long arguments before HTML checks range order.
+            let [start, end] = [*a, *b].map(|n| n.trunc().rem_euclid(4_294_967_296.0) as u32);
+            if replacement.is_some() && start > end {
                 return None;
             }
-            (Some([*a as u32, *b as u32]), option)
+            (Some([start, end]), option)
         }
         _ => return None,
     };

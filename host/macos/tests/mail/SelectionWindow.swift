@@ -18,6 +18,33 @@ extension ExactMacAppDelegate {
       }
     }
     func press(_ id: String) { precondition(host.performAccessiblePress(find(id)!)) }
+    func command(
+      _ name: String, _ range: NSRange, _ replacement: String, _ mode: UInt32,
+      generation: UInt32? = nil
+    ) {
+      let scene = host.snapshot!
+      let id = find(name)!
+      let revision = scene.header.revision
+      var words: [(UInt32, UInt32)] = [
+        (62, id), (63, generation ?? scene.node(id)!.generation),
+        (64, UInt32(truncatingIfNeeded: revision)),
+        (65, UInt32(revision >> 32)), (66, UInt32(range.location)), (67, UInt32(NSMaxRange(range))),
+      ]
+      words += replacement.unicodeScalars.map { (68, $0.value) }
+      words.append((69, mode))
+      host.applyMacHostCommands(words)
+    }
+    func flushSelection() {
+      var sampled = false
+      DispatchQueue.main.async { sampled = true }
+      until("selection sample") { sampled }
+    }
+    func inspect(_ expected: String) {
+      flushSelection()
+      press("inspect")
+      until("range visibility \(expected)") { text("visible") == expected }
+      flushSelection()
+    }
     until("mount") { find("draft") != nil }
     window.layoutIfNeeded()
     let field = host.views[find("line")!] as! SceneTextField
@@ -31,28 +58,39 @@ extension ExactMacAppDelegate {
       field.activeEditor?.selectedRange() == wave && text("result") == "backward"
         && text("selected") == "a🌊!"
     }
+    let outer = host.views[find("outer")!] as! NSScrollView
+    inspect("yes")
+    outer.contentView.scroll(to: NSPoint(x: 0, y: 80))
+    inspect("no")
+    outer.contentView.scroll(to: .zero)
+    inspect("yes")
     press("mask")
     until("unfocused password") { secure.stringValue == "ax" }
     precondition(field.activeEditor?.selectedRange() == wave)
+    let note = host.views[find("note")!] as! SceneTextField
+    precondition(window.makeFirstResponder(note))
+    command("note", NSRange(location: 1, length: 1), "K\r\n", 4)
+    precondition(note.activeEditor?.selectedRange() == NSRange(location: 1, length: 1))
+    precondition(note.draftText == "aKcde" && note.lastAuthoredValue == "abcde")
+    precondition(text("visits") == "")
     precondition(window.makeFirstResponder(area))
+    until("commit before blur") { text("visits") == "CB" && text("note") == "aKcde" }
+    precondition(window.makeFirstResponder(note))
+    precondition(window.makeFirstResponder(area))
+    until("no second commit") { text("visits") == "CBB" }
     press("replace")
     until("replacement") {
       area.string == "aoéz" && area.editorUndo.canUndo && text("draft") == "aoéz"
     }
-    precondition(area.selectedRange() == NSRange(location: 1, length: 1))
+    precondition(area.selectedRange() == NSRange(location: 0, length: 1))
+    until("selection after echo") { text("reported") == "aoéz" }
     area.undo(nil)
     until("undo") { area.string == "a🌊éz" && text("draft") == "a🌊éz" }
     area.setMarkedText("あ", selectedRange: NSRange(location: 1, length: 0), replacementRange: wave)
     let composing = area.string
     let marked = area.markedRange()
-    guard let scene = host.snapshot, let id = find("draft"), let node = scene.node(id),
-      area.hasMarkedText()
-    else { fatalError("missing composition") }
-    let revision = scene.header.revision
-    host.applyMacHostCommands([
-      (62, id), (63, node.generation), (64, UInt32(truncatingIfNeeded: revision)),
-      (65, UInt32(revision >> 32)), (66, 0), (67, 1), (68, 120), (69, 4),
-    ])
+    precondition(area.hasMarkedText())
+    command("draft", NSRange(location: 0, length: 1), "x", 4)
     precondition(area.hasMarkedText() && area.string == composing && area.markedRange() == marked)
     area.insertText("🌊", replacementRange: marked)
     precondition(area.string == "a🌊éz")
@@ -67,6 +105,26 @@ extension ExactMacAppDelegate {
     press("toggle")
     until("reused") { find("draft") != nil }
     let next = (host.views[find("draft")!] as! SceneTextAreaScroll).textArea
+    let wrongGeneration = host.snapshot!.node(find("draft")!)!.generation &+ 1
+    command("draft", wave, "stale", 4, generation: wrongGeneration)
+    precondition(next.string == "a🌊éz")
     precondition(next !== area && next.selectedRange().length == 0 && !next.editorUndo.canUndo)
+    let rich = (host.views[find("rich")!] as! SceneTextAreaScroll).textArea
+    precondition(window.makeFirstResponder(rich) && rich.string == "🌊\u{fffc}xy")
+    let source = rich.editSource
+    let end = source.utf16.count - 2
+    command("rich", NSRange(location: 2, length: end - 2), "", 2)
+    until("source selection") { text("imageSelection") == "2:\(end):\(source)" }
+    precondition(rich.selectedRange() == NSRange(location: 2, length: 1))
+    command("rich", NSRange(location: end, length: 1), "\r\nK", 4)
+    until("source replacement") {
+      text("imageEdit") == "\(end):\(end + 2)" && text("rich") == source.dropLast(2) + "\nKy"
+    }
+    precondition(
+      rich.string == "🌊\u{fffc}\nKy" && rich.selectedRange() == NSRange(location: 3, length: 2))
+    precondition(rich.editorUndo.canUndo, "missing attachment history")
+    rich.undo(nil)
+    precondition(rich.editSource == source, "attachment editor undo")
+    until("attachment undo") { rich.editSource == source && text("rich") == source }
   }
 }

@@ -298,6 +298,7 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
 fn selection_only_accepts_the_current_editor_and_measured_range() {
     use super::*;
     use crate::failure_tests::{Host, Op};
+    use HostCommand::{RemoveAllRanges, TextRange};
     let plan = contract::compile(
         r#"component App:
   state width = 0
@@ -306,6 +307,9 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
   action select:
     setSelectionRange("draft", 1, 3, "backward")
     setRangeText("draft", "é", 1, 3, "select")
+    setRangeText("draft", "", -1, 2)
+    setSelectionRange("draft", -1, 2)
+    setRangeText("draft", "x", 4294967297.9, 4294967299)
     removeAllRanges()
   view:
     column:
@@ -327,7 +331,7 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
     host.apply(&Op::Press("select"));
     let _ = host.apply(&Op::Take);
     let cmds = host.engine.take_host_commands();
-    let [HostCommand::TextRange(n, a), HostCommand::TextRange(_, b), HostCommand::RemoveAllRanges] =
+    let [TextRange(n, a), TextRange(_, b), TextRange(_, selection), TextRange(_, replacement), RemoveAllRanges] =
         &cmds[..]
     else {
         panic!("unexpected command order {cmds:?}");
@@ -338,6 +342,8 @@ fn selection_only_accepts_the_current_editor_and_measured_range() {
     assert_eq!(a.generation, target.generation);
     assert_eq!(a.revision, target.revision);
     assert_eq!(b.replacement.as_deref(), Some("é"));
+    assert_eq!(selection.offsets, Some([u32::MAX, 2]));
+    assert_eq!(replacement.offsets, Some([1, 3]));
     let send = |host: &mut Host, target, request| {
         let event = Event::Native {
             target,
@@ -385,6 +391,7 @@ fn selection_replacement_publishes_the_final_input_once() {
   action edit(value: string, e: InputEvent):
     if e.inputType == "insertReplacementText" && e.selectionStart == 1 && e.selectionEnd == 3:
       count = count + 1
+    if value == e.value:
       draft = value
   view:
     textarea id="draft" testId="draft" value=draft aria-label="Draft" input=edit
@@ -425,6 +432,17 @@ fn selection_replacement_publishes_the_final_input_once() {
     assert_eq!(
         session.slot(exact_plan::SlotsId(1)),
         Some(&exact_plan::Value::str("a🌊"))
+    );
+    // TextKit reports undo through the ordinary text path to the same input handler.
+    host.apply(&Op::Present);
+    assert_eq!(
+        host.apply(&Op::Type("draft", "".into())),
+        "(Queued, Accepted)"
+    );
+    let session = host.engine.session.as_ref().unwrap();
+    assert_eq!(
+        session.slot(exact_plan::SlotsId(1)),
+        Some(&exact_plan::Value::str(""))
     );
 }
 

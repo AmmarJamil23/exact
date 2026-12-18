@@ -270,6 +270,9 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
     let program = format!(
         r#"import AppKit
 func macViewIsDark(_ view: NSView) -> Bool {{ false }}
+struct MacFieldSelection {{
+  func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {{}}
+}}
 final class SessionView {{
   var changes: [String] = []
   let isDarkAppearance = false

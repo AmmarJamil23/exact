@@ -238,9 +238,11 @@ where
             if finish.is_some() {
                 return true;
             }
+            let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                || cfg!(exact_host_appkit)
+                    && matches!(kind, E::SelectionChange | E::RangeReplacement);
             let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
-                || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                    && node.kind == Kind::Field as u32;
+                || field_event && node.kind == Kind::Field as u32;
             let refused = &self.receiver.refused;
             node.flags & exact_scene::flag::DISABLED == 0
                 && (node.kind != Kind::NativeView as u32
@@ -380,7 +382,7 @@ where
                 Verdict::Accepted
             }
             Event::Press { node } | Event::Text { node, .. } | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Input, Press};
+                use exact_plan::EventKind::{Change, Input, Press};
                 let Some(id) = self.view.numbers.resolve(&session.reader(), *node) else {
                     return Verdict::CommitRefused;
                 };
@@ -404,10 +406,9 @@ where
                     }
                     #[cfg(any(not(exact_core_product), exact_date_input))]
                     let session = self.session.as_ref().expect("mounted target");
-                    let has_input = session.handler(id, Input).is_some();
-                    let has_change = session.handler(id, exact_plan::EventKind::Change).is_some();
-                    let kind = if !has_input && has_change {
-                        exact_plan::EventKind::Change
+                    let input = session.handler_row(id, Input);
+                    let kind = if input.is_none() && session.handler(id, Change).is_some() {
+                        Change
                     } else {
                         Input
                     };
@@ -417,21 +418,28 @@ where
                         not(exact_core_product)
                     ))]
                     let kind = self.authored_kind(id, kind);
-                    let value = if crate::carried::control_type_of(
-                        &self.plan,
-                        &self.view.sites,
-                        session,
-                        id,
-                    )
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("range"))
+                    let control =
+                        crate::carried::control_type_of(&self.plan, &self.view.sites, session, id);
+                    let value = if control
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case("range"))
                     {
                         match text.trim().parse::<f64>() {
                             Ok(n) if n.is_finite() => Value::Number(n),
                             _ => return Verdict::CommitRefused,
                         }
                     } else {
-                        Value::str(text)
+                        let value = Value::str(text);
+                        #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+                        if input
+                            .is_some_and(|h| self.plan.action(h.action).params.len > h.args.len + 1)
+                        {
+                            // Plain text edits such as undo carry no selection or replacement data.
+                            let record =
+                                selection::field_input(value.clone(), [0, 0], "none", None);
+                            return self.deliver_control_event(id, kind, value, record, writes);
+                        }
+                        value
                     };
                     (kind, Some(value))
                 } else {

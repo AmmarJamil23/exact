@@ -1,9 +1,26 @@
 import AppKit
 
+@MainActor protocol MacSelectionSource {
+  func sourceSelection(_ range: NSRange) -> (String, NSRange)
+}
+
 @MainActor final class MacSelections {
   weak var active: MacSelectionWatch?
   var revision: UInt64 = 0
 
+  @discardableResult func post(
+    _ host: SessionView, _ scene: Snapshot, _ node: ExactSceneNode, _ event: SceneNativeEvent,
+    _ record: String
+  ) -> Bool {
+    guard !host.retired, host.snapshot === scene, let session = host.session else { return false }
+    let target = ExactSceneTarget(
+      revision: scene.header.revision, node: node.node, generation: node.generation)
+    revision += 1
+    guard postAppNativeEventWithRequest(session, target, event.rawValue, revision, record, scene)
+    else { return false }
+    host.take()
+    return true
+  }
 }
 
 @MainActor func refreshAppSelection(_ host: SessionView) {
@@ -53,9 +70,18 @@ import AppKit
       object: editor)
     center.addObserver(
       self, selector: #selector(ended), name: NSText.didEndEditingNotification, object: editor)
-    if macMeasuresRanges, let clip = editor.superview as? NSClipView {
-      center.addObserver(
-        self, selector: #selector(refresh), name: NSView.boundsDidChangeNotification, object: clip)
+  }
+
+  private func observeClips(_ editor: NSTextView?) {
+    guard macMeasuresRanges else { return }
+    let center = NotificationCenter.default
+    let name = NSView.boundsDidChangeNotification
+    center.removeObserver(self, name: name, object: nil)
+    guard let editor else { return }
+    let ancestors = sequence(first: editor as NSView, next: { $0.superview })
+    for case let clip as NSClipView in ancestors {
+      clip.postsBoundsChangedNotifications = true
+      center.addObserver(self, selector: #selector(refresh), name: name, object: clip)
     }
   }
 
@@ -78,6 +104,7 @@ import AppKit
   }
 
   @objc private func ended() {
+    observeClips(nil)
     if host?.selections.active === self { refresh() }
   }
 
@@ -89,10 +116,7 @@ import AppKit
       return
     }
     let range = editor.selectedRange()
-    if saved != range { direction = "none" }
-    saved = range
-    if last != range { changed = true }
-    refresh()
+    selected(range, direction: saved == range ? direction : "none")
   }
 
   func selected(_ range: NSRange, direction: String) {
@@ -103,31 +127,16 @@ import AppKit
   }
 
   @objc func refresh() {
-    guard !scheduled, let host, let scene = host.snapshot else { return }
+    guard !scheduled else { return }
     scheduled = true
-    let target = ExactSceneTarget(revision: scene.header.revision, node: id, generation: generation)
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.scheduled = false
-      guard self.id == target.node, self.generation == target.generation else {
-        if self.changed { self.refresh() }
-        return
-      }
-      self.send(target)
-    }
+    DispatchQueue.main.async { [weak self] in self?.send() }
   }
 
-  private func send(_ target: ExactSceneTarget) {
-    guard current, let host, let session = host.session, let scene = host.snapshot,
+  private func send() {
+    scheduled = false
+    guard current, let host, let scene = host.snapshot,
       let owner, let node = scene.node(id), host.acceptsMacEditor(node, scene)
-    else { return }
-    // A controlled echo can advance the scene before the notification runs.
-    // Take a new sample of the mounted editor in that case.
-    guard target.revision == scene.header.revision else {
-      changed = false
-      if macMeasuresRanges { refresh() }
-      return
-    }
+    else { return observeClips(nil) }
     let active = editor != nil && editor?.window?.firstResponder === editor
     let secure = owner is NSSecureTextField
     let marked = editor?.hasMarkedText() == true
@@ -135,30 +144,38 @@ import AppKit
     let range = editor?.selectedRange() ?? saved ?? NSRange()
     guard range.location != NSNotFound, NSMaxRange(range) <= value.utf16.count else { return }
     let notify = changed && !marked
+    let (source, offsets) =
+      (editor as? MacSelectionSource)?.sourceSelection(range) ?? (value, range)
+    // The worker can have published the controlled echo before AppKit takes it.
+    if notify, macCoreOffMain, node.flags & SceneFlag.fieldInput != 0, !macEditsSettled(host),
+      !source.utf8.elementsEqual(scene.text(id).utf8), host.sessionError().isEmpty
+    {
+      scheduled = true
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in
+        self?.send()
+      }
+      return
+    }
     changed = false
     if !notify && !macMeasuresRanges { return }
+    let measured = !secure && (active || paragraph && range.length > 0)
+    observeClips(measured ? editor : nil)
     if active { host.selections.active = self }
     if notify { last = range }
     var record =
-      "\(range.location) \(NSMaxRange(range)) \(direction) \(notify ? "change" : "measure")"
-    if !secure, !marked, let editor, active || paragraph && range.length > 0 {
+      "\(offsets.location) \(NSMaxRange(offsets)) \(direction) \(notify ? "change" : "measure")"
+    if !marked, let editor, measured {
       for rect in bounds(editor, range, host) {
         record += " \(rect.minX) \(rect.minY) \(rect.width) \(rect.height)"
       }
     }
     record += "\n"
     if !secure && !marked {
-      record += paragraph ? (value as NSString).substring(with: range) : value
+      record += paragraph ? (value as NSString).substring(with: range) : source
     } else if marked {
       record = "0 0 none measure\n"
     }
-    host.selections.revision += 1
-    if postAppNativeEventWithRequest(
-      session, target, SceneNativeEvent.selectionchange.rawValue, host.selections.revision, record,
-      scene)
-    {
-      host.take()
-    }
+    host.selections.post(host, scene, node, .selectionchange, record)
   }
 
   private func bounds(_ editor: NSTextView, _ range: NSRange, _ host: SessionView) -> [NSRect] {

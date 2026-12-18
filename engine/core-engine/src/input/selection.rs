@@ -65,25 +65,11 @@ impl<'a> Selection<'a> {
     }
 
     fn payload(&self, field: bool, replacement: Option<&str>) -> Value {
-        let [start, end] = self.offsets.map(|v| Value::Number(v.into()));
         let text = Value::str(self.text);
         if field {
-            Value::record(vec![
-                text,
-                Value::Bool(false),
-                start,
-                end,
-                Value::str(self.direction),
-                Value::str(if replacement.is_some() {
-                    "insertReplacementText"
-                } else {
-                    ""
-                }),
-                Value::Option(replacement.map(|data| Value::str(data).into())),
-                Value::Bool(false),
-                Value::Bool(false),
-            ])
+            field_input(text, self.offsets, self.direction, replacement)
         } else {
+            let [start, end] = self.offsets.map(|v| Value::Number(v.into()));
             let rects = self
                 .rects
                 .iter()
@@ -93,6 +79,31 @@ impl<'a> Selection<'a> {
             Value::record(vec![text, start, end, Value::list(rects)])
         }
     }
+}
+
+pub(super) fn field_input(
+    text: Value,
+    offsets: [u32; 2],
+    direction: &str,
+    replacement: Option<&str>,
+) -> Value {
+    let [start, end] = offsets.map(|v| Value::Number(v.into()));
+    let kind = if replacement.is_some() {
+        "insertReplacementText"
+    } else {
+        ""
+    };
+    Value::record(vec![
+        text,
+        Value::Bool(false),
+        start,
+        end,
+        Value::str(direction),
+        Value::str(kind),
+        Value::Option(replacement.map(|data| Value::str(data).into())),
+        Value::Bool(false),
+        Value::Bool(false),
+    ])
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
