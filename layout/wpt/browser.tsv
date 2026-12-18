@@ -63,6 +63,8 @@ css/css-align/abspos/stretch-intrinsic-size-htb-htb.html	pass	12	1
 css/css-align/abspos/stretch-intrinsic-size-htb-vrl.html	pass	12	1
 css/css-align/abspos/stretch-intrinsic-size-vrl-htb.html	pass	12	1
 css/css-align/abspos/stretch-intrinsic-size-vrl-vrl.html	pass	12	1
+css/css-align/abspos/table-align-self-stretch.html	pass	8	1
+css/css-align/abspos/table-justify-self-stretch.html	pass	8	1
 css/css-align/blocks/align-content-block-float-001.html	pass	4	1
 css/css-align/blocks/justify-self-htb-ltr-htb.html	pass	16	1
 css/css-align/blocks/justify-self-htb-ltr-vlr.html	pass	16	1
@@ -167,6 +169,7 @@ css/css-flexbox/flex-item-percentage-height-img-001.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-009.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-010.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-012.html	pass	1	1
+css/css-flexbox/flex-minimum-height-flex-items-025.html	pass	4	1
 css/css-flexbox/flex-minimum-size-001.html	pass	6	1
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-flexbox/flexbox-justify-content-wmvert-002.html	pass	4	1
@@ -210,6 +213,8 @@ css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
 css/css-flexbox/svg-root-as-flex-item-007.html	pass	2	1
+css/css-flexbox/table-as-item-cross-size.html	pass	1	1
+css/css-flexbox/table-with-percent-intrinsic-width.html	pass	2	1
 css/css-flexbox/text-as-flexitem-size-001.html	pass	18	1
 css/css-flexbox/total-min-max-violation-zero.html	pass	2	1
 css/css-grid/abspos/absolute-positioning-definite-sizes-001.html	pass	1	1
@@ -275,6 +280,8 @@ css/css-grid/alignment/grid-alignment-style-changes-003.html	pass	6	2
 css/css-grid/alignment/grid-alignment-style-changes-004.html	pass	6	2
 css/css-grid/alignment/grid-alignment-style-changes-005.html	pass	6	2
 css/css-grid/alignment/grid-alignment-style-changes-006.html	pass	6	2
+css/css-grid/alignment/grid-alignment-style-changes-007.html	pass	6	2
+css/css-grid/alignment/grid-alignment-style-changes-008.html	pass	6	2
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-001.html	pass	2	2
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-002.html	pass	2	2
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-003.html	pass	2	2
@@ -307,6 +314,7 @@ css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-005.html	pass	2	2
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-006.html	pass	2	2
 css/css-grid/alignment/grid-inline-axis-alignment-auto-margins-007.html	pass	2	2
 css/css-grid/alignment/grid-item-aspect-ratio-justify-self-001.html	pass	20	1
+css/css-grid/alignment/grid-item-aspect-ratio-justify-self-002.html	pass	20	1
 css/css-grid/alignment/grid-justify-baseline-002.html	pass	6	1
 css/css-grid/alignment/grid-justify-baseline-003.html	pass	3	1
 css/css-grid/alignment/grid-justify-baseline-004.html	pass	3	1
@@ -417,6 +425,12 @@ css/css-grid/grid-model/grid-float-002.html	pass	1	1
 css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html	pass	3	1
 css/css-grid/implicit-grids/grid-implicit-rows-auto-resolution-001.html	pass	3	1
 css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html	pass	4	1
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html	pass	48	48
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html	pass	48	48
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-003.html	pass	24	24
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-004.html	pass	24	24
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-005.html	pass	24	24
+css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-006.html	pass	24	24
 css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html	pass	12	1
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-001.html	pass	12	1
 css/css-grid/layout-algorithm/flex-sizing-rows-min-max-height-border-box-001.html	pass	6	1
@@ -448,6 +462,7 @@ css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-contain
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass	2	1
 css/css-sizing/aspect-ratio/replaced-element-042.html	pass	4	1
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass	4	1
+css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html	pass	1	1
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	pass	3	1
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html	pass	8	1
 css/css-sizing/min-max-width-contribution-box-sizing.html	pass	4	1
@@ -489,6 +504,9 @@ css/css-sizing/svg-intrinsic-size-004.html	pass	5	1
 css/css-sizing/svg-intrinsic-size-009.html	pass	12	1
 css/css-sizing/svg-intrinsic-size-010.html	pass	12	1
 css/css-sizing/svg-intrinsic-size-011.html	pass	4	1
+css/css-sizing/table-percentage-max-width-beside-float.html	pass	1	1
+css/css-sizing/table-percentage-min-width-below-float.html	pass	1	1
+css/css-sizing/table-percentage-min-width-beside-float.html	pass	1	1
 css/css-values/viewport-units-gutter-001.html	pass	1	1
 css/css-values/viewport-units-gutter-002.html	pass	1	1
 css/css-values/viewport-units-gutter-006.html	pass	1	1

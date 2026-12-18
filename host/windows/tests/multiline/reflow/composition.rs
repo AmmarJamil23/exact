@@ -12,7 +12,7 @@ impl ITfCompositionSink_Impl for Sink_Impl {
 }
 
 enum Action {
-    Begin,
+    Begin(i32, i32, &'static str),
     Commit(ITfComposition),
     Replace,
     Reassert,
@@ -34,20 +34,21 @@ impl ITfEditSession_Impl for Session_Impl {
             let range = self.context.GetStart(cookie)?;
             let span = range.cast::<ITfRangeACP>()?;
             let text = [0x6771, 0x4eac];
-            span.SetExtent(2, 1)?;
             let (start, length) = match &self.action {
-                Action::Begin => {
+                Action::Begin(at, count, word) => {
+                    span.SetExtent(*at, *count)?;
                     let owner = self.context.cast::<ITfContextComposition>()?;
                     let sink: ITfCompositionSink = Sink.into();
                     self.started
                         .set(Some(owner.StartComposition(cookie, &range, &sink)?));
-                    return range.SetText(cookie, 0, &text);
+                    return range.SetText(cookie, 0, &word.encode_utf16().collect::<Vec<_>>());
                 }
                 Action::Commit(composition) => {
                     composition.EndComposition(cookie)?;
                     (2, 2)
                 }
                 Action::Replace => {
+                    span.SetExtent(2, 1)?;
                     range.SetText(cookie, 0, &text)?;
                     (2, 2)
                 }
@@ -110,7 +111,7 @@ fn seeded_redo_keeps_the_selection_at_unlock() -> Result<()> {
         let (store, binding, line) = shown(hwnd, &text)?;
         let write = |action| write(&binding, action);
         if compose {
-            let composition = write(Action::Begin)?.unwrap();
+            let composition = write(Action::Begin(2, 1, "東京"))?.unwrap();
             assert_eq!(store.composition(), Some(2..4));
             assert!(!store.undo()?);
             draw(hwnd, &line, &store)?;
@@ -135,7 +136,7 @@ fn seeded_redo_keeps_the_selection_at_unlock() -> Result<()> {
         if compose {
             let length = text.encode_utf16().count();
             store.set_limit(length);
-            let rejected = write(Action::Begin)?.unwrap();
+            let rejected = write(Action::Begin(2, 1, "東京"))?.unwrap();
             write(Action::Commit(rejected))?;
             assert!(!store.is_composing());
             assert_eq!(store.value()?, text);
@@ -167,7 +168,7 @@ fn seeded_neighbors_stay_outside_a_narrowed_composition() -> Result<()> {
     let (store, binding, line) = shown(hwnd, &text)?;
     store.observe_compositions();
     let write = |action| write(&binding, action);
-    let composition = write(Action::Begin)?.unwrap();
+    let composition = write(Action::Begin(2, 1, "東京"))?.unwrap();
     let native = || -> Result<_> {
         let (mut start, mut length) = (0, 0);
         unsafe {
@@ -272,5 +273,79 @@ fn seeded_unchanged_service_text_moves_the_caret() -> Result<()> {
     assert!(store.undo()?);
     assert_eq!(store.value()?, text);
     assert!(!store.undo()?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "run alone on a signed-in Windows desktop"]
+fn seeded_conversion_replaces_the_end_or_twenty_wrapped_rows() -> Result<()> {
+    let _desktop = isolated::enter()?;
+    let window = window()?;
+    let hwnd = window.0;
+    show(hwnd)?;
+    for dpi in [96, 120, 144, 192] {
+        for (back, word) in [(0, "Hello"), (0, "東京"), (20, "בית"), (20, "東京")] {
+            let text = "Latin עברית كتب ".repeat(512) + "draft";
+            let end = text.encode_utf16().count();
+            let mut doc = Document::new(FIELD, 1, &text).unwrap();
+            doc.select(end..end).unwrap();
+            let store = Store::multiline(hwnd, doc);
+            store.enable_history();
+            let binding = Binding::focus(&store)?;
+            let line = Line::interactive(hwnd)?;
+            let paint = || draw_at(hwnd, &line, &store, RECTANGLE, dpi);
+            paint()?;
+            for unit in " words".encode_utf16() {
+                binding.character(unit)?;
+                paint()?;
+            }
+            let text = text + " words";
+            let end = text.encode_utf16().count();
+            let at = if back == 0 {
+                end - 3
+            } else {
+                let (at, moved) = store.span_lines(end, -back, false)?;
+                assert_eq!(moved, -back);
+                at
+            };
+            let (start, count) = (at as i32, (end - at) as i32);
+            write(&binding, Action::Select(start, count))?;
+            paint()?;
+            assert_eq!(store.selection(), at..end);
+            let original = store.selected_text()?;
+            let comp = write(&binding, Action::Begin(start, count, word))?.unwrap();
+            let n = word.encode_utf16().count();
+            assert_eq!(store.composition(), Some(at..at + n));
+            assert!(!store.undo()?);
+            let expected = text.strip_suffix(&original).unwrap().to_owned() + word;
+            let check = || -> Result<_> {
+                paint()?;
+                assert_eq!(store.value()?, expected);
+                let hit = query(&binding, start)?;
+                assert!(!hit.1);
+                assert_eq!(hit.2, Some(start));
+                store.clear_caret()?;
+                let ink = pixels_across(hwnd, RECTANGLE, RECTANGLE.right - RECTANGLE.left)?;
+                let bounds = store.span_rects(at..at + n)?;
+                assert!(!bounds.is_empty());
+                Ok((hit, ink, bounds, store.selection()))
+            };
+            let marked = check()?;
+            write(&binding, Action::End(comp))?;
+            assert!(!store.is_composing());
+            let committed = check()?;
+            assert_eq!(marked.0, committed.0);
+            assert_eq!(marked.2, committed.2);
+            assert!(marked.1 != committed.1, "missing underline");
+            assert!(store.undo()?);
+            paint()?;
+            assert_eq!(store.value()?, text);
+            assert_eq!(store.selected_text()?, original);
+            assert_eq!(store.selection(), at..end);
+            assert!(store.redo()?);
+            let redone = check()?;
+            assert!(redone == committed, "redo changed the committed view");
+        }
+    }
     Ok(())
 }

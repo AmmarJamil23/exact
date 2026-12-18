@@ -322,7 +322,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     let archive = sdk == SdkTarget::Device && profile == DistributionProfile::AppDrop;
     if release || request.flag("plan") {
         let flavor = classification.flavor;
-        let summary = if module_link {
+        let mut summary = if module_link {
             format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
         } else if let Some(host) = classification
             .host
@@ -343,6 +343,14 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 classification.native_reasons.len()
             )
         };
+        for reason in &classification.native_reasons {
+            if reason.kind == "svg_bake_refused"
+                && reason.detail.contains(exact_vector::lower::SERIES_HINT)
+            {
+                summary.push('\n');
+                summary.push_str(&reason.detail);
+            }
+        }
         return Outcome::new(
             json!({
                 "target": "ios",

@@ -312,7 +312,7 @@ fn walked(
         Some(source) => Refusal::Unanswered(source),
         None => Refusal::Failed(error),
     })?;
-    let sessions = TestApp { path: app, carrying: &carrying, suite: Some(suite) };
+    let sessions = TestApp { suite: Some(suite), ..TestApp::new(app, &carrying) };
     let replay = |path: &[walk::Input], panics| {
         replay::replay(sessions, (path, panics), (&router, &journal), options.seed, |_| Ok(()))
     };

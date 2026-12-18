@@ -1273,6 +1273,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         // A node with a state and no authored role has its kind's role in the row.
         if role.is_some() || state.0 != 0 {
             let role = role.unwrap_or(kind.role() as u32);
+            if helpers::custom_radio_group::<SELECT>(role, row) {
+                state.0 |= exact_scene::state::CUSTOMRADIOGROUP;
+            }
             side(
                 sides,
                 exact_scene::Authored::new(node, role, state.0, state.1),
@@ -1439,19 +1442,6 @@ pub(super) struct Staged {
     pub removals: Vec<exact_scene::Removal>,
 }
 impl Staged {
-    /// Seed: leave out the last changed side row, from the revision and the projection.
-    #[cfg(test)]
-    pub(super) fn drop_last_row(&mut self) {
-        struct Last<'a>(&'a mut exact_scene::Sides, bool);
-        impl exact_scene::Visit for Last<'_> {
-            fn side<R: exact_scene::Side>(&mut self) {
-                if !self.1 {
-                    self.1 = R::of_mut(self.0).pop_last().is_some();
-                }
-            }
-        }
-        exact_scene::each_side(&mut Last(&mut self.rows, false));
-    }
     /// Install only the changed records, upserts, and removals into `last`.
     pub(super) fn install(
         self,
@@ -1498,3 +1488,7 @@ impl AsRef<Tables> for Projection {
 mod helpers;
 use helpers::fault;
 pub(super) use helpers::{extent, is_split_placeholder, navigates, Keyed};
+
+#[cfg(test)]
+#[path = "publication_tests.rs"]
+mod tests;
