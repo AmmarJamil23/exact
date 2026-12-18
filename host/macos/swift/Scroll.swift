@@ -200,22 +200,26 @@ final class SceneScrollView: NSScrollView {
       }
     }
   }
+  private var heldScrollbar: NSUserInterfaceLayoutOrientation? {
+    if horizontalScroller?.hitPart == .knob { return .horizontal }
+    if verticalScroller?.hitPart == .knob { return .vertical }
+    return nil
+  }
+
   // The listener can change axes without moving either scrollbar.
   private struct KnobPosition {
     var origin: CGPoint
     let axis: NSUserInterfaceLayoutOrientation?
     let right, bottom: Bool
+    let pointer: CGPoint?
 
-    @MainActor init(_ scroll: SceneScrollView, previous: Self? = nil) {
+    @MainActor init(_ scroll: SceneScrollView, event: NSEvent?, previous: Self? = nil) {
       let clip = scroll.contentView
       let range = clip.scrollRange
       origin = clip.bounds.origin
-      if let held = previous?.axis {
+      pointer = event?.locationInWindow
+      if let held = previous?.axis ?? scroll.heldScrollbar {
         axis = held
-      } else if scroll.horizontalScroller?.hitPart == .knob {
-        axis = .horizontal
-      } else if scroll.verticalScroller?.hitPart == .knob {
-        axis = .vertical
       } else if let previous, origin != previous.origin {
         // AppKit can announce tracking before a scroller identifies its part.
         axis =
@@ -226,6 +230,15 @@ final class SceneScrollView: NSScrollView {
       }
       right = axis == .horizontal && range.width > 0 && origin.x >= range.maxX - 1
       bottom = axis == .vertical && range.height > 0 && origin.y >= range.maxY - 1
+    }
+
+    // AppKit can deliver the last drag with mouse-up. A stationary
+    // pointer can still see a bounds jump when the document changes.
+    @MainActor func moved(_ scroll: SceneScrollView, at point: CGPoint) -> Bool {
+      guard let pointer, let held = scroll.heldScrollbar, axis == nil || axis == held else {
+        return false
+      }
+      return held == .horizontal ? point.x != pointer.x : point.y != pointer.y
     }
 
     @MainActor func target(_ clip: NSClipView) -> CGPoint {
@@ -772,7 +785,8 @@ final class SceneScrollView: NSScrollView {
     }
     revealTimer?.invalidate()
     isLiveScrolling = true
-    knob = NSApp.currentEvent?.type == .leftMouseDown ? KnobPosition(self) : nil
+    let event = NSApp.currentEvent
+    knob = event?.type == .leftMouseDown ? KnobPosition(self, event: event) : nil
   }
 
   // Key repeat moves the clip in small steps without a live-scroll end notification.
@@ -802,7 +816,10 @@ final class SceneScrollView: NSScrollView {
   private func handleBoundsDidChange() {
     sectionHeaders.position(self)
     if let knob {
-      if NSApp.currentEvent?.type == .leftMouseUp {
+      let event = NSApp.currentEvent
+      if let event, event.type == .leftMouseUp,
+        !knob.moved(self, at: event.locationInWindow)
+      {
         // A jump during release is not a drag away from the pending end.
         guard pendingPosition == nil else { return }
         let target = knob.target(contentView)
@@ -818,7 +835,7 @@ final class SceneScrollView: NSScrollView {
         // Layout changes the displayed origin without moving the held thumb.
         self.knob?.origin = contentView.bounds.origin
       } else {
-        self.knob = KnobPosition(self, previous: knob)
+        self.knob = KnobPosition(self, event: event, previous: knob)
       }
     }
     if !adjustingGeometry { pendingPosition = nil }

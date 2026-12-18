@@ -533,8 +533,12 @@ fn step_json(step: &Step, s: &mut String) {
                 }
             }
         }
-        Step::ExpectText { target, value, .. } => {
-            s.push_str("{\"op\":\"expect-text\",\"target\":");
+        Step::ExpectText { target, value, .. } | Step::ExpectName { target, value, .. } => {
+            s.push_str(if matches!(step, Step::ExpectName { .. }) {
+                r#"{"op":"expect-name","target":"#
+            } else {
+                r#"{"op":"expect-text","target":"#
+            });
             q(target, s);
             s.push_str(",\"value\":");
             q(value, s);

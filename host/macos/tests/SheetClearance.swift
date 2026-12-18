@@ -1026,9 +1026,11 @@ MainActor.assumeIsolated {
   }
 }
 
-@MainActor private func knobEvent(_ type: NSEvent.EventType, in window: NSWindow) {
+@MainActor private func knobEvent(
+  _ type: NSEvent.EventType, in window: NSWindow, at location: CGPoint = .zero
+) {
   let event = NSEvent.mouseEvent(
-    with: type, location: .zero, modifierFlags: [], timestamp: 0,
+    with: type, location: location, modifierFlags: [], timestamp: 0,
     windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
   NSApp.postEvent(event, atStart: true)
   _ = NSApp.nextEvent(
@@ -1111,7 +1113,11 @@ MainActor.assumeIsolated {
           page.reportAxis = horizontal ? 2 : 1
         }
         precondition(page.mainAxis().across != horizontal)
-        knobEvent(.leftMouseUp, in: window)
+        // Moving across the held track or moving after the scroller
+        // releases its knob cannot turn a bounds jump into a new drag.
+        let release =
+          changing ? CGPoint(x: 8, y: 8) : horizontal ? CGPoint(x: 0, y: 8) : CGPoint(x: 8, y: 0)
+        knobEvent(.leftMouseUp, in: window, at: release)
         if jump {
           clip.scrollToPosition(.zero)
           precondition(clip.scrollPosition == expected, "mouse-up exposed the wrong position")
@@ -1124,6 +1130,76 @@ MainActor.assumeIsolated {
           host.ends == [Double(horizontal ? expected.y : expected.x)],
           "wrong final listener offset: \(host.ends)")
       }
+    }
+  }
+}
+
+// Queue the drag and release together. AppKit can move the clip for the first
+// time during mouse-up, while the scroller still reports its knob.
+MainActor.assumeIsolated {
+  let frame = NSMakeRect(0, 0, 400, 300)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  let pane = NSView(frame: frame)
+  window.contentView = pane
+  pane.additionalSafeAreaInsets = NSEdgeInsets(top: 40, left: 42, bottom: 48, right: 56)
+  let size = CGSize(width: 396, height: 290)
+  @MainActor func track(_ page: NSScrollView, horizontal: Bool, distance: CGFloat) -> CGPoint {
+    pane.addSubview(page)
+    defer { page.removeFromSuperview() }
+    if let scene = page as? SceneScrollView {
+      scene.updateExtent(size)
+      scene.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+      scene.reportAxis = horizontal ? 1 : 2
+    } else {
+      page.hasHorizontalScroller = true
+      page.hasVerticalScroller = true
+      page.autohidesScrollers = true
+      page.scrollerStyle = .overlay
+      page.documentView = FlippedDocumentView(frame: CGRect(origin: .zero, size: size))
+      page.automaticallyAdjustsContentInsets = true
+    }
+    pane.layoutSubtreeIfNeeded()
+    let clip = page.contentView
+    let start = CGPoint(x: 40, y: 32)
+    clip.scrollToPosition(start)
+    page.reflectScrolledClipView(clip)
+    if let host = (page as? SceneScrollView)?.host {
+      host.flushMacScrollReports()
+      host.ends.removeAll()
+    }
+    let bar = (horizontal ? page.horizontalScroller : page.verticalScroller)!
+    let knob = bar.rect(for: .knob)
+    let point = bar.convert(CGPoint(x: knob.midX, y: knob.midY), to: nil)
+    precondition(bar.testPart(point) == .knob)
+    let end = CGPoint(
+      x: point.x + (horizontal ? distance : 0), y: point.y - (horizontal ? 0 : distance))
+    let time = ProcessInfo.processInfo.systemUptime
+    for (type, location, offset) in [
+      (NSEvent.EventType.leftMouseUp, end, 0.002), (.leftMouseDragged, end, 0.001),
+      (.leftMouseDown, point, 0.0),
+    ] {
+      let event = NSEvent.mouseEvent(
+        with: type, location: location, modifierFlags: [], timestamp: time + offset,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)!
+      NSApp.postEvent(event, atStart: true)
+    }
+    let down = NSApp.nextEvent(
+      matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true)!
+    bar.mouseDown(with: down)
+    return clip.scrollPosition
+  }
+  for horizontal in [true, false] {
+    for distance: CGFloat in [14, -12, 400, -400] {
+      let native = track(NSScrollView(frame: frame), horizontal: horizontal, distance: distance)
+      let host = SessionView()
+      let page = SceneScrollView(nodeId: 35, frame: frame)
+      host.views[35] = page
+      page.host = host
+      let actual = track(page, horizontal: horizontal, distance: distance)
+      let offset = horizontal ? native.x : native.y
+      precondition(distance > 0 ? offset > (horizontal ? 40 : 32) : offset < (horizontal ? 40 : 32))
+      precondition(actual == native, "scrollbar released at \(actual), expected \(native)")
+      precondition(!page.isLiveScrolling && host.ends == [Double(offset)])
     }
   }
 }

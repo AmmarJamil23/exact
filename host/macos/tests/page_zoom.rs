@@ -84,6 +84,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         include_str!("../swift/PagePopovers.swift"),
         include_str!("../swift/WindowCommands.swift"),
         include_str!("../swift/WindowInsets.swift"),
+        include_str!("../swift/GeometryOnly.swift"),
         include_str!("PageZoom.swift"),
         grid, document_grid, "extension SessionView {", placement, attach,
         "extension SessionView { func appliedFrame(_ id: UInt32, _ snapshot: Snapshot) -> CGRect {",

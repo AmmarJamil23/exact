@@ -619,10 +619,9 @@ expect = "reopen lost an acknowledged strict row"
 id = "store-crash-cut-and-flush-durability-ios-simulator"
 class = "store-crash-cut-and-flush-durability"
 platform = "ios-simulator"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a seeded durability witness on this platform that catches a lost acknowledged write after reopening on ios-simulator."
+unit = "ios-simulator-store-durability-defect"
+seed = "ios-simulator-store-omitted-flush"
+expect = "reply preceded its log barrier"
 
 [[defect]]
 id = "store-crash-cut-and-flush-durability-iphone"

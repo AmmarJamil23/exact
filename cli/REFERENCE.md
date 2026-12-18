@@ -81,6 +81,26 @@ The parser's refusals, for every verb: [`cli.missing-verb`](../diag/REFERENCE.md
 
 Run `exact --static-web build APP --out DIRECTORY` to publish a site. See the [website guide](../web/AUTHORING.md).
 
+### Terminal apps
+
+`exact tui dev terminal.contract app.ts` runs a terminal app with live reload, and `exact tui build terminal.contract app.ts -o my-app` writes it as one executable. Follow the [terminal guide](https://exact.expo.dev/docs/platforms/terminal) to install `exact-tui-build`, the runner for `exact tui`.
+
+### The Contract compiler
+
+`contract` compiles and inspects Contract files without a host. From the root of the checkout, run `cargo run --locked -p contract -- <verb>`. `contract --help` lists every verb.
+
+| Verb | What it does |
+| --- | --- |
+| `contract build <file.contract> --json` | Compiles a file and its imports and prints the diagnostics. `[]` means there are none. |
+| `contract vocab [<name>]` | Prints the [Contract lookup card](../contract/reference/CARD.md), or the entry for one function, tag, style or concept. |
+| `contract migrate <file.contract>` | Rewrites the Exact 2 spellings in one file in place. See [Migrate from Exact 2](https://exact.expo.dev/docs/migrate#update-contract-files). |
+| `contract forma check <app>` | Checks the app's design tokens. See [Forma's commands](https://exact.expo.dev/docs/learn/forma#commands). |
+| `contract types <file.contract> [-o app.d.ts]` | Writes the TypeScript types of the file's data shapes. |
+| `contract rust <file.contract> [-o shapes.rs]` | Writes the Rust structs of the file's data shapes. |
+| `contract symbols <file.contract>` | Prints each definition and reference in the file and its imports, with its file, line and column, as JSON. |
+| `contract preflight <app-directory> [--target <host>]` | Checks offline that `app.json` lists each package the app uses, with the grants, configuration and permissions it needs. |
+| `contract verify <file.contract>` | Checks the properties in the app’s test file during tests and generated runs. See [State properties](https://exact.expo.dev/docs/learn/testing#state-properties). |
+
 ### Verbs by section
 
 - [Help and feedback](#help-and-feedback): [`help`](#help), [`version`](#version), [`ops`](#ops), [`explain`](#explain), [`governs`](#governs), [`feedback`](#feedback)
@@ -1360,7 +1380,7 @@ A named host checks target admission. Without a host, `--strict` checks preview
 session admission. Both run without Cargo or a platform SDK (LLP 1258.003 D4.2).
 For one editor buffer, use `--stdin` with optional `--stdin-as <path>`.
 
-Hosts: web, ios, macos, android, linux; optional (with none, serves the app interactively).
+Hosts: web, ios, macos, android, linux; optional (with none, checks Contract and skips target admission).
 Target: <path>, optional. Contract file to check (default app.contract).
 Arguments:
   --stdin-as <string>  optional. Virtual path for resolving relative `use` imports with `--stdin`.
@@ -4773,7 +4793,7 @@ Linux stamps a movable GTK 4 application. With --release it also builds
 an unsigned Debian package for x86-64. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK.
 
-Hosts: web, ios, android, macos, windows, linux; optional (with none, serves the app interactively).
+Hosts: web, ios, android, macos, windows, linux; optional (with none, builds for the web).
 Target: none.
 Arguments:
   --store-input <string>  optional. Prepared Play module or App Store archive directory.

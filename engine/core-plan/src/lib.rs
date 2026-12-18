@@ -34,9 +34,9 @@ mod code;
 #[cfg(any(exact_host_appkit, exact_key_routes))]
 pub use code::bubbling_keys;
 pub use code::{
-    active_press_cue, binding_closed_values, binding_literal_value, closed_string_words,
-    closed_values, closed_words, display_toggles, fixed_template, has_press_action,
-    literal_numbers, optional_displays,
+    active_press_cue, binding_closed_values, binding_closed_values_with, binding_literal_value,
+    closed_string_words, closed_values, closed_words, display_toggles, fixed_template,
+    has_press_action, literal_numbers, optional_displays,
 };
 mod computed;
 pub mod paint;
@@ -100,7 +100,10 @@ pub use sites::{
     ancestor_nodes, bound_overflow, bound_overflows, button_box, clock_minutes, file_inputs,
     needs_clips, needs_date_picker, Site,
 };
-pub use sites::{button_size, button_sizes, measured_button_style};
+pub use sites::{
+    button_size, button_size_binding, button_sizes, implicit_control_size, measured_button_style,
+    needs_button_metrics,
+};
 pub mod visibility;
 pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
@@ -115,6 +118,12 @@ pub use state::{
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// The iOS column needs literal colours even when the build host can carry roles.
+pub const fn supports_colour_roles(column: Option<StyleColumn>) -> bool {
+    cfg!(not(any(target_os = "ios", exact_no_scene_colours)))
+        && !matches!(column, Some(StyleColumn::Ios))
+}
 
 /// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
 pub fn input_record(
@@ -563,9 +572,9 @@ pub use exact_core::vm::{Admission, Counts};
 pub use style_selection::{
     grid_column_count, grid_guard_in_scope, grid_style_links, grid_template_id, grid_templates,
     measures_typography, needs_offset_bases, needs_paint_order, plain_text_style, selectable_group,
-    selectable_text, selection_binding, style_operand, suppress_focus_ring, unread_rows,
-    unread_style, unsupported_blocks, uses_selection_group, uses_text_selection, OffsetLink,
-    OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
+    selectable_text, selection_binding, style_operand, suppress_focus_ring, uikit_inert,
+    unread_rows, unread_style, unsupported_blocks, uses_selection_group, uses_text_selection,
+    OffsetLink, OFFSET_BASES, POSITIONED_VIEWPORT_GEOMETRY,
 };
 pub use translate::{linked_declaration, linked_literal, names_text_style};
 mod style_selection;

@@ -185,6 +185,57 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
 
 #[cfg(exact_native)]
 #[test]
+fn textarea_insets_follow_layout_even_when_the_frame_stays_fixed() {
+    let plan = compile_plan(
+        r##"
+component App:
+  state stage = 0
+  action advance:
+    stage = stage + 1
+  view:
+    column:
+      button "Next" press=advance testId="next"
+      textarea rows=1 font-size=14 aria-label="Plain" testId="plain"
+      textarea rows=1 font-size=14 padding=8 aria-label="Padded" testId="padded"
+      textarea rows=1 font-size=14 height=36 width=200 box-sizing="border-box" aria-label="Fixed" testId="fixed"
+        border-style="solid" border-color="#123456" border-width=(stage == 1 ? 1 : 0)
+        padding-top=(stage == 0 ? 8 : stage == 1 ? 2 : 0)
+        padding-right=(stage == 0 ? 8 : stage == 1 ? 6 : 0)
+        padding-bottom=(stage == 0 ? 8 : stage == 1 ? 4 : 0)
+        padding-left=(stage == 0 ? 8 : stage == 1 ? 18 : 0)
+"##,
+    );
+    let mut session = Session::boot(
+        &plan,
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let plain = &scene.nodes[&scene.by_test_id("plain").unwrap()];
+    let padded = &scene.nodes[&scene.by_test_id("padded").unwrap()];
+    assert_eq!(plain.field_insets, [0.; 4]);
+    assert_eq!(padded.field_insets, [8.; 4]);
+    assert_eq!(padded.frame[3] - 16., plain.frame[3]);
+
+    let fixed = scene.by_test_id("fixed").unwrap();
+    let next = scene.by_test_id("next").unwrap();
+    let frame = scene.nodes[&fixed].frame;
+    assert_eq!(scene.nodes[&fixed].field_insets, [8.; 4]);
+    for (time, edges) in [(1, [3., 7., 5., 19.]), (2, [0.; 4])] {
+        assert!(session.press(scene.revision, next, scene.nodes[&next].generation, time));
+        let delta = scene.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(!delta.whole);
+        assert_eq!(scene.nodes[&fixed].frame, frame);
+        assert_eq!(scene.nodes[&fixed].field_insets, edges);
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
 fn dynamic_password_type_updates_field_hints_in_place_and_preserves_generation() {
     let src = r##"
 component App:
