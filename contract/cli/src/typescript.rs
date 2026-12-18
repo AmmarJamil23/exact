@@ -40,8 +40,14 @@ pub fn typescript_exporting(
     // First-party storage declaration source; compiler needs no native runtime.
     out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
-    emit_type_rows(plan, 'T', false, &mut out)?;
-    emit_type_rows(plan, 'A', true, &mut out)?;
+    emit_type_rows(plan, "T", false, &mut out)?;
+    // Named record exports can include A0. The compiler reserves names starting with __.
+    let answer = if plan.fields.iter().any(|field| field.default.len > 0) {
+        emit_type_rows(plan, "__A", true, &mut out)?;
+        "__A"
+    } else {
+        "T"
+    };
     emit_named_record_exports(plan, &mut out);
     let mutation_sources: BTreeSet<_> = plan
         .actions
@@ -111,7 +117,8 @@ pub fn typescript_exporting(
             }
             write!(out, "T{}", param.ty.0).unwrap();
         }
-        writeln!(out, "]; result: A{}; settled: T{} }};", row.ty.0, row.ty.0).unwrap();
+        let id = row.ty.0;
+        writeln!(out, "]; result: {answer}{id}; settled: T{id} }};").unwrap();
     }
     out.push_str(
         "}\n\n\
@@ -453,7 +460,7 @@ fn string_type(plan: &Plan, row: &TypesRow) -> String {
 
 fn emit_type_rows(
     plan: &Plan,
-    prefix: char,
+    prefix: &str,
     optional_defaults: bool,
     out: &mut String,
 ) -> Result<(), String> {

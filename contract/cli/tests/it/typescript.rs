@@ -376,8 +376,12 @@ fn mutation_source_types_follow_compiled_sends_in_imported_and_inlined_actions()
 
 #[test]
 fn named_record_types_exported_without_builtin_or_container_collisions() {
-    let src = r#"type Write = {
+    let src = r#"type A0 = {
+  count: number = 3,
+}
+type Write = {
   id: number,
+  status: A0,
 }
 type Overlay = {
   writes: Write[],
@@ -405,12 +409,13 @@ component App:
 "#;
     let plan = contract::compile(src).unwrap();
     let dts = contract::typescript(&plan).unwrap();
-    for name in ["TextStats", "Overlay", "Write"] {
+    for name in ["TextStats", "Overlay", "Write", "A0"] {
         assert!(
             dts.contains(&format!("export type {name} = T")),
             "authored record {name} must be exported"
         );
     }
+    assert_eq!(dts.matches("type A0 = ").count(), 1);
     assert!(
         !dts.contains("export type Result = T"),
         "built-in collision Result must NOT be re-exported"
