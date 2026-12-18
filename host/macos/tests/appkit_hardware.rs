@@ -1209,28 +1209,28 @@ mod package;
 
 #[test]
 fn appkit_reports_title_and_toolbar_bands_at_fixed_size() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(
-        &source,
-        concat!(
-            include_str!("../swift/ViewInsets.swift"),
-            include_str!("../swift/Viewport.swift"),
-            "\n",
-            include_str!("Viewport.swift")
-        ),
-    )
-    .unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    check_viewport(&[
+        include_str!("../swift/ViewInsets.swift"),
+        include_str!("Viewport.swift"),
+    ]);
+}
+
+#[test]
+fn appkit_reports_the_system_scheme_under_window_overrides() {
+    check_viewport(&[
+        include_str!("../swift/WindowInsets.swift"),
+        include_str!("../swift/SystemScheme.swift"),
+        include_str!("SystemScheme.swift"),
+    ]);
+}
+
+fn check_viewport(parts: &[&str]) {
+    let viewport = include_str!("../swift/Viewport.swift");
+    let session = include_str!("ViewportSession.swift");
+    let source = format!("{viewport}\n{session}\n{}", parts.join("\n"));
+    let mut swift = Command::new("xcrun");
+    swift.args(["swift", "-e", &source]);
+    assert!(swift.status().unwrap().success());
 }
 
 #[test]

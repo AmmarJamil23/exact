@@ -159,17 +159,17 @@ struct MacScrollGeometry {
         swift.push_str(&format!(
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
-        if selected.window_content_insets || selected.screen_insets {
+        if selected.system_scheme || selected.window_content_insets || selected.screen_insets {
             let prefix = selected.session_prefix();
             header.push_str(
                 "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
                  typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"
             );
             header.push_str(&format!(
-                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *);\n"
+                "int32_t {prefix}resize_with_window_insets_and_scheme(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *, bool, bool);\n"
             ));
             swift.push_str(&format!(
-                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
+                "private let reportWindowInsets = {prefix}resize_with_window_insets_and_scheme\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
                 selected.window_content_insets, selected.screen_insets, selected.native_chain
             ));
             if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
@@ -188,6 +188,11 @@ struct MacScrollGeometry {
                 }
             }
             swift.push_str(include_str!("../swift/WindowInsets.swift"));
+            swift.push_str(if selected.system_scheme {
+                include_str!("../swift/SystemScheme.swift")
+            } else {
+                "extension WindowSource { func followSystem(_ view: SessionView) {} }\n"
+            });
         } else {
             swift.push_str(include_str!("../swift/ViewInsets.swift"));
         }
@@ -198,6 +203,7 @@ struct MacScrollGeometry {
 @MainActor struct AppViewport {
   let opening = false
   private var lastSize: CGSize = .zero
+  func stop() {}
 
   mutating func start(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
     lastSize = view.bounds.size

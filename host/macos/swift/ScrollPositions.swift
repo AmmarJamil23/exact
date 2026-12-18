@@ -15,6 +15,7 @@ extension ScrollPositionWrites {
     }
     // A split can uncover a retained list without placing it or changing its request.
     guard let pending = (host.scrollReportsStorage as? MacScrollReports)?.deferredPositions,
+      pending.count > 0,
       !revision.entries.isEmpty
         || revision.removals.contains(where: { $0.table == SceneTable.entry.rawValue })
     else { return }

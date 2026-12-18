@@ -42,7 +42,8 @@ struct ExactWindowFrames {
 }
 func reportWindowInsets(
   _: UnsafeMutableRawPointer, _: Float, _: Float, _: Float, _: ExactSafeAreaInsets, _: Bool,
-  _: ExactSafeAreaInsets, _: Bool, _: ExactSafeAreaInsets, _: UnsafePointer<ExactWindowFrames>?
+  _: ExactSafeAreaInsets, _: Bool, _: ExactSafeAreaInsets, _: UnsafePointer<ExactWindowFrames>?,
+  _: Bool, _: Bool
 ) -> Int32 { 0 }
 
 @MainActor func openWindow() -> (ExactWindow, SessionView) {

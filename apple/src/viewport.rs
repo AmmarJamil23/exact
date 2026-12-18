@@ -298,10 +298,36 @@ macro_rules! appkit_inset_entry {
             s.record_resize_with_insets(result)
         }
 
+        $crate::appkit_window_entries!(
+            $prefix,
+            exact_session_resize_with_window_insets,
+            exact_session_resize_with_window_insets_and_scheme,
+            resize_appkit_window
+        );
+
+        unsafe fn resize_appkit_window(
+            raw: *mut c_void,
+            viewport: Viewport,
+            insets: SafeAreaInsets,
+            window: exact_engine_api::WindowInsets,
+        ) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            let result = s
+                .engine()
+                .map(|e| e.engine.resize_with_window_insets(viewport, insets, window));
+            s.record_resize_with_insets(result)
+        }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! appkit_window_entries {
+    ($prefix:literal, $insets:ident, $sample:ident, $submit:ident) => {
         /// # Safety
-        /// The session is live and exclusive.
+        /// The session is live and exclusive. Non-null frames are readable.
         #[export_name = concat!($prefix, "resize_with_window_insets")]
-        pub unsafe extern "C" fn exact_session_resize_with_window_insets(
+        pub unsafe extern "C" fn $insets(
             raw: *mut c_void,
             width: f32,
             height: f32,
@@ -313,24 +339,55 @@ macro_rules! appkit_inset_entry {
             screen: SafeAreaInsets,
             frames: *const exact_engine_api::WindowFrames,
         ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
+            $sample(
+                raw,
+                width,
+                height,
+                font,
+                insets,
+                has_content,
+                content,
+                has_screen,
+                screen,
+                frames,
+                false,
+                false,
+            )
+        }
+
+        /// # Safety
+        /// The session is live and exclusive. Non-null frames are readable.
+        #[export_name = concat!($prefix, "resize_with_window_insets_and_scheme")]
+        pub unsafe extern "C" fn $sample(
+            raw: *mut c_void,
+            width: f32,
+            height: f32,
+            font: f32,
+            insets: SafeAreaInsets,
+            has_content: bool,
+            content: SafeAreaInsets,
+            has_screen: bool,
+            screen: SafeAreaInsets,
+            frames: *const exact_engine_api::WindowFrames,
+            has_scheme: bool,
+            dark: bool,
+        ) -> i32 {
             let window = exact_engine_api::WindowInsets {
                 content: has_content.then_some(content),
                 screen: has_screen.then_some(screen),
                 frames: frames.as_ref().copied(),
+                system_dark: has_scheme.then_some(dark),
             };
-            let result = s.engine().map(|e| {
-                e.engine.resize_with_window_insets(
-                    Viewport {
-                        width,
-                        height,
-                        font,
-                    },
-                    insets,
-                    window,
-                )
-            });
-            s.record_resize_with_insets(result)
+            $submit(
+                raw,
+                Viewport {
+                    width,
+                    height,
+                    font,
+                },
+                insets,
+                window,
+            )
         }
     };
 }

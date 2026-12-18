@@ -4,6 +4,7 @@ struct WindowSample: Equatable {
   var content: SIMD4<Float>?
   var screen: SIMD4<Float>?
   var frames: Frames?
+  var dark: Bool?
 
   struct Frames: Equatable {
     let session: CGRect
@@ -22,14 +23,14 @@ struct WindowSample: Equatable {
       x: Float(r.minX), y: Float(r.minY), width: Float(r.width), height: Float(r.height))
   }
 
-  func report(
+  @MainActor func report(
     _ session: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
     _ insets: ExactSafeAreaInsets
   ) -> Int32 {
     func submit(_ frames: UnsafePointer<ExactWindowFrames>?) -> Int32 {
       reportWindowInsets(
         session, width, height, font, insets, content != nil, edges(content), screen != nil,
-        edges(screen), frames)
+        edges(screen), frames, dark != nil, dark ?? false)
     }
     guard let frames else { return submit(nil) }
     var sample = ExactWindowFrames(
@@ -41,6 +42,8 @@ struct WindowSample: Equatable {
 
 @MainActor
 final class WindowSource: NSObject {
+  var scheme: NSKeyValueObservation?
+  var dark: Bool?
   private weak var window: NSWindow?
   private weak var view: NSView?
   private var observation: NSKeyValueObservation?
@@ -85,7 +88,7 @@ final class WindowSource: NSObject {
     _ host: NSView, safe hostSafe: NSEdgeInsets, _ zoom: MacPageZoom = MacPageZoom()
   ) -> WindowSample {
     if window !== host.window { observe(host) }
-    var result = WindowSample()
+    var result = WindowSample(dark: dark)
     guard let window else { return result }
     // Page zoom maps both window-point readings to the session's logical points.
     if readsWindowContent, let content = window.contentView {

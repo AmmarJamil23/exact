@@ -1256,59 +1256,39 @@ pub unsafe extern "C" fn exact_worker_resize_with_insets(
     font: f32,
     insets: SafeAreaInsets,
 ) -> i32 {
-    post_viewport(raw, width, height, font, insets, None)
-}
-
-/// # Safety
-/// The caller owns this live worker session on the main thread.
-#[cfg(exact_native)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_resize_with_window_insets(
-    raw: *mut c_void,
-    width: f32,
-    height: f32,
-    font: f32,
-    insets: SafeAreaInsets,
-    has_content: bool,
-    content: SafeAreaInsets,
-    has_screen: bool,
-    screen: SafeAreaInsets,
-    frames: *const exact_engine_api::WindowFrames,
-) -> i32 {
     post_viewport(
         raw,
-        width,
-        height,
-        font,
+        Viewport {
+            width,
+            height,
+            font,
+        },
         insets,
-        Some(exact_engine_api::WindowInsets {
-            content: has_content.then_some(content),
-            screen: has_screen.then_some(screen),
-            frames: frames.as_ref().copied(),
-        }),
+        None,
     )
 }
 
 #[cfg(exact_native)]
+exact_apple_session::appkit_window_entries!(
+    "exact_worker_",
+    exact_worker_resize_with_window_insets,
+    exact_worker_resize_with_window_insets_and_scheme,
+    post_viewport
+);
+
+#[cfg(exact_native)]
 unsafe fn post_viewport(
     raw: *mut c_void,
-    width: f32,
-    height: f32,
-    font: f32,
+    viewport: Viewport,
     insets: SafeAreaInsets,
-    window: Option<exact_engine_api::WindowInsets>,
+    window: impl Into<Option<WindowInsets>>,
 ) -> i32 {
     let session = &mut *raw.cast::<WorkerSession>();
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
     let status = session.post_window("viewport update", (-1, -2), |worker| {
-        worker.resize_with_window_insets(viewport, insets, window)
+        worker.resize_with_window_insets(viewport, insets, window.into())
     });
     if status == 1 {
-        session.viewport_height = f64::from(height).max(200.);
+        session.viewport_height = f64::from(viewport.height).max(200.);
     }
     status
 }

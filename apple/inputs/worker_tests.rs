@@ -1348,3 +1348,7 @@ fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
 
 #[path = "worker_clock_tests.rs"]
 mod clock_tests;
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[path = "tests/system_scheme.rs"]
+mod system_scheme;
