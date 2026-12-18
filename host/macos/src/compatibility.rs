@@ -1,12 +1,9 @@
 //! Evidence for the last successful Mac development build (LLP 1258.002 D2).
 use super::{macos_target_triple, prebuilt, select, MacosAppConfig, PresentedApp};
 use serde_json::{json, Value};
+#[cfg(any(target_os = "macos", all(test, unix)))]
 use sha2::Digest;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{fs, path::Path, time::SystemTime};
 
 pub(super) fn requirements(
     app: &PresentedApp,
@@ -110,7 +107,7 @@ pub(super) fn record(
 
 // Local freshness only. The device, inode and change time also catch replacements
 // and edits that preserve a file's length and modification time.
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
     use std::os::unix::fs::MetadataExt;
     let meta = path.metadata().ok()?;
@@ -125,7 +122,7 @@ fn stamp(hash: &mut super::Sha256, path: &Path) -> Option<i64> {
     Some(meta.ctime())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Option<super::Sha256> {
     let mut hash = super::Sha256::new();
     // A source edited during Cargo validation must not get a fresh stamp.
@@ -170,7 +167,7 @@ pub(super) fn snapshot(
     inputs: &str,
     started: SystemTime,
 ) -> Option<(String, Value)> {
-    use std::env;
+    use std::{env, path::PathBuf};
     let root = super::root();
     let archive = work
         .join("rust-core-dynamic")

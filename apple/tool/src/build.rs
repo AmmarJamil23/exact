@@ -30,7 +30,7 @@ pub fn prebuild(simulator: bool) -> Result<()> {
 }
 
 pub(crate) use catalogue::prepare as prepare_catalogue;
-pub use catalogue::prepare_host as prebuild_host;
+pub use catalogue::{prepare_host as prebuild_host, HostInputs};
 pub use session_archive::prebuild_ibex_carrier;
 #[cfg(test)]
 mod tier2_plan_check;
@@ -39,7 +39,8 @@ pub(crate) use tier2_plan_check::core_product_tier2_plan_check;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use catalogue::device_cargo;
-pub use catalogue::{inputs::build_environment, HostInputs};
+#[cfg(target_os = "macos")]
+pub use catalogue::inputs::build_environment;
 pub fn prebuild_resident() -> Result<()> {
     prebuilt::prepare(|_| Ok(())).map(|_| ())
 }
