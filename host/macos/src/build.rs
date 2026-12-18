@@ -111,6 +111,64 @@ fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn write_host_bridge(
+    work: &Path,
+    selected: &SelectedPlan,
+    (links_h, links_swift): (String, String),
+) -> Result<(), String> {
+    let write = |name: &str, contents: &str| {
+        fs::write(work.join(name), contents).map_err(|e| format!("write {name}: {e}"))
+    };
+    let ws = root();
+    let copy = |dir: &str, name: &str| {
+        fs::copy(ws.join(dir).join(name), work.join(name)).map_err(|e| format!("copy {name}: {e}"))
+    };
+    let (scene_h, scene_swift) = scene_headers(
+        selected.scene_admission,
+        selected.archive_plan.catalogue.starts_with("rust-vectors"),
+        selected.native_hints,
+        selected.typography || selected.archive_plan.images,
+        selected.archive_plan.images,
+        selected.archive_plan.tier2,
+    );
+    write("Scene.h", scene_h)?;
+    write("Scene.swift", scene_swift)?;
+    write("Links.h", &links_h)?;
+    write("Links.swift", &links_swift)?;
+    if selected.tier2 {
+        write("ExglWire.swift", exact_scene::EXGL_SWIFT)?;
+    }
+    if selected.box_shadow && selected.native_hints {
+        write("ShadowWire.swift", exact_scene::SHADOW_SWIFT)?;
+    }
+    if selected.worlds {
+        copy("apple/world/include", "exact_world.h")?;
+        if selected.archive_plan.development {
+            copy("apple/world/include", "exact_world_snapshot.h")?;
+        }
+    }
+    if selected.transport {
+        copy("apple/transport", "Carrier.h")?;
+    }
+    let mut bridge = String::from("#pragma once\n");
+    for (name, enabled) in [
+        (
+            "EXACT_GEOMETRY_OBSERVERS",
+            selected.archive_plan.geometry_observers,
+        ),
+        ("NATIVE_HINTS", selected.native_hints),
+        ("SCENE_ADMISSION", selected.scene_admission),
+        ("IMAGES", selected.archive_plan.images),
+        ("VECTORS", selected.vectors),
+    ] {
+        if enabled {
+            bridge.push_str(&format!("#define {name} 1\n"));
+        }
+    }
+    bridge.push_str("#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n");
+    write("Bridge.h", &bridge)
+}
+
 fn compile_clock(
     work_dir: &Path,
     minimum_os: &str,
@@ -638,47 +696,7 @@ fn build_compiled(
         };
     }
 
-    // 2. Write matching Scene.h / Scene.swift, Links.h / Links.swift, and Bridge.h.
-    let (scene_h, scene_swift) = scene_headers(
-        selected.scene_admission,
-        selected.archive_plan.catalogue.starts_with("rust-vectors"),
-        selected.native_hints,
-        selected.typography || selected.archive_plan.images,
-        selected.archive_plan.images,
-        selected.archive_plan.tier2,
-    );
-    fs::write(work_dir.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
-    fs::write(work_dir.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
-    if selected.tier2 {
-        fs::write(work_dir.join("ExglWire.swift"), exact_scene::EXGL_SWIFT)
-            .map_err(|e| e.to_string())?;
-    }
-    if selected.box_shadow && selected.native_hints {
-        fs::write(work_dir.join("ShadowWire.swift"), exact_scene::SHADOW_SWIFT)
-            .map_err(|e| e.to_string())?;
-    }
-    let ws = root();
-    if selected.worlds {
-        fs::copy(
-            ws.join("apple/world/include/exact_world.h"),
-            work_dir.join("exact_world.h"),
-        )
-        .map_err(|e| format!("copy exact_world.h: {e}"))?;
-        if selected.archive_plan.development {
-            fs::copy(
-                ws.join("apple/world/include/exact_world_snapshot.h"),
-                work_dir.join("exact_world_snapshot.h"),
-            )
-            .map_err(|e| format!("copy exact_world_snapshot.h: {e}"))?;
-        }
-    }
-    if selected.transport {
-        fs::copy(
-            ws.join("apple/transport/Carrier.h"),
-            work_dir.join("Carrier.h"),
-        )
-        .map_err(|e| format!("copy Carrier.h: {e}"))?;
-    }
+    // 2. Add the application-specific links to the selected host bridge.
     let (mut links_h, mut links_swift) =
         crate::links::emit_with_updates(&selected, delivery_json.is_some(), ibc.is_some());
     links_h.push_str(&delivery_header);
@@ -694,26 +712,7 @@ fn build_compiled(
         links_swift.push_str("\n// Origin link registry\n");
         links_swift.push_str(&rs.replace("import AppKit\n", ""));
     }
-    fs::write(work_dir.join("Links.h"), links_h).map_err(|e| e.to_string())?;
-    fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
-    let mut bridge = String::new();
-    if selected.archive_plan.geometry_observers {
-        bridge.push_str("#define EXACT_GEOMETRY_OBSERVERS 1\n");
-    }
-    if selected.native_hints {
-        bridge.push_str("#define NATIVE_HINTS 1\n");
-    }
-    if selected.scene_admission {
-        bridge.push_str("#define SCENE_ADMISSION 1\n");
-    }
-    if selected.archive_plan.images {
-        bridge.push_str("#define IMAGES 1\n");
-    }
-    if selected.vectors {
-        bridge.push_str("#define VECTORS 1\n");
-    }
-    bridge.push_str("#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n");
-    fs::write(work_dir.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
+    write_host_bridge(&work_dir, &selected, (links_h, links_swift))?;
 
     // 3. Compile Clock.c and link the Swift AppKit presenter against the single Rust archive.
     let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, reuse_host)?;
@@ -751,7 +750,7 @@ fn build_compiled(
             reuse_host.then_some(&mut clipboard_links),
         )
         .map_err(|e| format!("compile macOS clipboard adapter: {e:?}"))?;
-        swift_sources.push(ws.join("apple/clipboard/ClipboardCommands.swift"));
+        swift_sources.push(root().join("apple/clipboard/ClipboardCommands.swift"));
     }
     let ctx = local::Build {
         out: &work_dir,
@@ -824,31 +823,20 @@ fn build_compiled(
     }
     swift_args.extend(frameworks(&selected));
     swift_args.extend(strings(&["-Xlinker", "-dead_strip"]));
-    if selected.worlds {
-        swift_args.extend(strings(&[
-            "-Xlinker",
-            "-u",
-            "-Xlinker",
-            "_exact_snapshot_admits_canvas",
-        ]));
-    }
-    if selected.origin {
-        swift_args.extend(strings(&[
-            "-Xlinker",
-            "-u",
-            "-Xlinker",
-            "_exact_apple_origin_start",
-        ]));
+    for (enabled, symbol) in [
+        (selected.worlds, "_exact_snapshot_admits_canvas"),
+        (selected.origin, "_exact_apple_origin_start"),
+    ] {
+        if enabled {
+            swift_args.extend(strings(&["-Xlinker", "-u", "-Xlinker", symbol]));
+        }
     }
     swift_args.extend(clipboard_links);
     swift_args.extend(package_links);
     swift_args.push(clock_o.display().to_string());
     swift_args.push(archive.display().to_string());
-    if let Some(updates) = &update_archive {
-        swift_args.push(updates.display().to_string());
-    }
-    if let Some(w_arc) = &world_archive {
-        swift_args.push(w_arc.display().to_string());
+    for path in update_archive.iter().chain(&world_archive) {
+        swift_args.push(path.display().to_string());
     }
     swift_args.extend(strings(&["-o", stage_exec.to_str().unwrap()]));
     link_swift_product(&mut swift_args, &work_dir, &stage_exec, selected.worlds)
@@ -1269,24 +1257,7 @@ pub fn build_dev_generation_observing(
         if let Some(reason) = mismatch.as_deref() {
             report["reason"] = reason.into();
             let dynamic_selected = select::dynamic_dev_selection(&config.minimum_os);
-            let (scene_h, scene_swift) = scene_headers(true, true, true, true, true, false);
-            fs::write(work_dir.join("Scene.h"), scene_h).map_err(|e| e.to_string())?;
-            fs::write(work_dir.join("Scene.swift"), scene_swift).map_err(|e| e.to_string())?;
-            fs::write(work_dir.join("ShadowWire.swift"), exact_scene::SHADOW_SWIFT)
-                .map_err(|e| e.to_string())?;
-            fs::copy(
-                ws.join("apple/transport/Carrier.h"),
-                work_dir.join("Carrier.h"),
-            )
-            .map_err(|e| e.to_string())?;
-            let (links_h, links_swift) = emit_links(&dynamic_selected);
-            fs::write(work_dir.join("Links.h"), links_h).map_err(|e| e.to_string())?;
-            fs::write(work_dir.join("Links.swift"), links_swift).map_err(|e| e.to_string())?;
-            fs::write(
-            work_dir.join("Bridge.h"),
-            "#pragma once\n#define EXACT_GEOMETRY_OBSERVERS 1\n#define NATIVE_HINTS 1\n#define SCENE_ADMISSION 1\n#define IMAGES 1\n#define VECTORS 1\n#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n",
-        )
-        .map_err(|e| e.to_string())?;
+            write_host_bridge(&work_dir, &dynamic_selected, emit_links(&dynamic_selected))?;
             let (sdk, swift_triple, clock_o) = compile_clock(&work_dir, &config.minimum_os, false)?;
             let stage = package::private_stage(&templates, ".stage-dev-")?;
             let staged = stage.path().join(".dynamic-template");

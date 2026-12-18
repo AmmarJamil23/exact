@@ -4274,7 +4274,6 @@ grow = [
   [-3, "Share modal page selection between AppKit visibility and the toolbar. LLP 1252 D3."],
   [34, "Keep Mac editor and placeholder alignment through typing, focus changes and field reuse (LLP 1253.000 D3)."],
   [113, "Keep independent owner geometry across worker queue pressure and mount changes. LLP 1252 D3."],
-  [25, "Pace macOS geometry observations so a large mount cannot fill the worker input queue (LLP 1252 D3)."],
   [22, "Fit Mac system symbols in the destination bitmap and retain the fit mode with the mask (LLP 1252 section 8)."],
   [2, "Keep UIKit pop-up measurement out of both AppKit archive plans."],
   [79, "Keep mounted modal pages in their AppKit sheet across placement updates. LLP 1252 D3."],
