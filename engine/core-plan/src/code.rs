@@ -123,7 +123,7 @@ pub fn clipboard_writer_required(plan: &exact_plan::Plan) -> bool {
 }
 
 fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool {
-    if plan.modules.is_empty() && !plan.strings.iter().any(|s| s == "copyText") {
+    if plan.modules.is_empty() && !plan.strings.contains("copyText") {
         return false;
     }
     let mut scan = Scan::default();
@@ -246,7 +246,7 @@ fn settlement_order<const DATA: bool, const SELECT: u32>(
                 | Opcode::FailureResource
                     if DATA && deferred(s.operand as usize) =>
                 {
-                    return
+                    return;
                 }
                 Opcode::LoadResource
                 | Opcode::PendingResource
