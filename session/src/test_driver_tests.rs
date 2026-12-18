@@ -137,6 +137,38 @@ test "read the badge":
 }
 
 #[test]
+fn text_assertions_keep_only_authored_spaces_between_runs() {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(
+        dir.0.join("app.contract"),
+        r#"component App:
+  view:
+    row testId="dose":
+      text "Protein "
+      text "42"
+      text "g"
+      text ""
+"#,
+    )
+    .unwrap();
+    let file = "app.test.contract";
+    std::fs::write(
+        dir.0.join(file),
+        r#"test "label":
+  at "/"
+  expect text "dose" == "Protein 42g"
+  expect text "dose" == "Protein  42 g "
+"#,
+    )
+    .unwrap();
+    let outcome = exact_test(&dir.0, file);
+    assert_eq!(
+        failures(&outcome)[0].1,
+        [r#"expected text "dose" to be "Protein  42 g ", got Some("Protein 42g")"#]
+    );
+}
+
+#[test]
 fn collection_tests_mount_selectable_text() {
     let dir = Dir::fresh().unwrap();
     std::fs::write(

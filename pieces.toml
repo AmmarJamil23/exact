@@ -635,6 +635,8 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [9, "Refresh mounted controllers on a viewport fit revision even on pages without scroll views (LLP 1245.000 S3)."],
+  [12, "Refresh mounted UIKit owners on a change of scroll fit, sharing the keyboard report walk (LLP 1245.000 S3)."],
   [6, "Keep UIKit pop gestures on an enabled replacement Back item while respecting horizontal scroll views (LLP 1172.007 E7)."],
   [7, "Select paragraph styles for Markdown labels even without font declarations (LLP 1186.005 D1)."],
   [133, "Keep tab taps and stacking in sync, render optional image effects, report VoiceOver changes and link app SDKs (LLPs 1172.007, 1172.008.003, 1240.003 and 1245.000)."],
@@ -1422,6 +1424,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [-5, "Resolve the bound navigation bar for pages and sheets in the same pass (LLP 1245.000 S3)."],
   [53, "Distinguish an unconditional router pop from a press that must run before UIKit can leave a visit (LLP 1172.023.000 R10)."],
   [37, "Read live lift styles independently of the offered item and share native background roles (LLP 1263.003)."],
   [100, "Carry a local drag only to the visit opened by a live spring link and read that visit without cloning the router (LLP 1263.003)."],
@@ -3605,6 +3608,7 @@ grow = [
   [23, "Resolve Windows selections before layout and distinguish line breaks from font changes on painted rows (LLP 1197 D2)."],
   [24, "Follow the leading or trailing edge of a letter during Windows arrow movement before layout (LLP 1197 D2)."],
   [32, "Retain fenced code styles across local Windows edits and recheck possible closing fences (LLP 1197 D2)."],
+  [43, "Keep Windows Markdown list items and their continuations local and recheck changed item boundaries (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3649,6 +3653,7 @@ grow = [
   [24, "Launch Linux transfer windows with the selected data service (LLP 1231.000 D21)."],
   [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
   [134, "Soften the opaque section behind a native sticky heading in the Linux GTK trial (LLP 1231.000 D3)."],
+  [153, "Reveal a Linux entry or active text line below its section heading on focus, navigation and preedit (LLP 1231.000 D3)."],
   [253, "Observe drag hover, open live Linux links and refresh stationary drops after navigation (LLP 1231.000 D21)."],
   [576, "Deliver HTML and named photos on request and keep completed Linux exports readable after exit (LLP 1231.000 D21)."],
   [84, "Ship the Linux transfer presenter, recheck stationary previews and expire unclaimed releases (LLP 1231.000 D21)."],

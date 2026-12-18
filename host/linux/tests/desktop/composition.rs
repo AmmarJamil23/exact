@@ -251,3 +251,127 @@ fn seeded_composition_close_keeps_the_editor_until_surface_unmap() {
         assert!(released.get(), "drain_on_close={drain_on_close}");
     }
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
+    let frames = replies(note(), [Action::End]);
+    for c in frames[0].controls.iter().filter(|c| c.kind == Kind::Field) {
+        let (tx, _) = mpsc::channel();
+        let mut native = Native::create(
+            c,
+            tx.clone(),
+            Rc::new(Cell::new(0)),
+            &Default::default(),
+            #[cfg(feature = "providers")]
+            &views::Registry::default(),
+        )
+        .unwrap();
+        native.apply(c, 0, &mut Default::default());
+        let editor = if c.multiline {
+            native::editor(&native.widget).unwrap().upcast::<Widget>()
+        } else {
+            native.widget.first_child().unwrap()
+        };
+        let scroll = scroll::Scroll::new(c.target, tx);
+        scroll.apply(&Port {
+            extent: (320, 600),
+            hide_bars: true,
+            quiet: None,
+            rows: None,
+            snap: Default::default(),
+        });
+        let heading = Button::new();
+        heading.set_size_request(320, 64);
+        scroll.content.put(&native.widget, 0., 220.);
+        scroll.content.put(&heading, 0., 0.);
+        scroll.pin(
+            heading.upcast_ref(),
+            Rect {
+                x: 0,
+                y: 0,
+                w: 320,
+                h: 64,
+            },
+            scroll::Sticky {
+                owner: c.target,
+                top: 0.,
+                travel: 220.,
+            },
+        );
+        let window = Window::builder().child(&scroll.window).build();
+        window.set_default_size(320, 160);
+        window.present();
+        editor.grab_focus();
+        settle_composition();
+        let axis = scroll.window.vadjustment();
+        let cover = |offset| {
+            axis.set_value(offset);
+            scroll.window.allocate(320, 160, -1, None);
+            settle_composition();
+            assert_eq!(axis.value(), offset);
+        };
+        let move_cursor = |offset| {
+            if let Some(text) = editor.downcast_ref::<gtk4::Text>() {
+                text.set_position(offset);
+            } else {
+                let buffer = editor.downcast_ref::<gtk4::TextView>().unwrap().buffer();
+                buffer.place_cursor(&buffer.iter_at_offset(offset));
+            }
+        };
+        let check = |step: &str| {
+            // The entry frame or the first text line with its margin clears
+            // the 64-pixel heading at document position 220.
+            assert!(
+                (155.0..=159.0).contains(&axis.value()),
+                "{step} at {}",
+                axis.value()
+            );
+        };
+        cover(215.);
+        editor.emit_by_name::<()>("preedit-changed", &[&"日"]);
+        settle_composition();
+        check("input");
+        editor.emit_by_name::<()>("preedit-changed", &[&""]);
+        settle_composition();
+
+        cover(215.);
+        move_cursor(2);
+        settle_composition();
+        check("cursor");
+        cover(215.);
+        move_cursor(1);
+        heading.grab_focus();
+        settle_composition();
+        assert_eq!(axis.value(), 215.);
+        editor.grab_focus();
+        settle_composition();
+        check("focus");
+        // GTK's focus animation can restore the old offset on its next tick.
+        let clock = window.frame_clock().unwrap();
+        let frame = clock.frame_counter();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let wake = glib::timeout_add_local_once(Duration::from_secs(5), || {});
+        window.queue_draw();
+        while clock.frame_counter() == frame {
+            assert!(std::time::Instant::now() < deadline, "no frame after focus");
+            glib::MainContext::default().iteration(true);
+        }
+        wake.remove();
+        check("focus after paint");
+
+        heading.set_visible(false);
+        cover(215.);
+        move_cursor(3);
+        settle_composition();
+        assert_eq!(axis.value(), 215.);
+
+        heading.set_visible(true);
+        scroll.content.move_(&native.widget, 0., 320.);
+        cover(315.);
+        move_cursor(2);
+        settle_composition();
+        assert_eq!(axis.value(), 315.);
+        window.close();
+    }
+}

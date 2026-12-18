@@ -562,7 +562,7 @@ impl ReaderProjection {
         })
     }
     pub fn current(&self, slot: u32) -> Option<SlotId> {
-        self.nodes.get(slot).map(|n| n.id)
+        self.nodes.at(slot, |h| self.nodes.read_row(h).id)
     }
     /// The host node number assigned to `id` at mount time.
     pub fn number(&self, id: SlotId) -> Option<u32> {
@@ -1352,6 +1352,26 @@ impl crate::CoreSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolving_a_reused_slot_leaves_the_text_pool_alone() {
+        let mut session = crate::CoreSession::new(1);
+        let first = session.turn(|t| t.create_text("first")).unwrap();
+        let held = session.reader();
+        let old = held.number(first).unwrap();
+        session.turn(|t| t.remove(first)).unwrap();
+        assert_eq!(session.reader().current(first.slot), None);
+        let next = session.turn(|t| t.create_text("next")).unwrap();
+        assert_eq!(next.slot, first.slot);
+        let current = session.reader();
+        let new = current.number(next).unwrap();
+        let scratch = session.texts.put(String::new()).unwrap();
+        scratch.write(|_| {
+            assert_eq!(held.resolve(old), Some(first));
+            assert_eq!(current.resolve(old), None);
+            assert_eq!(current.resolve(new), Some(next));
+        });
+    }
 
     #[test]
     fn inspecting_a_scene_row_does_not_retain_its_fields() {
