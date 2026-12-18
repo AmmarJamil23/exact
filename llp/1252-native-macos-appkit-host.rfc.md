@@ -257,6 +257,12 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      other views without their own reset use the shared path. Boxes, text
      and images remember identifier assignments, including direct writes.
      Compare the assigned bytes without querying AppKit on every update.
+   - **Reuse within a revision.** Prefer a compatible retiring view under
+     the same parent. Pop each candidate in place so a run of siblings
+     takes one pass. Only a leaf may move to a different parent. A view
+     already claimed through either lookup cannot be claimed again.
+     The AppKit wire and reuse test claims one of 32 siblings through
+     the other parent and takes the other 31 in order.
    - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
@@ -1537,10 +1543,10 @@ access keep Core on main.
 
 The host keeps one immutable mapping of the bundled plan for the process
 lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder lends its bytecode and
-data pools. It keeps decoded rows and strings so a lookup does no extra
-decoding. Other inputs, including delivered plans, retain their own bytes.
-Both paths validate the same tables before admission.
+borrow that mapping across startup. The decoder lends its bytecode, data
+and pre-validated string spans so a lookup does no extra decoding, while
+keeping decoded rows owned. Other inputs, including delivered plans, retain
+their own bytes. Both paths validate the same tables before admission.
 
 The workspace uses its own window worker for input, layout and app
 replies. AppKit owns the split view, table, panels and native editors.

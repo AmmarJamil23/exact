@@ -118,6 +118,8 @@ pub enum Provider {
     TimedQueries,
     #[cfg(feature = "account")]
     Account,
+    #[cfg(feature = "account")]
+    AccountCommands,
     #[cfg(feature = "script")]
     Script,
     #[cfg(feature = "script")]
@@ -129,6 +131,7 @@ pub enum Provider {
     Commands,
     World(World),
     Origin,
+    OriginCommands,
     Motion,
     MotionWindow(MotionWindow),
     Local,
@@ -151,8 +154,11 @@ fn viewport_only(plan: &Plan) -> bool {
             .all(|s| plan.str(s.name) == "exactViewport")
 }
 
-fn interactions(plan: &Plan) -> (bool, bool) {
-    presenter_interactions(plan, false)
+#[derive(Default, PartialEq)]
+struct Interactions {
+    motion: bool,
+    menus: bool,
+    other_commands: bool,
 }
 
 fn command_control(name: &str) -> bool {
@@ -162,34 +168,39 @@ fn command_control(name: &str) -> bool {
     ) || (cfg!(feature = "commands") && name == "file")
 }
 
-fn presenter_interactions(plan: &Plan, drawing: bool) -> (bool, bool) {
+fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
-    let mut commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
+    let mut menus = false;
+    let mut other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
             Some(ReorderFor | ReorderGroup | HeightDragFor) => motion = true,
-            Some(AccessibilityKeyShortcuts) => commands |= !drawing,
-            Some(MenuPlacement | MenuRemove | MenuKeys | Title) => commands = true,
+            Some(AccessibilityKeyShortcuts) => menus |= !drawing,
+            Some(MenuPlacement | MenuRemove | MenuKeys | Title) => menus = true,
             Some(Type) => {
                 if let Some(id) =
                     exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
                 {
-                    commands |= command_control(plan.str(exact_plan::StrId(id)));
+                    other_commands |= command_control(plan.str(exact_plan::StrId(id)));
                 }
             }
             _ => {}
         }
     }
-    commands |= plan.nodes.iter().any(|n| {
+    other_commands |= plan.nodes.iter().any(|n| {
         NodeType::from_wire(n.node_type) == Some(NodeType::TextInput)
             && n.bindings
                 .iter()
                 .map(|id| plan.binding(id))
                 .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Markup as u16)
     });
-    (motion, commands)
+    Interactions {
+        motion,
+        menus,
+        other_commands,
+    }
 }
 
 pub use presenter::{DataWindow, MotionWindow};
@@ -610,7 +621,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     let drawing = presenter.has_drawing();
     #[cfg(not(feature = "drawing-activities"))]
     let drawing = false;
-    let (motion, commands) = presenter_interactions(p, drawing);
+    let Interactions {
+        motion,
+        menus,
+        other_commands,
+    } = interactions(p, drawing);
     if motion && (!MOTION || !matches!(presenter, Provider::Motion | Provider::MotionWindow(_))) {
         return Err("wrong Linux host or launch mode".into());
     }
@@ -621,9 +636,10 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
     {
         return Err("Linux application requires a data provider".into());
     }
-    if commands || app.workspace.is_some() {
+    if menus || other_commands || app.workspace.is_some() {
         match presenter.base() {
             Provider::Commands => {}
+            provider if provider.collection() && !other_commands && app.workspace.is_none() => {}
             provider if DATA && provider.data_commands() => {}
             #[cfg(feature = "script")]
             Provider::Script | Provider::Documents => {}
@@ -730,15 +746,25 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
             .iter()
             .map(|id| p.binding(id))
             .find(|b| b.kind == BindingKind::Style && b.id == StyleId::PositionArea as u16);
+        let button = kind == NodeType::Pressable
+            || (kind == NodeType::Control && literal(PropId::Type, "button"));
+        if presenter.collection()
+            && (prop_value(PropId::MenuPlacement).is_some()
+                || prop_value(PropId::AccessibilityKeyShortcuts).is_some())
+            && (!button
+                || !n
+                    .handlers
+                    .iter()
+                    .any(|i| p.handler(i).event == exact_plan::EventKind::Press))
+        {
+            return Err(
+                "A Linux collection menu item or shortcut needs a button with a press action"
+                    .into(),
+            );
+        }
         if root || target || action || popup || area.is_some() {
-            let opener = kind == NodeType::Pressable
-                || (kind == NodeType::Control && literal(PropId::Type, "button"));
-            #[cfg(feature = "account")]
-            let account = matches!(presenter, Provider::Account);
-            #[cfg(not(feature = "account"))]
-            let account = false;
-            if account
-                || matches!(presenter, Provider::Origin | Provider::Regions)
+            if presenter.collection()
+                || presenter == Provider::Regions
                 || (root
                     && (kind != NodeType::View
                         || !literal(PropId::Popover, "auto")
@@ -751,7 +777,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &App, p: &Plan) -> Result<()
                             != Some(exact_plan::Value::str("right span-bottom"))
                 })
                 || (target
-                    && (!opener
+                    && (!button
                         || prop_value(PropId::Href).is_some()
                         || prop_value(PropId::Command).is_some()))
                 || (action && (!target || !literal(PropId::Popovertargetaction, "hide")))
@@ -1330,14 +1356,8 @@ struct Header<A = App> {
 
 fn package_protocol(app: &App, plan: &Plan) -> String {
     let provider = app.provider(plan);
-    let collection = match provider {
-        Provider::Origin => true,
-        #[cfg(feature = "account")]
-        Provider::Account => true,
-        _ => false,
-    };
     let mut protocol = provider.protocol();
-    if collection && origin::field_actions(plan) {
+    if provider.collection() && origin::field_actions(plan) {
         protocol.push_str("-fields");
     }
     protocol

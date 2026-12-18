@@ -18,15 +18,12 @@ class SceneBoxView: SceneIdentifiedView {
 
   var headerFace = MacHeaderFace()
   var groupedLines = MacGroupedLines()
-  var pointerEventsNone: Bool = false
-  var isDisabled: Bool = false
-  var isPressable: Bool = false
-  var isFocusableNode: Bool = false
+  var pointerEventsNone = false, isDisabled = false, isPressable = false, isFocusableNode = false
   private(set) var axRole: NSAccessibility.Role? = .group
   private var assignedSubrole: NSAccessibility.Subrole?
-  var axLabel: String = ""
+  var axLabel = ""
   private var axEnabled = true
-  var axHidden: Bool = false
+  var axHidden = false
   private var borderLayers: [CALayer] = []
   private var fillLayer: CALayer? {
     willSet {
@@ -43,12 +40,9 @@ class SceneBoxView: SceneIdentifiedView {
   private var painted: BoxPaint?
   private var clipMaskLayer: CAShapeLayer?
   private var paintedBounds = CGRect.null
-  var isHoveringNode: Bool = false
-  var listensHover: Bool = false
+  var isHoveringNode = false, listensHover = false, listensKey = false, listensContextMenu = false
   var pointerTarget = MacPointerTarget()
-  var listensKey: Bool = false
-  var listensContextMenu = false
-  var hitSlop: NSEdgeInsets = NSEdgeInsets()
+  var hitSlop = NSEdgeInsets()
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
@@ -123,34 +117,23 @@ class SceneBoxView: SceneIdentifiedView {
   func resetForRecycle(newId: UInt32) {
     NativeGradient.clear(self)
     backgroundTransition.reset()
-    nodeId = newId
+    (nodeId, paint, headerFace) = (newId, nil, MacHeaderFace())
     incarnation &+= 1
-    paint = nil
-    headerFace = MacHeaderFace()
     groupedLines.clear()
-    pointerEventsNone = false
-    isDisabled = false
-    isPressable = false
-    isFocusableNode = false
-    isHoveringNode = false
-    listensHover = false
-    pointerTarget = MacPointerTarget()
-    listensKey = false
-    listensContextMenu = false
-    hitSlop = NSEdgeInsets()
+    (pointerEventsNone, isDisabled, isPressable, isFocusableNode) = (false, false, false, false)
+    (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
+    (pointerTarget, hitSlop) = (MacPointerTarget(), NSEdgeInsets())
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
     applyClip(nil)
     MacBoxBorder.clear(&borderLayers)
-    fillLayer = nil
-    painted = nil
-    paintedBounds = .null
-    layer?.mask = nil
-    layer?.masksToBounds = false
-    layer?.zPosition = 0
-    layer?.shadowOpacity = 0
-    layer?.shadowPath = nil
+    (fillLayer, painted, paintedBounds) = (nil, nil, .null)
+    if let layer {
+      (layer.mask, layer.masksToBounds, layer.zPosition, layer.shadowOpacity, layer.shadowPath) = (
+        nil, false, 0, 0, nil
+      )
+    }
     needsDisplay = true
   }
 
@@ -306,43 +289,32 @@ class SceneBoxView: SceneIdentifiedView {
     }
   }
 
-  // Serve the initial group and enabled state without allocating AppKit attribute storage.
+  // Serve role, subrole, label and enabled state directly without AppKit attribute storage.
   override func accessibilityRole() -> NSAccessibility.Role? { axRole }
+  override func accessibilitySubrole() -> NSAccessibility.Subrole? { assignedSubrole }
+  override func accessibilityLabel() -> String? { axLabel.isEmpty ? nil : axLabel }
   override func isAccessibilityEnabled() -> Bool { axEnabled }
-
-  override func setAccessibilityRole(_ value: NSAccessibility.Role?) {
-    axRole = value
-    super.setAccessibilityRole(value)
-    assignedSubrole = accessibilitySubrole()
-  }
-
-  override func setAccessibilityEnabled(_ value: Bool) {
-    axEnabled = value
-    super.setAccessibilityEnabled(value)
-  }
-
+  override func setAccessibilityRole(_ value: NSAccessibility.Role?) { axRole = value }
   override func setAccessibilitySubrole(_ value: NSAccessibility.Subrole?) {
     assignedSubrole = value
-    super.setAccessibilitySubrole(value)
   }
+  override func setAccessibilityLabel(_ value: String?) { axLabel = value ?? "" }
+  override func setAccessibilityEnabled(_ value: Bool) { axEnabled = value }
 
   func syncAccessibility(
     role: NSAccessibility.Role, subrole: NSAccessibility.Subrole? = nil, label: String,
     identifier: String, enabled: Bool, hidden: Bool = false
   ) {
-    if axRole != role { setAccessibilityRole(role) }
-    if assignedSubrole != subrole { setAccessibilitySubrole(subrole) }
-    if !axLabel.utf8.elementsEqual(label.utf8) {
-      axLabel = label
-      setAccessibilityLabel(label.isEmpty ? nil : label)
-    }
+    axRole = role
+    assignedSubrole = subrole
+    axLabel = label
     syncMacIdentifier(identifier)
     syncAccessibilityState(enabled: enabled, hidden: hidden)
   }
 
   func syncAccessibilityState(enabled: Bool, hidden: Bool) {
     axHidden = hidden
-    if axEnabled != enabled { setAccessibilityEnabled(enabled) }
+    axEnabled = enabled
   }
 
   override func isAccessibilityElement() -> Bool {
@@ -665,15 +637,14 @@ final class SceneProgressView: SceneBoxView {
   private func layoutIndicator() {
     if let progressFraction {
       let h = max(4, min(bounds.height, 8))
-      let y = floor((bounds.height - h) * 0.5)
       let r = h * 0.5
-      let trackFrame = NSRect(x: 0, y: max(0, y), width: bounds.width, height: h)
-      let fillW = max(0, bounds.width * CGFloat(progressFraction))
       CATransaction.begin()
       CATransaction.setDisableActions(true)
-      trackLayer.frame = trackFrame
+      trackLayer.frame = NSRect(
+        x: 0, y: max(0, floor((bounds.height - h) * 0.5)), width: bounds.width, height: h)
       trackLayer.cornerRadius = r
-      fillLayerBar.frame = NSRect(x: 0, y: 0, width: fillW, height: h)
+      fillLayerBar.frame = NSRect(
+        x: 0, y: 0, width: max(0, bounds.width * CGFloat(progressFraction)), height: h)
       fillLayerBar.cornerRadius = r
       CATransaction.commit()
     } else {
@@ -691,20 +662,20 @@ final class SceneProgressView: SceneBoxView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    if progressFraction != nil {
-      if trackLayer.superlayer !== layer { layer.addSublayer(trackLayer) }
-      if fillLayerBar.superlayer !== trackLayer { trackLayer.addSublayer(fillLayerBar) }
-      trackLayer.masksToBounds = true
-      trackLayer.backgroundColor =
-        hasAuthoredPaint
-        ? NSColor.clear.cgColor
-        : (macViewIsDark(self)
-          ? NSColor(white: 1, alpha: 0.16) : NSColor(white: 0, alpha: 0.10)).cgColor
-      fillLayerBar.backgroundColor = NSColor.controlAccentColor.cgColor
-      layoutIndicator()
-    } else {
+    guard progressFraction != nil else {
       trackLayer.removeFromSuperlayer()
+      return
     }
+    if trackLayer.superlayer !== layer { layer.addSublayer(trackLayer) }
+    if fillLayerBar.superlayer !== trackLayer { trackLayer.addSublayer(fillLayerBar) }
+    trackLayer.masksToBounds = true
+    trackLayer.backgroundColor =
+      hasAuthoredPaint
+      ? NSColor.clear.cgColor
+      : NSColor(white: macViewIsDark(self) ? 1 : 0, alpha: macViewIsDark(self) ? 0.16 : 0.10)
+        .cgColor
+    fillLayerBar.backgroundColor = NSColor.controlAccentColor.cgColor
+    layoutIndicator()
   }
 
   override func layout() {

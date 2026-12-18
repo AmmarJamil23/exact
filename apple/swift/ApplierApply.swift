@@ -30,6 +30,7 @@ extension SessionView {
       }
     #endif
     let prevAnim = UIView.areAnimationsEnabled
+    let inheritResize = prevAnim && resizingWindowOwner(self)
     UIView.setAnimationsEnabled(false)
     defer { UIView.setAnimationsEnabled(prevAnim) }
     #if NOTES && DEVELOPMENT && !RESIDENT
@@ -507,6 +508,11 @@ extension SessionView {
     #endif
     var nativeParentChanged = false
     applyFoldLayout(self, enabled: prevAnim && !whole, frames: frames, replaced: replacedSet) {
+      // Only the retained frames join UIKit’s resize. Keep configuration
+      // and navigation changes out of the surrounding animation.
+      let animateFrames = inheritResize && !whole && !navChanged
+      if animateFrames { UIView.setAnimationsEnabled(true) }
+      defer { if animateFrames { UIView.setAnimationsEnabled(false) } }
       orderIndex = [:]
       orderKeeps.removeAll(keepingCapacity: true)
       var (lastView, lastLayer) = ([ObjectIdentifier: UIView](), [ObjectIdentifier: CALayer]())
@@ -1478,3 +1484,5 @@ private func foldInstantFrame<T: UIView>(_: T, _: UInt32, _: UIView, _: UIView) 
 private func applyFoldLayout<T: UIView>(
   _: T, enabled: Bool, frames: [UInt32], replaced: Set<UInt32>, layout: () -> Void
 ) { layout() }
+
+@inline(__always) private func resizingWindowOwner<T: UIView>(_: T) -> Bool { false }
