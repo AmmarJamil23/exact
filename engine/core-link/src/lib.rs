@@ -25,10 +25,10 @@ pub use layout::layout_link;
 mod native;
 use exact_core_plan::AdmissionHost;
 pub use native::{
-    admit_ios, android_style_refusals, app_clipboard_writer, clipboard_writer, emit_appkit,
-    emit_appkit_development, emit_module_development, emit_native, emit_native_with_colours,
-    emit_uikit, emit_uikit_development, emit_uikit_with_sites, AndroidStyleRefusal,
-    UIKIT_PAINT_REPAIR,
+    admit_ios, admit_ios_account, android_style_refusals, app_clipboard_writer, clipboard_writer,
+    emit_appkit, emit_appkit_development, emit_module_development, emit_native,
+    emit_native_with_colours, emit_uikit, emit_uikit_development, emit_uikit_with_sites,
+    enable_plan_updates, AndroidStyleRefusal, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod predicates;
@@ -128,6 +128,7 @@ const DYNAMIC_STYLES: StyleUnit = StyleUnit {
 /// no metric column and refuses a value one decides; [`dynamic`] is these links for a
 /// session in a column.
 pub const DYNAMIC: Links = Links {
+    decoder: exact_core_plan::Decoder::new(u32::MAX, exact_plan::code_pool::PAGING_AVAILABLE),
     product: None,
     clipboard: Some(exact_core_plan::admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -463,33 +464,18 @@ fn emit_for_with_sites(
 ) -> Result<(String, bool), String> {
     let host = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
     // Admission and product emission must ask the same metric reader.
-    let style_links = if terminal_surface {
-        terminal()
-    } else if literal_colours && host == AdmissionHost::AppKit {
-        APPKIT_LITERAL_COLOURS
-    } else if literal_colours {
-        DYNAMIC_LITERAL_COLOURS
-    } else {
-        DYNAMIC
+    let (style_links, column) = match (terminal_surface, literal_colours, host) {
+        (true, _, _) => (terminal(), StyleColumn::Terminal),
+        (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
+        (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
+        _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
     };
-    let mut base_links = if terminal_surface {
-        style_links
-    } else if literal_colours {
-        style_links.in_column(StyleColumn::Web)
-    } else {
-        style_links.in_column(exact_kernel_style::style::metrics::column())
-    };
+    let mut base_links = style_links.in_column(column);
     if with_images {
         base_links.property_mask |= exact_core_plan::IMAGES;
     }
-    let native_host = matches!(
-        host,
-        AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::AndroidCanvas
-    );
-    let clipboard_writer = native_host && exact_core_plan::clipboard_writer_required(p);
-    base_links = base_links.with_clipboard_writer(clipboard_writer);
-    let wakelock = native_host && exact_core_plan::wakelock_required(p);
-    base_links = base_links.with_wakelock(wakelock);
+    let providers = native::provider_mask(host, p);
+    base_links.property_mask |= providers;
     let admission = base_links.admit_on(host, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     native::require_presenters(p, native_target)?;
@@ -587,7 +573,7 @@ fn emit_for_with_sites(
             let own = (delivered.iter())
                 .map(|(region, _)| {
                     let row = &p.regions[*region as usize];
-                    let (subject, key) = (p.code(row.subject), p.code(row.key));
+                    let (subject, key) = (p.code_at(row.subject), p.code_at(row.key));
                     format!("({region}, &{subject:?}, &{key:?}), ")
                 })
                 .collect::<String>();
@@ -720,13 +706,7 @@ fn emit_for_with_sites(
     };
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
-    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES);
-    if clipboard_writer {
-        property_mask |= exact_core_plan::CLIPBOARD_WRITER;
-    }
-    if wakelock {
-        property_mask |= exact_core_plan::WAKELOCK;
-    }
+    let mut property_mask = layout_mask | (choices & DISPLAY_CHOICES) | providers;
     if exact_core_plan::needs_property_words(p) {
         property_mask |= exact_core_plan::PROPERTY_WORDS;
     }
@@ -783,7 +763,7 @@ fn emit_for_with_sites(
     }
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::new({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
     Ok((out, uses_data))

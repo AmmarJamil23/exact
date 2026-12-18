@@ -1450,12 +1450,8 @@ fn outgoing_video_pauses_without_losing_its_frame() {
     check_simulator_probe(&format!("{view}\n{probe}"), "video retirement passed");
 }
 
-#[test]
-fn a_count_update_preserves_a_swipe_and_each_requested_axis_moves_independently() {
-    let presenter = include_str!("../../swift/ScrollPosition.swift");
-    let probe = include_str!("ScrollPosition.swift");
-    check_simulator_probe(&format!("{presenter}\n{probe}"), "scroll positions passed");
-}
+#[path = "wave1_host_fixes/scroll_position.rs"]
+mod scroll_position;
 
 fn check_gesture_probe(source: &str, probe: &str, success: &str) {
     let scroll = include_str!("../../swift/GestureScroll.swift");

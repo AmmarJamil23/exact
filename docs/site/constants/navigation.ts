@@ -357,6 +357,22 @@ export const sections: NavSection[] = [
         },
       },
       {
+        route: 'compilerDiagnostics',
+        path: '/docs/reference/compiler-diagnostics',
+        source: '@main/contract/reference/DIAGNOSTICS.md',
+        description: 'Find a Contract compiler error by its ID and see a program the compiler refuses with it.',
+        split: true,
+        sectionDescriptions: {
+          syntax: 'Parse errors: unquoted values with units, misplaced provide, slot and task forms, duplicate declarations, retired keywords and method forms, and expressions nested too deep.',
+          types: 'Type errors: unknown names, fields and functions, wrong argument counts and types, records, persisted slots, task keys, callbacks, let bindings and branches that disagree.',
+          analysis: 'Analysis errors: an unknown action, handler and action arity, props or routes outside the root, and task gates or sequences that read the clock.',
+          routes: 'Route errors: duplicate, shadowed and invalid patterns, a parent parameter a route cannot supply, the first tab root, unknown routes and computed paths.',
+          lowering: 'Lowering errors: unknown tags, attributes and classes, attribute values and types, timers, styles and keyframes, route placement, iframes, tables and resource options.',
+          'imports-and-blocks': 'Imports of files that are not Contract or that need their own path, and the bodies of task, sequence and style blocks.',
+          'first-frame': 'Errors from baking the first frame: a declared field that exactViewport, exactPage, exactTransport or a MIDI port does not answer.',
+        },
+      },
+      {
         route: 'contractFunctions',
         path: '/docs/reference/contract-functions',
         source: '@main/contract/reference/docs/contract-grammar.md',

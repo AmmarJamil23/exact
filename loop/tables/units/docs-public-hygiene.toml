@@ -27,6 +27,7 @@ paths = [
   "contract/reference/APP-JSON.md",
   "contract/reference/docs/contract-grammar.md",
   "contract/reference/CARD.md",
+  "contract/reference/DIAGNOSTICS.md",
   "security-philosophy.md",
   "apps/notes/README.md",
   "apps/stocktake/README.md",
