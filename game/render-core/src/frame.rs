@@ -396,6 +396,9 @@ impl Renderer {
         // Each texture a pass of this frame drew, and the matrix it drew through.
         let mut drawn: Vec<(&'static str, [f32; 16])> = Vec::new();
         for (n, pass) in passes.iter().enumerate() {
+            // The fixed schedule has one colour pass. Keep its fields constant
+            // even when a size-optimized build leaves the loop intact.
+            let pass = if FIXED { &SCHEDULE[0] } else { pass };
             let (matrix, depth_only, hud_depth_fault, source, depth_ops) = if FIXED {
                 (
                     *math.matrix(),
@@ -510,7 +513,7 @@ impl Renderer {
             }
             // Fractional effects read the scene's viewport. A final presentation
             // pass uses the display's pixel centres.
-            if !FIXED && pass.name == "post.scene" {
+            if pass.name == "post.scene" {
                 scene_pixels = size;
             }
             let globals_size = if pass.post.is_some() {

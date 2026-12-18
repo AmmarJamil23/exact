@@ -32,6 +32,7 @@ pub struct Clock {
 
 impl Clock {
     /// A live clock at `hz` ticks a second that runs at most `cap` ticks a reading.
+    #[inline(always)]
     pub fn live(hz: u32, cap: u64) -> Clock {
         assert!(
             hz > 0 && cap > 0,
@@ -68,6 +69,7 @@ impl Clock {
         u128::from(nanos) * u128::from(self.hz) - u128::from(kept)
     }
 
+    #[inline(always)]
     fn balance(&self, nanos: u64) -> u64 {
         let most = self.cap.min(u64::MAX / SECOND) * SECOND;
         let hz = u64::from(self.hz);
@@ -102,10 +104,8 @@ impl Clock {
             ticks += 1;
         }
         let phase = (self.owed as f64 * 1e-9) as f32;
-        (
-            ticks,
-            [phase.min(BELOW_ONE), phase][usize::from(self.seeded(Seed::CapsTheSum))],
-        )
+        let sum = self.seeded(Seed::CapsTheSum);
+        (ticks, [phase.min(BELOW_ONE), phase][usize::from(sum)])
     }
 
     /// The time from the last reading until the next tick is due.
