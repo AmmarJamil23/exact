@@ -257,36 +257,19 @@ fn archive_directory(
 #[cfg(test)]
 #[test]
 fn origin_archives_have_distinct_directories_under_a_shared_target() {
+    use OriginCollection::{Flat, Projected};
     let target = Path::new("shared");
     let out = Path::new("product");
-    for (probe, timer, flat, projected) in [
-        (false, false, "rust-origin", "rust-origin-projected"),
-        (
-            true,
-            false,
-            "rust-origin-probes",
-            "rust-origin-projected-probes",
-        ),
-        (
-            false,
-            true,
-            "rust-origin-timer",
-            "rust-origin-projected-timer",
-        ),
+    for (probe, timer, collection, name) in [
+        (false, false, Flat, "rust-origin"),
+        (false, false, Projected, "rust-origin-projected"),
+        (true, false, Flat, "rust-origin-probes"),
+        (true, false, Projected, "rust-origin-projected-probes"),
+        (false, true, Flat, "rust-origin-timer"),
+        (false, true, Projected, "rust-origin-projected-timer"),
     ] {
-        assert_eq!(
-            archive_directory(out, Some(target), probe, (OriginCollection::Flat, timer)),
-            target.join(flat)
-        );
-        assert_eq!(
-            archive_directory(
-                out,
-                Some(target),
-                probe,
-                (OriginCollection::Projected, timer)
-            ),
-            target.join(projected)
-        );
+        let actual = archive_directory(out, Some(target), probe, (collection, timer));
+        assert_eq!(actual, target.join(name));
     }
 }
 

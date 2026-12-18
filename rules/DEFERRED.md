@@ -120,6 +120,12 @@ Without one of the two, a reviewer refuses the change.
   setting before its first launch to reproduce a value the app can no
   longer write. The waiver covers only the test driver and its syntax.
 
+- **Press click counts on web and AppKit** (LLP 1190 C10, LLP 1252 D3).
+  Granted on 2026-12-18 under the owner’s delegation for the backlog run,
+  pending the owner’s ratification. Expose numeric `MouseEvent.detail` on
+  `press`. Refuse reads on UIKit and Android until they can distinguish
+  pointer clicks from keyboard and assistive activation.
+
 - **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
   pending the owner's ratification. An app-owned web provider may read,

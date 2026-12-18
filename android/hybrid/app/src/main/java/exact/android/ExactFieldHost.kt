@@ -26,6 +26,17 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import kotlin.math.roundToInt
 
+internal fun interface FieldDispatch<T> {
+    operator fun invoke(
+        nodeId: Int,
+        rev: Long,
+        gen: Int,
+        value: T,
+        secure: Boolean,
+        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
+    )
+}
+
 /**
  * Session-owned native Android `EditText` host (`LLP 1172.015` E8–E9, `LLP 1246.000` D4).
  *
@@ -41,22 +52,8 @@ internal class ExactFieldHost(
     private val canvasView: ExactCanvasView?,
     private val isSurfaceActive: () -> Boolean = { canvasView?.isAnnouncementSurfaceActive?.invoke() != false },
     private val fonts: ExactFontRegistry? = null,
-    private val onDispatchText: (
-        nodeId: Int,
-        rev: Long,
-        gen: Int,
-        value: String,
-        secure: Boolean,
-        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
-    ) -> Unit,
-    private val onDispatchSubmit: (
-        nodeId: Int,
-        rev: Long,
-        gen: Int,
-        flushText: String?,
-        secure: Boolean,
-        onSettled: (generation: Int, accepted: Boolean, engineQueued: Boolean) -> Unit,
-    ) -> Unit,
+    private val onDispatchText: FieldDispatch<String>,
+    private val onDispatchSubmit: FieldDispatch<String?>,
     private val onDispatchFocus: (
         nodeId: Int,
         rev: Long,
@@ -84,9 +81,18 @@ internal class ExactFieldHost(
 
     internal class ExactEditText(context: Context) : EditText(context) {
         var onCompositionChanged: (() -> Unit)? = null
+        var autofocusOnWindowFocus: Runnable? = null
         var axHidden: Boolean = false
         private var imeBatchDepth: Int = 0
         internal val inImeBatchEdit: Boolean get() = imeBatchDepth > 0
+
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            if (hasWindowFocus) {
+                autofocusOnWindowFocus?.let { post(it) }
+                autofocusOnWindowFocus = null
+            }
+        }
 
         override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
             val base = super.onCreateInputConnection(outAttrs) ?: return null
@@ -300,6 +306,7 @@ internal class ExactFieldHost(
             }
 
             if (binding.generation != node.generation) {
+                binding.view.autofocusOnWindowFocus = null
                 binding.generation = node.generation
                 binding.isInvalid = node.isAxInvalid
                 binding.expandedState = CanvasAccessibility.expandedStateOf(node)
@@ -338,6 +345,35 @@ internal class ExactFieldHost(
         if (!promptOnly && !existingLiveFocused && !suppressFocusRestore()) {
             restoreSavedFocusIfEligible(live)
         }
+        if (scene.autofocusRequests != null && isSurfaceActive() && !suppressFocusRestore()) {
+            scene.takeAutofocus(live)?.let { autofocus(it) }
+        }
+    }
+
+    private fun autofocus(id: Int) {
+        val binding = bindings.getValue(id)
+        val generation = binding.generation
+        val edit = binding.view
+        fun current() = bindings[id] === binding && binding.generation == generation &&
+            scene.nodes[id]?.generation == generation && !binding.isDisabled &&
+            !binding.isReadonly && !binding.isAxHidden && edit.isShown && edit.hasWindowFocus() &&
+            isSurfaceActive() && !suppressFocusRestore()
+
+        // Let the mounted editor enter its window and preserve any user or restored focus.
+        val focus = Runnable {
+            if (!current()) return@Runnable
+            val focused = rootLayout.findFocus()
+            if (focused !== edit && focused?.onCheckIsTextEditor() == true) return@Runnable
+            if (edit.requestFocus() && edit.showSoftInputOnFocus) {
+                // Android establishes the input connection after the focus change.
+                edit.post {
+                    if (current() && edit.isFocused && edit.showSoftInputOnFocus) {
+                        context.getSystemService(InputMethodManager::class.java)?.showSoftInput(edit, 0)
+                    }
+                }
+            }
+        }
+        if (edit.hasWindowFocus()) edit.post(focus) else edit.autofocusOnWindowFocus = focus
     }
 
     /**
@@ -1110,13 +1146,17 @@ internal class ExactFieldHost(
         }
     }
 
-    private fun applyEngineText(binding: FieldBinding, value: String) {
+    private fun recordEngineText(binding: FieldBinding, value: String) {
         binding.lastAppliedEngineText = value
         binding.lastDispatchedText = value
         binding.changeDraftOriginal = value
         binding.changeDraftDirty = false
         binding.hasPendingEngineText = false
         binding.pendingEngineText = null
+    }
+
+    private fun applyEngineText(binding: FieldBinding, value: String) {
+        recordEngineText(binding, value)
         if ((binding.view.text?.toString() ?: "") != value) {
             setEditTextSafely(binding, value, preserveCursor = binding.view.hasFocus())
         }
@@ -1245,8 +1285,17 @@ internal class ExactFieldHost(
                 context.getSystemService(InputMethodManager::class.java)
                     ?.hideSoftInputFromWindow(edit.windowToken, 0)
             }
-            if (binding.isSecure) setEditTextSafely(binding, "", preserveCursor = false)
+            edit.autofocusOnWindowFocus = null
             edit.onCompositionChanged = null
+            if (binding.isSecure) {
+                if (edit.isFocused && binding.changeOnlyMode && binding.changeDraftDirty &&
+                    scene.nodes[id]?.generation == binding.generation
+                ) {
+                    flushChangeDraft(id, binding)
+                }
+                recordEngineText(binding, "")
+                setEditTextSafely(binding, "", preserveCursor = false)
+            }
             rootLayout.removeView(edit)
             true
         }

@@ -1018,6 +1018,30 @@ pub fn entry_source(
     text: &str,
     mut grants: GrantedCapabilities,
 ) -> Result<(String, GrantedCapabilities), &'static str> {
+    let export = grant_export(path, text, &mut grants).map_err(|e| e.message)?;
+    let mut source = text.to_owned();
+    if let Some(start) = export {
+        source.replace_range(start..start + "export".len(), "      ");
+    }
+    Ok((source, grants))
+}
+
+#[derive(Debug)]
+pub struct GrantError {
+    pub range: Range<usize>,
+    pub message: &'static str,
+}
+
+/// Check the same declaration without rewriting the entry or invoking the TypeScript tools.
+pub fn check_app_grants(text: &str) -> Result<(), GrantError> {
+    grant_export("app.ts".as_ref(), text, &mut GrantedCapabilities::default()).map(|_| ())
+}
+
+fn grant_export(
+    path: &std::path::Path,
+    text: &str,
+    grants: &mut GrantedCapabilities,
+) -> Result<Option<usize>, GrantError> {
     use oxc_allocator::Allocator;
     use oxc_ast::ast::{Declaration, Expression, Statement};
     use oxc_parser::Parser;
@@ -1040,6 +1064,10 @@ pub fn entry_source(
         {
             continue;
         }
+        let error = |message| GrantError {
+            range: export.span.start as usize..export.span.end as usize,
+            message,
+        };
         let literal = match var.declarations.as_slice() {
             [d] if var.kind.is_const() => match &d.init {
                 Some(Expression::StringLiteral(s)) => s.value.as_str(),
@@ -1052,19 +1080,21 @@ pub fn entry_source(
             },
             _ => None,
         }
-        .ok_or("declare grants as a standalone export const grants = '…'")?;
+        .ok_or_else(|| error("declare grants as a standalone export const grants = '…'"))?;
         for line in literal.lines().map(str::trim) {
             match line {
                 "clock" => grants.clock = true,
                 "timers" => grants.timers = true,
                 "crypto.random" => grants.crypto_random = true,
+                _ if line.split_whitespace().next() == Some("sqlite.open") => {
+                    return Err(error(
+                        "Named TypeScript sources receive only their Contract arguments and have no SQLite provider. Remove `sqlite.open` from `grants`.",
+                    ));
+                }
                 _ => {}
             }
         }
-        let start = export.span.start as usize;
-        let mut source = text.to_owned();
-        source.replace_range(start..start + "export".len(), "      ");
-        return Ok((source, grants));
+        return Ok(Some(export.span.start as usize));
     }
-    Ok((text.to_owned(), grants))
+    Ok(None)
 }

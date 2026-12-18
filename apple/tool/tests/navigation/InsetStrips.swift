@@ -192,6 +192,85 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 21 - left
     apply()
     check(strip.contentOffset.x == 21 - left, "a repeated pass moved the reader")
+    // At 3x, a one-pixel inset falls between two layout units.
+    let previous = controller.additionalSafeAreaInsets
+    let pixel = 1 / parent.traitCollection.displayScale
+    let originalMode = parent.contentInsetAdjustmentBehavior
+    for mode in [originalMode, .always] {
+      parent.contentInsetAdjustmentBehavior = mode
+      for extra in [(pixel, CGFloat(0)), (0, pixel), (pixel, pixel), (0, 0)] {
+        controller.additionalSafeAreaInsets.left = previous.left + extra.0
+        controller.additionalSafeAreaInsets.right = previous.right + extra.1
+        parent.window?.layoutIfNeeded()
+        let safe = parent.safeAreaInsets
+        let clip = parent.bounds.width - safe.left - safe.right
+        group.frame.origin.x = safe.left
+        group.frame.size.width = clip
+        strip.frame = stripBacking(strip, group.bounds)
+        host.sideCredit?.left = Float((safe.left * 64).rounded() / 64)
+        host.sideCredit?.right = Float((safe.right * 64).rounded() / 64)
+        apply()
+        check(
+          abs(strip.bounds.width - parent.bounds.width) < 0.001,
+          "a pixel of side clearance clipped the gallery")
+        check(
+          abs(strip.contentOffset.x + strip.adjustedContentInset.left - 21) < 0.001
+            && abs(strip.accessibilityFrame.width - clip) < 0.001,
+          "a fractional edge moved the gallery reader or accessible clip")
+      }
+    }
+    parent.contentInsetAdjustmentBehavior = originalMode
+    apply()
+    host.sideCredit?.left -= 1.0 / 64
+    apply()
+    check(strip.frame == group.bounds, "a missing layout unit counted as full clearance")
+    host.sideCredit?.left = Float(left)
+    host.paddingQueries = 0
+    apply()
+    check(host.paddingQueries == 2, "repeated gallery clearance reads: \(host.paddingQueries)")
+    for id in UInt32(13)...19 {
+      let sibling = ViewportScroll(frame: group.bounds.offsetBy(dx: 0, dy: CGFloat(id - 12) * 48))
+      sibling.contentSize = strip.contentSize
+      sibling.tag = Int(id)
+      group.addSubview(sibling)
+      host.views[id] = sibling
+      host.locateScrollInset(id, under: group)
+    }
+    host.paddingQueries = 0
+    apply()
+    check(host.paddingQueries == 9, "eight galleries must share one parent reading")
+    for id in UInt32(13)...19 {
+      let sibling = host.views.removeValue(forKey: id)!
+      check(sibling.bounds.width == parent.bounds.width, "sibling lost the shared clearance")
+      host.retireScrollInset(id, sibling, keepingDisplay: false)
+      sibling.removeFromSuperview()
+    }
+    let writes = strip.originWrites
+    let tall = parent.contentSize.height
+    for height in [parent.bounds.height, parent.bounds.height / 2, tall] {
+      parent.contentSize.height = height
+      apply()
+      check(parent.contentSize.height == height, "unexpected list height")
+      check(
+        strip.frame.minX == -left && strip.bounds.width == parent.bounds.width,
+        "a fitting list clipped the gallery at the safe edge")
+      check(
+        strip.contentOffset.x + strip.adjustedContentInset.left == 21
+          && strip.accessibilityFrame == port,
+        "list height changed the gallery reader or accessible area")
+    }
+    check(strip.originWrites == writes, "list height rewrote the gallery offset")
+    // A wider document lets UIKit add side insets that the list pays in padding.
+    // Returning to the original width withdraws both contributions in one pass.
+    let originalWidth = parent.contentSize.width
+    parent.contentSize.width = parent.bounds.width + 1
+    apply()
+    check(strip.frame == group.bounds, "a scrolling parent lent its horizontal clearance")
+    parent.contentSize.width = originalWidth
+    host.queries.removeAll()
+    apply()
+    check(host.queries == [12, 11], "the strip needs one update after its parent")
+    check(strip.contentOffset.x == 21 - left, "the gallery lost its reader on return")
     func checkTravel(_ end: Double) {
       let axis = mainAxis(strip)
       check(

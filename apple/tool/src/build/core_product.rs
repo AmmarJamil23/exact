@@ -706,6 +706,10 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     let catalogue = &plan.catalogue;
     let piece = plan.piece.as_str();
     let mut args = core_archive_args(directory, target, piece);
+    let session_feature = |name: &str| match piece {
+        "session" => name.to_owned(),
+        _ => format!("exact-apple-session/{name}"),
+    };
     let mut features = Vec::new();
     if plan.tier2 {
         let name = if plan.tier2_stress_lab {
@@ -713,18 +717,10 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         } else {
             "tier2-text"
         };
-        features.push(if piece == "session" {
-            name.to_owned()
-        } else {
-            format!("exact-apple-session/{name}")
-        });
+        features.push(session_feature(name));
     }
     if plan.gestures {
-        features.push(if piece == "session" {
-            "gestures".to_owned()
-        } else {
-            "exact-apple-session/gestures".to_owned()
-        });
+        features.push(session_feature("gestures"));
     }
     if plan.app_modules || plan.app_module_views {
         let feature = if plan.app_modules {
@@ -732,18 +728,10 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         } else {
             "app-module-views"
         };
-        features.push(if piece == "session" {
-            feature.to_owned()
-        } else {
-            format!("exact-apple-session/{feature}")
-        });
+        features.push(session_feature(feature));
     }
     if plan.ibex_carrier {
-        features.push(if piece == "session" {
-            "ibex-carrier".to_owned()
-        } else {
-            "exact-apple-session/ibex-carrier".to_owned()
-        });
+        features.push(session_feature("ibex-carrier"));
     }
     if plan.clipboard_writer {
         features.push(

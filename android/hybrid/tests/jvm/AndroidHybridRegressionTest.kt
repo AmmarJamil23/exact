@@ -52,6 +52,7 @@ object AndroidHybridRegressionTest {
             return
         }
         testMeasurementKeepRules(java.io.File(args.single()).readText())
+        testUnboxedFieldDispatch()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
         testVectorIconReuse()
@@ -89,7 +90,7 @@ object AndroidHybridRegressionTest {
         testScrollReportAxis()
         testQuietScrollWakeSuppression()
         testBidiUtf16SelectionPreservation()
-        testFieldBackgroundResolutionAndWireTransitions()
+        testFieldBackgroundAndAutofocus()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
         testRootSettingsEntry()
@@ -150,6 +151,16 @@ object AndroidHybridRegressionTest {
         store.setting("value", "null", 4)
         check(applied == 1)
         check(SettingsNative(preferences).setting("value", null, 4) == "null")
+    }
+
+    private fun testUnboxedFieldDispatch() {
+        for (name in listOf("onDispatchText", "onDispatchSubmit")) {
+            val dispatch = ExactFieldHost::class.java.getDeclaredField(name).type
+            val params = dispatch.declaredMethods.single { it.name == "invoke" }.parameterTypes
+            check(params[0] == Int::class.java && params[1] == Long::class.java &&
+                params[2] == Int::class.java && params[4] == Boolean::class.java
+            ) { "Boxed field dispatch in $name: ${params.toList()}" }
+        }
     }
 
     private fun testOwnerGateCommands() {
@@ -928,13 +939,15 @@ object AndroidHybridRegressionTest {
         )
     }
 
-    private fun testFieldBackgroundResolutionAndWireTransitions() {
+    private fun testFieldBackgroundAndAutofocus() {
         fun fieldDelta(
             revision: Long,
             whole: Boolean,
             includeGeom: Boolean,
             flags: Int,
             bgColor: Int,
+            generation: Int = 1,
+            geometry: Int = 0,
         ): ByteArray {
             val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(revision)
@@ -948,13 +961,13 @@ object AndroidHybridRegressionTest {
             val mask = (if (includeGeom) MASK_GEOM else 0) or MASK_PAINT
             buf.put(mask.toByte())
             if (includeGeom) {
-                buf.putInt(1) // generation
+                buf.putInt(generation)
                 buf.put(KIND_FIELD.toByte())
                 buf.put(ROLE_TEXTBOX.toByte())
                 buf.putInt(flags)
                 buf.putInt(0) // parent
                 buf.putFloat(0f); buf.putFloat(0f); buf.putFloat(200f); buf.putFloat(44f)
-                buf.put(0.toByte()) // inert
+                buf.put(geometry.toByte())
             }
             // MASK_PAINT
             buf.putInt(bgColor)
@@ -1067,6 +1080,22 @@ object AndroidHybridRegressionTest {
             ExactFieldHost.resolveFieldBackground(scene.nodes[10]!!, darkMode = false),
             "dynamic transition back to #e0f2fe",
         )
+
+        fun mount(generation: Int, flags: Int = 0, whole: Boolean = false, geometry: Int = 16): Int? {
+            scene.applyDelta(fieldDelta(scene.revision + 1, whole, true, FLAG_EDITABLE or flags, 0, generation, geometry))
+            return scene.takeAutofocus(scene.editableIds)
+        }
+        requireHybridEquals(null, mount(1), "adding autofocus to a mounted field")
+        requireHybridEquals(10, mount(2), "autofocus on a new generation")
+        requireHybridEquals(null, scene.takeAutofocus(scene.editableIds), "second layout of the same field")
+        requireHybridEquals(null, mount(2), "same-generation geometry")
+        requireHybridEquals(null, mount(2, whole = true), "theme refresh")
+        requireHybridEquals(null, mount(3, FLAG_DISABLED), "disabled field")
+        requireHybridEquals(null, mount(3), "enabling does not remount")
+        requireHybridEquals(null, mount(4, FLAG_FIELD_READONLY), "read-only field")
+        requireHybridEquals(null, mount(5, FLAG_AX_HIDDEN), "hidden field")
+        requireHybridEquals(null, mount(6, FLAG_AX_CHECKED, geometry = 0), "checked is independent of autofocus")
+        requireHybridEquals(10, mount(7, whole = true), "new generation in a full scene")
     }
 
     private fun testScrollReportAxis() {

@@ -3,7 +3,7 @@
 use crate::MacosAppConfig;
 use exact_apple_tool::selection::appkit::{
     node_has, plan_uses_form_controls, plan_uses_menu_placement, plan_uses_segments,
-    plan_uses_window_links, takes_mouse_record,
+    plan_uses_window_links,
 };
 use exact_apple_tool::{
     build::{scene_catalogue, CapturedInputs, CoreArchivePlan},
@@ -376,7 +376,7 @@ pub(crate) fn select_with_modules(
     let video = exact_core_link::plan_uses_video(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
-    let mouse_press = takes_mouse_record(plan);
+    let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
             .iter()

@@ -30,7 +30,9 @@ struct Revision {
   var removals: [(table: UInt32, key: UInt64)] = []
 }
 
-@MainActor final class Snapshot {
+final class Snapshot {
+  struct Authority { let raw = 1 }
+  let authority: Authority? = Authority()
   var header = Header()
   var site = ExactSceneSite()
   var mount: UInt32 = 1
@@ -60,12 +62,15 @@ struct Revision {
 
 @MainActor func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.worker }
 
-@MainActor func postAppNativeEvent(
-  _ session: Int, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot
+func exact_session_native(
+  _ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget, _ authority: Int,
+  _ kind: UInt32, _ request: UInt64, _ bytes: UnsafePointer<UInt8>?, _ count: Int,
+  _ queued: inout Bool
 ) -> Bool {
+  let snapshot = Unmanaged<Snapshot>.fromOpaque(session).takeUnretainedValue()
   precondition(target.generation == snapshot.mount && target.revision == snapshot.header.revision)
   snapshot.attempts.append(target.node)
-  if target.node == snapshot.failing {
+  if snapshot.worker && target.node == snapshot.failing {
     snapshot.error = "CommitRefused"
     return false
   }
@@ -77,8 +82,21 @@ struct Revision {
     }
     return false
   }
-  snapshot.events.append(kind == EXACT_GEOMETRY_RESIZE ? "size" : value)
+  queued = true
+  if target.node != snapshot.failing {
+    let value = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+    snapshot.events.append(kind == EXACT_GEOMETRY_RESIZE ? "size" : value)
+  }
   return true
+}
+
+func exact_session_run_shown(_ session: UnsafeMutableRawPointer, _ ran: inout Bool) -> Bool {
+  let scene = Unmanaged<Snapshot>.fromOpaque(session).takeUnretainedValue()
+  guard !scene.worker else { return true }
+  ran = true
+  // Each successful run clears any unread refusal from the previous callback.
+  scene.error = scene.attempts.last == scene.failing ? "CommitRefused" : ""
+  return scene.error.isEmpty
 }
 
 class Flipped: NSView {
@@ -89,7 +107,7 @@ final class SessionView: SessionViewBase {
   override var isFlipped: Bool { true }
   var observers: MacGeometryObservers { geometryObservers }
   var markerY: CGFloat = 80
-  let session: Int? = 1
+  var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(scene).toOpaque() }
   let scene = Snapshot()
   var snapshot: Snapshot? { scene }
   var views = [UInt32: NSView]()
@@ -229,6 +247,22 @@ final class SessionView: SessionViewBase {
   host.expect(["0,0.0"])
   precondition(host.scene.header.revision == 1)
 }
+
+@MainActor func exerciseCapturedResize() {
+  let host = SessionView(frame: .zero)
+  let scene = host.scene
+  scene.worker = false
+  scene.site.intersect = 0
+  scene.extra = [ExactSceneSite(node: 3, intersect: 0)]
+  scene.failing = 2
+  host.apply(true)
+  host.expect(["size"])
+  precondition(host.takes == 1 && scene.attempts == [2, 3] && scene.reported == ["CommitRefused"])
+  // Other native events still report admission when the run refuses.
+  precondition(postAppNativeEvent(host.session!, scene.node(2)!, 8, "", scene))
+  precondition(host.sessionError() == "CommitRefused")
+}
+
 @MainActor func exerciseRefusal() {
   let host = SessionView(frame: CGRect(x: 0, y: 0, width: 100, height: 150))
   let scene = host.scene
@@ -290,6 +324,7 @@ final class SessionView: SessionViewBase {
 
 MainActor.assumeIsolated {
   exerciseBackpressure()
+  exerciseCapturedResize()
   exerciseRefusal()
   exerciseViewport()
   exercise()

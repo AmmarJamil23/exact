@@ -4,6 +4,33 @@
 use exact_js_admit::*;
 
 #[test]
+fn seeded_sqlite_open_is_refused_only_as_a_grant() {
+    let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
+    let control = r#"
+        const example = "sqlite.open app:/data/items.db";
+        export const grants = `clock
+            # sqlite.open app:/data/items.db
+            secret.keep sqlite.open
+            crypto.random`;
+    "#;
+    let (_, granted) = parse(control).unwrap();
+    assert!(granted.clock && granted.crypto_random);
+    for entry in [
+        r#"export const grants = "sqlite.open app:/data/items.db";"#,
+        r#"export const grants = `clock
+            sqlite.open\tapp:/data/items.db
+            crypto.random`;"#,
+        r#"export const grants = 'clock\nsqlite\u002eopen app:/data/items.db';"#,
+    ] {
+        let error = parse(entry).unwrap_err();
+        assert!(
+            error.contains("sqlite.open") && error.contains("Remove"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
     let src = r#"
         export const hasWindow = typeof window !== "undefined";

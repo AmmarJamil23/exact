@@ -48,37 +48,6 @@ pub fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -
     has_group
 }
 
-// An action prop can forward a press through several component uses.
-// Only the shortest bound prefix for each action can expose a trailing parameter.
-pub fn takes_mouse_record(plan: &Plan) -> bool {
-    let mut pending: Vec<_> = plan
-        .handlers
-        .iter()
-        .filter(|h| h.event == exact_plan::EventKind::Press)
-        .map(|h| (h.action, h.args.len))
-        .collect();
-    let mut seen = std::collections::BTreeMap::new();
-    while let Some((action, bound)) = pending.pop() {
-        if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
-            continue;
-        }
-        seen.insert(action.0, bound);
-        if let Some((def, slot)) = plan.component_action_prop(action) {
-            for frame in plan.component_use_frames.iter() {
-                if plan.component_use(frame.use_id).def == def {
-                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
-                        let arg = plan.component_use_action(id);
-                        pending.push((arg.target, bound.saturating_add(arg.curried.len)));
-                    }
-                }
-            }
-        } else if plan.action(action).params.len > bound {
-            return true;
-        }
-    }
-    false
-}
-
 pub fn motion(plan: &Plan) -> (bool, bool, bool) {
     let uses_timing = |id: exact_schema::StyleId| {
         plan.bindings.iter().any(|b| {

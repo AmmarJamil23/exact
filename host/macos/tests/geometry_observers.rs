@@ -4,6 +4,21 @@ use exact_macos::{
     MacosAppConfig,
 };
 
+fn geometry_plan(attrs: &str) -> exact_plan::Plan {
+    contract::compile(&format!(
+        r#"component App:
+  state value = 0
+  action measure(w: number, h: number):
+    value = w + h
+  action see(e: IntersectionObserverEntry):
+    value = e.intersectionRatio
+  view:
+    column width=200 height=60 {attrs}
+"#
+    ))
+    .unwrap()
+}
+
 #[test]
 fn seeded_geometry_links_follow_handlers_only() {
     let app = tempfile::tempdir().unwrap();
@@ -14,18 +29,7 @@ fn seeded_geometry_links_follow_handlers_only() {
         ("intersect=see", true),
         ("resize=measure intersect=see", true),
     ] {
-        let plan = contract::compile(&format!(
-            r#"component App:
-  state value = 0
-  action measure(w: number, h: number):
-    value = w + h
-  action see(e: IntersectionObserverEntry):
-    value = e.intersectionRatio
-  view:
-    column width=200 height=60 {attrs}
-"#
-        ))
-        .unwrap();
+        let plan = geometry_plan(attrs);
         admit_plan(&plan, app.path(), false).unwrap();
         let (mut selected, args) = preview_recipe_args(&plan, &config, true).unwrap();
         assert_eq!(
@@ -37,6 +41,11 @@ fn seeded_geometry_links_follow_handlers_only() {
         assert_eq!(links.contains("let geometryObservers ="), observed);
         assert_eq!(links.contains("func geometryCanDefer("), observed);
         if observed {
+            selected.worker_engine = false;
+            selected.archive_plan.geometry_observers = false;
+            let (_, disabled) = emit_links(&selected);
+            assert!(!disabled.contains("EXACT_GEOMETRY_"));
+            selected.archive_plan.geometry_observers = true;
             selected.worker_engine = true;
             let (_, worker) = emit_links(&selected);
             assert!(worker.contains(
@@ -57,15 +66,26 @@ fn seeded_geometry_links_follow_handlers_only() {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_samples_only_live_mounts_and_owning_clips() {
+    let plan = geometry_plan("resize=measure intersect=see");
+    let mut config = MacosAppConfig::defaults_for("geometry");
+    config.worker_engine = false;
+    let selected = exact_macos::build::select_for_plan(&plan, &config, true);
+    let (_, links) = emit_links(&selected);
+    let start = links.find("func postAppNativeEvent(").unwrap();
+    let bridge = links[start..]
+        .split_inclusive("\n}")
+        .take(2)
+        .collect::<String>();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(
         &source,
-        concat!(
+        [
             include_str!("../swift/GeometryObservers.swift"),
-            "\n",
-            include_str!("GeometryObservers.swift")
-        ),
+            &bridge,
+            include_str!("GeometryObservers.swift"),
+        ]
+        .join("\n"),
     )
     .unwrap();
     let result = std::process::Command::new("xcrun")

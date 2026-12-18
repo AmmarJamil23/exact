@@ -105,14 +105,8 @@ impl Paragraph {
         };
         // A final separator can leave an empty DirectWrite row at
         // the document end. It adds no second stop at that offset.
-        let wraps = wraps.as_ref();
-        if wraps
-            .last()
-            .is_some_and(|&n| self.start + n as usize == self.next)
-        {
-            return Ok(&wraps[..wraps.len() - 1]);
-        }
-        Ok(wraps)
+        let end = (self.next - self.start) as u32;
+        Ok(wraps.strip_suffix(&[end]).unwrap_or(wraps))
     }
 
     fn origin(&self) -> (usize, f32, f32) {
@@ -379,6 +373,10 @@ impl Builder<'_> {
 }
 
 impl Layout {
+    fn width(&self) -> f32 {
+        (self.bounds.right - self.bounds.left) as f32
+    }
+
     pub fn build(
         renderer: &Line,
         store: &Store,
@@ -721,7 +719,7 @@ impl Layout {
         let at = if start {
             row.next
         } else {
-            let width = (self.bounds.right - self.bounds.left) as f32;
+            let width = self.width();
             if width < self.pitch || self.wrap_width.is_none_or(|w| w > width + 1.) {
                 return Err(TS_E_NOLAYOUT.into());
             }
@@ -752,11 +750,7 @@ impl Layout {
             if !store.multiline || next_y < next.y || next_y >= next.y + next.height {
                 return Ok(Hit { at, trailing });
             }
-            let edge = if right {
-                0.
-            } else {
-                (self.bounds.right - self.bounds.left) as f32
-            };
+            let edge = if right { 0. } else { self.width() };
             let hit = next.hit(edge, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?;
             // A row can end inside a grapheme. Finish crossing it in the
             // direction of the arrow, even on a trailing hit going left.
@@ -841,11 +835,7 @@ impl Layout {
     pub fn edge(&self, at: usize, trailing: bool, end: bool) -> Result<Hit> {
         let row = self.paragraph(at)?;
         let (_, y, _) = row.position(at, trailing)?;
-        let x = if end {
-            (self.bounds.right - self.bounds.left) as f32
-        } else {
-            0.
-        };
+        let x = if end { self.width() } else { 0. };
         row.hit(x, y + self.pitch / 2., GXFPF_NEAREST | GXFPF_ROUND_NEAREST)
     }
 
@@ -905,7 +895,7 @@ impl Layout {
     }
 
     pub(super) fn visible_spans(&self) -> Result<Vec<Range<usize>>> {
-        let w = (self.bounds.right - self.bounds.left) as f32;
+        let w = self.width();
         if self.visible == RECT::default() {
             return Ok(std::iter::once(self.active_end..self.active_end).collect());
         }

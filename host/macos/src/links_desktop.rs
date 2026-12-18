@@ -66,7 +66,7 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
-    swift.push_str(if selected.mouse_press && !selected.origin {
+    swift.push_str(if selected.mouse_press {
         "let macMouseActivation: UInt32? = SceneNativeEvent.activate.rawValue\n"
     } else {
         "let macMouseActivation: UInt32? = nil\n"

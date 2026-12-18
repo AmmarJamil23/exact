@@ -256,9 +256,9 @@ or emoji fill most of the paragraph or ASCII letters or digits often
 alternate with Han or Hangul. Even shorter paragraphs use the worker
 when 256 UTF-16 units come from [scripts that can take longer to
 measure](editor/src/tsf/fallback.rs), including Sinhala, Tibetan,
-Mongolian, Nko, Mandaic and Adlam. One Adlam letter counts for two
-units. Try 128 copies of `ߞߊ߲ `, 80 copies of `བོད་ཡིག་ ` or
-a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
+Mongolian, Nko, Mandaic, Adlam, Gurung Khema and Miao. One Adlam
+letter counts for two units. Try 128 copies of `ߞߊ߲ `, 80 copies of
+`བོད་ཡིག་ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
 `A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
 `1호선 2호선 3호선 4호선 `. Type two letters at the end, select
 across languages and check the selection after delete and undo.

@@ -388,26 +388,32 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
 "#,
             );
             if selected.native_hints {
-                swift.push_str(
-                    r#"func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool {
+                let run = if selected.archive_plan.geometry_observers && !selected.worker_engine {
+                    r#"let accepted = exact_session_run_shown(session, &ran)
+    if kind == EXACT_GEOMETRY_RESIZE || kind == EXACT_GEOMETRY_INTERSECT { return accepted }"#
+                } else {
+                    "_ = exact_session_run_shown(session, &ran)"
+                };
+                swift.push_str(&format!(
+                    r#"func postAppNativeEvent(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ value: String, _ snapshot: Snapshot) -> Bool {{
   postAppNativeEventWithRequest(session, target, kind, 0, value, snapshot)
-}
-func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
-  guard let authority = snapshot.authority else { return false }
+}}
+func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
+  guard let authority = snapshot.authority else {{ return false }}
   var t = target
   var queued = false
   let bytes = Array(value.utf8)
-  let ok = bytes.withUnsafeBufferPointer {
+  let ok = bytes.withUnsafeBufferPointer {{
     exact_session_native(session, &t, authority.raw, kind, request, $0.baseAddress, $0.count, &queued)
-  }
-  if ok && queued {
+  }}
+  if ok && queued {{
     var ran = false
-    _ = exact_session_run_shown(session, &ran)
-  }
+    {run}
+  }}
   return ok
-}
-"#,
-                );
+}}
+"#
+                ));
             } else {
                 swift.push_str(NO_NATIVE_EVENTS);
             }

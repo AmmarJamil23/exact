@@ -358,6 +358,12 @@ pub(super) fn check_source(
             }
         }
         let engine_admitted = error_count == 0;
+        if !is_origin {
+            if let Some(diagnostic) = admit::app_grants(&ctx) {
+                findings.push(diagnostic);
+                error_count += 1;
+            }
+        }
         let previous = findings.len();
         let mut refuse = |message: String, key: Option<String>, hint: Option<String>, sites| {
             let ranges = admit::refusal_ranges(&ctx, key.as_deref(), &sites);
