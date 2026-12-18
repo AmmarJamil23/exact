@@ -154,13 +154,25 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
     super::emit_current(p, images, tier2, true)
 }
 
+/// Select the reader for replacement plans before compiling the product.
+pub fn enable_plan_updates(links: &mut String) {
+    use exact_plan::code_links::header;
+    if links.starts_with(header(false)) {
+        links.replace_range(..header(false).len(), header(true));
+    } else {
+        assert!(links.starts_with(header(true)), "regenerate the core links");
+    }
+}
+
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
-    let mut out = String::from("{\n");
+    let mut out = String::from(exact_plan::code_links::header(
+        development || p.needs_code_paging(),
+    ));
     let mut bodies = BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
             if row.len > 0 {
-                bodies.insert(p.code(row));
+                bodies.insert(p.code_at(row));
             }
         });
     }
@@ -168,7 +180,7 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
     // Validate the same code as a release, then resolve it from the current plan on boot.
     if session && development {
         for bytes in bodies {
-            exact_core_eval::lower(bytes)?;
+            exact_core_eval::lower(&bytes)?;
         }
         out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
         return Ok(out);
@@ -187,7 +199,10 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
 
 const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
 
-fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
+fn static_bodies(
+    out: &mut String,
+    bodies: BTreeSet<exact_plan::CodeSlice<'_>>,
+) -> Result<(), String> {
     // Thousands of overlapping patterns exhaust rustc's pattern checker.
     let indexed = bodies.len() > 256;
     out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
@@ -210,7 +225,7 @@ fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String
         } else {
             write!(out, "        {bytes:?} => Some(").unwrap();
         }
-        exact_core_eval::write_linked_body(bytes, out)?;
+        exact_core_eval::write_linked_body(&bytes, out)?;
         out.push_str("),\n");
     }
     out.push_str(if indexed {
@@ -226,7 +241,10 @@ fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String
 
 /// Large products keep one reference per handler instead of one per instruction.
 /// Check membership before decoding so even a valid foreign operand is refused.
-fn capped_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
+fn capped_bodies(
+    out: &mut String,
+    bodies: BTreeSet<exact_plan::CodeSlice<'_>>,
+) -> Result<(), String> {
     let mut handlers = BTreeSet::new();
     for bytes in &bodies {
         exact_core_eval::resolve_symbols(bytes, |op, call, name| {
@@ -262,7 +280,7 @@ fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
     let start = code.label();
     code.place(start).jump(start);
     let wire = code.finish();
-    let bodies = BTreeSet::from([wire.as_slice()]);
+    let bodies = BTreeSet::from([exact_plan::CodeSlice::borrowed(&wire)]);
     let err = capped_bodies(&mut String::new(), bodies).unwrap_err();
     assert!(err.contains("backward jump"), "{err}");
 }

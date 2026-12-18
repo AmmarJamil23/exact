@@ -569,11 +569,7 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       hidden: node.flags & SceneFlag.scrollbarHidden != 0,
       thin: node.flags & SceneFlag.scrollbarThin != 0)
   }
-  if macosHasSnap, let snap = snapshotSnapPortRow(snapshot, id) {
-    scroll.snapAxis = snap.axes
-  } else {
-    scroll.snapAxis = 0
-  }
+  scroll.snapAxis = macosHasSnap ? (snapshotSnapPortRow(snapshot, id)?.axes ?? 0) : 0
   if let paint: ExactScenePaint = snapshot.row(id, .paint) {
     let r = CGFloat(paint.top_left_x)
     scroll.applyRoundedClip(
@@ -1020,12 +1016,10 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
       if !t.isEmpty { msgParts.append(t) }
     } else if part?.part == 4 {
       let label = snapshot.name(sub).isEmpty ? snapshot.text(sub) : snapshot.name(sub)
-      let destructive = (part?.style ?? 0) == 2
-      let enabled = (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub)
-      actions.append(
-        MacDialogActionSpec(
-          node: sub, generation: sn.generation, title: label.isEmpty ? "OK" : label, enabled: enabled,
-          destructive: destructive))
+      actions.append(MacDialogActionSpec(
+        node: sub, generation: sn.generation, title: label.isEmpty ? "OK" : label,
+        enabled: (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub),
+        destructive: (part?.style ?? 0) == 2))
     }
   }
   return MacDialogSpec(
@@ -1370,9 +1364,7 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       roots.append(id)
     }
   }
-  if !roots.isEmpty {
-    host.refreshAppearances(in: snapshot.subtree(roots))
-  }
+  if !roots.isEmpty { host.refreshAppearances(in: snapshot.subtree(roots)) }
 }
 "#
     } else {

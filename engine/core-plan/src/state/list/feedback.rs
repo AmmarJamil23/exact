@@ -188,9 +188,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let binding = p.binding(b);
                     binding.kind == BindingKind::Style
                         && binding.id == StyleId::Display as u16
-                        && !crate::direct(p.code(binding.expr), Opcode::Str).is_some_and(|key| {
-                            matches!(p.str(exact_plan::StrId(key)), "flex" | "block")
-                        })
+                        && !crate::direct(&p.code_at(binding.expr), Opcode::Str).is_some_and(
+                            |key| matches!(p.str(exact_plan::StrId(key)), "flex" | "block"),
+                        )
                 })
             {
                 return None;
@@ -207,7 +207,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 return None;
             }
             if binding.id == PropId::ImageSource as u16 {
-                let [first, 0, 0, get, lo, hi, end] = *p.code(binding.expr) else {
+                let [first, 0, 0, get, lo, hi, end] = *p.code_at(binding.expr) else {
                     return None;
                 };
                 if first != Opcode::LoadItem as u8

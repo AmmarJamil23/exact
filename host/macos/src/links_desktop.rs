@@ -666,20 +666,14 @@ func requestAppContextMenu(_ host: SessionView, _ id: UInt32, _ point: NSPoint) 
       items.append((title: "-", nodeId: 0, enabled: false, destructive: false, checked: false))
       continue
     }
-    let isMenuAction =
-      part?.part == 4
-      || role == .menuitem
-      || role == .menuitemcheckbox
-      || role == .menuitemradio
-    guard isMenuAction else { continue }
+    guard part?.part == 4 || role == .menuitem || role == .menuitemcheckbox || role == .menuitemradio else { continue }
     let label = snapshot.name(sub).isEmpty ? snapshot.text(sub) : snapshot.name(sub)
-    let destructive = (part?.style ?? 0) == 2
-    let enabled = (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub)
     let authored: ExactSceneAuthored? = snapshot.row(sub, .authored)
-    let checked = ((authored?.state ?? 0) & macChoiceMask) != 0
     items.append((
-      title: label.isEmpty ? "Action" : label, nodeId: sub, enabled: enabled,
-      destructive: destructive, checked: checked))
+      title: label.isEmpty ? "Action" : label, nodeId: sub,
+      enabled: (sn.flags & SceneFlag.disabled) == 0 && !snapshot.inert(sub),
+      destructive: (part?.style ?? 0) == 2,
+      checked: ((authored?.state ?? 0) & macChoiceMask) != 0))
   }
   return items
 }
@@ -880,11 +874,9 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
         planData: app.planData, url: url, title: host.window?.title ?? "Exact",
         size: host.bounds.size.width > 100 ? host.bounds.size : NSSize(width: 680, height: 500),
         targetId: target?.isEmpty == true ? nil : target, reuse: flag, epoch: epoch)
-    } else if kind == 2 {
-      if !host.isPrimaryWindow {
-        if flag { host.window?.close() } else { host.window?.performClose(nil) }
-        return
-      }
+    } else if kind == 2, !host.isPrimaryWindow {
+      if flag { host.window?.close() } else { host.window?.performClose(nil) }
+      return
     }
   }
 }

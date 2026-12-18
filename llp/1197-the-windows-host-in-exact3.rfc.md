@@ -2740,12 +2740,15 @@ dismissal against the picker window itself.
     above the 16 ms target even before display refresh.
 
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
-    after each empty line outside fenced code. Record the shared
-    parser's fence lines and the code lines between them, including
-    empty lines. Each fence ends a group. Each code line has a single
-    style and needs no inline parse. On a replacement entirely inside
-    code, check the resulting lines for three consecutive backticks
-    or tildes. If neither occurs, adjust the index for any split or
+    after each blank line outside fenced code. As in the
+    [block parser](../markdown/src/block.rs), a line containing only
+    Unicode whitespace is blank. Check the same rule when an edit
+    adds or removes a break inside a group. Record the parser's fence
+    lines and the code lines between them, including blank lines.
+    Each fence ends a group. Each code line has a single style and
+    needs no inline parse. On a replacement entirely inside
+    code, check the resulting lines for a possible closing fence.
+    If none can close the block, adjust the index for any split or
     join and keep the surrounding styles. Otherwise recheck from the
     preceding restart. A deletion alone can create a closing fence.
   - For more than 64 lines between restarts, check for explicit
@@ -2761,6 +2764,12 @@ dismissal against the picker window itself.
     emphasis, strikethrough or inline code within its group. If that
     fails, split only at explicit markers. A pipe or possible fence
     prevents both splits because a table or code can hide a marker.
+    A possible fence starts with at least three backticks or tildes
+    after any leading spaces. Leave the indentation limit, delimiter
+    length and closing rules to the block parser. In a heading, a run
+    of backticks can mark inline code. Keep the heading weight under
+    the inline color. Compare both with the full parse after replacing
+    the heading with a fence indented by three spaces and back again.
     A code delimiter can include a padding space.
     Count only the backticks in that case. Two spaces could otherwise
     hide two unmatched markers and change the style of a later line.
@@ -2777,7 +2786,7 @@ dismissal against the picker window itself.
     Neither starts a heading.
   - Recheck a single edited group and shift the remaining breaks if its
     boundaries still hold and it has at most 64 lines. Otherwise start at
-    the preceding empty-line restart and continue until the new breaks
+    the preceding blank line and continue until the new breaks
     agree with the old suffix or the file ends. An unmatched marker can
     require parsing a whole block. A fence can affect the rest of the file.
   - [Compare local emphasis](../host/windows/editor/tests/markdown.rs)
@@ -2807,6 +2816,25 @@ dismissal against the picker window itself.
     the entire outline as context, p95 through the GDI flush was
     16.17 ms. With eight lines it was 0.66 ms. The separate 200-edit
     run measured 0.87 ms at p95 and restored the original pixels.
+  - In another 1 MiB document, end each eight-line section with
+    unfinished emphasis and a line of 62 spaces and CRLF. Edit the first
+    emphasized word in the middle section. Without a restart on the
+    indented line, the edit takes all 16,385 lines as context. Require
+    eight lines, one rebuilt layout and the original pixels after
+    restoring the letter. Compare against a full parse when a tab,
+    nonbreaking space or em space separates an opener from a closer.
+    Replacing that whitespace with U+200B or an emoji joins the text.
+    Inside fenced code the blank line keeps the code style.
+  - [Repeat the outline edit](../host/windows/form/tests/desktop/device.rs)
+    with three backticks around two words in every heading. Keep eight
+    lines of context and rebuild one layout. On Windows 11 x64 at 96 DPI,
+    compare four pairs of optimized builds. Reverse order in the middle
+    two pairs and measure 20 edits after four warmups in each process.
+    From selecting the previous letter through replacement and GDI
+    flush, the 76th of 80 sorted times fell from 27.09 to 0.72 ms.
+    Editing between indented blank lines with the same method gave
+    16.97 and 0.71 ms before and after recognizing whitespace. These
+    measurements exclude input delivery and display refresh.
 - **Word and grapheme segmentation.** [Word movement](../host/windows/editor/src/tsf/word.rs)
   uses the [Windows ICU library](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-)
   on the current hard line. Intersect word boundaries with grapheme starts.
