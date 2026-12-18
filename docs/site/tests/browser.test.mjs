@@ -550,7 +550,7 @@ test('small labels have at least 4.5:1 contrast in light and dark (WCAG 1.4.3)',
     await page.locator('#search-hits a.exact-search-hit').first().waitFor();
     const inDialog = await ratios(['Get started', 'Navigate', 'Open', 'Close', 'Search by'].map(text => ['dialog', text]));
     await visit(page, '/');
-    const landing = await ratios([['header', 'expo/exact'], ['.actions', 'Learn more'], ['.categories', 'Interaction'], ['thead', 'Median'], ['tbody', '1']]);
+    const landing = await ratios([['header', 'expo/exact'], ['.actions', 'Learn more'], ['.metrics', 'Minimum'], ['thead', 'Median LCP'], ['tbody', 'Home']]);
     expect([colorScheme, [...onPage, ...inDialog, ...landing].filter(([, ratio]) => !(ratio >= 4.5))]).toEqual([colorScheme, []]);
   });
 });

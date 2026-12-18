@@ -1,27 +1,15 @@
 (() => {
-  const { metrics } = JSON.parse(document.getElementById('benchmark-data').textContent);
-  const table = document.querySelector('table');
-  const categories = document.querySelector('.category-items');
-  const metricTabs = document.querySelector('.metrics');
-  const groups = [...new Set(metrics.map((metric) => metric.group))];
-  let currentMetric = metrics[0];
-  const remembered = new Map(groups.map((group) => [group, metrics.find((metric) => metric.group === group).id]));
-  categories.setAttribute('role', 'tablist');
-  categories.setAttribute('aria-label', 'Benchmark categories');
-  metricTabs.setAttribute('role', 'tablist');
-  metricTabs.setAttribute('aria-label', 'Benchmark metrics');
-  const panel = document.createElement('div');
-  panel.id = 'benchmark-panel';
-  panel.setAttribute('role', 'tabpanel');
-  panel.tabIndex = 0;
-  table.before(panel);
-  panel.append(table);
-  const status = document.createElement('p');
-  status.className = 'sr-only';
-  status.setAttribute('role', 'status');
-  panel.append(status);
+  const controls = document.querySelector('.metrics');
+  controls.addEventListener('change', ({ target }) => {
+    document.getElementById('statistic').textContent = target.labels[0].textContent.trim() + ' LCP';
+    for (const row of document.querySelectorAll('#results tr')) {
+      const time = row.dataset[target.value];
+      row.querySelector('.bar').style.setProperty('--time', time);
+      row.lastElementChild.textContent = time + ' ms';
+    }
+  });
+  controls.hidden = false;
 
-  // Observe the track rather than the scaled bar so zero-width values stay valid.
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   // One shared timeline for visible content below the hero, ordered by vertical position.
   let heroReadyAt = 0,
@@ -84,13 +72,11 @@
           { threshold: 0.5 },
         )
       : null;
-  function revealBars() {
-    barObserver?.disconnect();
+  if (!reducedMotion.matches && barObserver) {
     document.querySelectorAll('#results .track').forEach((track, index) => {
       const bar = track.querySelector('.bar');
-      if (reducedMotion.matches || !barObserver) return;
       bar.classList.add('reveal-ready');
-      bar.style.setProperty('--reveal-delay', Math.min(index, 5) * 45 + 'ms');
+      bar.style.setProperty('--reveal-delay', index * 45 + 'ms');
       barObserver.observe(track);
     });
   }
@@ -101,124 +87,6 @@
       document.querySelector('.logo-reveal').classList.remove('is-animating');
     }
   });
-
-  function render() {
-    if (!categories.querySelector('button'))
-      categories.innerHTML = groups
-        .map(
-          (group, index) =>
-            '<button type="button" role="tab" id="category-' +
-            index +
-            '" aria-selected="' +
-            (group === currentMetric.group) +
-            '" tabindex="' +
-            (group === currentMetric.group ? 0 : -1) +
-            '" class="' +
-            (group === currentMetric.group ? 'active' : '') +
-            '" data-group="' +
-            group +
-            '">' +
-            group +
-            '</button>',
-        )
-        .join('');
-    categories.querySelectorAll('button').forEach((button) => {
-      const selected = button.dataset.group === currentMetric.group;
-      button.classList.toggle('active', selected);
-      button.setAttribute('aria-selected', String(selected));
-      button.tabIndex = selected ? 0 : -1;
-    });
-    metricTabs.innerHTML = metrics
-      .filter((metric) => metric.group === currentMetric.group)
-      .map(
-        (metric) =>
-          '<button type="button" role="tab" id="metric-' +
-          metric.id +
-          '" aria-controls="benchmark-panel" aria-selected="' +
-          (metric.id === currentMetric.id) +
-          '" tabindex="' +
-          (metric.id === currentMetric.id ? 0 : -1) +
-          '" class="' +
-          (metric.id === currentMetric.id ? 'selected' : '') +
-          '" data-metric="' +
-          metric.id +
-          '" title="' +
-          (metric.description || metric.label) +
-          '">' +
-          metric.label +
-          (['lcp-home', 'lcp-article'].includes(metric.id)
-            ? '<svg class="lucide info-icon" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="12" r="10" /> <path d="M12 16v-4" /> <path d="M12 8h.01" /> </svg>'
-            : '') +
-          '</button>',
-      )
-      .join('');
-    panel.setAttribute('aria-labelledby', 'metric-' + currentMetric.id);
-    table.querySelector('caption').textContent =
-      currentMetric.label + ' — median' + (currentMetric.unit ? ' (' + currentMetric.unit + ')' : '');
-    document.querySelector('#results').innerHTML = currentMetric.rows
-      .map(
-        (row) =>
-          '<tr data-framework="' +
-          row.id +
-          '"><td>' +
-          row.rank +
-          '</td><td><span class="framework"><span class="icon ' +
-          row.icon +
-          '" aria-hidden="true">' +
-          row.iconHtml +
-          '</span>' +
-          row.name +
-          '</span></td><td class="bar-cell">' +
-          (row.value === null
-            ? ''
-            : '<div class="track" aria-hidden="true"><div class="bar ' +
-              (row.icon === 'exact' ? 'best' : '') +
-              '" style="width:' +
-              row.width +
-              '%"></div></div>') +
-          '</td><td class="median"' +
-          (row.value === null ? ' aria-label="Not provided" title="No result provided in the initial benchmark"' : '') +
-          '>' +
-          row.display +
-          '</td></tr>',
-      )
-      .join('');
-    revealBars();
-    requestAnimationFrame(() => refreshPageText());
-    status.textContent = currentMetric.label + ' selected.';
-    document.getElementById('metric-description').textContent = currentMetric.description;
-  }
-  function selectMetric(id) {
-    categories.dataset.textRevealed = 'true';
-    metricTabs.dataset.textRevealed = 'true';
-    currentMetric = metrics.find((metric) => metric.id === id);
-    remembered.set(currentMetric.group, id);
-    render();
-  }
-  [categories, metricTabs].forEach((tablist) => {
-    tablist.addEventListener('click', (event) => {
-      const button = event.target.closest('button');
-      if (!button) return;
-      const id = button.id;
-      selectMetric(button.dataset.metric || remembered.get(button.dataset.group));
-      document.getElementById(id).focus({ preventScroll: true });
-    });
-    tablist.addEventListener('keydown', (event) => {
-      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-      const buttons = [...tablist.querySelectorAll('button')];
-      const index = buttons.indexOf(event.target);
-      if (index < 0) return;
-      event.preventDefault();
-      const next =
-        event.key === 'Home'
-          ? 0
-          : event.key === 'End'
-            ? buttons.length - 1
-            : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
-      buttons[next].click();
-    });
-  });
-  render();
 
   const logo = document.querySelector('.logo-reveal');
   if (!reducedMotion.matches) {
@@ -399,14 +267,13 @@
     for (const { node, parts } of pending) {
       const fragment = document.createDocumentFragment();
       let cursor = 0;
-      const shouldAnimate = animate && !node.parentElement.closest('[data-text-revealed="true"]');
       parts.forEach((part, index) => {
         if (part.start > cursor) fragment.append(node.textContent.slice(cursor, part.start));
         const span = document.createElement('span');
         span.className = 'text-swipe';
         span.textContent = node.textContent.slice(part.start, part.end);
         span.style.setProperty('--text-line-delay', Math.min(index, 8) * 150 + 'ms');
-        if (shouldAnimate && !reducedMotion.matches && textRevealObserver) {
+        if (animate && !reducedMotion.matches && textRevealObserver) {
           span.classList.add('text-ready');
           textRevealObserver.observe(span);
         }

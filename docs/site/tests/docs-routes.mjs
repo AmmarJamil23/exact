@@ -216,45 +216,37 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     expect(await headBecomes(page, rootHead)).toEqual(rootHead);
   }));
 
-  const comparison = JSON.parse(readFileSync(new URL('../landing/conduit-results.json', import.meta.url), 'utf8'));
-  const tableValues = page => page.locator('#results tr').evaluateAll(rows => Object.fromEntries(rows.map(row => [
-    row.dataset.framework, row.querySelector('.median').textContent.trim(),
-  ])));
-  const expectedValues = id => {
-    const metric = comparison.metrics.find(metric => metric.id === id);
-    return Object.fromEntries(comparison.frameworks.map((framework, index) => [
-      framework.id, metric.values[index] === null ? '—' : metric.values[index].toFixed(metric.digits) + (metric.unit ? ` ${metric.unit}` : ''),
-    ]));
-  };
-  const frameworkResult = (page, id) => page.locator(`#results tr[data-framework="${id}"]`).evaluate(row => ({
-    value: row.querySelector('.median').textContent.trim(),
-    rank: row.cells[0].textContent.trim(),
-    bars: row.querySelectorAll('.bar').length,
-  }));
-  const unmeasured = { value: '—', rank: '—', bars: 0 };
+  const chart = page => page.locator('#results tr').evaluateAll(rows =>
+    rows.map(row => [row.cells[0].textContent.trim(), row.cells[2].textContent.trim()]));
+  const medians = [['Home', '76 ms'], ['Article', '168 ms']];
+  const reportPath = '/assets/landing/conduit-current.md';
+  const runDetails = [
+    'December 17, 2026', 'cb6896b', '15 cold loads per page', 'Chrome 159', 'Apple M4 Pro',
+    '40 ms', 'Computed Brotli size', '111,983 bytes',
+  ];
 
-  test('landing keeps recorded benchmark values and the docs link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
+  test('landing keeps the dated Conduit results and docs link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
     await visit(page, '/', false);
     expect(await page.getByRole('link', { name: 'Learn more', exact: true }).evaluate(node => getComputedStyle(node).opacity)).toBe('1');
-    expect(await tableValues(page)).toEqual(expectedValues('lcp-home'));
-    expect(await frameworkResult(page, 'exact')).toEqual({ value: '56 ms', rank: '1', bars: 1 });
-    expect(await frameworkResult(page, 'vanilla')).toEqual({ value: '68 ms', rank: '3=', bars: 1 });
-    const landingText = await page.getByTestId('landing-page').innerText();
-    expect(landingText).not.toContain('Preliminary results');
-    expect(landingText).not.toContain('About these results');
-    expect(landingText).toContain('Initial comparison; the current Exact check uses a different setup.');
-    expect(await page.getByRole('link', { name: 'View current Exact measurements' }).getAttribute('href')).toBe('/assets/landing/conduit-current.md');
-    const report = await page.request.get(new URL('/assets/landing/conduit-current.md', page.url()).href);
+    expect(await chart(page)).toEqual(medians);
+    expect(await page.getByRole('radio').count()).toBe(0);
+    const text = await page.locator('.benchmarks').innerText();
+    for (const detail of runDetails) expect(text).toContain(detail);
+    expect(await page.getByRole('link', { name: 'View the Conduit report' }).getAttribute('href')).toBe(reportPath);
+    const report = await page.request.get(new URL(reportPath, page.url()).href);
     expect(report.ok()).toBe(true);
-    expect(await report.text()).toContain('# Current Exact Conduit measurements');
+    expect(await report.text()).toContain('# Exact Conduit measurements');
     expect(await page.getByRole('switch', { name: 'Dark mode' }).count()).toBe(0);
     await openLandingDocs(page);
     await page.getByTestId('home-page').waitFor();
   }));
 
-  test('landing Markdown links to the published Conduit report', () => {
+  test('landing Markdown gives the same LCP measurements, size and report link', () => {
     const markdown = readFileSync(new URL('../dist/index.md', import.meta.url), 'utf8');
-    expect(markdown).toContain(`[View current Exact measurements](${site.origin}/assets/landing/conduit-current.md)`);
+    for (const detail of runDetails) expect(markdown).toContain(detail);
+    expect(markdown).toContain('| Home | 76 ms | 64 ms | 76 ms |');
+    expect(markdown).toContain('| Article | 168 ms | 164 ms | 176 ms |');
+    expect(markdown).toContain(`[View the Conduit report](${site.origin}${reportPath})`);
   });
 
   test('landing chart keyboard controls, theme and mobile layout keep the recorded results accessible', () => withPage({
@@ -264,31 +256,19 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     page.on('pageerror', error => errors.push(error.message));
     await visit(page, '/');
     expect(await page.getByRole('link', { name: 'Learn more', exact: true }).evaluate(node => getComputedStyle(node).opacity)).toBe('1');
-    expect(await tableValues(page)).toEqual(expectedValues('lcp-home'));
-    expect(await frameworkResult(page, 'exact')).toEqual({ value: '56 ms', rank: '1', bars: 1 });
-    expect(await frameworkResult(page, 'vanilla')).toEqual({ value: '68 ms', rank: '3=', bars: 1 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    const metrics = page.getByRole('tablist', { name: 'Benchmark metrics' });
-    await metrics.getByRole('tab', { selected: true }).focus();
+    expect(await chart(page)).toEqual(medians);
+    const median = page.getByRole('radio', { name: 'Median' });
+    expect(await median.isChecked()).toBe(true);
+    await median.focus();
     await page.keyboard.press('ArrowRight');
-    expect(await metrics.getByRole('tab', { selected: true }).getAttribute('data-metric')).toBe('lcp-article');
-    expect(await tableValues(page)).toEqual(expectedValues('lcp-article'));
-    expect(await metrics.getByRole('tab', { selected: true }).evaluate(node => node === document.activeElement)).toBe(true);
-
-    const categories = page.getByRole('tablist', { name: 'Benchmark categories' });
-    for (const [group, ids] of [
-      ['Load', ['cls-home']],
-      ['Interaction', ['favourite', 'open-article']],
-      ['Memory and weight', ['heap', 'page-bytes', 'js-bytes', 'requests']],
-    ]) {
-      await categories.getByRole('tab', { name: group, exact: true }).click();
-      for (const id of ids) {
-        await metrics.locator(`[data-metric="${id}"]`).click();
-        expect(await tableValues(page)).toEqual(expectedValues(id));
-        if (id === 'open-article') expect(await frameworkResult(page, 'datastar')).toEqual(unmeasured);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      }
-    }
+    expect(await page.getByRole('radio', { name: 'Minimum' }).isChecked()).toBe(true);
+    expect(await chart(page)).toEqual([['Home', '64 ms'], ['Article', '164 ms']]);
+    await page.getByRole('radio', { name: 'Maximum' }).check();
+    expect(await chart(page)).toEqual([['Home', '76 ms'], ['Article', '176 ms']]);
+    const widths = await page.locator('#results .bar').evaluateAll(bars => bars.map(bar => bar.getBoundingClientRect().width));
+    expect(widths[1]).toBeGreaterThan(0);
+    expect(widths[0] / widths[1]).toBeCloseTo(76 / 176, 2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
 
     const theme = page.getByRole('switch', { name: 'Dark mode' });

@@ -2409,7 +2409,8 @@
     ],
     "repositoryRevision": "69dc90b8e57ea441b170fff56c67d088e5e31e00",
     "fixture": {
-      "repository": "https://github.com/marionettejs/marionette-realworld-example-app",
+      "repository": "https://api.github.com/repositories/1404560359",
+      "delayMs": 40,
       "commit": "00dc2c8e469f3d62470b1a63a66ff9892eb3fdff",
       "path": "benchmarks/realworld/server.mjs",
       "changes": [

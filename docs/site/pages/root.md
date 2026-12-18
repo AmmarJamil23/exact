@@ -12,7 +12,7 @@ Build for Web, iOS and Android.
 
 ### Agent native
 
-Built for agents to write and read. Contract declares interfaces, data and interactions; the toolchain helps agents run and inspect them.
+Built for agents to write and read. Contract declares interfaces, data and interactions. The toolchain helps agents run and inspect them.
 
 ### Speed is king
 
