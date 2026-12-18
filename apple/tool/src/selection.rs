@@ -183,6 +183,7 @@ macro_rules! names {
 }
 apple_links!(names);
 
+pub mod appkit;
 mod canvas;
 #[cfg(test)]
 pub(crate) use canvas::canvas;
@@ -190,11 +191,7 @@ pub(crate) use canvas::canvas;
 pub(crate) use canvas::drawing_worker;
 pub(crate) use canvas::{app_canvas, app_drawers_requested, resident_canvas, CanvasSelection};
 
-pub fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
-    use exact_plan::{Opcode, StrId};
-    let id = exact_core_plan::direct(&plan.read_code_at(expr).0, Opcode::Str)?;
-    Some(plan.str(StrId(id)))
-}
+pub use exact_core_plan::native_tables::literal_string;
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
     swift_registry(bytes).map(|(registry, _)| registry)

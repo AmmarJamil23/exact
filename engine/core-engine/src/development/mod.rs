@@ -647,9 +647,7 @@ where
         let session = self.session.as_ref()?;
         let (node, kind) = match event {
             #[cfg(exact_native)]
-            Event::Native { target, kind, .. } => {
-                (target.node, crate::submit::native_handler(*kind)?)
-            }
+            Event::Native { target, kind, .. } => (target.node, crate::input::native_kind(*kind)?),
             Event::KeyboardHeight { points }
                 if self
                     .window

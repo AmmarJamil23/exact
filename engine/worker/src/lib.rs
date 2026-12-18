@@ -95,6 +95,8 @@ enum Admission {
     CoalesceScroll,
     ReserveOrWake,
     CoalescePointer,
+    #[cfg(any(test, exact_geometry_observers))]
+    BeforeRevision,
 }
 
 #[cfg(not(exact_native))]
@@ -299,6 +301,8 @@ struct State<C> {
     next: Sequence,
     active: Option<Sequence>,
     in_turn: bool,
+    #[cfg(any(test, exact_geometry_observers))]
+    taking: bool,
     stopping: bool,
     notified: bool,
     pending_revision: bool,
@@ -549,6 +553,8 @@ where
                 next: 0,
                 active: None,
                 in_turn: true,
+                #[cfg(any(test, exact_geometry_observers))]
+                taking: false,
                 stopping: false,
                 notified: false,
                 pending_revision: false,
@@ -734,6 +740,12 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
+        #[cfg(any(test, exact_geometry_observers))]
+        if admission == Admission::BeforeRevision
+            && (s.taking || !matches!(s.published.revision, Ok(None)))
+        {
+            return Err(Verdict::Dropped);
+        }
         let replace = call.replacement(&admission, &mut s.queue);
         if !synchronous && replace.is_none() && s.full(reserve) {
             // An accepted swipe owes one terminal even when scroll completions
@@ -794,6 +806,12 @@ where
     /// Admit input while reserving one queue slot for settlement, counting active work too.
     pub fn post_reserving_slot(&self, event: Event) -> Enqueued {
         self.enqueue(Call::Post(event, None), Admission::ReserveSettlement)
+    }
+    /// Reserve settlement and enqueue before the next take. A take in progress
+    /// or an unread revision returns Dropped so the host can sample again.
+    #[cfg(any(test, exact_geometry_observers))]
+    pub fn post_before_revision(&self, event: Event) -> Enqueued {
+        self.enqueue(Call::Post(event, None), Admission::BeforeRevision)
     }
     /// Reserve settlement and report whether a move or wheel tick reused a
     /// sequence in the contiguous motion tail for the same shown target.
@@ -993,7 +1011,12 @@ fn publish<E: Engine>(
         if through.is_some() {
             s.pending_revision = !s.can_take_revision();
         }
-        through.filter(|_| !s.pending_revision)
+        let take = through.filter(|_| !s.pending_revision);
+        #[cfg(any(test, exact_geometry_observers))]
+        {
+            s.taking = take.is_some();
+        }
+        take
     };
     let revision = if take.is_some() {
         e.take_revision()
@@ -1017,6 +1040,10 @@ fn publish<E: Engine>(
     let actionable = actionable && !tests::quiet_delay(s.seed, notification.as_ref());
     s.active = None;
     s.in_turn = false;
+    #[cfg(any(test, exact_geometry_observers))]
+    {
+        s.taking = false;
+    }
     let retry = s.waiting_to_deliver && !s.full(true);
     if retry {
         s.waiting_to_deliver = false;

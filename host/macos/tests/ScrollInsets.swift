@@ -95,10 +95,10 @@ struct AppEditorIdle {
   mutating func activity() { inputs += 1 }
 }
 final class SessionView {
+  let geometryObservers = MacGeometryObservers()
   var full = false
   var rowCount = 0
-  var endSlack = 0.0
-  var anchorShift = 0.0
+  var endSlack = 0.0, anchorShift = 0.0
   var editorIdle = AppEditorIdle()
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
@@ -114,8 +114,7 @@ final class SessionView {
   func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint, PixelGrid) {
     (views[id]!, snapshot.frames[id] ?? .zero, .zero, PixelGrid())
   }
-  var ends: [Double] = []
-  var changes: [Double] = []
+  var ends: [Double] = [], changes: [Double] = []
   var lastStrip: (Double, Double)?
   static func sortMacSubviews(_ parent: NSView, _ desired: [NSView]) {}
   func take() {}

@@ -294,6 +294,7 @@ fn write_host_headers(
     write("Links.swift", &swift)?;
     let mut bridge = String::from(if template { "#pragma once\n" } else { "" });
     for (enabled, name) in [
+        (plan.geometry_observers, "EXACT_GEOMETRY_OBSERVERS"),
         (selected.native_hints, "NATIVE_HINTS"),
         (selected.scene_admission, "SCENE_ADMISSION"),
         (plan.images, "IMAGES"),
@@ -629,6 +630,7 @@ fn build_compiled(
             options.release,
             // Native Origin links use the AppKit dialog receiver, including mouse-only plans.
             selected.native_hints,
+            selected.archive_plan.geometry_observers,
         )
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         (Archive::Built(arc), Some(rh), Some(rs))

@@ -1,6 +1,10 @@
 //! Plan-level capability selection for macOS Core products (`LLP 1252`, `LLP 1258.001`, `P9`).
 
 use crate::MacosAppConfig;
+use exact_apple_tool::selection::appkit::{
+    node_has, plan_uses_form_controls, plan_uses_menu_placement, plan_uses_segments,
+    plan_uses_window_links,
+};
 use exact_apple_tool::{
     build::{scene_catalogue, CapturedInputs, CoreArchivePlan},
     selection,
@@ -102,6 +106,7 @@ selection_flags! {
         appkit_host: true,
         mac_reader: false,
         mac_markdown: true,
+        geometry_observers: true,
         host_requires_std: true,
         ibex_carrier: false,
         app_modules: false,
@@ -295,102 +300,6 @@ fn worker_font_weights(plan: &Plan) -> Vec<u32> {
     weights.into_iter().collect()
 }
 
-fn plan_uses_form_controls(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|n| {
-        if n.node_type != NodeType::Control as u8 {
-            return false;
-        }
-        let ty = exact_apple_tool::admit::last_prop(plan, &n, PropId::Type)
-            .and_then(|b| selection::literal_string(plan, b.expr));
-        !matches!(ty, Some("button" | "progress"))
-    })
-}
-
-// The scene carries the role and selection, but no per-node appearance override.
-// A custom face excludes only its own family, so custom radios can coexist with plain tabs.
-fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -> bool {
-    use exact_plan::BindingKind;
-    if !selection::native_property(plan, &[state]) {
-        return false;
-    }
-    let mut has_group = false;
-    for node in plan.nodes.iter() {
-        for role in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::AccessibilityRole as u16)
-        {
-            let name = selection::literal_string(plan, role.expr);
-            if name.is_none_or(|role| role == group || role == item) {
-                if node.bindings.iter().any(|id| {
-                    let b = plan.binding(id);
-                    b.kind == BindingKind::Style
-                        && b.id == exact_schema::StyleId::Appearance as u16
-                        && selection::literal_string(plan, b.expr) != Some("auto")
-                }) {
-                    return false;
-                }
-                has_group |= name != Some(item);
-            }
-        }
-    }
-    has_group
-}
-
-// Only internal links send Navigate to Core. A computed href or target can
-// start opening windows after launch, so only rule out known literals here.
-fn plan_uses_window_links(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| {
-        let mut internal = false;
-        let mut target = None;
-        let mut settings = false;
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
-            if binding.kind != exact_plan::BindingKind::Prop {
-                continue;
-            }
-            if binding.id == PropId::Href as u16 {
-                internal = selection::literal_string(plan, binding.expr)
-                    .is_none_or(|url| url.starts_with('/') && !url.starts_with("//"));
-            } else if binding.id == PropId::Target as u16 {
-                target = Some(
-                    selection::literal_string(plan, binding.expr).is_none_or(|value| {
-                        value.eq_ignore_ascii_case("_blank")
-                            || value.starts_with("_exact_")
-                            || exact_core_plan::native_tables::appkit_window_name(value)
-                    }),
-                );
-            } else if binding.id == PropId::AccessibilityKeyShortcuts as u16 {
-                settings = selection::literal_string(plan, binding.expr)
-                    .is_none_or(exact_core_plan::native_tables::appkit_settings_shortcut);
-            }
-        }
-        internal && target.unwrap_or(settings)
-    })
-}
-
-fn plan_uses_menu_placement(plan: &Plan, token: &str) -> bool {
-    plan.bindings.iter().any(|binding| {
-        if binding.kind != exact_plan::BindingKind::Prop
-            || binding.id != PropId::MenuPlacement as u16
-        {
-            return false;
-        }
-        let Some(value) = selection::literal_string(plan, binding.expr) else {
-            return true;
-        };
-        // A custom title can itself contain a placement token.
-        let (before, after) = match value.split_once("menu(") {
-            Some((head, title)) => (head, title.split_once(')').map_or("", |(_, tail)| tail)),
-            None => (value, ""),
-        };
-        before
-            .split_whitespace()
-            .chain(after.split_whitespace())
-            .any(|id| id == token)
-    })
-}
-
 fn uses_shared_editor(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {
         node.node_type == NodeType::TextInput as u8
@@ -512,26 +421,7 @@ pub(crate) fn select_with_modules(
     let material = exact_core_link::plan_uses_material(plan);
     let box_shadow = exact_core_link::plan_uses_box_shadow(plan);
     let fades = exact_core_link::plan_uses_animations(plan);
-    let uses_timing = |id: exact_schema::StyleId| {
-        plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && b.id == id as u16
-                && !exact_core_plan::literal_value(plan, &b)
-                    .is_some_and(|v| v.as_str().is_some_and(|s| s.trim() == "none"))
-        })
-    };
-    let layout_transitions = uses_timing(exact_schema::StyleId::LayoutTransition);
-    let transitions = layout_transitions || uses_timing(exact_schema::StyleId::Transition);
-    let transform = transitions || exact_core_link::plan_uses_translate(plan)
-        || plan.bindings.iter().any(|b| {
-            exact_core_plan::presentation::planar_rotation(plan, &b).map_or_else(
-                || exact_core_plan::presentation::rotates(&b) && exact_core_plan::literal_value(plan, &b).is_none(),
-                |angle| angle % 360. != 0.,
-            )
-                || (b.kind == exact_plan::BindingKind::Style
-                    && b.id == exact_schema::StyleId::Scale as u16
-                    && !matches!(exact_core_plan::literal_value(plan, &b), Some(exact_plan::Value::Number(n)) if n as f32 == 1.0))
-        });
+    let (layout_transitions, transitions, transform) = selection::appkit::motion(plan);
     let native_views = local_views || exact_core_link::plan_uses_native_views(plan);
     let webview = crate::reader::selected(plan);
     let reader_loads = crate::reader::listeners(plan, exact_plan::EventKind::Load);
@@ -559,23 +449,8 @@ pub(crate) fn select_with_modules(
     let hover = handles(&[Hover]);
     let key_capture = handles(&[Keycapture]);
     let field_keys = key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
-    let node_has = |kind: NodeType, prop| {
-        plan.nodes.iter().any(|n| {
-            n.node_type == kind as u8
-                && n.bindings.iter().any(|id| {
-                    let b = plan.binding(id);
-                    b.kind == exact_plan::BindingKind::Prop
-                        && PropId::from_wire(b.id) == Some(prop)
-                        && (prop != PropId::Markup
-                            || selection::literal_string(plan, b.expr) != Some("none"))
-                        && (prop != PropId::Multiple
-                            || plan.read_code(plan.code(b.expr)).0
-                                != [Opcode::Bool as u8, 0, Opcode::Return as u8])
-                })
-        })
-    };
-    let text_input_has = |prop| node_has(NodeType::TextInput, prop);
-    let markdown_reader = node_has(NodeType::Text, PropId::Markup);
+    let text_input_has = |prop| node_has(plan, NodeType::TextInput, prop);
+    let markdown_reader = node_has(plan, NodeType::Text, PropId::Markup);
     let markdown_editor = text_input_has(PropId::Markup);
     let focus_ring_override = config.store
         || plan
@@ -584,7 +459,8 @@ pub(crate) fn select_with_modules(
             .any(|node| exact_core_plan::suppress_focus_ring::<{ u32::MAX }>(plan, &node));
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
-    let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let geometry_observers = handles(&[Resize, Intersect]);
+    let native_input = hover || pointer || mouse_press || field_keys || geometry_observers;
     let range_frame = exact_core_plan::uses_range_frame(plan);
     let field = selection::native(plan, "Field");
     let text_selection = exact_core_plan::uses_text_selection(plan);
@@ -642,7 +518,7 @@ pub(crate) fn select_with_modules(
         || webview
         || video
         || viewport
-        || pointer_or_field_keys;
+        || native_input;
     let scroll = selection::native(plan, "Scroll");
     let textarea = selection::textarea(plan);
     let tier2 = selection::needs_tier2_text(plan);
@@ -654,11 +530,11 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        shown_input || pointer_or_field_keys || hrefs,
+        shown_input || native_input || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
-        Some(c) if c.clock || scroll || pointer_or_field_keys || dialog_commands => "inputs",
+        Some(c) if c.clock || scroll || native_input || dialog_commands => "inputs",
         Some(_) => "shown",
         None if transport => "transport",
         None => "session",
@@ -680,15 +556,12 @@ pub(crate) fn select_with_modules(
         catalogue,
         piece: piece.to_owned(),
         images,
-        worlds: false,
         tier2,
-        gestures: false,
-        tier2_stress_lab: false,
         literal_colours: true,
         debug_info: release,
         appkit_host: true,
-        mac_reader: false,
         mac_markdown: markdown_reader,
+        geometry_observers,
         host_requires_std: selection_input
             || webview
             || markdown_reader
@@ -700,27 +573,19 @@ pub(crate) fn select_with_modules(
         ibex_carrier,
         app_modules,
         app_module_views: local_views,
-        worker_haptics: false,
         wakelock: exact_core_plan::wakelock_required(plan),
         orientationlock: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
-        bar_menus: false,
-        arrangement: false,
-        key_routes: false,
-        file_picker: false,
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
-        select_control: false,
-        wall_clock: false,
-        button_metrics: false,
         root_settings: plan.root_settings_required(),
         mac_store: config.store.then(|| "store.rs".into()),
-        mac_store_package: None,
         mac_store_sources: if config.store && config.store_sources.is_empty() {
             exact_core_plan::app_sources(plan)
         } else {
             config.store_sources.clone()
         },
+        ..Default::default()
     };
     let no_std = archive_plan.uses_no_std();
     // Every selected entry must accept a WorkerSession. Companions with

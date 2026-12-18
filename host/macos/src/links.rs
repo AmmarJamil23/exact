@@ -167,6 +167,26 @@ func workerTextFrame(
 "#,
         );
     }
+    if selected.archive_plan.geometry_observers {
+        swift.push_str(if selected.worker_engine && !selected.origin {
+            "func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }\n"
+        } else {
+            "func geometryCanDefer(_ scene: Snapshot) -> Bool { false }\n"
+        });
+        swift.push_str(include_str!("../swift/GeometryObservers.swift"));
+    } else {
+        swift.push_str(
+            r#"
+typealias SessionViewBase = NSView
+extension SessionView {
+  @inline(__always) var geometryObservers: SessionView { self }
+  @inline(__always) var scheduled: Bool { false }
+  @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
+  @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
+}
+"#,
+        );
+    }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     if selected.pointer {
         crate::links_optional::emit_wheel_links(selected, &mut swift);
@@ -371,7 +391,8 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                 r#"
 private func postShownInput(
   _ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot,
-  requireRun: Bool = false, send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
+  requireRun: Bool = false, acceptRun: Bool = false,
+  send: (inout ExactSceneTarget, OpaquePointer, inout Bool) -> Bool
 ) -> Bool {
   guard let authority = snapshot.authority else { return false }
   var t = target
@@ -380,7 +401,7 @@ private func postShownInput(
   guard queued else { return !requireRun }
   var ran = false
   let ok = exact_session_run_shown(session, &ran)
-  return !requireRun || (ok && (macCoreOffMain || ran))
+  return acceptRun ? ok : !requireRun || (ok && (macCoreOffMain || ran))
 }
 func postAppPress(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ snapshot: Snapshot) -> Bool {
   postShownInput(session, target, snapshot) { exact_session_press(session, &$0, $1, &$2) }
@@ -393,23 +414,27 @@ func postAppText(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget,
   }
 }
 func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snapshot) {
-  if let raw = exact_session_shown_identity(session) {
-    snapshot.authority = ShownAuthority(raw)
-  }
+  if let raw = exact_session_shown_identity(session) { snapshot.authority = ShownAuthority(raw) }
 }
 "#,
             );
             if selected.native_hints {
-                swift.push_str(
-                    r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {
-  postShownInput(session, target, snapshot) { t, authority, queued in
-    Array(value.utf8).withUnsafeBufferPointer {
+                let accept = if selected.archive_plan.geometry_observers && !selected.worker_engine
+                {
+                    ", acceptRun: kind == EXACT_GEOMETRY_RESIZE || kind == EXACT_GEOMETRY_INTERSECT"
+                } else {
+                    ""
+                };
+                swift.push_str(&format!(
+                    r#"func postAppNativeEventWithRequest(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ kind: UInt32, _ request: UInt64, _ value: String, _ snapshot: Snapshot) -> Bool {{
+  postShownInput(session, target, snapshot{accept}) {{ t, authority, queued in
+    Array(value.utf8).withUnsafeBufferPointer {{
       exact_session_native(session, &t, authority, kind, request, $0.baseAddress, $0.count, &queued)
-    }
-  }
-}
-"#,
-                );
+    }}
+  }}
+}}
+"#
+                ));
             }
         } else {
             swift.push_str(
@@ -536,12 +561,8 @@ func closeAppTransport(_ host: SessionView) {{
   host.transportStorage = nil
   {detach}
 }}
-func pumpAppTransport(_ host: SessionView) {{
-  (host.transportStorage as? MacTransportHost)?.pump()
-}}
-func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{
-  (host.transportStorage as? MacTransportHost)?.probeMetrics()
-}}
+func pumpAppTransport(_ host: SessionView) {{ (host.transportStorage as? MacTransportHost)?.pump() }}
+func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{ (host.transportStorage as? MacTransportHost)?.probeMetrics() }}
 "#
         ));
     } else {
@@ -567,9 +588,7 @@ func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{
   _ = exact_session_live_clock(session, macHostNowMs)
   host.wakeStorage = MacWakeHost(framePaced: {frame_paced})
 }}
-func rearmAppClock(_ host: SessionView) {{
-  (host.wakeStorage as? MacWakeHost)?.rearm(host)
-}}
+func rearmAppClock(_ host: SessionView) {{ (host.wakeStorage as? MacWakeHost)?.rearm(host) }}
 func cancelAppClock(_ host: SessionView) {{
   (host.wakeStorage as? MacWakeHost)?.cancel()
   host.wakeStorage = nil
@@ -586,9 +605,7 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
   _ = exact_session_wake(session, token, now, &ran)
   return ran
 }
-func releaseAppDeadlineArm(_ token: OpaquePointer) {
-  exact_armed_deadline_release(token)
-}
+func releaseAppDeadlineArm(_ token: OpaquePointer) { exact_armed_deadline_release(token) }
 func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
   guard let lhs, let rhs else { return lhs == nil && rhs == nil }
   return exact_armed_deadline_same(lhs, rhs)
@@ -599,9 +616,7 @@ func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
   token.pointee = nil
   return exact_session_deadline(session, now, at, leeway)
 }
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
-  exact_session_wake(session, now)
-}
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool { exact_session_wake(session, now) }
 @inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
 @inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
 "#
@@ -644,9 +659,7 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         include_str!("../swift/DocumentMotion.swift")
     } else {
         r#"extension PixelGrid {
-  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
-    snapRect(frame, origin: origin)
-  }
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect { snapRect(frame, origin: origin) }
 }
 struct MacDocumentMotion {
   @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode) {}
@@ -662,7 +675,6 @@ struct MacDocumentMotion {
         "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n\
          @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }\n"
     });
-
     swift.push_str(if selected.visual_effects {
         "func snapshotEffectRow(_ snapshot: Snapshot, _ id: UInt32) -> ExactSceneEffect? { snapshot.row(id, .effect) }\n"
     } else {
@@ -670,16 +682,11 @@ struct MacDocumentMotion {
     });
     swift.push_str(
         r#"struct MacTextStyleExtra {
-  let clamp: UInt32
-  let overflow: UInt32
-  let decoration: UInt32
-  let numeric: UInt32
+  let clamp, overflow, decoration, numeric: UInt32
   let spacing: Float
   let lineHeightSet: UInt32
   let lineHeight: Float
-  let slant: UInt32
-  let whitespace: UInt32
-  let family: UInt32
+  let slant, whitespace, family: UInt32
 }
 "#,
     );
@@ -691,18 +698,10 @@ struct MacDocumentMotion {
     slant: row.slant, whitespace: row.whitespace, family: row.family)
 }
 func macTextDecoration(_ raw: UInt32) -> [NSAttributedString.Key: Any] { textDecoration(raw) }
-func macWhitespaceIsPre(_ raw: UInt32) -> Bool {
-  raw == SceneKernelWhiteSpace.prewrap.rawValue || raw == SceneKernelWhiteSpace.pre.rawValue
-}
-func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool {
-  raw == SceneKernelWhiteSpace.preline.rawValue
-}
-func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool {
-  raw == SceneKernelWhiteSpace.nowrap.rawValue
-}
-func macWhitespaceWraps(_ raw: UInt32) -> Bool {
-  !macWhitespaceIsNowrap(raw) && raw != SceneKernelWhiteSpace.pre.rawValue
-}
+func macWhitespaceIsPre(_ raw: UInt32) -> Bool { raw == SceneKernelWhiteSpace.prewrap.rawValue || raw == SceneKernelWhiteSpace.pre.rawValue }
+func macWhitespaceIsPreLine(_ raw: UInt32) -> Bool { raw == SceneKernelWhiteSpace.preline.rawValue }
+func macWhitespaceIsNowrap(_ raw: UInt32) -> Bool { raw == SceneKernelWhiteSpace.nowrap.rawValue }
+func macWhitespaceWraps(_ raw: UInt32) -> Bool { !macWhitespaceIsNowrap(raw) && raw != SceneKernelWhiteSpace.pre.rawValue }
 "#
     } else {
         r#"@inline(__always) func snapshotTextStyleExtra(_ row: ExactSceneTextStyle) -> MacTextStyleExtra {
@@ -737,11 +736,11 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
 "#,
         );
     }
-    if selected.scene_admission {
-        swift.push_str("  return stringBytes { exact_snapshot_title(snapshot.raw, $0) }\n}\n");
+    swift.push_str(if selected.scene_admission {
+        "  return stringBytes { exact_snapshot_title(snapshot.raw, $0) }\n}\n"
     } else {
-        swift.push_str("  return \"\"\n}\n");
-    }
+        "  return \"\"\n}\n"
+    });
     swift.push_str(if selected.test_identifiers {
         r#"func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {
   class Box {
@@ -763,9 +762,7 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
   slots = box.slots
   out = box.map
 }
-func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
-  if let cursor { exact_identifier_cursor_free(cursor) }
-}
+func freeTestIdentifierCursor(_ cursor: OpaquePointer?) { if let cursor { exact_identifier_cursor_free(cursor) } }
 "#
     } else {
         "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n"
@@ -817,8 +814,7 @@ fn emit_field_and_tier2_links(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str(
         r#"struct MacFieldHints {
   let placeholder: String
-  let coloured, light, dark, secure, multiple: UInt32
-  let correctionOff, spellingOff, substitutionsOff: UInt32
+  let coloured, light, dark, secure, multiple, correctionOff, spellingOff, substitutionsOff: UInt32
   var contentSizing: UInt32 = 0
 }
 "#,
