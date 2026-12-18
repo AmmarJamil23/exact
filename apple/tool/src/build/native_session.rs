@@ -8,20 +8,21 @@
 //! Declare only implementations you compile, with their matching Swift defines.
 //! For example, `visual_effects()` assumes `VISUAL_STYLE`. An authored opacity
 //! alone keeps the fallback. The emitter selects input receivers from the plan
-//! and secure capture from its password fields. The caller admits the plan
-//! and checks that the generated bindings link with its native build.
+//! and secure capture from its password fields. Your host admits the plan,
+//! observes wall-clock changes if it reads the time, and checks the final link.
 //!
 //! ```
-//! # fn example(plan: &exact_plan::Plan) {
+//! # fn example(plan: &exact_plan::Plan) -> exact_apple_tool::Result<()> {
 //! use exact_apple_tool::build::native_session::Host;
-//! let bindings = Host::default().field().native_hints().command_drain().emit(plan);
+//! let bindings = Host::default().field().native_hints().command_drain().emit(plan)?;
+//! # Ok(())
 //! # }
 //! ```
 
 use super::captured_inputs::{self, CapturedInputs, LinkSelection};
 use super::swift_hooks::{self, SwiftHooks};
 use super::{haptics, sharing};
-use crate::selection;
+use crate::{selection, Failure, Result};
 use exact_plan::Plan;
 use std::path::PathBuf;
 
@@ -62,7 +63,8 @@ macro_rules! capabilities {
 
 impl Host {
     /// Acknowledge host commands even when the initial plan has none.
-    /// With [native fields](Self::field), include text selection if the plan uses it.
+    /// With [native fields](Self::field), also compile `FieldFocus.swift`.
+    /// The emitted source list covers `selectText` and `setRangeText`.
     pub fn command_drain(mut self) -> Self {
         self.command_drain = true;
         self
@@ -77,7 +79,7 @@ impl Host {
         text_styles => "Link the TEXT_STYLES implementation.",
         typography => "Use TypographyLabel for text.",
         button => "Use native buttons.",
-        field => "Use native text fields.",
+        field => "Compile Field.swift and KeyboardHost.swift with FIELD.",
         padded_fields => "Use InsetTextField with [fields](Self::field) and [native hints](Self::native_hints).",
         field_input => "Link FIELD_INPUT to deliver edits from [fields](Self::field).",
         field_keys => "Link FIELD_KEYS for hardware keys, including capture and bubble handlers.",
@@ -100,21 +102,63 @@ impl Host {
         fold_env => "Use the host's fold environment.",
         clock => "Wake the view for session deadlines.",
         alerts => "Use native alerts.",
-        gestures => "Link the gesture bridge and built-in cues. Custom haptic resources require the product builder.",
+        gestures => "Compile GestureBridge.swift with [native hints](Self::native_hints). Custom haptic resources require the product builder.",
         layout_pan => "Sample pans in layout space. Requires [transforms](Self::transform).",
         gesture_commits => "Deliver commits through the [gesture bridge](Self::gestures).",
     }
 
     /// Generate the C and Swift sides of the same session.
-    pub fn emit(mut self, plan: &Plan) -> Bindings {
-        let mut header = String::new();
-        let mut swift = String::from("import UIKit\n");
-        let carrier = CapturedInputs::CLOCK_SHOWN;
+    ///
+    /// # Errors
+    ///
+    /// Gestures need the bridge and native hints. A plan with commit handlers
+    /// also needs the commit receiver. Editors that select or replace text
+    /// need native fields and a command drain.
+    pub fn emit(mut self, plan: &Plan) -> Result<Bindings> {
         let hooks = &mut self.hooks;
+        if !hooks.gestures && (hooks.gesture_commits || swift_hooks::needs_gesture_bridge(plan)) {
+            return Err(Failure::check(
+                "Link GestureBridge.swift and declare gestures() to receive gestures.",
+            ));
+        }
+        if hooks.gestures && !hooks.native_hints {
+            return Err(Failure::check(
+                "The gesture bridge requires NATIVE_HINTS. Declare native_hints().",
+            ));
+        }
+        if !hooks.gesture_commits && swift_hooks::plan_uses_gesture_commits(plan) {
+            return Err(Failure::check(
+                "The plan handles gesture commits. Declare gesture_commits() to deliver them.",
+            ));
+        }
+        let files = sharing::editor_sources(plan, false);
+        if !files.is_empty() && !(hooks.field && self.command_drain) {
+            return Err(Failure::check(
+                "Editor commands require field() and command_drain().",
+            ));
+        }
+
+        let mut bindings = Bindings {
+            header: String::new(),
+            swift: String::from("import UIKit\n"),
+            required_sources: files,
+            gesture_header: if hooks.gestures {
+                swift_hooks::GESTURE_BRIDGE_C_HEADER
+            } else {
+                ""
+            },
+        };
+        let Bindings {
+            header,
+            swift,
+            required_sources: files,
+            ..
+        } = &mut bindings;
+        let carrier = CapturedInputs::CLOCK_SHOWN;
         hooks.captured_shown = carrier.shown;
         hooks.captured_clock = hooks.clock;
         self.links.native = hooks.native_hints;
-        carrier.emit(&mut header, &mut swift, self.links);
+        carrier.emit(header, swift, self.links);
 
         let submit = selection::field_submit(plan);
         let keys = selection::window_keys(plan) || selection::separator_keys(plan);
@@ -125,51 +169,28 @@ impl Host {
             hooks.hover,
             hooks.gesture_commits,
         ];
-        captured_inputs::emit_installers(&mut header, &mut swift, false, false, receivers);
+        captured_inputs::emit_installers(header, swift, false, false, receivers);
         if hooks.test_identifiers {
-            carrier.emit_identifiers(&mut header, &mut swift, false);
+            carrier.emit_identifiers(header, swift, false);
         }
-        swift += &swift_hooks::create_app_session(
+        *swift += &swift_hooks::create_app_session(
             "exact_clock_shown_create_styled_inputs_dialogs",
             "measureStyledText",
             false,
         );
-        hooks.emit(&mut swift);
+        hooks.emit(swift);
         if hooks.field {
             let secure = selection::secure_field_text(plan).then_some(carrier.prefix());
-            captured_inputs::emit_field_capture(
-                &mut header,
-                &mut swift,
-                carrier.shown,
-                secure,
-                submit,
-            );
+            captured_inputs::emit_field_capture(header, swift, carrier.shown, secure, submit);
         }
 
-        let mut files = Vec::new();
         if self.command_drain {
-            sharing::select_editor_text(&mut files, hooks.field && sharing::uses_select_text(plan));
-            sharing::emit_drain(Some(carrier), &mut files, &mut header, &mut swift);
+            sharing::emit_drain(Some(carrier), files, header, swift);
         }
-        hooks.select_menus(&mut swift, &mut files, false, false, false, hooks.images);
-        haptics::Patterns::default().link(
-            None,
-            hooks.gestures,
-            &mut header,
-            &mut swift,
-            &mut files,
-        );
+        hooks.select_menus(swift, files, false, false, false, hooks.images);
+        haptics::Patterns::default().link(None, hooks.gestures, header, swift, files);
 
-        Bindings {
-            header,
-            swift,
-            required_sources: files,
-            gesture_header: if hooks.gestures {
-                swift_hooks::GESTURE_BRIDGE_C_HEADER
-            } else {
-                ""
-            },
-        }
+        Ok(bindings)
     }
 }
 

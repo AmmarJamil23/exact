@@ -1,3 +1,4 @@
+use super::add_swift;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug)]
@@ -390,13 +391,6 @@ impl DialogEntries {
     }
 }
 
-#[cfg(test)]
-fn links(inputs: CapturedInputs, selection: LinkSelection) -> (String, String) {
-    let (mut header, mut swift) = (String::new(), String::new());
-    inputs.emit(&mut header, &mut swift, selection);
-    (header, swift)
-}
-
 #[test]
 fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
     let plan = contract::compile(
@@ -422,8 +416,10 @@ fn image_take_selects_paired_only_when_reports_selected() {
             "exact_images_clock_shown_take_accessible_paired",
         ),
     ] {
-        let (_, swift) = links(
-            inputs,
+        let mut swift = String::new();
+        inputs.emit(
+            &mut String::new(),
+            &mut swift,
             LinkSelection {
                 reports,
                 companion: true,
@@ -530,12 +526,8 @@ pub(super) fn add_event_sources(
         && (all_events
             || crate::selection::field_handles(plan, Focus)
             || crate::selection::field_handles(plan, Blur));
-    if observe {
-        sources.push(crate::root().join("apple/swift/FieldEvents.swift"));
-    }
-    if observe || other_native {
-        sources.push(crate::root().join("apple/swift/NativeInput.swift"));
-    }
+    add_swift(sources, observe, "FieldEvents.swift");
+    add_swift(sources, observe || other_native, "NativeInput.swift");
 }
 
 impl super::swift_hooks::SwiftHooks {
@@ -548,9 +540,7 @@ impl super::swift_hooks::SwiftHooks {
         if self.header_search {
             sources.push(crate::root().join("apple/swift/HeaderSearch.swift"));
             sources.push(crate::root().join("apple/swift/SearchFont.swift"));
-            if self.owner.search_detail {
-                sources.push(crate::root().join("apple/swift/SearchResults.swift"));
-            }
+            add_swift(sources, self.owner.search_detail, "SearchResults.swift");
         }
     }
 }
@@ -572,15 +562,9 @@ pub(super) fn add_editor_sources(
     insets: bool,
     textarea: bool,
 ) {
-    for (selected, name) in [
-        (keyboard, "KeyboardHost"),
-        (insets, "InsetTextField"),
-        (textarea, "TextArea"),
-    ] {
-        if selected {
-            sources.push(crate::root().join(format!("apple/swift/{name}.swift")));
-        }
-    }
+    add_swift(sources, keyboard, "KeyboardHost.swift");
+    add_swift(sources, insets, "InsetTextField.swift");
+    add_swift(sources, textarea, "TextArea.swift");
 }
 
 pub(super) fn emit_field_entries(
@@ -603,21 +587,15 @@ pub(super) fn emit_field_entries(
 ) {
     let root = crate::root();
     sources.push(root.join("apple/swift/Field.swift"));
-    if submit {
-        sources.push(root.join("apple/swift/FieldSubmit.swift"));
-    }
+    add_swift(sources, submit, "FieldSubmit.swift");
     let prefix = if let Some(origin) = origin {
         origin
     } else if canvas {
         "exact_canvas_"
     } else {
         let inputs = selected.expect("a UIKit field selects the shown-input session");
-        if commands || autofocus {
-            sources.push(root.join("apple/swift/FieldFocus.swift"));
-        }
-        if autofocus {
-            sources.push(root.join("apple/swift/FieldAutofocus.swift"));
-        }
+        add_swift(sources, commands || autofocus, "FieldFocus.swift");
+        add_swift(sources, autofocus, "FieldAutofocus.swift");
         if commands {
             super::sharing::emit_drain(Some(inputs), sources, header, swift);
         }
@@ -643,9 +621,7 @@ pub(super) fn emit_field_entries(
     if completion && !canvas && !companion {
         assert!(shown);
         sources.push(root.join("apple/swift/FieldCompletion.swift"));
-        if !submit {
-            sources.push(root.join("apple/swift/FieldCompletionReturn.swift"));
-        }
+        add_swift(sources, !submit, "FieldCompletionReturn.swift");
         emit_field_completion_entries(header, swift, selected.is_some_and(|inputs| inputs.clock));
     }
     *swift += "extension SessionView { @inline(__always) func discardFieldDraft<T>(_ id: T, retainingCapture: Bool) {} }\n";
@@ -1116,3 +1092,6 @@ mod field_observation_selection {
 #[cfg(test)]
 #[path = "captured_turn_tests.rs"]
 mod turn_record_selection;
+
+#[cfg(test)]
+mod focus_tests;

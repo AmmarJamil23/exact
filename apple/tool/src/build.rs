@@ -118,7 +118,7 @@ pub use swift_hooks::{
 pub mod resident;
 pub mod seed_patches;
 mod vectors;
-mod wakelock;
+pub mod wakelock;
 const SWIFT_OPTIMIZATION: &str = "-Osize";
 const SWIFT_FRAMEWORKS: &[&str] = &[
     "-framework",
@@ -537,12 +537,8 @@ fn build_at(
         test_identifiers = reloadable || crate::selection::test_identifiers(&plan);
         visual_effects |= crate::selection::visual_effects(&plan);
         snap |= crate::selection::snap(&plan);
-        if visual_effects {
-            sources.push(root().join("apple/swift/NativeAppearance.swift"));
-        }
-        if snap {
-            sources.push(root().join("apple/swift/Snap.swift"));
-        }
+        add_swift(&mut sources, visual_effects, "NativeAppearance.swift");
+        add_swift(&mut sources, snap, "Snap.swift");
         if appearance_acceptance {
             sources.push(root().join("apple/tool/tests/appearance/Checks.swift"));
         }
@@ -551,12 +547,8 @@ fn build_at(
         colour_scopes |= crate::selection::colour_scopes(&plan);
         let scheme = exact_core_link::plan_uses_set_scheme(&plan);
         scene_admission = canvas || document_head || landmarks || colour_scopes || scheme;
-        if colour_scopes {
-            sources.push(root().join("apple/swift/ColourScopes.swift"));
-        }
-        if document_head {
-            sources.push(root().join("apple/swift/Head.swift"));
-        }
+        add_swift(&mut sources, colour_scopes, "ColourScopes.swift");
+        add_swift(&mut sources, document_head, "Head.swift");
         hrefs |= crate::selection::hrefs(&plan);
         let mut owner = swift_hooks::owner_policy(&plan);
         owner.element_scroll = (owner.element_scroll || reloadable) && !canvas && origin.is_none();
@@ -571,12 +563,8 @@ fn build_at(
             || crate::selection::navigation_chrome(&plan)
             || native_tab_bar
             || (owner.enabled && owner.routed);
-        if hrefs {
-            sources.push(root().join("apple/swift/Href.swift"));
-        }
-        if viewport {
-            sources.push(root().join("apple/swift/Viewport.swift"));
-        }
+        add_swift(&mut sources, hrefs, "Href.swift");
+        add_swift(&mut sources, viewport, "Viewport.swift");
         if fold_env {
             sources.push(root().join("apple/swift/FoldHost.swift"));
             if crate::selection::viewport_preferences(&plan) {
@@ -584,9 +572,7 @@ fn build_at(
             }
             sources.push(fold_sdk_source(&sdk)?);
         }
-        if nav_chrome {
-            sources.push(root().join("apple/swift/Chrome.swift"));
-        }
+        add_swift(&mut sources, nav_chrome, "Chrome.swift");
         if development && app == "apple-tabs" {
             sources.push(root().join("apple/tool/tests/navigation/Tabs.swift"));
         }
@@ -614,9 +600,7 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
-        if growing_textarea {
-            sources.push(root().join("apple/swift/GrowingTextArea.swift"));
-        }
+        add_swift(&mut sources, growing_textarea, "GrowingTextArea.swift");
         captured_inputs::add_editor_sources(&mut sources, keyboard_host, padded_fields, textarea);
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
@@ -655,9 +639,7 @@ fn build_at(
         let layout_pan = exact_core_plan::presentation::hears_pan(&plan);
         let gesture_commits = swift_hooks::plan_uses_gesture_commits(&plan);
         let separator_keys = resident_submit || crate::selection::separator_keys(&plan);
-        if separator_keys {
-            sources.push(root().join("apple/swift/Separator.swift"));
-        }
+        add_swift(&mut sources, separator_keys, "Separator.swift");
         let keys = field_keys || separator_keys;
         let input_controls = slider || switch_control || file_picker || date_picker.any();
         let native_interactions =
@@ -698,9 +680,7 @@ fn build_at(
             || motion
             || native_tab_bar
             || image_events.any();
-        if alerts {
-            sources.push(root().join("apple/swift/Dialogs.swift"));
-        }
+        add_swift(&mut sources, alerts, "Dialogs.swift");
         if (development || simulator) && app == "apple-alerts" {
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }
@@ -846,6 +826,7 @@ fn build_at(
                 &mut registry,
             );
         }
+        own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
         own.emit_image_sizes(
             images,
             selected_inputs,
@@ -972,23 +953,19 @@ fn build_at(
             sources.push(root().join("apple/swift/Reports.swift"));
             sources.push(root().join("apple/swift/RowRecycle.swift"));
         }
-        if clock {
-            sources.push(root().join("apple/swift/Wake.swift"));
-        }
+        add_swift(&mut sources, clock, "Wake.swift");
         if button || field || select_control || colour_scopes || hrefs {
             sources.push(root().join("apple/swift/Control.swift"));
         }
         if button || hosts.material {
             sources.push(root().join("apple/swift/ButtonCaption.swift"));
         }
-        if button {
-            sources.push(root().join("apple/swift/Button.swift"));
-        }
+        add_swift(&mut sources, button, "Button.swift");
         sharing::emit(
             selected_inputs,
             sharing::Commands {
                 field_drain: field && field_commands,
-                select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
+                editor_sources: sharing::editor_sources(&plan, reloadable && captured),
                 share,
                 reveal: owner.element_scroll,
                 open_url,
@@ -1082,9 +1059,7 @@ fn build_at(
         own.set_ibex_carrier(ibex_carrier);
         delivery_json = delivery::prepare(app_dir, &mut header, &mut sources, &own.packages)?;
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
-        if test_identifiers {
-            sources.push(root().join("apple/swift/TestIdentifiers.swift"));
-        }
+        add_swift(&mut sources, test_identifiers, "TestIdentifiers.swift");
         let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());
         let mut hooks = swift_hooks::SwiftHooks {
             appearance,
@@ -1324,6 +1299,7 @@ fn build_at(
             root().join("apple/swift/ApplierTake.swift"),
             root().join("apple/swift/ApplierApply.swift"),
             root().join("apple/swift/Snapshot.swift"),
+            root().join("apple/scene/SceneReads.swift"),
         ]);
         if transport {
             let carrier_prefix = if worker_engine {
@@ -1490,3 +1466,9 @@ mod origin_tests;
 
 #[cfg(test)]
 mod origin_product_tests;
+
+fn add_swift(sources: &mut Vec<PathBuf>, selected: bool, file: &str) {
+    if selected {
+        sources.push(root().join("apple/swift").join(file));
+    }
+}

@@ -1,3 +1,4 @@
+use super::add_swift;
 use super::captured_inputs::CapturedInputs;
 use std::path::PathBuf;
 
@@ -5,11 +6,15 @@ pub(super) fn uses_share(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, _| name == "share")
 }
 
+fn uses_replace_text(plan: &exact_plan::Plan) -> bool {
+    exact_core_plan::any_command(plan, |name, _| name == "setRangeText")
+}
+
 pub(super) fn uses_open_url(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
-pub(super) fn uses_select_text(plan: &exact_plan::Plan) -> bool {
+fn uses_select_text(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, _| name == "selectText")
 }
 
@@ -32,6 +37,11 @@ pub(crate) fn command_refusal(
         Some((
             "command.selectText",
             "selectText requires the captured UIKit session",
+        ))
+    } else if uses_replace_text(plan) {
+        Some((
+            "command.setRangeText",
+            "setRangeText requires the captured UIKit session",
         ))
     } else if uses_share(plan) {
         Some((
@@ -57,29 +67,36 @@ pub(super) fn emit_drain(
     let base = inputs.map_or("exact_session_", CapturedInputs::prefix);
     sources.push(root.join("apple/swift/FieldCommands.swift"));
     *header += &format!(
-        "uint32_t {base}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
+                "uint32_t {base}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
                  uint32_t {base}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
-    );
+            );
     *swift += &format!(
         "let takeFieldCommands = {base}take_host_commands\n\
                  let acknowledgeFieldCommands = {base}acknowledge_host_commands\n"
     );
 }
 
+pub(super) fn editor_sources(plan: &exact_plan::Plan, reloadable: bool) -> Vec<PathBuf> {
+    let root = crate::root();
+    let mut sources = Vec::new();
+    if reloadable || uses_replace_text(plan) {
+        sources.push(root.join("apple/selection/TextReplacement.swift"));
+        sources.push(root.join("apple/swift/ReplaceText.swift"));
+    }
+    if reloadable || uses_select_text(plan) {
+        sources.push(root.join("apple/swift/SelectEditorText.swift"));
+    }
+    sources
+}
+
 #[derive(Default)]
 pub(super) struct Commands {
     pub field_drain: bool,
-    pub select_text: bool,
+    pub editor_sources: Vec<PathBuf>,
     pub share: bool,
     pub reveal: bool,
     pub scheme: bool,
     pub open_url: bool,
-}
-
-pub(super) fn select_editor_text(sources: &mut Vec<PathBuf>, selected: bool) {
-    if selected {
-        sources.push(crate::root().join("apple/swift/SelectEditorText.swift"));
-    }
 }
 
 pub(super) fn emit(
@@ -89,7 +106,9 @@ pub(super) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
-    select_editor_text(sources, commands.field_drain && commands.select_text);
+    if commands.field_drain {
+        sources.extend(commands.editor_sources);
+    }
     if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
     {
@@ -109,93 +128,12 @@ pub(super) fn emit(
 "#,
         );
     }
-    if commands.open_url {
-        sources.push(crate::root().join("apple/swift/OpenURL.swift"));
-    }
+    add_swift(sources, commands.open_url, "OpenURL.swift");
     if commands.share {
         sources.push(crate::root().join("apple/swift/ShareRequest.swift"));
         sources.push(crate::root().join("apple/swift/Share.swift"));
     }
-    if commands.reveal {
-        sources.push(crate::root().join("apple/swift/Reveal.swift"));
-    }
-}
-
-#[test]
-fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
-    let plan = contract::compile(
-        r#"component App:
-  action send:
-    share(text="Hello")
-  task ready mount:
-    after(100, send)
-  view:
-    text "Share"
-"#,
-    )
-    .unwrap();
-    assert!(uses_share(&plan));
-    let inputs = CapturedInputs::for_plan(&plan, true, false, false, false).unwrap();
-    assert!(inputs.shown);
-    for field_drain in [true, false] {
-        let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
-        if field_drain {
-            emit_drain(Some(inputs), &mut sources, &mut header, &mut registry);
-        }
-        emit(
-            Some(inputs),
-            Commands {
-                field_drain,
-                select_text: false,
-                share: true,
-                reveal: true,
-                scheme: true,
-                open_url: true,
-            },
-            &mut sources,
-            &mut header,
-            &mut registry,
-        );
-        for name in [
-            "FieldCommands.swift",
-            "ShareRequest.swift",
-            "Share.swift",
-            "Reveal.swift",
-            "OpenURL.swift",
-        ] {
-            assert_eq!(
-                sources.iter().filter(|path| path.ends_with(name)).count(),
-                1
-            );
-        }
-        for name in ["take_host_commands", "acknowledge_host_commands"] {
-            assert_eq!(header.matches(name).count(), 1);
-            assert_eq!(registry.matches(name).count(), 1);
-        }
-        assert_eq!(registry.matches("func applyWindowScheme(").count(), 1);
-        assert!(!sources.iter().any(|path| path.ends_with("Field.swift")));
-    }
-}
-
-#[test]
-fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
-    let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
-    emit(
-        None,
-        Commands {
-            reveal: true,
-            ..Default::default()
-        },
-        &mut sources,
-        &mut header,
-        &mut registry,
-    );
-    assert!(!registry.contains("applyWindowScheme"));
-    assert_eq!(sources.len(), 2);
-    assert!(sources.iter().any(|p| p.ends_with("Reveal.swift")));
-    assert!(sources.iter().any(|p| p.ends_with("FieldCommands.swift")));
-    assert!(header.contains("exact_session_take_host_commands"));
-    assert!(registry.contains("exact_session_acknowledge_host_commands"));
+    add_swift(sources, commands.reveal, "Reveal.swift");
 }
 
 #[cfg(test)]
@@ -203,5 +141,5 @@ fn a_reveal_without_fields_or_sharing_selects_the_session_drain() {
 mod open_url_tests;
 
 #[cfg(test)]
-#[path = "select_text_tests.rs"]
-mod select_text_tests;
+#[path = "command_tests.rs"]
+mod command_tests;

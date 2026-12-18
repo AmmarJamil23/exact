@@ -41,6 +41,43 @@ fn device(
     entry: LaunchUrl,
     check: impl FnOnce(&Sender<Action>, &mut Pages),
 ) {
+    let (input, mut pages, handle) = launch(root, source, entry);
+    check(&input, &mut pages);
+    input.send(Action::End).unwrap();
+    handle.join().unwrap().unwrap();
+}
+
+pub(super) fn channels(
+    entry: LaunchUrl,
+    #[cfg(feature = "commands")] commands: bool,
+) -> (worker::Channels, Pages) {
+    let (frames, pages) = unbounded();
+    let (input, events) = mpsc::channel();
+    let channels = worker::Channels {
+        scale: 1,
+        drain_on_close: true,
+        system: Default::default(),
+        entry,
+        #[cfg(feature = "commands")]
+        commands,
+        #[cfg(feature = "commands")]
+        port: None,
+        frames,
+        input,
+        events,
+    };
+    (channels, pages)
+}
+
+fn launch(
+    root: &std::path::Path,
+    source: &str,
+    entry: LaunchUrl,
+) -> (
+    Sender<Action>,
+    Pages,
+    std::thread::JoinHandle<Result<(), String>>,
+) {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/fixtures/local");
     std::fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
@@ -51,21 +88,14 @@ fn device(
     let bytes = api::encode(&app, &plan).unwrap();
     let (app, envelope) = api::origin::decode(&bytes).unwrap();
     entry.check(envelope.plan()).unwrap();
-    let (frames, mut pages) = unbounded();
-    let (input, events) = mpsc::channel();
-    let channels = worker::Channels {
-        scale: 1,
-        drain_on_close: true,
-        system: Default::default(),
+    #[cfg(feature = "commands")]
+    let commands = app.provider(&plan) == api::Provider::OriginCommands;
+    let (channels, pages) = channels(
         entry,
         #[cfg(feature = "commands")]
-        commands: app.provider(&plan) == api::Provider::OriginCommands,
-        #[cfg(feature = "commands")]
-        port: None,
-        frames,
-        input: input.clone(),
-        events,
-    };
+        commands,
+    );
+    let input = channels.input.clone();
     let store = root.join("data");
     let handle = std::thread::spawn(move || {
         let font = text::Font {
@@ -73,13 +103,18 @@ fn device(
             round: true,
             description: "Sans 12".into(),
         };
-        run(store, app, envelope, Default::default(), font, channels)
+        run(
+            store,
+            app,
+            envelope,
+            Default::default(),
+            font,
+            channels,
+            false,
+        )
     });
-    let send = |action| input.send(action).unwrap();
-    send(Action::Size(540, 480));
-    check(&input, &mut pages);
-    send(Action::End);
-    handle.join().unwrap().unwrap();
+    input.send(Action::Size(540, 480)).unwrap();
+    (input, pages, handle)
 }
 
 #[test]
@@ -191,6 +226,8 @@ collection notes: Note key id origin:
 component Notebook:
   state draft = ""
   state log = ""
+  action visit(tag: string, e: FocusEvent):
+    log = log + tag + e.target
   action enter:
     log = log + "F"
   action typeDraft(v: string):
@@ -202,9 +239,9 @@ component Notebook:
   action save:
     write saved = notes.add(Note(title=draft))
   view:
-    column:
+    column focusin=visit("+") focusout=visit("-"):
       if !pending(notes):
-        input value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
+        input id="t" value=draft input=typeDraft change=commit focus=enter blur=leave submit=save aria-label="Title"
         text `Events: ${log}`
       list virtualized=true height=240 estimated-item-height=48:
         for n in notes:
@@ -233,7 +270,7 @@ component Notebook:
             send(Action::Editor(t, 2, false));
             send(Action::Size(520, 470));
             let log = wait_for(input, pages, |f| f.size == (520, 470));
-            assert!(target(&log, "Events: FCAshBFB").is_some());
+            assert!(target(&log, "Events: F+tCAshB-tF+tB-t").is_some());
             send(Action::Presented(log.receipt.id));
             send(Action::Editor(t, 3, true));
             send(Action::Edit(t, 5, "Oak".into()));
@@ -404,6 +441,54 @@ fn saved_by_controls(
     );
     saved.sort();
     saved
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_hover_writes_only_from_live_pointer_targets() {
+    let saved = saved_by_controls(
+        r#"  state trace = ""
+  state locked = false
+  action mark(tag: string, inside: bool):
+    trace = trace + tag + (inside ? "+" : "-")
+  action lock(inside: bool):
+    locked = true
+    trace = trace + (inside ? "L" : "!")
+  action keep(inside: bool):
+    write notes.add(Note(title=trace + (inside ? "in" : "out"), updatedAt=1))"#,
+        r#"column testId="group" hover=mark("G"):
+          button "Lock" hover=lock disabled=locked
+        column pointer-events="none":
+          button "Blocked" hover=mark("B")
+          button "Keep" pointer-events="auto" hover=keep"#,
+        |list, input| {
+            let group = list
+                .controls
+                .iter()
+                .find(|c| c.meta.test_id.as_deref() == Some("group"))
+                .unwrap();
+            assert!(group.group && !group.meta.has_press);
+            let lock = target(list, "Lock").unwrap();
+            let keep = target(list, "Keep").unwrap();
+            let stale = Target {
+                generation: keep.generation + 1,
+                ..keep
+            };
+            for (t, inside) in [
+                (stale, true),
+                (group.target, true),
+                (lock, true),
+                (lock, false),
+                (group.target, false),
+                (target(list, "Blocked").unwrap(), true),
+                (keep, true),
+                (keep, false),
+            ] {
+                input.send(Action::Hover(t, inside)).unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["G+LG-in", "G+LG-out"]);
 }
 
 #[cfg(feature = "commands")]
@@ -816,4 +901,63 @@ component Notebook:
             assert_eq!(opened.as_deref(), Some("https://example.com/help"));
         },
     );
+}
+
+#[test]
+fn seeded_device_recovery_preserves_the_route_and_rejects_duplicate_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/":
+    note "/notes/:id"
+type Note = {
+  id: string,
+  title: string,
+}
+collection notes: Note key id origin:
+  order (id)
+component Notebook:
+  view:
+    column:
+      if top(nav).name == "note":
+        text `Note ${top(nav).params.id}`
+      else:
+        text "All notes"
+      list virtualized=true height=200 estimated-item-height=48:
+        for n in notes:
+          text n.title
+"#;
+    let (owner, mut first, handle) = launch(root.path(), source, LaunchUrl::default());
+    let list = page(&mut first);
+    assert!(target(&list, "All notes").is_some());
+    owner.send(Action::Presented(list.receipt.id)).unwrap();
+    let route = "/notes/7";
+    let entry = LaunchUrl::split(&["--url".into(), route.into()]).unwrap().0;
+    let (input, mut pages, other) = launch(root.path(), source, entry);
+    let denied = page(&mut pages);
+    assert!(denied.controls.is_empty());
+    assert_eq!(denied.receipt.id, 0);
+    let prompt = denied.refusal.unwrap();
+    assert!(prompt.message.contains("store is busy"));
+    let send = |a| input.send(a).unwrap();
+    send(Action::Size(512, 440));
+    send(Action::Retry(prompt.id));
+    send(Action::Retry(prompt.id));
+    let again = page(&mut pages).refusal.unwrap();
+    assert_ne!(again.id, prompt.id);
+    owner.send(Action::End).unwrap();
+    handle.join().unwrap().unwrap();
+    send(Action::Retry(prompt.id));
+    send(Action::Size(525, 445));
+    send(Action::Retry(again.id));
+    let opened = page(&mut pages);
+    assert_eq!(opened.size, (525, 445));
+    assert_eq!(opened.url, route);
+    assert!(target(&opened, "Note 7").is_some());
+    send(Action::Presented(opened.receipt.id));
+    send(Action::Retry(again.id));
+    send(Action::Back(opened.back.unwrap()));
+    let list = wait_for(&input, &mut pages, |f| target(f, "All notes").is_some());
+    assert_eq!(list.url, "/");
+    send(Action::End);
+    other.join().unwrap().unwrap();
 }
