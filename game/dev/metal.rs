@@ -24,27 +24,21 @@ fn main() -> Result<(), String> {
     // A registered pass can stay idle until a later level.
     renderer.materialize_pipelines();
     TheGame::producers(&mut renderer);
-    let mut view = View::new(
-        ViewId(0),
-        Size {
-            width: 640.,
-            height: 360.,
-        },
-        1.,
-    );
-    if renderer.lit(ViewId(0)) {
+    let id = ViewId(0);
+    let size = Size {
+        width: 640.,
+        height: 360.,
+    };
+    let mut view = View::new(id, size, 1.);
+    if renderer.lit(id) {
         view = view.lit();
     }
     renderer.advance(&mut sim, &mut [&mut view], 2, &Settings::default());
-    let frame = renderer.frame(
-        &sim,
-        &view,
-        1.,
-        PresentTarget::Surface {
-            surface: SurfaceId(0),
-            texture: Handle::new(0, 1),
-        },
-    );
+    let surface = PresentTarget::Surface {
+        surface: SurfaceId(0),
+        texture: Handle::new(0, 1),
+    };
+    let frame = renderer.frame(&sim, &view, 1., surface);
     let table = renderer.shader_table(exact_gpu_manifest::shader_text_key)?;
     let capture = capture_from_frames("standalone", &[frame], table)?;
     let report = bake_captured("standalone", &capture, target, &backend)?;
