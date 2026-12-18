@@ -5,6 +5,9 @@ use super::{
     *,
 };
 use crate::scene_delta::Field;
+#[path = "siblings.rs"]
+mod siblings;
+pub use siblings::{Siblings, Subscriptions};
 
 /// The fields of one declaration before they enter the shared field table.
 pub struct Declaration<T> {
@@ -306,6 +309,9 @@ fn publish_from<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    if fields.is_empty() {
+        return Ok(());
+    }
     let old = Some(previous.fields(id)).filter(|f| !f.is_empty());
     let style = |field: Field| matches!(field, Field::Style(..) | Field::Border { .. });
     let mut start = 0;
@@ -335,9 +341,7 @@ fn publish_from<V: Clone>(
         }
         start += run.len();
     }
-    if !fields.is_empty() {
-        next.set_fields(id, fields);
-    }
+    next.set_fields(id, fields);
     Ok(())
 }
 
@@ -351,10 +355,26 @@ pub fn reconcile<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    reconcile_siblings(
+        None, turn, parent, nodes, previous, next, text, same, publish,
+    )
+}
+
+pub fn reconcile_siblings<V: Clone>(
+    siblings: Option<&Siblings>,
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    nodes: Vec<Node<V>>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    text: fn(&V) -> &str,
+    same: Same<V>,
+    publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
+) -> Result<(), CoreFault> {
     descend(
         turn,
         vec![(parent, nodes)],
-        Some(parent),
+        Some((parent, siblings.filter(|s| s.reused()))),
         previous,
         next,
         text,
@@ -380,7 +400,7 @@ pub fn reconcile_with<V: Clone>(
     descend(
         turn,
         vec![(parent, nodes)],
-        Some(parent),
+        Some((parent, None)),
         previous,
         next,
         text,
@@ -417,7 +437,7 @@ fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> Opti
 fn descend<V: Clone>(
     turn: &mut Turn<'_>,
     mut pending: Vec<(SlotId, Vec<Node<V>>)>,
-    region: Option<SlotId>,
+    region: Option<(SlotId, Option<&Siblings>)>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
     text: fn(&V) -> &str,
@@ -429,28 +449,34 @@ fn descend<V: Clone>(
     let mut peers = [None; 16];
     let mut ids = Vec::new();
     while let Some((parent, mut nodes)) = pending.pop() {
-        if Some(parent) == region {
+        let root = region.filter(|(id, _)| *id == parent);
+        if root.is_some() {
             turn.table_work()
                 .count(|c| c.rows_reconciled += nodes.len() as u64);
         }
-        if turn.collection(parent).is_none() {
+        let fresh = turn.collection(parent).is_none();
+        if fresh {
             if nodes.is_empty() {
                 continue;
             }
             attach(turn, parent)?;
         }
-        let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
-        let take = |node: &mut Node<V>| take_fields(node, text);
-        if !turn.update_matching(parent, &mut nodes, compare, take)? {
-            let rows = nodes.iter_mut().map(take).collect();
-            turn.replace_order(parent, rows)?;
+        if let Some((_, Some(parts))) = root {
+            ids = parts.place(turn, parent, &mut nodes, previous, next, text)?;
+        } else {
+            let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
+            let take = |node: &mut Node<V>| take_fields(node, text);
+            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
+                let rows = nodes.iter_mut().map(take).collect();
+                turn.replace_order(parent, rows)?;
+            }
+            ids.clear();
+            ids.extend(
+                turn.collection(parent)
+                    .ok_or(CoreFault::InvalidPlan)?
+                    .iter(),
+            );
         }
-        ids.clear();
-        ids.extend(
-            turn.collection(parent)
-                .ok_or(CoreFault::InvalidPlan)?
-                .iter(),
-        );
         for (&id, node) in ids.iter().zip(nodes) {
             let Node {
                 declaration,
@@ -466,7 +492,10 @@ fn descend<V: Clone>(
                     continue;
                 }
             }
-            pending.push((id, children));
+            // A leaf needs a visit only to retire a previously mounted collection.
+            if !children.is_empty() || turn.collection(id).is_some() {
+                pending.push((id, children));
+            }
         }
     }
     Ok(())

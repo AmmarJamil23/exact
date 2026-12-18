@@ -250,7 +250,12 @@ impl<G: Gate> Walk<'_, '_, G> {
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
         let forest = self.forest;
-        for (position, (_, site)) in forest.tree.children(group).iter().enumerate() {
+        let children = forest.tree.children(group);
+        let split = prefix.is_empty() && children.len() > 1;
+        for (position, (_, site)) in children.iter().enumerate() {
+            if split && self.budget.reuse(scope, position, rows.len()) {
+                continue;
+            }
             let path = format!("{prefix}/{position}");
             match site {
                 Site::Node(id) => {
@@ -343,6 +348,11 @@ impl<G: Gate> Walk<'_, '_, G> {
                         let at = (Group::Arm(fill_arm), slot_path.as_str());
                         self.append(at, &mut caller, context, live, rows, caller_path)?;
                     }
+                }
+            }
+            if split {
+                if let Some((parts, reads)) = scope.siblings() {
+                    parts.finish(position, reads, rows.len(), self.budget.0);
                 }
             }
         }
