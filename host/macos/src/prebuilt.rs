@@ -19,7 +19,7 @@ struct Record {
     archive: String,
 }
 
-fn digest(file: &Path) -> Result<String, String> {
+pub(super) fn digest(file: &Path) -> Result<String, String> {
     let mut input = fs::File::open(file).map_err(|e| format!("read {}: {e}", file.display()))?;
     let mut sha = Sha256::new();
     std::io::copy(&mut input, &mut sha).map_err(|e| e.to_string())?;

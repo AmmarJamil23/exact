@@ -245,6 +245,11 @@ undo. Repeat with halfwidth katakana, or with a mix of English and
 Ethiopic labels. A zero-width space can affect wrapping. Check that
 the caret stays beside the letters you enter.
 
+Try 55 copies of `불🔥떡🍡호랑이🐯콩🌱` in Notes. Press **Ctrl+End** and
+type W, then X. Check that both letters appear after the last sprout.
+From 512 UTF-16 units, the editor can shorten [font searches](editor/src/tsf/fallback.rs)
+in paragraphs with many emoji while keeping layout on the window thread.
+
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
@@ -456,6 +461,12 @@ while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
 
+In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
+end. Ask UI Automation for **🦊oak** with case ignored. Check that
+forward search returns the first spelling and backward search returns
+the second. Replace the first match and search again. Both directions
+should now find the second match. Undo should restore both spellings.
+
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
 has laid out, line navigation follows paragraph breaks. The private
@@ -614,6 +625,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 ```
 
 ## Check the editor
+
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
 
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab

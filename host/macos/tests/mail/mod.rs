@@ -1249,6 +1249,7 @@ component Cards:
             -exact-exit-animation=(still ? "none" : "vanish 350ms ease both, spin 350ms linear, spin 350ms ease")
             view position="absolute" top=0 right=0 width=30 height=14 background-color="red" testId="stripe"
             button "Remove" press=fade testId="removeBadge" width=40 height=35
+      view width=76 height=76 backgroundMaterial=(visible ? "glass" : "none") border-radius=24 testId="medal"
       button "Fade" testId="fade" press=fade
       view width=20 height=20 background-color="red" testId="spinner"
         animation=(visible ? "spin 800ms linear infinite" : "spin 800ms linear infinite, spin 400ms linear infinite")

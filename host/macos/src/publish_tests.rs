@@ -13,7 +13,7 @@ fn seeded_directory_in_place_of_image_preserves_previous_app() {
     fs::create_dir(&old).unwrap();
     fs::write(old.join("version"), b"previous").unwrap();
     fs::create_dir(dir.path().join("Sample.dmg")).unwrap();
-    assert!(publish(stage, dir.path(), &[&app, &image]).is_err());
+    assert!(publish(stage, &[(&app, dir.path()), (&image, dir.path())]).is_err());
     assert_eq!(fs::read(old.join("version")).unwrap(), b"previous");
 }
 
@@ -26,7 +26,7 @@ fn seeded_unrelated_files_in_pack_directory_are_preserved() {
     fs::create_dir(&old).unwrap();
     fs::create_dir(&new).unwrap();
     fs::write(old.join("notes"), b"original").unwrap();
-    assert!(publish(stage, dir.path(), &[&new]).is_err());
+    assert!(publish(stage, &[(&new, dir.path())]).is_err());
     assert_eq!(fs::read(old.join("notes")).unwrap(), b"original");
 }
 
@@ -41,7 +41,7 @@ fn exchange_replaces_nonempty_previous_app() {
         fs::create_dir(path).unwrap();
         fs::write(path.join("version"), version).unwrap();
     }
-    publish(stage, dir.path(), &[&new]).unwrap();
+    publish(stage, &[(&new, dir.path())]).unwrap();
     assert_eq!(fs::read(old.join("version")).unwrap(), b"new");
     assert!(!new.exists());
 }

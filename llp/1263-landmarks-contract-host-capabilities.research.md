@@ -510,6 +510,24 @@ On the open 951 by 669 display, Favorites starts at x = 320 and its accessible w
 
 In a contained window let the Collections route ignore the container’s left and right edges. Apply both local safe insets to the vertical list as border-box padding. This leaves UIKit room to draw the horizontal strip through the side bands (LLP 1245.000 S3). Give the separate badge overlay its own right padding and position the button inside the padded area. With the list padding alone the button follows the window edge into the side controls.
 
+### R76. An earned badge must fit its own glass
+
+In a short Collections window, a bottom-aligned column can put the first badge above the page. On an 844 by 390 display the page starts at y = 78 and the first badge started at −148. Keep the toggle 16 points above the bottom of the local safe area. Let just the badges scroll between a 16 point top margin and a 20 point gap above the toggle. Give each badge its own glass so the scroll view clips the effect with its contents.
+
+After rotation, check the first badge at y = 94. Scroll to the last at y = 212 while the toggle stays at y = 308. Rotate back and check that all five fit. On macOS check the native frame after window layout as well as the scene frame. A 76 by 76 scene box could end up 10 by 10 when AppKit fitted the effect (LLP 1253.000 D7).
+
+### R77. Two scroll views share one transparent bar
+
+In the gallery, open the badges and turn the phone sideways. The photo extends behind the transparent bar. Without top padding on the stationary overlay, the first badge starts at the bar’s lower edge and the glass scrolls underneath it. Reading the overlay’s local top inset preserves the 16 point margin above the list (LLP 1263.000 D1). The photo and its scroll view keep their frames.
+
+On both 844 by 390 and 667 by 375 displays the bar ends at y = 78 and the first badge starts at y = 94. Swipe to the last badge and back. The gap above the toggle stays 20 points. On the open 951 by 669 display all five still fit, with the first at y = 117. Check both scroll limits. A stationary toggle alone cannot show whether the list clears the bar.
+
+### R78. A screen distance is not a safe margin
+
+On the map the button ends 16 points above the local safe bottom. Its distance from the window bottom measured 50 points in portrait and 36 in landscape on a phone with a home indicator. On a phone without one it measured 16 in both orientations. A 36 point minimum rejects the second phone and lets a misplaced button pass on the first.
+
+Read the mounted map’s safe layout guide independently (LLP 1245.000 S3). With the window fixed, adding 31 points at the controller bottom moved the expected button bottom from y = 794 to 763 on a 390 by 844 phone. Substituting the window inset left it at 794. Check the right edge and restoration too.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

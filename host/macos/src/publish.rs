@@ -4,6 +4,42 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn template_workspace(
+    workspace: &Path,
+    output: &Path,
+) -> Result<(PathBuf, PathBuf, fs::File), String> {
+    let open = |root: PathBuf| -> Result<_, String> {
+        let work = super::compiler_work_dir(&root)?;
+        let lock = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(work.join(".mac-build.lock"))
+            .map_err(|e| format!("open build lock in {}: {e}", work.display()))?;
+        lock.lock().map_err(|e| e.to_string())?;
+        Ok((root, work, lock))
+    };
+    let dev = workspace.join("target/dev-macos");
+    // The CLI can serve an app in a different checkout. Keep its bundle
+    // there, but validate and lock the template beside the CLI's sources.
+    let checkout_app = output.ends_with("host")
+        && output.ancestors().any(|dir| {
+            dir.ends_with("target/dev-macos/apps")
+                && dir.ancestors().nth(3).is_some_and(|root| {
+                    root.join("loop/tables/units.toml").is_file()
+                        && root.join("cli/tables/operations.toml").is_file()
+                })
+        });
+    let source_app = (output.ends_with(".exact/dev-macos") || checkout_app)
+        && workspace.join("loop/tables/units.toml").is_file();
+    if output.starts_with(dev.join("apps")) || source_app {
+        // A source installation may be read-only to the app's developer.
+        if let Ok(shared) = open(dev.join("dynamic")) {
+            return Ok(shared);
+        }
+    }
+    open(output.to_owned())
+}
+
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(path)? {
@@ -67,15 +103,14 @@ fn install(from: &Path, to: &Path, existed: bool) -> std::io::Result<()> {
     }
 }
 
-/// All artifacts are siblings. On an error, reverse each completed rename
+/// Each pair names a staged artifact and its destination directory. On an error, reverse each completed rename
 /// while the previous generation is still available in the staging directory.
 pub(super) fn publish(
     stage: tempfile::TempDir,
-    dest: &Path,
-    artifacts: &[&Path],
+    artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
     let mut paths: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for from in artifacts {
+    for &(from, dest) in artifacts {
         if from.parent() != Some(stage.path()) {
             return Err("release artifact is outside its staging directory".into());
         }
