@@ -644,6 +644,7 @@ impl Shaper for CoreTextShaper {
                 .insert((req.font, req.lang, req.level, req.features, ch), template);
         } else if is_isolated && resolved_font == req.font {
             let slice = &req.paragraph[req.target.clone()];
+            let mut harvested = false;
             if !rtl && single_clean_run && slice.as_bytes().contains(&b' ') {
                 let sp_gid = self
                     .fonts
@@ -657,7 +658,7 @@ impl Shaper for CoreTextShaper {
                         level: req.level,
                         features: req.features,
                     };
-                    self.harvest_ltr_words_from_run(
+                    harvested = self.harvest_ltr_words_from_run(
                         key,
                         sp_gid,
                         slice,
@@ -666,7 +667,8 @@ impl Shaper for CoreTextShaper {
                         shaped.unsafe_to_break.as_deref(),
                     );
                 }
-            } else if !slice.as_bytes().contains(&b' ') {
+            }
+            if !harvested {
                 self.insert_isolated_word(req, &shaped);
             }
         }
@@ -694,8 +696,9 @@ impl Shaper for CoreTextShaper {
             let all_covered_western = text.chars().all(|ch| {
                 if ch.is_ascii() {
                     let b = ch as u8;
-                    (0x20..=0x7E).contains(&b)
-                        && (mask[(b as usize) >> 6] & (1u64 << ((b as usize) & 63))) != 0
+                    matches!(b, b'\n' | b'\r' | b'\t')
+                        || ((0x20..=0x7E).contains(&b)
+                            && (mask[(b as usize) >> 6] & (1u64 << ((b as usize) & 63))) != 0)
                 } else {
                     is_western_typography_punct(ch) && self.fonts.covers_char(requested, ch)
                 }

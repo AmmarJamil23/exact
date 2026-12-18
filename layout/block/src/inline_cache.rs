@@ -16,7 +16,7 @@ use exact_text::lines::PreparedCore;
 /// Default session byte cap for cached `Rc<PreparedCore>` entries (8 MiB).
 pub(crate) const DEFAULT_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Hard entry cap preventing unbounded hash-table growth on tiny paragraphs.
-const MAX_ENTRIES: usize = 1024;
+const MAX_ENTRIES: usize = 4096;
 
 type Unseeded = BuildHasherDefault<DefaultHasher>;
 
@@ -43,12 +43,13 @@ struct LruSlot {
 }
 
 pub(crate) struct PreparedCoreCache {
-    index: HashMap<PreparedCacheKey, usize, Unseeded>,
+    index: HashMap<(NodeKey, u32), usize, Unseeded>,
     slots: Vec<LruSlot>,
     head: Option<usize>,
     tail: Option<usize>,
     bytes: usize,
     max_bytes: usize,
+    max_run_index: u32,
 }
 
 impl Default for PreparedCoreCache {
@@ -66,6 +67,7 @@ impl PreparedCoreCache {
             tail: None,
             bytes: 0,
             max_bytes,
+            max_run_index: 0,
         }
     }
 
@@ -103,19 +105,21 @@ impl PreparedCoreCache {
         self.push_back(slot);
     }
 
-    fn pop_front(&mut self) -> Option<Rc<PreparedCore>> {
-        let slot = self.head?;
+    fn remove_slot(&mut self, slot: usize) -> Rc<PreparedCore> {
         self.unlink(slot);
         let removed = self.slots.swap_remove(slot);
-        self.index.remove(&removed.key);
+        self.index
+            .remove(&(removed.key.block_node, removed.key.run_index));
         self.bytes = self.bytes.saturating_sub(removed.bytes);
-        let moved_from = self.slots.len();
-        if slot < moved_from {
+        if slot < self.slots.len() {
             let moved = &self.slots[slot];
-            let moved_key = moved.key;
-            let prev = moved.prev;
-            let next = moved.next;
-            self.index.insert(moved_key, slot);
+            let (nk, run, prev, next) = (
+                moved.key.block_node,
+                moved.key.run_index,
+                moved.prev,
+                moved.next,
+            );
+            self.index.insert((nk, run), slot);
             match prev {
                 Some(p) => self.slots[p].next = Some(slot),
                 None => self.head = Some(slot),
@@ -125,11 +129,14 @@ impl PreparedCoreCache {
                 None => self.tail = Some(slot),
             }
         }
-        Some(removed.core)
+        removed.core
     }
 
     pub(crate) fn get(&mut self, key: PreparedCacheKey) -> Option<Rc<PreparedCore>> {
-        let slot = *self.index.get(&key)?;
+        let slot = *self.index.get(&(key.block_node, key.run_index))?;
+        if self.slots[slot].key != key {
+            return None;
+        }
         self.move_to_back(slot);
         Some(self.slots[slot].core.clone())
     }
@@ -147,7 +154,10 @@ impl PreparedCoreCache {
         if cost > self.max_bytes {
             return evicted;
         }
-        if let Some(&slot) = self.index.get(&key) {
+        let slot_key = (key.block_node, key.run_index);
+        self.max_run_index = self.max_run_index.max(key.run_index);
+        if let Some(&slot) = self.index.get(&slot_key) {
+            self.slots[slot].key = key;
             let prev_core = core::mem::replace(&mut self.slots[slot].core, core);
             let prev_bytes = core::mem::replace(&mut self.slots[slot].bytes, cost);
             self.bytes = self.bytes.saturating_sub(prev_bytes).saturating_add(cost);
@@ -162,15 +172,15 @@ impl PreparedCoreCache {
                 prev: None,
                 next: None,
             });
-            self.index.insert(key, slot);
+            self.index.insert(slot_key, slot);
             self.bytes = self.bytes.saturating_add(cost);
             self.push_back(slot);
         }
         while self.bytes > self.max_bytes || self.slots.len() > MAX_ENTRIES {
-            let Some(removed) = self.pop_front() else {
+            let Some(head) = self.head else {
                 break;
             };
-            evicted.push(removed);
+            evicted.push(self.remove_slot(head));
         }
         evicted
     }
@@ -179,6 +189,22 @@ impl PreparedCoreCache {
 impl InlineCacheTable for PreparedCoreCache {
     fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
         self
+    }
+
+    fn evict_node(&mut self, node: NodeKey, arena: &exact_layout::FragmentArena) {
+        for run in 0..=self.max_run_index {
+            if let Some(&slot) = self.index.get(&(node, run)) {
+                arena.retire_values(core::iter::once(self.remove_slot(slot)));
+            }
+        }
+        if self.slots.is_empty() {
+            self.max_run_index = 0;
+        }
+        if self.slots.capacity() > 64 && self.slots.len() * 4 <= self.slots.capacity() {
+            let target = self.slots.len().max(64);
+            self.slots.shrink_to(target);
+            self.index.shrink_to(target);
+        }
     }
 
     fn close(self: alloc::boxed::Box<Self>, arena: &exact_layout::FragmentArena) {
@@ -207,101 +233,5 @@ pub(crate) fn mix_text_node(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use exact_layout::{DeterministicShaper, TextStyle};
-    use exact_text::{
-        items::Items,
-        lines::{Prepared, Settings},
-    };
-
-    fn prepare_core(text: &str) -> Rc<PreparedCore> {
-        let mut shaper = DeterministicShaper::default();
-        Prepared::new(
-            &Items::plain(text),
-            &[TextStyle::default()],
-            Settings::default(),
-            &mut shaper,
-        )
-        .unwrap()
-        .core
-    }
-
-    fn key(index: u32, text: &str) -> PreparedCacheKey {
-        PreparedCacheKey {
-            block_node: NodeKey {
-                index,
-                generation: 1,
-            },
-            run_index: 0,
-            block_epoch: Epoch(1),
-            text_digest: u64::from(index),
-            source_len: text.len(),
-            env_revision: 1,
-            direction: Direction::Ltr,
-            tab_size_bits: 8.0_f64.to_bits(),
-        }
-    }
-
-    fn lru_keys(cache: &PreparedCoreCache) -> Vec<PreparedCacheKey> {
-        let mut keys = Vec::new();
-        let mut cur = cache.head;
-        while let Some(slot) = cur {
-            keys.push(cache.slots[slot].key);
-            cur = cache.slots[slot].next;
-        }
-        keys
-    }
-
-    #[test]
-    fn cold_oldest_entry_does_not_grow_recency_storage_under_hot_hits() {
-        let core_a = prepare_core("Cold paragraph A stays idle in cache.");
-        let core_b = prepare_core("Hot paragraph B is laid out at changing widths.");
-        let core_c = prepare_core("Third paragraph C forces one LRU eviction.");
-        let cost_a = core_a.estimated_bytes().max(64);
-        let cost_b = core_b.estimated_bytes().max(64);
-        let cost_c = core_c.estimated_bytes().max(64);
-
-        let key_a = key(1, "A");
-        let key_b = key(2, "B");
-        let key_c = key(3, "C");
-
-        // Fit A and B together, but evict one entry when C is inserted.
-        let max_bytes = (cost_a + cost_b).max(cost_b + cost_c);
-        assert!(cost_a + cost_b + cost_c > max_bytes);
-
-        let mut cache = PreparedCoreCache::with_max_bytes(max_bytes);
-        assert!(cache.insert(key_a, core_a.clone()).is_empty());
-        assert!(cache.insert(key_b, core_b.clone()).is_empty());
-
-        for _ in 0..10_000 {
-            let hit = cache.get(key_b).expect("B must stay resident");
-            assert!(Rc::ptr_eq(&hit, &core_b));
-        }
-
-        // Recency storage is strictly bound to resident entries (never 10,002 stamps).
-        assert_eq!(cache.index.len(), 2);
-        assert_eq!(cache.slots.len(), 2);
-        assert_eq!(lru_keys(&cache), alloc::vec![key_a, key_b]);
-
-        // Inserting C must evict cold A before hot B and preserve link integrity.
-        let evicted = cache.insert(key_c, core_c.clone());
-        assert_eq!(evicted.len(), 1);
-        assert!(Rc::ptr_eq(&evicted[0], &core_a));
-        assert!(cache.get(key_a).is_none());
-        assert!(Rc::ptr_eq(&cache.get(key_b).unwrap(), &core_b));
-        assert!(Rc::ptr_eq(&cache.get(key_c).unwrap(), &core_c));
-        assert_eq!(cache.index.len(), 2);
-        assert_eq!(cache.slots.len(), 2);
-        assert_eq!(lru_keys(&cache), alloc::vec![key_b, key_c]);
-
-        // Replacing an existing entry refreshes recency without duplicating slots.
-        let core_b2 = prepare_core("Replacement core for B.");
-        let replaced = cache.insert(key_b, core_b2.clone());
-        assert_eq!(replaced.len(), 1);
-        assert!(Rc::ptr_eq(&replaced[0], &core_b));
-        assert_eq!(cache.index.len(), 2);
-        assert_eq!(cache.slots.len(), 2);
-        assert_eq!(lru_keys(&cache), alloc::vec![key_c, key_b]);
-    }
-}
+#[path = "inline_cache_tests.rs"]
+mod tests;

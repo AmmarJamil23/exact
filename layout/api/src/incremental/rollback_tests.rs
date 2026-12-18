@@ -388,3 +388,73 @@ fn check_posted_offers(commit: bool) {
         assert_eq!(cache.intrinsic(Solver::Block, offer(epoch)).is_some(), live);
     }
 }
+
+#[test]
+fn child_insert_and_remove_evict_stale_parent_cache_and_inline_cache() {
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+
+    struct TrackingInlineCache {
+        evicted: Rc<RefCell<Vec<NodeKey>>>,
+    }
+    impl InlineCacheTable for TrackingInlineCache {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+        fn evict_node(&mut self, node: NodeKey, _arena: &FragmentArena) {
+            self.evicted.borrow_mut().push(node);
+        }
+        fn close(self: alloc::boxed::Box<Self>, _arena: &FragmentArena) {}
+    }
+
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let mut job =
+        LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(|_, _| unreachable!()));
+    let evicted = Rc::new(RefCell::new(Vec::new()));
+    job.state.inline_cache.with_or_init(
+        || TrackingInlineCache {
+            evicted: evicted.clone(),
+        },
+        |_| {},
+    );
+
+    let offer = |epoch| IntrinsicInput {
+        epoch,
+        ..Default::default()
+    };
+    let e0 = job.tree().epoch(root);
+    let arena = job.state.arena.clone();
+    job.state.caches.cache_for(&arena, root).store_intrinsic(
+        Solver::Block,
+        offer(e0),
+        MinMaxSizes::default(),
+    );
+
+    job.begin_txn();
+    let child = job.txn_insert(Some(root), BoxStyle::default());
+    let e1 = job.tree().epoch(root);
+    assert_ne!(e0, e1);
+    job.state.caches.cache_for(&arena, root).store_intrinsic(
+        Solver::Block,
+        offer(e1),
+        MinMaxSizes::default(),
+    );
+    while !job.commit_txn(&mut Budget::new(1)) {}
+    let root_cache = job.state.caches.get_mut(&root).unwrap();
+    assert!(root_cache.intrinsic(Solver::Block, offer(e0)).is_none());
+    assert!(root_cache.intrinsic(Solver::Block, offer(e1)).is_some());
+
+    job.begin_txn();
+    job.txn_remove_begin(child);
+    while !job.txn_remove_step() {}
+    while !job.commit_txn(&mut Budget::new(1)) {}
+    assert!(evicted.borrow().contains(&child));
+    assert!(job
+        .state
+        .caches
+        .get_mut(&root)
+        .unwrap()
+        .intrinsic(Solver::Block, offer(e1))
+        .is_none());
+}
