@@ -117,16 +117,18 @@ enum SceneKernelWhiteSpace: UInt32 { case normal = 0, prewrap = 1, nowrap = 2, p
   _: SessionView?, _: UInt32, _: CGFloat, _: UInt32, _: UInt32, _: UInt32
 ) -> NSFont? { nil }
 
+let genericPreview = String(repeating: "a", count: 257)
 var macLabelCalls = 0
 func workerTextAdvance(_: WorkerCoreTextMeasurer, _ width: CGFloat) -> CGFloat { width }
 func workerLabelText(_: WorkerCoreTextMeasurer, _ text: String, _ whitespace: UInt32) -> String? {
-  normalizeMacWhitespace(text, whitespace: whitespace)
+  text == genericPreview ? nil : normalizeMacWhitespace(text, whitespace: whitespace)
 }
 func workerSingleLabel(
   _: WorkerCoreTextMeasurer, _ text: String, _ label: CFAttributedString, _ font: CTFont,
   _ spacing: Float, _ width: CGFloat, _ clamp: Int, _ lineHeight: CGFloat?
 ) -> (metrics: ExactSceneMetrics, singleLineAdvance: CGFloat?)? {
   macLabelCalls += 1
+  if text == genericPreview { return nil }
   return measureMacLabel(
     text, label as NSAttributedString, font: font, spacing: spacing, width: width, clamp: clamp,
     lineHeight: lineHeight)
@@ -263,6 +265,19 @@ let m4 = runOne(
   lh: nil, ws: 0, clamp: 0, offer: max(1, m1.width - 10))
 assert(macLabelCalls == 2, "narrower offer below intrinsic advance must miss and re-wrap")
 assert(m4.height > m1.height)
+
+// A preview too long for the single-line cache still has a width-specific entry.
+func measurePreview(_ offer: Float) -> ExactSceneMetrics {
+  runOne(hitMeasurer, genericPreview, size: 14, weight: 400, family: 0, slant: 0, spacing: 0,
+         lh: nil, ws: 0, clamp: 0, offer: offer)
+}
+macLabelCalls = 0
+let preview = measurePreview(4096)
+assert(preview.width < 4096)
+assert(bitsEq(preview, measurePreview(4096)))
+assert(macLabelCalls == 1, "identical preview offers must hit the generic cache")
+assert(bitsEq(preview, measurePreview(4097)))
+assert(macLabelCalls == 2, "long previews must stay out of the short-label cache")
 
 print("Verified \(checked) CoreText width-toggle parity cases + cache hit invariants")
 "#;

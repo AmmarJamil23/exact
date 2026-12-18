@@ -24,8 +24,8 @@ fn site(rules: &[StyleRule]) -> StyleSite {
     StyleSite::new(StyleIr::compile(rules).unwrap())
 }
 
-/// Deterministic point-space measurer matching CoreText semantics:
-/// - `white-space: nowrap` (2) and `pre` (4) never soft-wrap
+/// Deterministic point-space measurer. AppKit preserves pre lines at all
+/// widths. Other builds exercise Android's soft wrapping of pre text.
 /// - `pre`/`pre-wrap`/`pre-line` honor explicit `\n`
 /// - `line-clamp` caps height to `clamp` lines
 /// - `clamp == 1` + non-ASCII + finite width adds a 1pt fallback height delta (matching
@@ -36,7 +36,9 @@ fn counting_measurer(counts: Rc<RefCell<BTreeMap<String, usize>>>) -> MeasurePoi
         let char_w = req.size * 0.5;
         let line_h = req.size * 1.25;
         let ws = req.typography.whitespace;
-        let no_wrap = ws == 2 || ws == 4 || req.white_space == 1 || req.white_space == 2;
+        let no_wrap = ws == 2
+            || req.white_space == 1
+            || (cfg!(exact_host_appkit) && (ws == 4 || req.white_space == 2));
         let keep_newlines =
             matches!(ws, 1 | 3 | 4) || (ws == 0 && matches!(req.white_space, 2 | 3 | 4));
         let clamp = if ws == 2 || req.white_space == 1 {
@@ -294,12 +296,12 @@ fn width_toggles_match_fresh_layout_bit_for_bit_and_skip_invariant_remeasure() {
         (1280, true),
     ];
 
-    // Record counts after initial boot so we can assert 0 re-measures on nowrap/pre!
     let boot_nowrap = counts
         .borrow()
         .get("Single-line nowrap preview with ellipsis that stays one line even when wider than narrow pane widths")
         .copied()
         .unwrap_or(0);
+    let (_, pre_id) = h.leaves.iter().find(|&&(n, _)| n == "col_pre").unwrap();
     let boot_pre = counts
         .borrow()
         .get("fn check(w: i32) -> bool {\n    w >= 0\n}")
@@ -327,6 +329,19 @@ fn width_toggles_match_fresh_layout_bit_for_bit_and_skip_invariant_remeasure() {
         })
         .unwrap();
 
+        if w == 160 {
+            let lines = if cfg!(exact_host_appkit) { 3 } else { 4 };
+            assert_eq!(
+                inc.reader()
+                    .get(*pre_id)
+                    .unwrap()
+                    .layout
+                    .unwrap()
+                    .rect
+                    .height,
+                lines * 20 * 64
+            );
+        }
         let (fresh, fh) = build_workspace(w, open, 16, Rc::new(RefCell::new(BTreeMap::new())));
         assert_eq!(
             snapshot_rects(&inc, &h),
@@ -335,7 +350,6 @@ fn width_toggles_match_fresh_layout_bit_for_bit_and_skip_invariant_remeasure() {
         );
     }
 
-    // nowrap and pre leaves must never be re-measured across ANY width toggle!
     let after_nowrap = counts
         .borrow()
         .get("Single-line nowrap preview with ellipsis that stays one line even when wider than narrow pane widths")
@@ -350,14 +364,17 @@ fn width_toggles_match_fresh_layout_bit_for_bit_and_skip_invariant_remeasure() {
         after_nowrap, boot_nowrap,
         "white-space: nowrap re-measured on width toggle"
     );
-    assert_eq!(
-        after_pre, boot_pre,
-        "white-space: pre re-measured on width toggle"
-    );
+    if cfg!(exact_host_appkit) {
+        assert_eq!(after_pre, boot_pre, "AppKit should reuse pre across widths");
+    } else {
+        assert!(
+            after_pre > boot_pre,
+            "a wrapping host needs a new pre measurement"
+        );
+    }
 
     // Font-size & text edits must invalidate cached nowrap/pre metrics cleanly!
     let (_, nowrap_id) = h.leaves.iter().find(|&&(n, _)| n == "col_nowrap").unwrap();
-    let (_, pre_id) = h.leaves.iter().find(|&&(n, _)| n == "col_pre").unwrap();
     inc.turn(|t| {
         t.set_style_value(
             *nowrap_id,

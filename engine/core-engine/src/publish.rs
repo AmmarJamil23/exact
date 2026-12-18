@@ -178,7 +178,7 @@ where
             && self.view.last.as_ref().is_some_and(|l| l.nav.is_none());
         if direct && !structural {
             if let (Some(change), Some(last)) = (change.as_ref(), &self.view.last) {
-                if let Some(staged) = self.view.sites.update_in_place(
+                if let Some(mut staged) = self.view.sites.update_in_place(
                     core,
                     &self.view.numbers,
                     last,
@@ -186,8 +186,10 @@ where
                     EDITS,
                     self.view.scene.snapshot(),
                 )? {
+                    let last = self.view.last.as_mut().expect("the last projection");
+                    let stacking_updates = core::mem::take(&mut staged.stacking_updates);
                     let next = self.view.scene.publish_projected_delta(
-                        self.view.last.as_mut().expect("the last projection"),
+                        last,
                         staged,
                         |change| {
                             (
@@ -202,6 +204,10 @@ where
                             Ok(())
                         },
                     )?;
+                    // A display change can leave the scene identical and skip installation.
+                    self.view
+                        .sites
+                        .update_stacking_inputs(last, &[], stacking_updates);
                     return self.finish_native_delta(next);
                 }
             }

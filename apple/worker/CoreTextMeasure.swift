@@ -259,11 +259,12 @@ final class WorkerCoreTextMeasurer {
             workerTextAdvance(self, width.isFinite ? min(lineW, CGFloat(width)) : lineW))
           let result = ExactSceneMetrics(
             width: w, height: h, baseline: clampBaseline(baseAscender, height: h))
-          if fitsUnwrapped && (width.isInfinite || advance <= CGFloat(width)) {
+          if fitsUnwrapped && (width.isInfinite || advance <= CGFloat(width)),
             storeSingleLine(singleKey, advance, result)
-          } else {
-            storeCache(cacheKey, result)
+          {
+            return result
           }
+          storeCache(cacheKey, result)
           return result
         }
       }
@@ -374,7 +375,6 @@ final class WorkerCoreTextMeasurer {
       ?? text.utf8.prefix(64).contains { $0 >= 128 }
   }
 
-  @discardableResult
   private func storeSingleLine(
     _ key: SingleLineKey?, _ advance: CGFloat, _ val: ExactSceneMetrics
   ) -> Bool {

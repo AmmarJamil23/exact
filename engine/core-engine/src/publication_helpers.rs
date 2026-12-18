@@ -205,7 +205,7 @@ pub(super) fn sort_removals(removals: &mut [exact_scene::Removal]) {
 }
 
 impl<const SELECT: u32> Sites<SELECT> {
-    pub(super) fn check_stacking_updates(
+    pub(crate) fn check_stacking_updates(
         &self,
         core: &exact_core_plan::paint::Reader<'_>,
         numbers: Option<&NodeNumbers>,
