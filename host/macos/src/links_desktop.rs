@@ -8,11 +8,7 @@ use crate::links::swift_link;
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
 pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
-    swift.push_str(if selected.native_chain {
-        include_str!("../swift/SheetChain.swift")
-    } else {
-        include_str!("../swift/PlainSheet.swift")
-    });
+    swift_link!(swift, selected.native_chain, "SheetChain" else "PlainSheet");
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     if selected.route_inspectors && selected.captured.is_some() {
@@ -39,24 +35,15 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     if selected.route_inspectors && !selected.scroll {
         swift.push_str("@MainActor func saveMacInspectorReader(_ host: SessionView, _ id: ExactContentOwnerId) {}\n");
     }
-    swift.push_str(if selected.route_inspectors {
-        include_str!("../swift/Inspector.swift")
-    } else {
-        include_str!("../swift/NoInspector.swift")
-    });
+    swift_link!(swift, selected.route_inspectors, "Inspector" else "NoInspector");
 }
 
 pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     if selected.scroll {
-        swift.push_str(if selected.route_inspectors {
-            include_str!("../swift/InspectorReader.swift")
-        } else {
-            include_str!("../swift/NoInspectorReader.swift")
-        });
+        swift_link!(swift, selected.route_inspectors, "InspectorReader" else "NoInspectorReader");
     }
     if selected.archive_plan.clipboard_writer {
-        let prefix = selected.session_prefix();
-        exact_apple_tool::build::clipboard::register(prefix, header, swift);
+        exact_apple_tool::build::clipboard::register(selected.session_prefix(), header, swift);
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }

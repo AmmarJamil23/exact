@@ -1,5 +1,6 @@
 use crate::diagnostic::{refusal, IO};
 use crate::output_measure::{brotli_bytes, measure_brotli_parallel, Measure};
+use crate::plan::Plan;
 use crate::projection::{escape, Page};
 use exact_diag::Diagnostic;
 use exact_op::{Artifact, Outcome};
@@ -31,28 +32,17 @@ const TABPANEL_COVERING_CSS: &str = cover!(
 );
 pub(crate) const DOCUMENT_END: &str = "</body></html>";
 
-pub(crate) fn plan_has_tabpanel(plan: &crate::plan::Plan) -> bool {
+pub(crate) fn plan_has_tabpanel(plan: &Plan) -> bool {
     *plan
         .facts
         .has_tabpanel
         .get_or_init(|| (0..plan.nodes.len()).any(|site| is_tabpanel(plan, site)))
 }
 
-pub(crate) fn plan_has_inert(plan: &crate::plan::Plan) -> bool {
+pub(crate) fn plan_has_inert(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel_style::PropId::Inert as u16
     })
-}
-
-pub(crate) fn inert_attr_guard(plan: &crate::plan::Plan, split: bool) -> &'static str {
-    if !crate::routes::joined(plan) || !plan_has_inert(plan) {
-        return "";
-    }
-    if plan_has_tabpanel(plan) && !split {
-        "if(name==='inert'&&row.inert!==undefined)continue;if(name==='data-route-pane'&&node._cov===undefined)node._cov=node.getAttribute(name)==='';"
-    } else {
-        "if(name==='inert'&&row.inert!==undefined)continue;"
-    }
 }
 
 // Cancelling an inherited transition can start another one level down.
@@ -65,19 +55,12 @@ const PANEL_INPUT: &str = "if(node.parentElement?.getAttribute?.('role')==='tabp
 for(const a of node.parentElement.getAnimations?.()||[])\
 if(a.transitionProperty==='pointer-events'||a.transitionProperty==='interactivity')a.cancel();";
 
-pub(crate) fn split_input_js(plan: &crate::plan::Plan) -> String {
-    let tab = if plan_has_tabpanel(plan) {
-        PANEL_INPUT
-    } else {
-        ""
-    };
+pub(crate) fn split_input_js(plan: &Plan) -> String {
+    let tab = plan_has_tabpanel(plan).then_some(PANEL_INPUT).unwrap_or("");
     format!("function routeSettleInput(node){{{tab}{PANE_INPUT}}}")
 }
 
-pub(crate) fn inert_patch_js(plan: &crate::plan::Plan, control_end: bool, split: bool) -> String {
-    if !crate::routes::joined(plan) {
-        return String::new();
-    }
+pub(crate) fn inert_patch(plan: &Plan, control_end: bool, split: bool) -> (&'static str, String) {
     let has_tabpanel = plan_has_tabpanel(plan);
     let has_inert = plan_has_inert(plan);
     let (tab, snap) = if split {
@@ -85,33 +68,35 @@ pub(crate) fn inert_patch_js(plan: &crate::plan::Plan, control_end: bool, split:
     } else {
         (if has_tabpanel { PANEL_INPUT } else { "" }, PANE_INPUT)
     };
-    let end = if control_end {
-        "if(node.inert)controlInside(node,controlEnd);"
-    } else {
-        ""
-    };
+    let end = control_end
+        .then_some("if(node.inert)controlInside(node,controlEnd);")
+        .unwrap_or("");
     if has_tabpanel && has_inert && !split {
-        format!(
+        let guard = "if(name==='inert'&&row.inert!==undefined)continue;if(name==='data-route-pane'&&node._cov===undefined)node._cov=node.getAttribute(name)==='';";
+        let patch = format!(
             "if(row.inert!==undefined){{\
              const cov=!!row.inert,inert=cov||row.attrs.inert==='',\
              flip=node.inert!==inert,cf=node._cov!==undefined&&node._cov!==cov;\
              node._cov=cov;if(flip)node.inert=inert;\
              if(flip||cf){{{tab}}}if(flip){{{snap}{end}}}}}"
+        );
+        return (guard, patch);
+    }
+    let (guard, expr) = if has_inert {
+        (
+            "if(name==='inert'&&row.inert!==undefined)continue;",
+            "!!row.inert||row.attrs.inert===''",
         )
     } else {
-        let expr = if has_inert {
-            "!!row.inert||row.attrs.inert===''"
-        } else {
-            "!!row.inert"
-        };
-        format!("if(row.inert!==undefined){{const inert={expr};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}")
-    }
+        ("", "!!row.inert")
+    };
+    let patch = format!("if(row.inert!==undefined){{const inert={expr};if(node.inert!==inert){{node.inert=inert;{tab}{snap}{end}}}}}");
+    (guard, patch)
 }
 
-pub(crate) fn is_tabpanel(plan: &crate::plan::Plan, site: usize) -> bool {
+pub(crate) fn is_tabpanel(plan: &Plan, site: usize) -> bool {
     crate::projection::props::literal(plan, site, exact_kernel_style::PropId::AccessibilityRole)
-        .as_deref()
-        == Some("tabpanel")
+        .is_some_and(|role| role == "tabpanel")
 }
 
 pub(crate) fn covering_css(tabpanel: bool) -> &'static str {

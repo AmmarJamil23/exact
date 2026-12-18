@@ -676,9 +676,8 @@ fn emit_router_and_href_links(selected: &SelectedPlan, header: &mut String, swif
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
         crate::links_desktop::emit_route_owners(selected, header, swift);
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
-        if selected.field || selected.local_drops {
-            swift.push_str(include_str!("../swift/SheetDrops.swift"));
-        }
+        let drops = selected.field || selected.local_drops;
+        swift_link!(swift, drops, "SheetDrops", "");
         if !(selected.nav_chrome && selected.native_hints) {
             swift.push_str("@inline(__always) func syncRouteToolbars(_ host: SessionView, _ snapshot: Snapshot) {}\n");
         }
@@ -1078,12 +1077,8 @@ fn emit_chrome_material_and_scope_links(selected: &SelectedPlan, swift: &mut Str
         },
     );
     let search = selected.header_search && selected.nav_chrome && selected.native_hints;
-    swift.push_str(if search {
-        include_str!("../swift/ToolbarSearch.swift")
-    } else {
-        "@inline(__always) func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }\n\
-             @inline(__always) func focusAppSearchField(_ host: SessionView, _ id: UInt32, _ notifyEngine: Bool) -> Bool? { nil }\n"
-    });
+    swift_link!(swift, search, "ToolbarSearch", "@inline(__always) func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }\n\
+             @inline(__always) func focusAppSearchField(_ host: SessionView, _ id: UInt32, _ notifyEngine: Bool) -> Bool? { nil }\n");
     if selected.nav_chrome && selected.native_hints {
         swift.push_str(include_str!("../swift/NavigationCover.swift"));
         if !search {
@@ -1300,17 +1295,16 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         );
     }
 
-    swift.push_str(
-        if selected.material && selected.native_hints && selected.field {
-            include_str!("../swift/FieldMaterials.swift")
-        } else {
-            r#"struct MacFieldMaterials {
+    swift_link!(
+        swift,
+        selected.material && selected.native_hints && selected.field,
+        "FieldMaterials",
+        r#"struct MacFieldMaterials {
   @inline(__always) subscript(_ id: UInt32) -> NSView? { nil }
   @inline(__always) func place(_ field: NSView, _ node: ExactSceneNode, _ snapshot: Snapshot) {}
   @inline(__always) func remove(_ id: UInt32) {}
 }
 "#
-        },
     );
     if selected.material && selected.native_hints {
         emit_materials(swift);

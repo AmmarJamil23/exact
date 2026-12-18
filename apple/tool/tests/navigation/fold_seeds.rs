@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 16] {
+) -> [(PathBuf, &'static str, bool); 21] {
     [
         (
             "clipped_title",
@@ -73,13 +73,13 @@ pub fn viewport_seeds(
         ),
         (
             "fitting_inspector",
-            "prior.atBottom ? held : nil",
-            "prior.bottom ? held : nil",
+            "prior.atBottom || atPreviousEnd",
+            "prior.bottom || atPreviousEnd",
             "a fitting inspector lost the reader",
         ),
         (
             "staged_inspector",
-            "guard let held = saved, resized || prior.top else",
+            "guard let held = saved, resized || !prior.bottom else",
             "guard let held = saved, entry.column != 3 else",
             "the narrower inspector lost its recovered travel",
         ),
@@ -96,8 +96,38 @@ pub fn viewport_seeds(
             "an append kept the old inspector clamp",
         ),
         (
+            "inspector_frame",
+            "let resized = reflow || prior.height != scroll.bounds.height",
+            "let resized = reflow",
+            "inspector height 564.0 expected 33.0",
+        ),
+        (
+            "inspector_extent",
+            "chrome(route)?.scroll == id, positions[id] == nil",
+            "chrome(route)?.scroll == id",
+            "an append during resize restored the previous reader",
+        ),
+        (
+            "handoff_inspector",
+            "&& route.flatMap({ entryByNode[$0] })?.column == 3",
+            "",
+            "owner change lost the sheet position",
+        ),
+        (
+            "local_inspector",
+            "positions[id] ?? (attached ? .init(scroll) : nil)",
+            "positions[id]",
+            "local clearance 34.0 expected 20.0",
+        ),
+        (
+            "native_inspector",
+            "prior.atBottom || atPreviousEnd",
+            "prior.atBottom",
+            "native clearance 34.0 left",
+        ),
+        (
             "short_inspector",
-            "resized || prior.top",
+            "resized || !prior.bottom",
             "resized",
             "an inset did not recover travel from a fitting list",
         ),

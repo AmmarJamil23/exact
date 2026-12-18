@@ -268,9 +268,18 @@ fn live_resize_leaves_room_for_motion_and_clicks_without_crossing_them() {
 fn scroll_coalesce_unread_refill_survives_interleaved_moves_and_wheels() {
     let (worker, release, log, frames) = stepped_worker();
     let entered = || log.recv_timeout(Duration::from_secs(2)).unwrap();
+    let frame = |id| Revision {
+        utf8: vec![id],
+        ..Revision::default()
+    };
+    let check = |through, id| {
+        let shown = worker.drain();
+        assert_eq!(shown.revision_through, through);
+        assert_eq!(shown.revision.unwrap().unwrap().utf8, [id]);
+    };
     worker.post_scroll_or_wake(motion(1, 4, 10.)).unwrap();
     entered();
-    for (offset, sequence) in [(20., 4), (30., 7)] {
+    for (offset, sequence, refill) in [(20., 4, 1), (30., 7, 4)] {
         assert_eq!(
             worker.post_pointer_coalesced(moved(8, 1)),
             Ok((sequence - 2, false))
@@ -287,22 +296,41 @@ fn scroll_coalesce_unread_refill_survives_interleaved_moves_and_wheels() {
             worker.post_pointer_coalesced(moved(8, 2)),
             Ok((sequence - 2, true))
         );
-        frames.send(Revision::default()).unwrap();
+        frames.send(frame(refill)).unwrap();
         release.send(()).unwrap();
         assert_eq!(entered(), format!("{:?}", moved(8, 2)));
         if sequence == 7 {
-            let first = worker.drain();
-            assert_eq!(first.revision_through, 1);
-            assert!(first.revision.unwrap().is_some());
+            check(1, 1);
         }
         release.send(()).unwrap();
         assert_eq!(entered(), format!("{:?}", listener(8)));
+        if sequence == 7 {
+            // The move releases the refill from scroll 4 before the wheel runs.
+            check(5, 4);
+        }
         release.send(()).unwrap();
         assert_eq!(entered(), format!("{:?}", motion(1, 4, offset)));
     }
+    frames.send(frame(7)).unwrap();
     release.send(()).unwrap();
     barrier(&worker);
-    let last = worker.drain();
-    assert_eq!(last.revision_through, 7);
-    assert!(last.revision.unwrap().is_some());
+    check(7, 7);
+}
+
+#[test]
+fn scroll_coalesce_checks_one_wheel_run_across_deliveries() {
+    let Event::Observed { mut record, .. } = motion(1, 4, 10.) else {
+        unreachable!()
+    };
+    let mut queue = VecDeque::from([
+        (2, Call::Post(listener(7), None)),
+        (3, Call::Deliver(1u64, reply())),
+        (4, Call::Post(listener(8), None)),
+    ]);
+    assert!(Call::motion_tail(&mut queue, &record));
+    queue[2].1 = Call::Post(wheel(Target::new(4, 8, 1), 4, TICK), None);
+    assert!(!Call::motion_tail(&mut queue, &record));
+    queue[2].1 = Call::Post(listener(8), None);
+    record.phase = Phase::Completed as u32;
+    assert!(!Call::motion_tail(&mut queue, &record));
 }

@@ -659,6 +659,10 @@ fn seeded_large_range_shares_the_parent_binding_cache() {
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         let (html, script) = doc_script(dir.path(), "index.html");
         assert!(html.contains("open-46"));
+        // A route list without an outlet cannot cover a pane.
+        for step in ["[data-route-pane", "if(row.inert!==undefined)"] {
+            assert!(!script.contains(step), "unused pane code: {step}");
+        }
         assert!(script.contains("kept('n3'"), "the outer list owns its rows");
         let fixed = !development && count >= 48;
         assert_eq!(script.contains("kept('n4'"), !fixed);

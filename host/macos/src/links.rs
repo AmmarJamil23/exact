@@ -7,7 +7,11 @@ use crate::build::SelectedPlan;
 use exact_apple_tool::build::{LinkSelection, TIER2_TEXT_C_HEADER};
 
 macro_rules! swift_link {
-    ($out:expr, $enabled:expr, $name:literal, $stub:literal) => {
+    ($out:expr, $enabled:expr, $name:literal else $stub:literal) => {{
+        let fallback = include_str!(concat!("../swift/", $stub, ".swift"));
+        swift_link!($out, $enabled, $name, fallback)
+    }};
+    ($out:expr, $enabled:expr, $name:literal, $stub:expr) => {
         $out.push_str(if $enabled {
             include_str!(concat!("../swift/", $name, ".swift"))
         } else {
@@ -132,9 +136,7 @@ func workerTextFrame(
     } else if selected.field {
         swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
-    if selected.growing_textarea {
-        swift.push_str(include_str!("../swift/GrowingEditor.swift"));
-    }
+    swift_link!(swift, selected.growing_textarea, "GrowingEditor", "");
     emit_field_and_tier2_links(selected, &mut swift);
     emit_media_and_vector_links(selected, &mut header, &mut swift);
     crate::reader::emit(selected, &mut header, &mut swift);
@@ -288,23 +290,22 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         let create_suffix = if dialogs { "_dialogs" } else { "" };
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
+            let mut alias = |name: &str| {
+                swift.push_str(&format!("let exact_session_{name} = exact_worker_{name}\n"));
+            };
             if selected.route_sheets {
                 header.push_str("int32_t exact_worker_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);\n");
-                swift.push_str("let exact_session_update_owner = exact_worker_update_owner\n");
+                alias("update_owner");
             }
             if selected.viewport {
                 header.push_str("int32_t exact_worker_resize_with_insets(void *, float, float, float, ExactSafeAreaInsets);\n");
                 header.push_str("bool exact_worker_viewport_cover(void *);\n");
-                swift.push_str(
-                    "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
-                );
-                swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
+                alias("resize_with_insets");
+                alias("viewport_cover");
             }
             if selected.navigation_scroll {
                 header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                swift.push_str(
-                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                );
+                alias("navigation_clearance");
             }
         } else {
             header.push_str(&format!(

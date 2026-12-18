@@ -206,3 +206,43 @@ fn seeded_dialog_height_uses_the_message_at_its_displayed_width() {
     popup.put(&message, 0., 0.);
     assert_eq!(natural(), expected);
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_dialog_widgets_wait_for_a_modal_frame() {
+    let root = gtk4::Overlay::new();
+    let page = ScrolledWindow::new();
+    root.set_child(Some(&page));
+    let dialog = DialogSlot::new(&root);
+    let marker = Label::new(Some("Overlay"));
+    root.add_overlay(&marker);
+    let hidden = gtk4::AccessibleState::Hidden;
+    page.reset_state(hidden);
+    assert!(dialog.display(&page, false).is_none());
+    assert!(!dialog.is_open());
+    assert_eq!(page.next_sibling(), Some(marker.clone().upcast()));
+    assert!(page.is_sensitive());
+
+    assert!(!gtk4::test_accessible_has_state(&page, hidden));
+    let first = dialog.display(&page, true).unwrap();
+    assert!(gtk4::test_accessible_has_state(&page, hidden));
+    assert!(dialog.is_open());
+    assert!(!page.is_sensitive());
+    assert_eq!(first.card.accessible_role(), Ar::Dialog);
+    assert_eq!(page.next_sibling(), Some(first.card.clone().upcast()));
+    assert_eq!(first.card.next_sibling(), Some(marker.upcast()));
+    assert_eq!(dialog.popup(), &first.popup);
+    assert_eq!(dialog.display(&page, true).unwrap().card, first.card);
+
+    assert!(dialog.display(&page, false).is_none());
+    assert!(page.is_sensitive());
+    assert!(!dialog.is_open());
+    assert_eq!(dialog.display(&page, true).unwrap().popup, first.popup);
+    assert!(!page.is_sensitive());
+
+    root.set_visible(false);
+    assert!(dialog.display(&page, false).is_none());
+    root.set_visible(true);
+    assert!(!dialog.is_open());
+    assert!(page.is_sensitive());
+}
