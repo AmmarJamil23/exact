@@ -1,5 +1,14 @@
 use super::*;
 
+#[cfg(feature = "commands")]
+#[path = "pickers.rs"]
+mod pickers;
+
+#[path = "composition.rs"]
+mod composition;
+#[path = "semantics.rs"]
+mod semantics;
+
 #[test]
 fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {
     let mut visits = Visits::default();
@@ -34,7 +43,7 @@ fn seeded_button_owns_its_swatch_and_leaves_the_canvas_clear() {
     .unwrap();
     let mut host: Host = Host::boot(plan, "/", (), (), (200, 64)).unwrap();
     host.frame().unwrap();
-    let (base, controls, _) = project(
+    let (base, controls, _) = project::<false>(
         &mut Vec::new(),
         &host.surface(),
         None,
@@ -101,7 +110,7 @@ fn seeded_canvas_keeps_controls_in_their_local_coordinates() {
             photos: HashMap::from([(map, raster::Photo::canvas(bitmap))]),
             ..Default::default()
         };
-        let (_, controls, _) = project(
+        let (_, controls, _) = project::<false>(
             &mut Vec::new(),
             &host.surface(),
             None,
@@ -215,7 +224,7 @@ fn seeded_square_fill_skips_css_and_restores_shaped_faces() {
             top_light: 0xffffffff,
             ..Default::default()
         });
-        button.apply(c, 0);
+        button.apply(c, 0, &mut Default::default());
         let snapshot = gtk4::Snapshot::new();
         snapshot.render_background(&button.widget.style_context(), 0., 0., 96., 32.);
         assert_eq!(
@@ -269,7 +278,7 @@ fn seeded_pressable_owns_its_face_and_keyboard_focus() {
             &views::Registry::default(),
         )
         .unwrap();
-        control.apply(c, 0);
+        control.apply(c, 0, &mut Default::default());
         let button = control.widget.downcast_ref::<Button>().unwrap();
         assert_eq!(button.css_name().as_str() == "button", themed);
         assert_eq!(button.has_frame(), kind == Kind::Button);
@@ -332,7 +341,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         c.title = title.into();
         c.symbol = icon;
         assert!(control.reusable(c));
-        control.apply(c, 0);
+        control.apply(c, 0, &mut Default::default());
         let button = control.widget.downcast_ref::<Button>().unwrap();
         assert_eq!(button.child().is_some(), child, "{title}");
         assert_eq!(button.accessible_role(), gtk4::AccessibleRole::Button);
@@ -342,7 +351,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
     }
     c.title = "Open ticket".into();
     c.name = "Open     ticket".into();
-    control.apply(c, 0);
+    control.apply(c, 0, &mut Default::default());
     assert!(control
         .widget
         .downcast_ref::<Button>()
@@ -351,7 +360,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         .is_none());
     c.title = "Café".into();
     c.name = "Advance".into();
-    control.apply(c, 0);
+    control.apply(c, 0, &mut Default::default());
     let button = control.widget.downcast_ref::<Button>().unwrap();
     let label = button.child().and_downcast::<Label>().unwrap();
     assert_eq!(label.text().as_str(), "Café");
@@ -372,7 +381,7 @@ fn seeded_bare_caption_changes_keep_one_button() {
         c.rect.h = height;
         let mut pixels = |name: &str| {
             c.name = name.into();
-            control.apply(c, 0);
+            control.apply(c, 0, &mut Default::default());
             control.widget.allocate(width, height, -1, None);
             let snapshot = gtk4::Snapshot::new();
             window.snapshot_child(&control.widget, &snapshot);
@@ -467,24 +476,24 @@ fn seeded_button_drops_its_pressed_state_when_toggle_ends() {
         |w: &Widget| gtk4::test_accessible_has_state(w, gtk4::AccessibleState::Pressed);
     c.meta.toggle = true;
     c.state = exact_scene::state::PRESSED;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     assert!(button.widget.has_css_class("suggested-action"));
     c.state = 0;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     assert!(!button.widget.has_css_class("suggested-action"));
     c.meta.toggle = false;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(
         !has_pressed(&button.widget),
         "ordinary button still exposes pressed"
     );
     c.state = exact_scene::state::PRESSED;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(has_pressed(&button.widget));
     c.state = 0;
-    button.apply(c, 0);
+    button.apply(c, 0, &mut Default::default());
     assert!(!has_pressed(&button.widget));
     button
         .widget
@@ -576,8 +585,13 @@ fn counter() -> (Host<(), impl Http>, Target) {
     #[cfg(not(feature = "reader-trial"))]
     let provider = ();
     let host = Host::boot(plan, "/", (), provider, (240, 96)).unwrap();
-    let node = host.find("go").unwrap();
-    let target = Target {
+    let go = target(&host, "go");
+    (host, go)
+}
+
+fn target(host: &Host<(), impl Http>, id: &str) -> Target {
+    let node = host.find(id).unwrap();
+    Target {
         visit: 1,
         node,
         generation: host
@@ -588,41 +602,119 @@ fn counter() -> (Host<(), impl Http>, Target) {
             .unwrap()
             .node
             .generation,
+    }
+}
+
+#[cfg(all(feature = "local", feature = "commands"))]
+#[test]
+fn seeded_data_commands_save_before_close_with_a_paint_pending() {
+    use crate::local::Local;
+    use exact_engine_api::Reply;
+    let notes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+    let folder = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(notes.join("app.contract")).unwrap();
+    let file = folder.path().join("app.contract");
+    std::fs::copy(notes.join("app.forma"), folder.path().join("app.forma")).unwrap();
+    std::fs::write(
+        &file,
+        source.replace("press=save", r#"press=save -exact-menu="file""#),
+    )
+    .unwrap();
+    let plan = contract::compile_path(&file).unwrap();
+    let app = api::describe(&notes, &plan, false).unwrap();
+    let options = Options::single(&app, &plan, LaunchUrl::default(), false);
+    let binding = app.binding.unwrap();
+    let db = folder.path().join("data");
+    let local = Local::open(&db, binding.clone()).unwrap();
+    let host = Host::boot_product(
+        plan,
+        "/notes/1",
+        (),
+        local,
+        (540, 480),
+        api::desktop_links(),
+    )
+    .unwrap();
+    let field = target(&host, "title");
+    let save = target(&host, "save");
+    replies_with::<false>(
+        host,
+        [
+            Action::Presented(1),
+            Action::Edit(field, 1, "Packing".into()),
+            // The edit staged another frame. Close can cancel its paint forever.
+            Action::Command(save, None),
+            Action::End,
+            // Releasing native focus can synchronously commit an input method candidate.
+            Action::Edit(field, 2, "After close".into()),
+            Action::Command(save, None),
+        ],
+        options,
+    );
+    let url = format!("{}/1", binding.url);
+    let mut reopened = Local::open(&db, binding).unwrap();
+    let Reply::Response { body, .. } = reopened.fetch("GET", &url, &[]) else {
+        panic!("missing note")
     };
-    (host, target)
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()["title"],
+        "Packing"
+    );
 }
 
 fn replies(host: Host<(), impl Http>, actions: impl IntoIterator<Item = Action>) -> Vec<Frame> {
+    replies_with::<false>(host, actions, Options::default())
+}
+
+fn replies_with<const MOTION: bool>(
+    host: Host<(), impl Http>,
+    actions: impl IntoIterator<Item = Action>,
+    options: Options,
+) -> Vec<Frame> {
+    worker_frames(options, actions, |channels| {
+        drive::<MOTION, _>(
+            host,
+            Interactions::default(),
+            HashMap::new(),
+            api::Images::default(),
+            16.,
+            Instant::now(),
+            channels,
+            #[cfg(feature = "signed-live")]
+            None,
+        )
+    })
+    .unwrap()
+}
+
+fn worker_frames(
+    options: Options,
+    actions: impl IntoIterator<Item = Action>,
+    run: impl FnOnce(Channels) -> Result<(), String>,
+) -> Result<Vec<Frame>, String> {
     let (input, events) = mpsc::channel();
     let (frames, mut sent) = unbounded();
     for action in actions {
         input.send(action).unwrap();
     }
-    drive::<false>(
-        host,
-        Interactions::default(),
-        HashMap::new(),
-        api::Images::default(),
-        16.,
-        Instant::now(),
-        Channels {
-            system: Default::default(),
-            entry: Default::default(),
-            #[cfg(feature = "commands")]
-            commands: false,
-            #[cfg(feature = "commands")]
-            port: None,
-            input,
-            events,
-            frames,
-        },
-    )
-    .unwrap();
+    run(Channels {
+        scale: 1,
+        drain_on_close: options.drain_on_close,
+        system: Default::default(),
+        entry: Default::default(),
+        #[cfg(feature = "commands")]
+        commands: options.commands.is_some(),
+        #[cfg(feature = "commands")]
+        port: None,
+        input,
+        events,
+        frames,
+    })?;
     let mut replies = Vec::new();
     while let Ok(frame) = sent.try_recv() {
-        replies.push(frame.unwrap());
+        replies.push(frame?);
     }
-    replies
+    Ok(replies)
 }
 
 #[test]
@@ -733,7 +825,7 @@ fn seeded_desktop_paints_offsets_and_retires_them_on_fractional_motion() {
         marker.id = Some("probe".into());
         surface.view.companion = &companion;
         let mut fills = Vec::new();
-        let (staged, controls, _) = project(
+        let (staged, controls, _) = project::<false>(
             &mut fills,
             &surface,
             None,
@@ -911,7 +1003,7 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
     host.frame().unwrap();
     let list = host.find("list").unwrap();
     let project_list = |host: &Host| {
-        let (_, controls, _) = project(
+        let (_, controls, _) = project::<false>(
             &mut Vec::new(),
             &host.surface(),
             None,
@@ -923,10 +1015,21 @@ fn seeded_scroll_keeps_mounted_rows_over_the_viewport_until_refill() {
             &mut Receipt::default(),
         )
         .unwrap();
-        let mut rows = controls.iter().filter(|c| c.title.starts_with("Volume "));
-        let top = rows.next().unwrap().rect.y;
-        let last = rows.next_back().unwrap().rect;
-        let bottom = last.y + last.h;
+        let mut rows = controls
+            .iter()
+            .filter(|c| c.title.starts_with("Volume "))
+            .map(|button| {
+                let row = controls
+                    .iter()
+                    .find(|row| Some(row.target) == button.parent)
+                    .unwrap();
+                assert_eq!(row.role, Role::Listitem);
+                assert_eq!(row.parent.unwrap().node, list);
+                let y = row.rect.y + button.rect.y;
+                y..y + button.rect.h
+            });
+        let top = rows.next().unwrap().start;
+        let bottom = rows.next_back().unwrap().end;
         let control = controls
             .into_iter()
             .find(|c| c.target.node == list)
@@ -1149,7 +1252,7 @@ fn seeded_local_accent_resolves_in_the_readers_scheme_and_auto_stops_inheritance
     let mut host: Host =
         Host::boot_product(plan, "/", (), (), (300, 200), api::desktop_links()).unwrap();
     host.frame().unwrap();
-    let (_, controls, _) = project(
+    let (_, controls, _) = project::<false>(
         &mut Vec::new(),
         &host.surface(),
         None,
@@ -1263,18 +1366,135 @@ fn seeded_local_caret_repaints_the_retained_editor_and_resets() {
                 .max()
                 .unwrap()
         };
-        field.apply(c, 0);
+        field.apply(c, 0, &mut Default::default());
         let initial = pixels();
         c.palette.caret = Some([0xa92d21ff, 0xff9b90ff]);
         for (dark, expected) in [(false, 0xffa92d21), (true, 0xffff9b90)] {
             c.palette.dark = dark;
-            field.apply(c, 0);
+            field.apply(c, 0, &mut Default::default());
             assert_eq!(pixels(), expected, "multiline={multiline}, dark={dark}");
         }
         c.palette.caret = None;
         c.palette.dark = false;
-        field.apply(c, 0);
+        field.apply(c, 0, &mut Default::default());
         assert_eq!(pixels(), initial);
         window.close();
     }
+}
+
+#[test]
+fn seeded_interactive_motion_rejects_the_row_replaced_before_paint() {
+    use crate::HttpAnswer;
+    use exact_engine_api::{Reply, Work};
+    use exact_motion::gesture::GestureCommitKind::SwipeLeft;
+
+    #[derive(Default, Clone)]
+    struct Service(Rc<RefCell<Vec<HttpAnswer>>>);
+    impl Http for Service {
+        fn submit(&mut self, _: &Work<exact_core_engine::Capability>, reply: HttpAnswer) {
+            self.0.borrow_mut().push(reply);
+        }
+    }
+    let plan = contract::compile(
+        r#"source load() -> number:
+  url "https://example.org/selection"
+source archive(id: number) -> number:
+  url "https://example.org/archive"
+  method "POST"
+  body json
+component Inbox:
+  resource selected = load() as shape number
+  mutation saved as shape number
+  action remove:
+    send saved = archive(selected)
+  view:
+    column testId="row" gesture="swipe(left, knee=56, commit=110, resistance=0.2)" swipeleft=remove:
+      text `Row ${selected}`
+"#,
+    )
+    .unwrap();
+    for (frame, expected) in [(2, 1), (1, 0)] {
+        let service = Service::default();
+        let host = Host::boot(plan.clone(), "/", (), service.clone(), (320, 96)).unwrap();
+        let row = target(&host, "row");
+        service.0.borrow_mut().pop().unwrap().give(Reply::Response {
+            status: 200,
+            headers: vec![],
+            body: b"42".to_vec(),
+        });
+        let mut actions = vec![Action::Wake];
+        if frame == 2 {
+            actions.extend([Action::Presented(1), Action::Presented(2)]);
+        }
+        actions.push(Action::Gesture(row, frame, SwipeLeft));
+        if frame == 1 {
+            actions.extend([Action::Presented(1), Action::Presented(2)]);
+        }
+        actions.push(Action::End);
+        replies_with::<true>(host, actions, Options::default());
+        assert_eq!(
+            service.0.borrow().len(),
+            expected,
+            "release on frame {frame}"
+        );
+    }
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_interactive_motion_preserves_a_range_until_release() {
+    use exact_core_engine::forms::ControlEdit::Adjust;
+    let plan = contract::compile(
+        r#"component Editor:
+  state size = 25
+  state changes = 0
+  action resize(next: number):
+    size = next
+    changes = changes + 1
+  view:
+    column:
+      input type="range" min=5 max=50 step=5 value=size change=resize aria-label="Size" testId="slider"
+      text `Size ${size}, edits ${changes}`
+"#,
+    )
+    .unwrap();
+    let policy = commands::Policy::read(&plan);
+    let host: Host = Host::boot(plan, "/", (), (), (320, 100)).unwrap();
+    let slider = target(&host, "slider");
+    let frames = replies_with::<true>(
+        host,
+        [
+            Action::Presented(1),
+            Action::Control(
+                slider,
+                Adjust {
+                    value: 10.,
+                    commit: false,
+                },
+            ),
+            Action::Presented(2),
+            Action::Control(
+                slider,
+                Adjust {
+                    value: 10.,
+                    commit: true,
+                },
+            ),
+            Action::Presented(3),
+            Action::End,
+        ],
+        Options {
+            commands: Some(policy),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        frames.len(),
+        2,
+        "a change-only slider must not snap back during drag"
+    );
+    assert!(frames[1]
+        .controls
+        .iter()
+        .any(|c| c.title == "Size 10, edits 1"));
 }

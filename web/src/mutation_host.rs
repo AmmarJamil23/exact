@@ -426,41 +426,23 @@ pub(super) fn route_turn(
     visit: bool,
     local: bool,
 ) -> Checked<String> {
-    let gates = if crate::resource::sources::keyed(plan) {
-        "sync();gates();"
+    let (capture, arg) = if visit {
+        ("const visit=routeState();", "visit")
     } else {
-        "sync();routeGates();"
+        ("", "")
     };
-    let prepare = if visit {
-        format!("const visit=routeState();{gates}")
+    const SYNC: &str = "sync();gates();";
+    let (prepare, gates) = if local {
+        ("/*route.prepare*/", "")
+    } else if crate::resource::sources::keyed(plan) {
+        (SYNC, SYNC)
     } else {
-        gates.into()
+        (SYNC, "sync();routeGates();")
     };
-    let commit = crate::routes::commit_call(true, visit);
-    let prepare_hook = if local {
-        "/*route.prepare*/"
-    } else {
-        "sync();gates();"
-    };
-    let prepare = if local {
-        if visit {
-            "const visit=routeState();"
-        } else {
-            ""
-        }
-    } else {
-        &prepare
-    };
-    runtime = crate::active::events::replace_once(&runtime, prepare_hook, prepare)?;
+    let commit = crate::routes::commit_call(plan, true);
     for (anchor, replacement) in [
-        (
-            "commitView();",
-            if visit {
-                "commitView(visit);"
-            } else {
-                "commitView();"
-            },
-        ),
+        (prepare, format!("{capture}{gates}").as_str()),
+        ("commitView();", &format!("commitView({arg});")),
         (
             "function commitView(){patch(r,prepared);}",
             &format!("function commitView(){{patch(r,prepared);{commit}}}"),

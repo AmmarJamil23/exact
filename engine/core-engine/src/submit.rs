@@ -56,7 +56,7 @@ impl Receiver {
     #[cfg(exact_native)]
     pub fn hold_text<const DATA: bool, const SELECT: u32>(
         &mut self,
-        tables: &mut exact_scene::Tables,
+        tables: &mut alloc::borrow::Cow<'_, exact_scene::Tables>,
         numbers: &exact_core::scene_names::NodeNumbers,
         session: &Session<DATA, SELECT>,
     ) -> Vec<u32> {
@@ -69,9 +69,9 @@ impl Receiver {
             if session.shown_target(numbers, node, *generation).is_none() {
                 retired.push(node);
             } else if let Some(text) = text {
-                publication::insert(&mut tables.sides, Text::new(node), text.clone());
+                publication::insert(&mut tables.to_mut().sides, Text::new(node), text.clone());
             } else {
-                tables.sides.texts.remove(&u64::from(node));
+                tables.to_mut().sides.texts.remove(&u64::from(node));
             }
         }
         retired
@@ -626,6 +626,9 @@ where
         event: Event,
         captured: bool,
     ) -> Result<Event, Verdict> {
+        if matches!(event, Event::Field { .. }) {
+            return Err(Verdict::AppRefused);
+        }
         let is_shown = matches!(event, Event::Shown { .. });
         #[cfg(exact_native)]
         let is_shown = is_shown || matches!(event, Event::Native { .. });
@@ -759,6 +762,7 @@ where
                 }
                 Err(Verdict::Dropped)
             }
+            Event::Field { .. } if !captured => Err(Verdict::Dropped),
             _ => Ok(Event::Shown {
                 revision,
                 generation,

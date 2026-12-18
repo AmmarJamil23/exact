@@ -200,7 +200,39 @@ pub enum Event {
     KeyboardHeight {
         points: Option<f32>,
     },
+    /// A field action from a terminal presenter, addressed through post_shown.
+    Field {
+        node: Node,
+        action: FieldAction,
+    },
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FieldAction {
+    Focus,
+    Change(String),
+    Blur,
+    Submit,
+    Control(ControlEdit),
+    Choose(Box<FieldChoice>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ControlEdit {
+    Toggle,
+    Adjust { value: f64, commit: bool },
+}
+
+/// The displayed option. Equal titles or values need not identify the same child.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChoice {
+    pub node: Node,
+    pub generation: u32,
+    pub title: String,
+    pub value: String,
+    pub enabled: bool,
+}
+
 /// Milliseconds on the session clock at input admission.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(try_from = "ArrivalRecord", into = "ArrivalRecord")]
@@ -959,6 +991,22 @@ pub struct WindowFrames {
     pub content: SegmentRect,
     pub display: SegmentRect,
     pub content_safe: SafeAreaInsets,
+}
+
+/// Raw AppKit sheet measurements. All frames are in the sheet window's
+/// coordinates. The allocation supplies the pane's own safe area.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SheetGeometry {
+    pub pane: SegmentRect,
+    pub presenter: SegmentRect,
+    pub session: SegmentRect,
+    pub display: SegmentRect,
+    pub presenter_safe: SafeAreaInsets,
+    pub session_safe: SafeAreaInsets,
+    pub content: SafeAreaInsets,
+    pub screen: SafeAreaInsets,
+    pub has_screen: u32,
 }
 
 /// Extra document measurements in their own coordinate spaces. A missing

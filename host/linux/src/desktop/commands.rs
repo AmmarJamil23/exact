@@ -36,7 +36,7 @@ impl Chord {
         text.to_owned()
     }
 
-    fn authored(text: &str) -> Option<Self> {
+    pub(super) fn authored(text: &str) -> Option<Self> {
         let (key, held) = crate::keys::parse_chord(text)?;
         Some(Self {
             control: held.control || held.meta,
@@ -203,7 +203,12 @@ impl Bindings {
 
     pub fn owns(&self, target: Target, key: Option<&Chord>) -> bool {
         self.items.iter().any(|i| {
-            self.target(i) == target && i.enabled && key.is_none_or(|k| i.keys.contains(k))
+            self.target(i) == target
+                && i.enabled
+                && match key {
+                    Some(k) => i.keys.contains(k),
+                    None => placement(&i.placement).is_some(),
+                }
         })
     }
 }
@@ -308,7 +313,6 @@ pub(super) struct Menus {
     bar: PopoverMenuBar,
     shown: Rc<RefCell<Bindings>>,
     input: Sender<Action>,
-    composing: Rc<Cell<bool>>,
     policy: Policy,
     workspace: Option<workspace::Actions>,
     slots: HashMap<u32, Slot>,
@@ -319,6 +323,7 @@ impl Menus {
         window: &Window,
         root: &gtk4::Overlay,
         policy: Policy,
+        editors: Rc<native::Editors>,
         input: Sender<Action>,
         workspace: Option<workspace::Actions>,
     ) -> Self {
@@ -330,13 +335,11 @@ impl Menus {
         column.append(root);
         window.set_child(Some(&column));
         let shown = Rc::new(RefCell::new(Bindings::default()));
-        let composing = Rc::new(Cell::new(false));
         let controller = gtk4::EventControllerKey::new();
         controller.set_propagation_phase(gtk4::PropagationPhase::Bubble);
         let tx = input.clone();
         let weak = window.downgrade();
         let current = shown.clone();
-        let ime = composing.clone();
         let close = policy.close.clone();
         let actions = workspace.clone();
         let focus = Chord::authored("Control+3").filter(|key| close.as_ref() != Some(key));
@@ -364,7 +367,7 @@ impl Menus {
             let editing = gtk4::prelude::GtkWindowExt::focus(&window).is_some_and(|w| {
                 w.is::<gtk4::Text>() || w.is::<Entry>() || w.is::<gtk4::TextView>()
             });
-            if editing && (ime.get() || chord.editing()) {
+            if editing && (editors.composing(&window) || chord.editing()) {
                 return Proceed;
             }
             let list = current.borrow();
@@ -393,25 +396,9 @@ impl Menus {
             bar,
             shown,
             input,
-            composing,
             policy,
             workspace,
             slots: HashMap::new(),
-        }
-    }
-
-    pub fn watch(&self, widget: &Widget) {
-        let state = self.composing.clone();
-        if let Some(field) = widget.downcast_ref::<gtk4::TextView>() {
-            field.connect_preedit_changed(move |_, text| state.set(!text.is_empty()));
-        } else if let Some(field) = widget.downcast_ref::<gtk4::Text>() {
-            field.connect_preedit_changed(move |_, text| state.set(!text.is_empty()));
-        } else {
-            let mut next = widget.first_child();
-            while let Some(child) = next {
-                self.watch(&child);
-                next = child.next_sibling();
-            }
         }
     }
 
@@ -419,10 +406,15 @@ impl Menus {
         for slot in self.slots.values() {
             self.bar.remove_child(&slot.button);
         }
+        self.slots.clear();
         let model = gio::Menu::new();
+        if next.visit == 0 {
+            self.bar.set_visible(false);
+            self.bar.set_menu_model(Some(&model));
+            return;
+        }
         let mut sections = HashMap::<String, (gio::Menu, gio::Menu)>::new();
         let mut order = Vec::new();
-        self.slots.clear();
         let mut section = |title: String, separate: bool| {
             let (menu, part) = sections.entry(title.clone()).or_insert_with(|| {
                 let menu = gio::Menu::new();
@@ -466,6 +458,7 @@ impl Menus {
             let reset = actions.clone();
             let slot = Slot::new(&part, &RESET_PANES.to_string(), move || reset.reset());
             slot.label("Reset Pane Widths", None);
+            slot.button.set_sensitive(actions.active());
             self.slots.insert(RESET_PANES, slot);
             let editor = actions.clone();
             let slot = Slot::new(&part, &FOCUS_EDITOR.to_string(), move || {
@@ -502,6 +495,7 @@ impl Menus {
 
     pub fn update(&mut self, next: Bindings, widgets: &HashMap<Target, Native>, modal: bool) {
         self.bar.set_sensitive(!modal);
+        let next = if modal { Bindings::default() } else { next };
         for item in &next.items {
             if let Some(n) = widgets.get(&next.target(item)) {
                 let hints = item
@@ -516,6 +510,9 @@ impl Menus {
             }
         }
         if let Some(actions) = &self.workspace {
+            if let Some(slot) = self.slots.get(&RESET_PANES) {
+                slot.button.set_sensitive(actions.active());
+            }
             if let Some(slot) = self.slots.get(&FOCUS_EDITOR) {
                 slot.button.set_sensitive(actions.available());
             }
@@ -524,10 +521,6 @@ impl Menus {
             return;
         }
         let previous = self.shown.replace(next.clone());
-        if modal {
-            self.bar.set_visible(false);
-            return;
-        }
         if previous.visit != next.visit
             || previous.items.len() != next.items.len()
             || previous

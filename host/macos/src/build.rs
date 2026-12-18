@@ -197,6 +197,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     for (enabled, path) in [
         (s.native_views, "apple/native-views/NativeViewHost.swift"),
         (s.worker_engine, "apple/worker/CoreTextMeasure.swift"),
+        (s.tier2, "apple/selection/GlyphLayout.swift"),
         (
             s.webview,
             "modules/packages/webview/swift/ExactWebView.swift",
@@ -1031,6 +1032,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
         hash.update([0]);
     }
     crate::links::hash_shared_images(&mut hash);
+    hash.update(crate::links_desktop::PICKER_VALUE);
     let apple = root().join("apple");
     for source in [
         "swift/Clock.c",

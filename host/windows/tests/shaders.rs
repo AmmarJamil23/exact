@@ -36,6 +36,54 @@ fn seeded_native_tally_embeds_both_shaders_without_runtime_compilation() {
 }
 
 #[test]
+fn seeded_instance_buffer_bounds_the_spare_space_after_growth() {
+    use display::Rect;
+    let (device, context) = device(D3D_DRIVER_TYPE_WARP);
+    let mut pipeline = None;
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        w: 2,
+        h: 2,
+    };
+    let fill = Quad {
+        rect,
+        clip: rect,
+        radius: 0,
+        glyph: None,
+        rgba: 0xff0000ff,
+    };
+    for count in [257, 5015] {
+        let mut batch = vec![fill; count];
+        batch[count - 1].rgba = 0x229944ff;
+        let pixels = readback(&device, &context, (2, 2), |back| {
+            quads::draw(&mut pipeline, &context, back, (2, 2), &batch).unwrap();
+        });
+        assert_eq!(pixels, [0xff229944; 4]);
+        let mut buffers = [None, None];
+        let mut strides = [0; 2];
+        let mut offsets = [0; 2];
+        let mut desc = D3D11_BUFFER_DESC::default();
+        unsafe {
+            context.IAGetVertexBuffers(
+                0,
+                2,
+                Some(buffers.as_mut_ptr()),
+                Some(strides.as_mut_ptr()),
+                Some(offsets.as_mut_ptr()),
+            );
+            buffers[0].as_ref().unwrap().GetDesc(&mut desc);
+        }
+        assert_eq!(buffers[0], buffers[1]);
+        assert_eq!(strides, [40, 0]);
+        assert_eq!(offsets, [8, 0]);
+        let slots = count.next_multiple_of(64) as u32;
+        assert_eq!(desc.ByteWidth, 8 + slots * 40);
+        assert!(desc.ByteWidth < 8 + count.next_power_of_two() as u32 * 40);
+    }
+}
+
+#[test]
 fn seeded_labels_match_warp_readback() {
     compare(D3D_DRIVER_TYPE_WARP);
 }
@@ -203,15 +251,26 @@ fn native_frames(device: &ID3D11Device, context: &ID3D11DeviceContext) {
                     });
                     assert_eq!(rendered.len(), reference.len());
                     let mut changed = 0;
+                    let width = pixels.0 as usize;
                     let mut max = 0;
+                    let mut worst = 0;
                     let mut error = 0u64;
-                    for (&a, &b) in reference.iter().zip(&rendered) {
-                        assert_eq!(b >> 24, 255);
+                    for (i, (&a, &b)) in reference.iter().zip(&rendered).enumerate() {
+                        assert_eq!(
+                            b >> 24,
+                            255,
+                            "{dpi} DPI at ({}, {}), reference {a:08x}, readback {b:08x}",
+                            i % width,
+                            i / width,
+                        );
                         if a != b {
                             changed += 1;
                             for (left, right) in a.to_be_bytes().into_iter().zip(b.to_be_bytes()) {
                                 let delta = left.abs_diff(right);
-                                max = max.max(delta);
+                                if delta > max {
+                                    max = delta;
+                                    worst = i;
+                                }
                                 error += u64::from(delta);
                             }
                         }
@@ -219,7 +278,16 @@ fn native_frames(device: &ID3D11Device, context: &ID3D11DeviceContext) {
                     println!("DPI {dpi} changed {changed}, max {max}, error {error}");
                     // GPU glyph coverage and the tiled WIC blend round differently.
                     // Keep both the worst channel and the total error bounded.
-                    assert!(max <= 12 && error * 100 < rendered.len() as u64);
+                    assert!(
+                        max <= 12 && error * 100 < rendered.len() as u64,
+                        "{dpi} DPI, {labels} labels, max {max} at ({}, {}), \
+                         reference {:08x}, readback {:08x}, total {error} over {} pixels",
+                        worst % width,
+                        worst / width,
+                        reference[worst],
+                        rendered[worst],
+                        rendered.len(),
+                    );
                     Ok((base, batch))
                 },
             )

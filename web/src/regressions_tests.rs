@@ -408,6 +408,33 @@ fn regions_reading_local_state_choose_their_publication() {
     assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
 }
 
+pub(crate) const DAY_BUTTON: &str = r#"component App:
+  state day = 86400000
+  action next:
+    day = day + 86400000
+  view:
+    button press=next testId="run":
+      text formatDay(day, 0, 0, "section") testId="label"
+"#;
+
+#[test]
+fn an_interactive_day_label_publishes_in_the_scalar_page() {
+    let (_temp, mut request) = fixture(DAY_BUTTON);
+    request.development = false;
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+    assert!(html.contains("Tomorrow") && html.contains("function $day("));
+
+    let strings = request.app.join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    for locale in ["en", "de"] {
+        std::fs::write(strings.join(format!("{locale}.json")), "{}").unwrap();
+    }
+    request.out = request.out.with_file_name("localized");
+    refused(&request, "format locale's table");
+}
+
 #[test]
 fn repeated_static_sites_still_ship_no_script() {
     let (_temp, request) = fixture("component App\n  view\n    column\n      for item in [1, 2] key=item\n        text \"Static\"\n");
@@ -664,4 +691,47 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
     );
     assert!(!lm_html.contains("keyboardDismissMode"), "{lm_html}");
     assert!(!lm_html.contains("...{}"), "{lm_html}");
+}
+
+#[test]
+fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
+    let page = |attrs: &str| {
+        let (_dir, mut req) = fixture(&format!(
+            "component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n"
+        ));
+        req.development = false;
+        let result = build(&req);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        std::fs::read_to_string(req.out.join("index.html")).unwrap()
+    };
+    let plain = page("");
+    let declared = page(
+        r#"-exact-respects-system-minimum-layout-margins="false" -exact-layout-margins="1 2 3 4" -exact-preserves-superview-layout-margins="true" -exact-scroll-inset-adjustment=mode -exact-scroll-content-inset="12px 0" -exact-scroll-indicator-adjustment="none" -exact-scroll-horizontal-indicator-insets="1px" -exact-scroll-vertical-indicator-insets="2px" -exact-scroll-edge-effect-style="top bottom soft" -exact-scroll-edge-effect-hidden="top""#,
+    );
+    assert_eq!(plain, declared);
+}
+
+#[test]
+fn native_geometry_stays_absent_in_a_document() {
+    let source = r#"type Edges = { top: number }
+type Reading = { adjustedContentInset: Edges }
+type PortReading = { generation: number, available: bool, scroll: Reading? }
+type Controller = { insets: Edges? }
+type Chain = { entries: Controller[]? }
+component App:
+  resource port = exactGeometry("list") as shape PortReading
+  resource owner = exactNativeChain("list") as shape Chain
+  view:
+    scroll id="list" height=120:
+      text (match port.scroll { case some(x) => "Measured", case none => "No measurement" })
+      text (match owner.entries { case some(x) => "Mounted", case none => "No controller" })
+"#;
+    let (_dir, mut req) = fixture(source);
+    req.development = false;
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let published = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(published.contains("No measurement") && published.contains("No controller"));
+    let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
+    assert_ne!(build(&bad).verdict, Verdict::Pass);
 }

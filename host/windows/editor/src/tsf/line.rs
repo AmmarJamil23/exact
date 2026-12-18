@@ -2,10 +2,11 @@
 //! editing, composition ranges and hit testing.
 mod bounds;
 mod caret;
+mod color;
 mod visible;
-use super::{prepare::Preparation, require, viewport::Layout, Motion, Reveal, Store, VIEW};
+use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::{Rc, Weak},
 };
@@ -22,14 +23,6 @@ use windows::Win32::{
 use windows_core::Result;
 use windows_numerics::Vector2;
 
-/// The range is relative to a hard paragraph, in UTF-16 units.
-#[derive(PartialEq)]
-pub struct Decoration {
-    pub range: Range<usize>,
-    pub rgba: u32,
-    pub italic: bool,
-}
-
 #[derive(PartialEq)]
 struct Composition {
     range: Range<usize>,
@@ -39,9 +32,8 @@ struct Composition {
 // Without a selection the field bitmap already holds the normal pixels.
 // Once highlighted, keep both sources so Shift can cross the anchor.
 enum Reuse {
-    Plain(ID2D1DCRenderTarget),
+    Plain,
     Layers {
-        target: ID2D1DCRenderTarget,
         normal: IDWriteBitmapRenderTarget,
         highlight: Highlight,
     },
@@ -70,7 +62,10 @@ unsafe fn copy(source: HDC, dest: HDC, rect: RECT) -> Result<()> {
 }
 
 struct Ink {
+    #[cfg(feature = "gpu-fields")]
+    hardware: Weak<Hardware>,
     reuse: Option<Reuse>,
+    saved: Vec<(Weak<Layout>, IDWriteBitmapRenderTarget)>,
     colored: bool,
     placeholder: bool,
     layout: Weak<Layout>,
@@ -92,25 +87,30 @@ struct Selection {
     foreground: u32,
 }
 
+fn rgba(value: u32) -> D2D1_COLOR_F {
+    let [r, g, b, a] = value.to_be_bytes().map(|v| v as f32 / 255.);
+    D2D1_COLOR_F { r, g, b, a }
+}
+
 fn color(value: u32) -> D2D1_COLOR_F {
     let [r, g, b, _] = value.to_le_bytes().map(|n| n as f32 / 255.);
     D2D1_COLOR_F { r, g, b, a: 1. }
 }
 
 #[cfg(feature = "gpu-fields")]
-#[derive(Default)]
-enum Device {
-    #[default]
-    Cold,
-    Ready(ID2D1DCRenderTarget, ID2D1SolidColorBrush),
-    Software,
+mod device;
+
+#[cfg(feature = "gpu-fields")]
+struct Hardware {
+    target: ID2D1DCRenderTarget,
+    brush: ID2D1SolidColorBrush,
 }
 
 /// One window thread can reuse the same drawing target across ordinary
 /// fields. Each field retains its own bitmap, caret and layout.
 #[cfg(feature = "gpu-fields")]
 #[derive(Default, Clone)]
-pub struct FieldDevice(Rc<std::cell::RefCell<Device>>);
+pub struct FieldDevice(Rc<std::cell::RefCell<device::Device<Hardware>>>);
 
 #[cfg(feature = "gpu-fields")]
 impl FieldDevice {
@@ -121,39 +121,28 @@ impl FieldDevice {
     }
 
     pub fn active(&self) -> bool {
-        self.0.try_borrow().is_ok_and(|state| match &*state {
-            Device::Ready(target, _) => unsafe {
-                target
-                    .IsSupported(&Line::properties(D2D1_RENDER_TARGET_TYPE_HARDWARE))
-                    .as_bool()
-            },
-            _ => false,
+        self.0.borrow().current().is_some_and(|hardware| unsafe {
+            hardware
+                .target
+                .IsSupported(&Line::properties(D2D1_RENDER_TARGET_TYPE_HARDWARE))
+                .as_bool()
         })
     }
 
-    fn paint(
-        &self,
-        draw: impl FnOnce(&ID2D1DCRenderTarget, &ID2D1SolidColorBrush) -> Result<bool>,
-    ) -> Option<bool> {
-        let mut state = self.0.try_borrow_mut().ok()?;
-        if matches!(*state, Device::Cold) {
-            let open = || -> Result<Device> {
-                let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE)?;
-                let brush = unsafe { target.CreateSolidColorBrush(&color(0), None)? };
-                Ok(Device::Ready(target, brush))
-            };
-            *state = open().unwrap_or(Device::Software);
-        }
-        let Device::Ready(target, brush) = &*state else {
-            return None;
-        };
-        match draw(target, brush) {
-            Ok(colored) => Some(colored),
-            Err(_) => {
-                *state = Device::Software;
-                None
-            }
-        }
+    pub fn display_changed(&self) {
+        self.0.borrow_mut().display_changed();
+    }
+
+    pub fn session_changed(&self, connected: bool) {
+        self.0.borrow_mut().session_changed(connected);
+    }
+
+    fn acquire(&self) -> Weak<Hardware> {
+        self.0.borrow_mut().acquire(|| {
+            let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE, false).ok()?;
+            let brush = unsafe { target.CreateSolidColorBrush(&color(0), None).ok()? };
+            Some(Hardware { target, brush })
+        })
     }
 }
 
@@ -175,7 +164,7 @@ pub struct Line {
     pub(super) prepare: Option<Preparation>,
     ink: ID2D1SolidColorBrush,
     placeholder: Option<(Vec<u16>, ID2D1SolidColorBrush)>,
-    bitmap: IDWriteBitmapRenderTarget,
+    bitmap: RefCell<IDWriteBitmapRenderTarget>,
     rendered: Cell<Option<Ink>>,
 }
 
@@ -222,30 +211,28 @@ impl Line {
         Self::decorated(|_, _| Vec::new())
     }
 
-    /// Plain text control. Drop before destroying its window.
+    /// Editable text control. Drop before destroying its window.
     /// A pending draw returns TS_E_NOLAYOUT and schedules a repaint.
     pub fn interactive(hwnd: HWND) -> Result<Self> {
         require(!hwnd.is_invalid())?;
-        let mut line = Self::new()?;
-        line.prepare = Some(Preparation::new(hwnd));
-        Ok(line)
+        Self::create(|_, _| Vec::new(), Some(Preparation::new(hwnd)))
     }
 
     /// Empty fields use the live layout's format. The hint has no text positions.
     pub fn with_placeholder(mut self, text: &str, rgba: u32) -> Result<Self> {
-        let [r, g, b, a] = rgba.to_be_bytes().map(|v| v as f32 / 255.);
-        let brush = unsafe {
-            self.target
-                .CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?
-        };
+        let brush = self.brush(rgba)?;
         self.placeholder = Some((text.encode_utf16().collect(), brush));
         self.rendered.take();
         Ok(self)
     }
 
+    pub(super) fn brush(&self, value: u32) -> Result<ID2D1SolidColorBrush> {
+        unsafe { self.target.CreateSolidColorBrush(&rgba(value), None) }
+    }
+
     /// Use the same software rasterizer for the form labels and the editor.
     pub fn software_target() -> Result<ID2D1DCRenderTarget> {
-        Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE)
+        Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE, false)
     }
 
     fn properties(kind: D2D1_RENDER_TARGET_TYPE) -> D2D1_RENDER_TARGET_PROPERTIES {
@@ -261,27 +248,35 @@ impl Line {
         }
     }
 
-    fn target(kind: D2D1_RENDER_TARGET_TYPE) -> Result<ID2D1DCRenderTarget> {
+    fn target(kind: D2D1_RENDER_TARGET_TYPE, shared: bool) -> Result<ID2D1DCRenderTarget> {
         unsafe {
-            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            // Worker layouts can hold brushes from this software target.
+            let threading = if shared {
+                D2D1_FACTORY_TYPE_MULTI_THREADED
+            } else {
+                D2D1_FACTORY_TYPE_SINGLE_THREADED
+            };
+            let d2d: ID2D1Factory = D2D1CreateFactory(threading, None)?;
             d2d.CreateDCRenderTarget(&Self::properties(kind))
         }
     }
 
     pub fn decorated(decorate: fn(usize, &[u16]) -> Vec<Decoration>) -> Result<Self> {
+        Self::create(decorate, None)
+    }
+
+    fn create(
+        decorate: fn(usize, &[u16]) -> Vec<Decoration>,
+        prepare: Option<Preparation>,
+    ) -> Result<Self> {
         unsafe {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let bitmap = factory
                 .GetGdiInterop()?
                 .CreateBitmapRenderTarget(None, 1, 1)?;
-            let target = Self::software_target()?;
-            let ink = target.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    a: 1.,
-                    ..Default::default()
-                },
-                None,
-            )?;
+            let shared = cfg!(feature = "markdown") && prepare.is_some();
+            let target = Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE, shared)?;
+            let ink = target.CreateSolidColorBrush(&color(0), None)?;
             Ok(Self {
                 contrast: Cell::default(),
                 clip: Cell::default(),
@@ -290,13 +285,66 @@ impl Line {
                 factory,
                 target,
                 decorate,
-                prepare: None,
+                prepare,
                 ink,
                 placeholder: None,
-                bitmap,
+                bitmap: RefCell::new(bitmap),
                 rendered: Cell::default(),
             })
         }
+    }
+
+    unsafe fn snapshot(&self) -> Result<IDWriteBitmapRenderTarget> {
+        let dc = self.bitmap.borrow();
+        let size = dc.GetSize()?;
+        let copy_to = self.factory.GetGdiInterop()?.CreateBitmapRenderTarget(
+            None,
+            size.cx as u32,
+            size.cy as u32,
+        )?;
+        let field = RECT {
+            right: size.cx,
+            bottom: size.cy,
+            ..Default::default()
+        };
+        copy(dc.GetMemoryDC(), copy_to.GetMemoryDC(), field)?;
+        GdiFlush().ok()?;
+        Ok(copy_to)
+    }
+
+    // The two spare bitmaps can hold color text while no selection needs them.
+    // A weak link lets history decide which views survive each edit or resize.
+    unsafe fn revisit(
+        &self,
+        store: &Store,
+        old: &Rc<Layout>,
+        view: &Layout,
+        frame: &mut Ink,
+        save: bool,
+    ) -> bool {
+        let history = store.history.borrow();
+        let Some(history) = history.as_ref() else {
+            frame.saved.clear();
+            return false;
+        };
+        let saved = &mut frame.saved;
+        saved.retain(|(layout, _)| layout.strong_count() > 0);
+        let hit = saved
+            .iter()
+            .position(|(layout, _)| layout.upgrade().is_some_and(|l| view.same_ink(&l)));
+        let previous = hit.map(|i| self.bitmap.replace(saved.swap_remove(i).1));
+        if save && old.can_save(view, None) {
+            if saved.len() == 2 {
+                // Protect the starting width or undo view during a drag.
+                let keep = history.saved[0].as_ref();
+                let first = keep.is_some_and(|l| saved[0].0.as_ptr() == Rc::as_ptr(l));
+                saved.swap_remove(usize::from(first));
+            }
+            if let Some(bitmap) = previous.or_else(|| self.snapshot().ok()) {
+                saved.push((Rc::downgrade(old), bitmap));
+            }
+        }
+        hit.is_some()
     }
 
     unsafe fn raster(
@@ -308,12 +356,12 @@ impl Line {
         mut local: RECT,
     ) -> Result<bool> {
         let (width, height) = (field.right, field.bottom);
-        let size = self.bitmap.GetSize()?;
+        let size = self.bitmap.borrow().GetSize()?;
         if (size.cx, size.cy) != (width, height) {
             local = field;
-            self.bitmap.Resize(width as u32, height as u32)?;
+            self.bitmap.borrow().Resize(width as u32, height as u32)?;
         }
-        let memory = self.bitmap.GetMemoryDC();
+        let memory = self.bitmap.borrow().GetMemoryDC();
         let contrast = self.contrast();
         let foreground = contrast.map_or(COLORREF(0), |c| c.text);
         if let Some((text, brush)) = placeholder {
@@ -344,21 +392,34 @@ impl Line {
             self.target.EndDraw(None, None)?;
             return Ok(false);
         }
-        let mut paint =
-            |target: &ID2D1DCRenderTarget, ink: &ID2D1SolidColorBrush| -> Result<bool> {
-                ink.SetColor(&color(foreground.0));
-                self.paint_text(target, ink, view, field, local, frame)
-            };
         #[cfg(feature = "gpu-fields")]
-        let hardware = self
-            .device
-            .as_ref()
-            .and_then(|device| device.paint(&mut paint));
+        let hardware = self.device.as_ref().and_then(|device| {
+            if frame.hardware.ptr_eq(&Weak::new()) {
+                return None;
+            }
+            let result = frame.hardware.upgrade().and_then(|h| {
+                self.paint_text(&h.target, &h.brush, view, field, local, frame)
+                    .ok()
+            });
+            if device
+                .0
+                .borrow_mut()
+                .finish(&frame.hardware, result.is_some())
+            {
+                return result;
+            }
+            // A failed draw may have overwritten only part of the bitmap.
+            frame.hardware = Weak::new();
+            frame.saved.clear();
+            frame.reuse = None;
+            local = field;
+            None
+        });
         #[cfg(not(feature = "gpu-fields"))]
         let hardware = None;
         let colored = match hardware {
             Some(colored) => colored,
-            None => paint(&self.target, &self.ink)?,
+            None => self.paint_text(&self.target, &self.ink, view, field, local, frame)?,
         };
         if let Some(mark) = &frame.marked {
             let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
@@ -389,7 +450,7 @@ impl Line {
     ) -> Result<bool> {
         let (width, height) = (field.right, field.bottom);
         let interactive = self.prepare.is_some();
-        let memory = self.bitmap.GetMemoryDC();
+        let memory = self.bitmap.borrow().GetMemoryDC();
         let bitmap = || {
             self.factory.GetGdiInterop()?.CreateBitmapRenderTarget(
                 None,
@@ -397,7 +458,13 @@ impl Line {
                 height as u32,
             )
         };
-        let draw = |dc: HDC, brush: &ID2D1SolidColorBrush, paper, local| -> Result<bool> {
+        let draw = |dc: HDC, selected: Option<&Selection>, local| -> Result<bool> {
+            let (paper, tint) = match selected {
+                Some(s) => (s.background, Some(s.foreground)),
+                None => (self.paper(), self.contrast().map(|c| c.text.0)),
+            };
+            let tint = tint.map(color);
+            ink.SetColor(&tint.unwrap_or_else(|| color(0)));
             target.BindDC(dc, &local)?;
             target.BeginDraw();
             let mut visible_only = interactive;
@@ -409,11 +476,18 @@ impl Line {
                     if row.y + row.height <= 0. || row.y >= height as f32 {
                         continue;
                     }
+                    // DirectWrite gives each span's brush precedence over the
+                    // default ink. Restore its authored color on a normal pass.
+                    for (span, brush) in row.effects() {
+                        if span.rgba as u8 != 0 {
+                            brush.SetColor(&tint.unwrap_or_else(|| rgba(span.rgba)));
+                        }
+                    }
                     // Ink can cross a narrow edit from either side or the row above.
                     if visible_only
                         && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
-                        match visible::draw(target, brush, row, local) {
+                        match visible::draw(target, ink, row, local) {
                             Ok(color) => colored |= color,
                             Err(_) => {
                                 // A callback can fail after drawing. Clear
@@ -431,7 +505,7 @@ impl Line {
                                 Y: row.y - local.top as f32,
                             },
                             &row.layout,
-                            brush,
+                            ink,
                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         );
                     }
@@ -448,12 +522,12 @@ impl Line {
         let mut normal = None;
         let mut overlay = None;
         let colored = match frame.reuse.take() {
-            Some(Reuse::Plain(owner)) if owner == *target => frame.colored,
+            // After painting one clip the rest of the bitmap can still be stale.
+            Some(Reuse::Plain) if local == field => frame.colored,
             Some(Reuse::Layers {
-                target: owner,
                 normal: base,
                 highlight,
-            }) if owner == *target && copy(base.GetMemoryDC(), memory, field).is_ok() => {
+            }) if copy(base.GetMemoryDC(), memory, field).is_ok() => {
                 normal = Some(base);
                 if frame.selected.as_ref().is_none_or(|s| {
                     s.foreground == highlight.foreground && s.background == highlight.background
@@ -462,7 +536,7 @@ impl Line {
                 }
                 frame.colored
             }
-            _ => draw(memory, ink, self.paper(), local)?,
+            _ => draw(memory, None, local)?,
         };
         if let Some(selection) = &frame.selected {
             let mut boxes = view.boxes(selection.range.clone())?;
@@ -497,11 +571,10 @@ impl Line {
                 };
                 let source = layer.surface.GetMemoryDC();
                 if let Some(strip) = bounds::highlight(&mut layer.covered, requested, field) {
-                    let brush = target.CreateSolidColorBrush(&color(selection.foreground), None)?;
                     // Keep selected text grayscale without changing the next field.
                     let mode = target.GetTextAntialiasMode();
                     target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                    let result = draw(source, &brush, selection.background, strip);
+                    let result = draw(source, Some(selection), strip);
                     target.SetTextAntialiasMode(mode);
                     result?;
                 }
@@ -515,12 +588,8 @@ impl Line {
         }
         if cache {
             frame.reuse = match (normal, overlay) {
-                (Some(normal), Some(highlight)) => Some(Reuse::Layers {
-                    target: target.clone(),
-                    normal,
-                    highlight,
-                }),
-                _ if frame.selected.is_none() => Some(Reuse::Plain(target.clone())),
+                (Some(normal), Some(highlight)) => Some(Reuse::Layers { normal, highlight }),
+                _ if frame.selected.is_none() => Some(Reuse::Plain),
                 _ => None,
             };
         }
@@ -535,6 +604,17 @@ impl Line {
 
     /// Scroll by visual lines, returning the number of newly shaped paragraphs.
     pub fn draw(&self, store: &Store, rect: RECT, dpi: u32, scroll: i32) -> Result<usize> {
+        self.draw_cost(store, rect, dpi, scroll).map(|v| v.0)
+    }
+
+    /// Return the new layout count and whether the pixels came from a saved view.
+    pub fn draw_cost(
+        &self,
+        store: &Store,
+        rect: RECT,
+        dpi: u32,
+        scroll: i32,
+    ) -> Result<(usize, bool)> {
         self.render(store, rect, dpi, scroll, Navigation::Paint, false)
     }
 
@@ -574,7 +654,7 @@ impl Line {
         scroll: i32,
         navigation: Navigation,
         before_edit: bool,
-    ) -> Result<usize> {
+    ) -> Result<(usize, bool)> {
         require(
             rect.right > rect.left && rect.bottom > rect.top && dpi > 0 && !store.hwnd.is_invalid(),
         )?;
@@ -599,19 +679,23 @@ impl Line {
             }
             let cursor = caret_width(width)?;
             require(self.prepare.as_ref().is_none_or(|p| p.hwnd == store.hwnd))?;
-            let scroll = scroll.saturating_add(store.waiting.get().unwrap_or_default());
+            let mut turns = store.wheel.take();
             store.ready_rows.take();
             let view = match Layout::build(
                 self,
                 store,
                 (bounds, visible),
                 dpi,
-                scroll,
+                (&turns, scroll),
                 cursor,
                 navigation,
             ) {
                 Err(e) if e.code() == TS_E_NOLAYOUT => {
-                    store.waiting.set(Some(scroll));
+                    if scroll != 0 {
+                        turns.push(scroll);
+                    }
+                    store.wheel.set(turns);
+                    store.waiting.set(true);
                     store.clear_caret()?;
                     return Err(e);
                 }
@@ -637,8 +721,9 @@ impl Line {
                 // pointer hits and text services from reading its coordinates.
                 self.keep_layout(store, &view);
                 store.ready_rows.replace(Some(view.clone()));
-                return Ok(view.shaped);
+                return Ok((view.shaped, false));
             }
+            let pin = view.pin(store.reveal.get(), scroll != 0 || !turns.is_empty())?;
             let focused = GetFocus() == store.hwnd;
             let caret = if focused && selection.is_empty() {
                 view.caret(store.active_end(&selection))?
@@ -650,17 +735,29 @@ impl Line {
                 background: GetSysColor(COLOR_HIGHLIGHT),
                 foreground: GetSysColor(COLOR_HIGHLIGHTTEXT),
             });
+            #[cfg(feature = "gpu-fields")]
+            let hardware = self
+                .device
+                .as_ref()
+                .filter(|_| placeholder.is_none())
+                .map(FieldDevice::acquire)
+                .unwrap_or_default();
             let previous = self
                 .rendered
                 .take()
                 .filter(|ink| ink.placeholder == placeholder.is_some() && ink.marked == marked);
+            #[cfg(feature = "gpu-fields")]
+            let previous = previous.filter(|ink| hardware.ptr_eq(&ink.hardware));
             let mut frame = Ink {
+                #[cfg(feature = "gpu-fields")]
+                hardware,
                 layout: Rc::downgrade(&view),
                 colored: false,
                 placeholder: placeholder.is_some(),
                 selected,
                 marked,
                 reuse: None,
+                saved: Vec::new(),
             };
             let old = previous.and_then(|ink| Some((ink.layout.upgrade()?, ink)));
             let field = RECT {
@@ -669,16 +766,22 @@ impl Line {
                 right: width,
                 bottom: height,
             };
-            let area = match old {
+            let mut restored = false;
+            let empty = [RECT::default(); 2];
+            let all = [field, RECT::default()];
+            let areas = match old {
                 Some((old, ink)) if view.same_ink(&old) => {
                     frame.colored = ink.colored;
                     if focused {
                         frame.reuse = ink.reuse;
+                        if frame.selected.is_none() {
+                            frame.saved = ink.saved;
+                        }
                     }
                     if ink.selected == frame.selected {
-                        RECT::default()
+                        empty
                     } else {
-                        field
+                        all
                     }
                 }
                 Some((old, ink))
@@ -692,17 +795,29 @@ impl Line {
                             .as_ref()
                             .is_some_and(|l| Rc::ptr_eq(l, &old)) =>
                 {
-                    frame.colored = ink.colored;
-                    view.edited_pair(&old, ink.colored)
-                        .and_then(|(a, b)| {
-                            visible::retain(self.bitmap.GetMemoryDC(), a, b, field).ok()
-                        })
-                        .unwrap_or(field)
+                    frame.saved = ink.saved;
+                    let save = ink.colored && matches!(ink.reuse, Some(Reuse::Plain));
+                    restored = self.revisit(store, &old, &view, &mut frame, save);
+                    if restored {
+                        frame.colored = true;
+                        frame.reuse = Some(Reuse::Plain);
+                        empty
+                    } else {
+                        frame.colored = ink.colored;
+                        view.repaint_pair(&old, ink.colored)
+                            .and_then(|(a, b)| {
+                                visible::retain(self.bitmap.borrow().GetMemoryDC(), a, b, field)
+                                    .ok()
+                            })
+                            .unwrap_or(all)
+                    }
                 }
-                _ => field,
+                _ => all,
             };
-            if !IsRectEmpty(&area).as_bool() {
-                frame.colored = self.raster(&view, field, &mut frame, placeholder, area)?;
+            for area in areas {
+                if !IsRectEmpty(&area).as_bool() {
+                    frame.colored = self.raster(&view, field, &mut frame, placeholder, area)?;
+                }
             }
             self.rendered.set(Some(frame));
             if store.document.borrow().revision() != view.revision {
@@ -738,7 +853,7 @@ impl Line {
                         rect.top,
                         width,
                         height,
-                        Some(self.bitmap.GetMemoryDC()),
+                        Some(self.bitmap.borrow().GetMemoryDC()),
                         0,
                         0,
                         SRCCOPY,
@@ -748,8 +863,8 @@ impl Line {
                 ReleaseDC(Some(store.hwnd), dc);
                 result
             })?;
-            store.reveal.set(Reveal::Pinned);
-            let resumed = store.waiting.take().is_some();
+            store.reveal.set(pin);
+            let resumed = store.waiting.take();
             store.moved.set(false);
             let previous = self.keep_layout(store, &view);
             if resumed || previous.is_none_or(|old| view.changed(&old)) {
@@ -760,7 +875,7 @@ impl Line {
                     sink.callback.OnLayoutChange(TS_LC_CHANGE, VIEW)?;
                 }
             }
-            Ok(view.shaped)
+            Ok((view.shaped, restored))
         }
     }
 
@@ -810,7 +925,7 @@ impl Store {
     }
 
     pub fn preparing(&self) -> bool {
-        self.waiting.get().is_some()
+        self.waiting.get()
     }
 
     /// Position and size changes retire screen coordinates immediately.
@@ -826,7 +941,6 @@ impl Store {
         if let Some(history) = self.history.borrow_mut().as_mut() {
             history.saved = [None, None];
         }
-        self.waiting.take();
         self.ready_rows.take();
         self.layout.take();
     }
