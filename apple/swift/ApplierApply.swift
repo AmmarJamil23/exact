@@ -117,8 +117,8 @@ extension SessionView {
       let oldKids = snapshot.children(n.node)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
-        if !whole, !shape, let old, old.y != n.y,
-          (old.x, old.width, old.height) == (n.x, n.width, n.height),
+        if !whole, !shape, let old, old.x != n.x || old.y != n.y,
+          old.width == n.width, old.height == n.height,
           n.children_count == 0, oldKids.isEmpty,
           let view = views[n.node], view.superview is UIScrollView,
           (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
@@ -968,8 +968,7 @@ extension SessionView {
     #else
       let tier = n.tier
     #endif
-    let shownTier = textSelectionTier(self, id, tier)
-    switch shownTier {
+    switch tier {
     case .nothing:
       remove(id)
     case .layer:
@@ -1425,9 +1424,6 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   -> UIView.Type
 { type }
 @inline(__always) private func applyForegroundBlur<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func textSelectionTier<T: UIView, U>(_: T, _: UInt32, _ tier: U) -> U {
-  tier
-}
 @inline(__always) private func applyTextSelection<T: UIView>(_: T, _: UInt32, _: UIView, _: Bool) {}
 @inline(__always) private func retireTextSelection<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func refreshTextSelection<T: UIView>(_: T) {}

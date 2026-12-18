@@ -559,3 +559,52 @@ fn wide_records_encode_identically_in_descending_and_ascending_field_order() {
         "descending record encode took {down:?}, ascending {up:?}"
     );
 }
+
+#[test]
+fn swar_string_boundaries_and_interned_object_keys_match_serde_json() {
+    // Exercise every byte alignment offset (0..16) for quotes, escapes, control chars, and UTF-8.
+    for pad in 0..16 {
+        let prefix = "a".repeat(pad);
+        let ok_cases = [
+            format!(r#""{prefix}""#),
+            format!(r#""{prefix}\n{prefix}\t\"\\""#),
+            format!(r#""{prefix}\u2014{prefix}\uD83D\uDE80""#),
+            format!(r#""{prefix}é😀{prefix}z""#),
+        ];
+        for src in ok_cases {
+            let got = json::parse(src.as_bytes()).unwrap();
+            let want: serde_json::Value = serde_json::from_str(&src).unwrap();
+            assert_eq!(serde_json::Value::from(got), want, "{src}");
+        }
+        // Raw control byte (0x01 and 0x1f) at every alignment offset must match serde_json's error.
+        for ctrl in [0x01u8, 0x1fu8] {
+            let mut raw = Vec::new();
+            raw.push(b'"');
+            raw.extend_from_slice(prefix.as_bytes());
+            raw.push(ctrl);
+            raw.extend_from_slice(b"tail\"");
+            let got_err = json::parse(&raw).unwrap_err().to_string();
+            let want_err = serde_json::from_slice::<serde_json::Value>(&raw)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(got_err, want_err, "pad={pad} ctrl={ctrl:#x}");
+        }
+    }
+
+    // Repeated keys across >128-byte payload exercise key interning, dedup, and PartialEq parity.
+    let mut rows = String::from("[");
+    for i in 0..40 {
+        if i > 0 {
+            rows.push(',');
+        }
+        rows.push_str(&format!(
+            r#"{{"z":{i},"id":"r{i}","id":"r{i}-last","kind":"k","nested":{{"b":2,"a":1,"a":3}}}}"#
+        ));
+    }
+    rows.push(']');
+    let a = json::parse(rows.as_bytes()).unwrap();
+    let b = json::parse(rows.as_bytes()).unwrap();
+    assert_eq!(a, b);
+    let want: serde_json::Value = serde_json::from_str(&rows).unwrap();
+    assert_eq!(serde_json::Value::from(a), want);
+}

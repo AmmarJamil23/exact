@@ -1,3 +1,5 @@
+#[path = "terminal_companion/tests/carried.rs"]
+mod carried;
 use super::*;
 use exact_engine_api::{Acknowledgement, Engine, Metrics, StyledPlatform, Verdict, Viewport};
 
