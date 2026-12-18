@@ -265,7 +265,7 @@ used	opcode.Str	17198
 used	opcode.Sub	62
 used	opcode.Unit	573
 used	opcode.Unwrap	207
-used	pool.code	116674
+used	pool.code	116714
 used	pool.data	625
 used	pool.strings	9199
 used	prop.accessibilityBusy	3
