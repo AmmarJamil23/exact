@@ -72,9 +72,9 @@ test "the website guide links to the adjacent guides and its Markdown":
   expect state page.next.href == "/docs/migrate"
   expect state page.markdownPath == "/docs/start-site.md"
 
-test "the last home page stays within the home tab":
-  at "/agents"
-  expect state page.prev.href == "/docs/migrate"
+test "the Contract lookup card ends the Home tab":
+  at "/contractCard"
+  expect state page.prev.href == "/docs/agents"
   expect state page.next.href == ""
   expect state tab == "home"
 
@@ -191,8 +191,10 @@ test "an archived section returns to its matching Latest page":
   at "/docsExact2LearnContractForHumansValuesAndTypes"
   expect text "latest" == "/docs/learn/contract-for-humans/values-and-types"
 
-test "a latest-only page falls back to the archived start guide":
+test "Agent resources links to its neighbours and falls back to the archived start guide":
   at "/agents"
+  expect state page.prev.href == "/docs/migrate"
+  expect state page.next.href == "/docs/agents/contract-card"
   expect text "version-exact2" == "/docs/exact2/start"
 
 test "an archive-only chapter falls back to the latest start guide":

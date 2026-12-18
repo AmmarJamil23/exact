@@ -150,16 +150,46 @@ export const sections: NavSection[] = [
         description: 'Build interactive controls with events, state and browser navigation.',
       },
       {
-        route: 'modules',
-        path: '/docs/modules',
-        source: '@main/modules/AUTHORING.md',
-        description: 'Define an interface in Contract and implement it on each host.',
+        route: 'iosHaptics',
+        path: '/docs/learn/ios-haptics',
+        source: 'site/pages/ios-haptics.md',
+        description: 'Bind iOS haptic cues to custom AHAP files in app.json, validate patterns with exact check ios, and fall back cleanly to UIKit.',
       },
+      {
+        route: 'testing',
+        path: '/docs/learn/testing',
+        source: 'site/pages/testing.md',
+        description: 'Write Contract tests, run them without a device, and let exact verify walk every screen and request.',
+      },
+    ],
+  },
+  {
+    title: 'Games',
+    tab: 'learn',
+    pages: [
       {
         route: 'game',
         path: '/docs/learn/games',
         source: '@main/game/GUIDE.md',
         description: 'Create a Rust game, simulate it one tick at a time and verify its behavior.',
+      },
+      {
+        route: 'gamesSpatial',
+        path: '/docs/learn/games-3d',
+        source: '@main/game/guide/SPATIAL.md',
+        description: 'Build 3D compound bodies, sealed meshes, calibrated lighting and per-view culling in Exact games.',
+      },
+      {
+        route: 'aseprite',
+        path: '/docs/learn/aseprite',
+        source: '@main/game/asset-bake/ASEPRITE.md',
+        description: 'Import Aseprite sprite sheets, layered outfits, animation timelines and pivot or hitbox channels into a game.',
+      },
+      {
+        route: 'twoFinger',
+        path: '/docs/learn/two-finger-input',
+        source: '@main/game/guide/TWO-FINGER.md',
+        description: 'Let a game world on iOS read two contacts in one view, so one thumb steers while the other jumps.',
       },
     ],
   },
@@ -212,6 +242,30 @@ export const sections: NavSection[] = [
     ],
   },
   {
+    title: 'Modules',
+    tab: 'learn',
+    pages: [
+      {
+        route: 'packages',
+        path: '/docs/packages',
+        source: '@main/modules/PACKAGES.md',
+        description: 'Add a standard @exact package to an app and call its operations from Contract.',
+      },
+      {
+        route: 'builtins',
+        path: '/docs/builtins',
+        source: '@main/modules/BUILTINS.md',
+        description: 'Read the time and screen size, open links, copy text and keep the screen on without a package.',
+      },
+      {
+        route: 'modules',
+        path: '/docs/modules',
+        source: '@main/modules/AUTHORING.md',
+        description: 'Define an interface in Contract and implement it on each host.',
+      },
+    ],
+  },
+  {
     title: 'Examples',
     tab: 'learn',
     pages: [
@@ -226,6 +280,24 @@ export const sections: NavSection[] = [
         path: '/docs/examples/stocktake',
         source: '@main/apps/stocktake/README.md',
         description: 'Run an inventory app that counts products using a camera or a product code.',
+      },
+      {
+        route: 'shop',
+        path: '/docs/examples/shop',
+        source: 'site/pages/shop.md',
+        description: 'Browse a shop app with collections, search, products and a cart, and answer its requests from files.',
+      },
+      {
+        route: 'sdui',
+        path: '/docs/examples/sdui',
+        source: 'site/pages/sdui.md',
+        description: 'Run the server-driven UI demo: screens and widgets a server streams, and a sandboxed web artifact.',
+      },
+      {
+        route: 'terminalHarness',
+        path: '/docs/examples/terminal-harness',
+        source: 'site/pages/terminal-harness.md',
+        description: 'Run a terminal app that reloads its Contract layout and TypeScript while it keeps its scrollback.',
       },
     ],
   },
@@ -264,6 +336,12 @@ export const sections: NavSection[] = [
         description: 'Find an error by its diagnostic ID and compare failing and corrected examples.',
       },
       {
+        route: 'contractFunctions',
+        path: '/docs/reference/contract-functions',
+        source: '@main/contract/reference/docs/contract-grammar.md',
+        description: 'Look up each standard Contract function with its result and an example, and the forms that read and write a collection.',
+      },
+      {
         route: 'elements',
         path: '/docs/reference/elements',
         source: '@main/web/ELEMENTS-AND-STYLES.md',
@@ -280,6 +358,24 @@ export const sections: NavSection[] = [
         path: '/docs/reference/web',
         source: '@main/web/README.md',
         description: 'Inspect a static build, its output files and the checks the web compiler performs.',
+      },
+      {
+        route: 'gameInput',
+        path: '/docs/reference/game-input',
+        source: '@main/web/GAME-INPUT.md',
+        description: 'Handle message queue limits, capacity signals and per-send input acceptance outcomes on web game mounts.',
+      },
+      {
+        route: 'replay',
+        path: '/docs/reference/replay',
+        source: '@main/game/replay/REPLAY.md',
+        description: 'Look up how a game recording is kept, the capsule format and every replay and rollback refusal.',
+      },
+      {
+        route: 'security',
+        path: '/docs/reference/security',
+        source: '@main/security-philosophy.md',
+        description: 'Read the threat model, trust boundaries and the security controls that run today, and what is still planned.',
       },
     ],
   },
@@ -305,7 +401,13 @@ export const sections: NavSection[] = [
         route: 'agents',
         path: '/docs/agents',
         source: 'site/pages/agents.md',
-        description: 'Give your coding agent the Exact guides, examples and command reference.',
+        description: 'Choose where code goes, drive a running app from the terminal, and check Contract from an MCP client.',
+      },
+      {
+        route: 'contractCard',
+        path: '/docs/agents/contract-card',
+        source: '@main/contract/reference/CARD.md',
+        description: 'Every Contract function, tag, part and test step on one page, as contract vocab prints it.',
       },
     ],
   },
@@ -313,7 +415,7 @@ export const sections: NavSection[] = [
 
 export const searchSuggestions: { title: string; routes: string[] }[] = [
   { title: 'Get started', routes: ['startHere', 'startHereSite', 'migration'] },
-  { title: 'Learn', routes: ['contractForHumans', 'platforms', 'data', 'interactions', 'forma', 'motion', 'modules'] },
+  { title: 'Learn', routes: ['contractForHumans', 'platforms', 'data', 'interactions', 'forma', 'motion', 'packages', 'modules'] },
   { title: 'Reference', routes: ['commands', 'diagnostics', 'elements', 'controls'] },
 ];
 
