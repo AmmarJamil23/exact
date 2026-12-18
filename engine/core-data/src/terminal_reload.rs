@@ -47,7 +47,7 @@ pub fn extract_settled_resources(book: &dyn Book) -> Vec<SettledResourceArgs> {
             out.push(SettledResourceArgs {
                 index,
                 source: res.source.clone(),
-                args: args.clone(),
+                args: args.to_vec(),
             });
         }
     }
