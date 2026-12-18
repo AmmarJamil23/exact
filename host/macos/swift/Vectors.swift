@@ -1,10 +1,37 @@
 import AppKit
 import QuartzCore
 
-/// Native macOS AppKit `CAShapeLayer` vector view reusing `VectorRecord` verbatim (`LLP 1252` Slice 1c).
-/// Never parses SVG at runtime; reads baked `Resources/vectors.bin` once per session (`P12`).
+private struct VectorDrawing: Hashable {
+  let site: UInt32
+  let size: CGSize
+  let scale: CGFloat
+  let dark: Bool
+  enum Ink: Hashable {
+    case tint(UInt32)
+    case system(CGColor)
+
+    var color: CGColor {
+      switch self {
+      case .tint(let rgba): return packedNSColor(rgba).cgColor
+      case .system(let color): return color
+      }
+    }
+  }
+  let ink: Ink
+  let rows: [UInt32]
+}
+
 final class MacVectorStore {
-  private var records: [UInt32: VectorRecord] = [:]
+  // Catalogue aliases share geometry and a cache identity, including across different sites.
+  fileprivate var records: [UInt32: (site: UInt32, record: VectorRecord)] = [:]
+  @MainActor fileprivate private(set) var images: [VectorDrawing: CGImage] = [:]
+  @MainActor private var order: [VectorDrawing] = []
+
+  @MainActor fileprivate func remember(_ image: CGImage, for key: VectorDrawing) {
+    if order.count == 32 { images.removeValue(forKey: order.removeFirst()) }
+    order.append(key)
+    images[key] = image
+  }
 
   init() {
     guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin"),
@@ -31,28 +58,24 @@ final class MacVectorStore {
       if let (rec, end) = try? VectorRecord.decode(data, range: at..<(at + length)),
         end == at + length
       {
-        records[site] = rec
+        records[site] = (site, rec)
       }
       at += length
     }
   }
-
-  func record(forSite site: UInt32) -> VectorRecord? {
-    records[site]
-  }
 }
 
-final class SceneVectorView: NSView {
+final class SceneVectorView: SceneIdentifiedView {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
-  private var record: VectorRecord?
+  private var store: MacVectorStore?
+  private var drawing: VectorDrawing?
   private let rootLayer = CALayer()
   private var shapeLayers: [CALayer] = []
   private var rowColors: [(UInt32, UInt32)?] = []
-  private var currentColorLight: UInt32 = 0x0000_00ff
-  private var currentColorDark: UInt32 = 0xffff_ffff
-  private var hasAuthoredCurrent = false
-  private var lastSite: UInt32 = UInt32.max
+  private var current: (UInt32, UInt32)?
+  private var site: UInt32 = 0
+  private var label = ""
   var axHidden: Bool = false
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
@@ -77,13 +100,15 @@ final class SceneVectorView: NSView {
   func resetForRecycle(newId: UInt32) {
     nodeId = newId
     incarnation &+= 1
-    lastSite = UInt32.max
-    record = nil
+    store = nil
+    drawing = nil
+    rootLayer.contents = nil
     axHidden = false
+    label = ""
     setAccessibilityLabel(nil)
-    setAccessibilityIdentifier("")
-    appearance = nil
-    for sub in rootLayer.sublayers ?? [] { sub.removeFromSuperlayer() }
+    if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
+    if appearance != nil { appearance = nil }
+    rootLayer.sublayers = nil
     shapeLayers.removeAll(keepingCapacity: true)
     rowColors.removeAll(keepingCapacity: true)
   }
@@ -92,35 +117,26 @@ final class SceneVectorView: NSView {
     site: UInt32, store: MacVectorStore, currentLight: UInt32, currentDark: UInt32,
     hasCurrent: Bool, label: String, rowProvider: (UInt32, UInt8) -> (UInt32, UInt32)?
   ) {
-    self.currentColorLight = currentLight
-    self.currentColorDark = currentDark
-    self.hasAuthoredCurrent = hasCurrent
-    if let rec = store.record(forSite: site) {
-      if site != lastSite || record == nil {
-        lastSite = site
-        record = rec
-        rebuildLayers(for: rec)
-      }
-      var nextRows: [(UInt32, UInt32)?] = []
-      nextRows.reserveCapacity(rec.rows.count)
-      for r in rec.rows {
-        nextRows.append(rowProvider(r.site, r.what))
-      }
-      rowColors = nextRows
-      let ax = label.isEmpty ? (rec.label ?? "") : label
-      setAccessibilityLabel(ax.isEmpty ? nil : ax)
+    guard let (id, rec) = store.records[site] else { return }
+    if self.store !== store || self.site != id {
+      self.store = store
+      self.site = id
+      drawing = nil
+      rootLayer.sublayers = nil
+      shapeLayers.removeAll(keepingCapacity: true)
       setAccessibilityRole(.image)
-      repaint()
-      updateTransform()
     }
+    current = hasCurrent ? (currentLight, currentDark) : nil
+    rowColors = rec.rows.map { rowProvider($0.site, $0.what) }
+    let ax = label.isEmpty ? (rec.label ?? "") : label
+    if !self.label.utf8.elementsEqual(ax.utf8) {
+      self.label = ax
+      setAccessibilityLabel(ax.isEmpty ? nil : ax)
+    }
+    repaint()
   }
 
   private func rebuildLayers(for rec: VectorRecord) {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
-    for sub in rootLayer.sublayers ?? [] { sub.removeFromSuperlayer() }
-    shapeLayers.removeAll(keepingCapacity: true)
     for node in rec.nodes {
       let l: CALayer
       if let s = node.shape {
@@ -140,7 +156,6 @@ final class SceneVectorView: NSView {
       } else {
         l = CALayer()
       }
-      l.contentsScale = rootLayer.contentsScale
       l.anchorPoint = .zero
       l.opacity = node.opacity
       if let t = node.transform { l.setAffineTransform(t) }
@@ -150,69 +165,90 @@ final class SceneVectorView: NSView {
   }
 
   func repaint() {
-    guard let rec = record else { return }
-    let drawing = macViewAppearance(self)
-    let dark = drawing.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    let current =
-      hasAuthoredCurrent
-      ? packedNSColor(dark ? currentColorDark : currentColorLight).cgColor : macLabelInk(drawing)
-    func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
-      switch paint {
-      case .none:
-        return nil
-      case .current:
-        return opacity < 0.999 ? current.copy(alpha: current.alpha * opacity) : current
-      case .color(let l, let d):
-        let base = packedNSColor(dark ? d : l).cgColor
-        return opacity < 0.999 ? base.copy(alpha: base.alpha * opacity) : base
-      case .row(let idx):
-        guard idx < rowColors.count, let pair = rowColors[idx] else { return nil }
-        let rgba = dark ? pair.1 : pair.0
-        guard (rgba & 255) != 0 else { return nil }
-        let base = packedNSColor(rgba).cgColor
-        return opacity < 0.999 ? base.copy(alpha: base.alpha * opacity) : base
-      }
-    }
+    guard let store, !bounds.isEmpty else { return }
+    let appearance = macViewAppearance(self)
+    let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let scale = window?.backingScaleFactor ?? rootLayer.contentsScale
+    let key = VectorDrawing(
+      site: site, size: bounds.size, scale: scale, dark: dark,
+      ink: current.map { .tint(dark ? $0.1 : $0.0) } ?? .system(macLabelInk(appearance)),
+      rows: rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } ?? 0 })
+    guard key != drawing else { return }
+    drawing = key
+    paint(key, store)
+  }
+
+  private func paint(_ key: VectorDrawing, _ store: MacVectorStore) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    rootLayer.bounds = CGRect(origin: .zero, size: key.size)
+    rootLayer.contentsScale = key.scale
+    if let image = store.images[key] {
+      display(image)
+      return
+    }
+    rootLayer.contents = nil
+    guard let rec = store.records[key.site]?.record else { return }
+    let scale = key.scale
+    let ink = key.ink.color
+    rootLayer.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
+    if shapeLayers.isEmpty { rebuildLayers(for: rec) }
+    func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
+      let base: CGColor
+      switch paint {
+      case .none: return nil
+      case .current: base = ink
+      case .color(let l, let d): base = packedNSColor(key.dark ? d : l).cgColor
+      case .row(let idx):
+        guard key.rows[idx] & 255 != 0 else { return nil }
+        base = packedNSColor(key.rows[idx]).cgColor
+      }
+      return opacity < 0.999 ? base.copy(alpha: base.alpha * opacity) : base
+    }
     for (node, layer) in zip(rec.nodes, shapeLayers) {
+      layer.contentsScale = scale
       guard let s = node.shape, let shape = layer as? CAShapeLayer else { continue }
       shape.fillColor = resolve(s.fill, opacity: s.fillOpacity)
       shape.strokeColor = resolve(s.stroke, opacity: s.strokeOpacity)
     }
-    CATransaction.commit()
+
+    // Keep system ink and fractional geometry live. At most 32 RGBA icons of 64² pixels.
+    guard case .tint = key.ink, key.rows.count <= 8,
+      let w = Int(exactly: key.size.width * scale), let h = Int(exactly: key.size.height * scale),
+      (1...64).contains(w), (1...64).contains(h),
+      let ctx = CGContext(
+        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return }
+    ctx.translateBy(x: 0, y: CGFloat(h))
+    ctx.scaleBy(x: scale, y: -scale)
+    rootLayer.render(in: ctx)
+    guard let image = ctx.makeImage() else { return }
+    store.remember(image, for: key)
+    display(image)
   }
 
-  private func updateTransform() {
-    guard let rec = record, bounds.width > 0, bounds.height > 0 else { return }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    rootLayer.setAffineTransform(rec.viewBoxTransform(bounds.size))
-    CATransaction.commit()
+  private func display(_ image: CGImage) {
+    rootLayer.contents = image
+    rootLayer.sublayers = nil
+    shapeLayers.removeAll(keepingCapacity: true)
   }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    updateDisplayScale()
+    repaint()
   }
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    updateDisplayScale()
-  }
-
-  private func updateDisplayScale() {
-    guard let scale = window?.backingScaleFactor, scale != rootLayer.contentsScale else { return }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    rootLayer.contentsScale = scale
-    for layer in shapeLayers { layer.contentsScale = scale }
-    CATransaction.commit()
+    repaint()
   }
 
   override func layout() {
     super.layout()
-    updateTransform()
+    if drawing?.size != bounds.size { repaint() }
   }
 
   override func viewDidChangeEffectiveAppearance() {
