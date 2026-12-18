@@ -869,6 +869,12 @@ const badRedirects = Object.entries(redirects).flatMap(([from, to]) => [
   ...(paths.has(from) ? [`redirect from ${from}: a page lives there`] : []),
   ...(paths.has(to) ? [] : [`redirect ${from} -> ${to}: no page lives at ${to}`]),
 ]);
+const archivedWithoutRedirect = allPages
+  .filter(p => p.version !== LATEST_VERSION)
+  .map(p => ({ archived: p.path, old: `${versionPrefix(LATEST_VERSION)}${slugFromPath(p.path, p.version)}` }))
+  .filter(({ old }) => !paths.has(old) && !Object.hasOwn(redirects, old))
+  .map(({ archived, old }) => `archived page ${archived}: no page lives at its Latest path ${old}, and constants/redirects.ts has no redirect for it. Add one to the Latest page that covers it, or to ${archived}.`);
+badRedirects.push(...archivedWithoutRedirect);
 for (const e of badRedirects) console.error(e);
 const movedPayload = { origin: ORIGIN, redirects, pages: allListed.map(p => ({ path: p.path, title: p.title, route: p.route })) };
 writeFileSync(join(OUT, 'redirects.ts'), `const moved: { origin: string; redirects: Record<string, string>; pages: { path: string; title: string; route: string }[] } = ${JSON.stringify(movedPayload)};\nexport default moved;\n`);

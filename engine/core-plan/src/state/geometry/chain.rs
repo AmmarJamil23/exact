@@ -18,7 +18,9 @@ const KINDS: [&str; 4] = ["navigation", "tab", "split", "column"];
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NativeBand {
     pub relation: u32,
-    pub kinds: u32,
+    pub kinds: u16,
+    /// Zero when unmeasured, then unspecified, leading or trailing.
+    pub vertical_bar_edge: u16,
     pub available: u32,
     pub frame: [f32; 4],
     pub insets: [f32; 4],
@@ -42,6 +44,8 @@ impl NativeBand {
                 seen |= 1 << e.relation;
             }
             if e.available > 1
+                || e.vertical_bar_edge > 3
+                || (e.vertical_bar_edge != 0 && (index != 0 || e.available == 0))
                 || e.kinds >= 1 << KINDS.len()
                 || !e.frame.iter().all(|n| n.is_finite())
                 || e.frame[2] < 0.
@@ -63,13 +67,12 @@ fn unbounded(plan: &Plan, ty: TypesId) -> Option<TypesId> {
     list.elem
 }
 
-fn entry(plan: &Plan, ty: TypesId, index: usize, band: &NativeBand) -> Option<Value> {
+fn entry(fields: Projection<'_>, ty: TypesId, index: usize, band: &NativeBand) -> Option<Value> {
+    let plan = fields.plan;
     let numbered = band.relation == 0;
     record(plan, ty, |name, field| match name {
-        "number" => optional(plan, field, numbered, |_| {
-            Some(Value::Number((index + 1) as f64))
-        }),
-        "relation" => optional(plan, field, !numbered, |_| {
+        "number" => fields.optional(field, numbered, |_| Some(Value::Number((index + 1) as f64))),
+        "relation" => fields.optional(field, !numbered, |_| {
             Some(Value::str(RELATIONS.get(band.relation as usize)?))
         }),
         "kinds" => {
@@ -85,7 +88,7 @@ fn entry(plan: &Plan, ty: TypesId, index: usize, band: &NativeBand) -> Option<Va
                     .collect(),
             ))
         }
-        "frame" | "insets" => optional(plan, field, band.available != 0, |inner| {
+        "frame" | "insets" => fields.optional(field, band.available != 0, |inner| {
             let (names, values) = if name == "frame" {
                 (["x", "y", "width", "height"], band.frame)
             } else {
@@ -101,25 +104,26 @@ fn entry(plan: &Plan, ty: TypesId, index: usize, band: &NativeBand) -> Option<Va
     })
 }
 
-pub(super) fn project(plan: &Plan, ty: TypesId, reading: &Reading) -> Option<Value> {
+pub(super) fn project(fields: Projection<'_>, ty: TypesId, reading: &Reading) -> Option<Value> {
+    let plan = fields.plan;
     let entries = reading.chain.as_deref();
     record(plan, ty, |name, field| match name {
         "available" => Some(Value::Bool(entries.is_some())),
         "generation" => Some(Value::Number(reading.generation as f64)),
-        "entries" => optional(plan, field, entries.is_some(), |list| {
+        "entries" => fields.optional(field, entries.is_some(), |list| {
             let ty = unbounded(plan, list)?;
             if let Some(entries) = entries {
                 return Some(Value::list(
                     entries
                         .iter()
                         .enumerate()
-                        .map(|(i, e)| entry(plan, ty, i, e))
+                        .map(|(i, e)| entry(fields, ty, i, e))
                         .collect::<Option<Vec<_>>>()?,
                 ));
             }
             // Check every nested field at admission, including optional payloads.
             entry(
-                plan,
+                fields,
                 ty,
                 0,
                 &NativeBand {
@@ -128,7 +132,7 @@ pub(super) fn project(plan: &Plan, ty: TypesId, reading: &Reading) -> Option<Val
                 },
             )?;
             entry(
-                plan,
+                fields,
                 ty,
                 1,
                 &NativeBand {

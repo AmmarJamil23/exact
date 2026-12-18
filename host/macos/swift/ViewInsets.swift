@@ -1,3 +1,4 @@
+private let readsNativeChain = false
 private struct WindowSample: Equatable {
   @MainActor func report(
     _ session: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
@@ -7,5 +8,5 @@ private struct WindowSample: Equatable {
   }
 }
 private struct WindowSource {
-  func sample(_ view: SessionView) -> WindowSample { WindowSample() }
+  func sample(_ view: SessionView, safe: NSEdgeInsets) -> WindowSample { WindowSample() }
 }

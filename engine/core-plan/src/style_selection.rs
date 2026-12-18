@@ -6,9 +6,8 @@ use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan};
 
 /// The core operand for a schema style row, from the same table admission and mount read.
 pub fn style_operand(id: crate::vocab::StyleId) -> Option<exact_core::style_ir::StylePropId> {
-    let key = format!("style.{}", id.name());
-    support::lookup(&key)
-        .or_else(|| crate::terminal_style(&key))?
+    support::binding(BindingKind::Style, id as u16)
+        .or_else(|| crate::terminal_style(&format!("style.{}", id.name())))?
         .style()
 }
 
@@ -17,7 +16,7 @@ pub fn style_operand(id: crate::vocab::StyleId) -> Option<exact_core::style_ir::
 pub fn unread_style(id: crate::vocab::StyleId) -> bool {
     support::unread_row(id as u16).is_some()
         || matches!(
-            support::lookup(&format!("style.{}", id.name())),
+            support::binding(BindingKind::Style, id as u16),
             Some(support::Lower::Metadata)
         )
 }
@@ -243,6 +242,19 @@ pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
         && literal_none(p, b)
 }
 
+/// AppKit selects text only in a read-only paragraph, so a literal `none` on a node
+/// that is neither a field nor a foreign view keeps what the host already does.
+pub(super) fn appkit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    use crate::vocab::NodeType as N;
+    outline_none(p, b)
+        || b.id == crate::vocab::StyleId::UserSelect as u16
+            && literal_none(p, b)
+            && matches!(
+                N::from_wire(node.node_type),
+                Some(N::View | N::Text | N::Image | N::ScrollView | N::List | N::Pressable)
+            )
+}
+
 /// AppKit needs a scene flag only when a plain label cannot already honour the declaration.
 pub fn suppress_focus_ring<const SELECT: u32>(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     support::unread_style::<SELECT>(crate::vocab::StyleId::OutlineStyle as u16)
@@ -361,7 +373,7 @@ pub(super) fn centered_caption<'a>(
 pub(super) fn solver_gaps(
     plan: &Plan,
     styles: Option<&crate::StyleUnit>,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[exact_core::layout_seam::eligibility::BoxFacts],
     parent: impl Fn(usize) -> Option<usize>,
     gap: impl FnMut(&'static str),
 ) {
@@ -720,7 +732,7 @@ fn plain_viewport_root(p: &Plan, id: exact_plan::NodesId) -> bool {
         })
 }
 
-fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxStyle]) -> Vec<bool> {
+fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxFacts]) -> Vec<bool> {
     use crate::vocab::{PropId, StyleId};
     use exact_core::style_ir::{literal, StylePropId as P};
     // A descendant's block margin can collapse through its ancestors and move the
@@ -766,7 +778,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxSt
     }
     for (i, candidate) in fixed.iter_mut().enumerate() {
         *candidate = *candidate
-            && boxes[i].viewport_with_zero_minima()
+            && boxes[i].viewport_with_zero_minima
             && plain_viewport_root(p, exact_plan::NodesId(i as u32));
     }
     fixed
@@ -775,7 +787,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxSt
 pub(super) fn positioned_gaps<const SELECT: u32>(
     p: &Plan,
     links: crate::Links,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[exact_core::layout_seam::eligibility::BoxFacts],
     children: &[usize],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(&'static str),

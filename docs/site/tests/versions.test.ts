@@ -229,6 +229,9 @@ test('worker stamps X-Robots-Tag: noindex on archived paths on production host w
     '/docs/latest.md': '/docs.md',
     '/docs/latest/start': '/docs/start',
     '/docs/latest/start.md': '/docs/start.md',
+    '/docs/exact2': '/docs/exact2/start',
+    '/docs/exact2/': '/docs/exact2/start',
+    '/docs/exact2.md': '/docs/exact2/start.md',
   };
   const worker = createWorker(['/docs', '/docs/start', '/docs/exact2/start'], ['exact2']);
   const env = {
@@ -256,6 +259,16 @@ test('worker stamps X-Robots-Tag: noindex on archived paths on production host w
 
   const archivedLlms = await worker.fetch(new Request(`${prod}/docs/exact2/llms.txt`), env);
   expect([archivedLlms.status, archivedLlms.headers.get('X-Robots-Tag')]).toEqual([200, 'noindex']);
+
+  for (const [path, headers, location] of [
+    ['/docs/exact2', {}, '/docs/exact2/start'],
+    ['/docs/exact2/', {}, '/docs/exact2/start'],
+    ['/docs/exact2.md', {}, '/docs/exact2/start.md'],
+    ['/docs/exact2', { Accept: 'text/markdown' }, '/docs/exact2/start.md'],
+  ] as [string, Record<string, string>, string][]) {
+    const res = await worker.fetch(new Request(`${prod}${path}`, { headers }), env);
+    expect([path, res.status, res.headers.get('Location'), res.headers.get('X-Robots-Tag')]).toEqual([path, 301, location, 'noindex']);
+  }
 
   const latestRedirect = await worker.fetch(new Request(`${prod}/docs/latest`, { headers: { Accept: 'text/markdown' } }), env);
   expect([latestRedirect.status, latestRedirect.headers.get('Location')]).toEqual([301, '/docs.md']);
@@ -420,6 +433,22 @@ export const sections = [
     expect(readFileSync(join(dir, 'content/exact2Guide_2.ts'), 'utf8')).toContain('"path":"/docs/exact2/guide"');
     expect(readFileSync(join(dir, 'app.contract'), 'utf8')).toContain('  exact2Guide_2 "/docs/exact2/guide" render=build');
     expect(readFileSync(join(dir, 'content/nav.ts'), 'utf8')).toContain('"route":"exact2Guide_2","depth":0,"parent":""');
+
+    write('../versions/exact2/only-in-exact2.md', '# Only in Exact 2\n\nArchived page without a Latest counterpart.\n');
+    write('../versions/exact2/navigation.ts', `
+export const tabs = [{ id: 'home', title: 'Home', icon: 'symbol:icon.home' }];
+export const headTitles = { '/docs/guide': 'Exact 2 Guide' };
+export const sections = [
+  { title: 'Get started', tab: 'home', pages: [
+    { route: 'startHere', path: '/docs/start', source: 'start-here.md', description: 'Build an app with Exact 2 and read the archived guide.' },
+    { route: 'guide', path: '/docs/guide', source: 'guide.md', description: 'Archived guide covering Exact 2 architecture and patterns.' },
+    { route: 'onlyInExact2', path: '/docs/only-in-exact2', source: 'only-in-exact2.md', description: 'Archived page without a Latest route or redirect entry.' },
+  ] },
+];
+`);
+    const missingRedirect = Bun.spawnSync([process.execPath, 'tools/gen.ts'], { cwd: dir });
+    expect(missingRedirect.exitCode).toBe(1);
+    expect(missingRedirect.stderr.toString()).toContain('archived page /docs/exact2/only-in-exact2: no page lives at its Latest path /docs/only-in-exact2, and constants/redirects.ts has no redirect for it.');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

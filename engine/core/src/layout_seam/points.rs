@@ -2,6 +2,14 @@
 use super::*;
 use alloc::rc::Rc;
 
+/// Round a nonnegative point length to the signed layout grid, checking its range.
+pub fn point_units(v: f32) -> Result<i32, CoreFault> {
+    let scaled = f64::from(v) * 64. + 0.5;
+    (v >= 0. && scaled < f64::from(i32::MAX) + 1.)
+        .then_some(scaled as i32)
+        .ok_or(CoreFault::OutOfBounds)
+}
+
 /// Resolve a node's host text measurement inputs from its kind and computed style.
 pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
     let points = style.text.size(style.font_size);
@@ -70,6 +78,7 @@ pub struct TextRequest<'a> {
     pub alignment: u8,
     pub field: bool,
     pub single_line_field: bool,
+    pub markdown: bool,
     pub white_space: u8,
     pub text_overflow: u8,
     pub face: crate::style_ir::TextFace,
@@ -155,6 +164,7 @@ impl PlatformText {
             alignment: size.alignment,
             field: size.field(),
             single_line_field: size.flags & 32 != 0,
+            markdown: size.flags & 64 != 0,
             white_space: size.white_space(),
             text_overflow: size.text_overflow(),
             leading: size.leading(),

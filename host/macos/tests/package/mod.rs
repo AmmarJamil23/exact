@@ -321,6 +321,7 @@ enum GateLaunch: ExactLaunchPart {
                 "{scene}"
             );
             assert_eq!(scene["script"]["steps"], 3, "{scene}");
+            assert_eq!(scene["script"]["missed"], serde_json::json!([]), "{scene}");
             assert_eq!(scene["window_count"], 2, "{scene}");
             let recovery = if mode == "--refuse-props" {
                 "panel recovered\n"
@@ -392,6 +393,18 @@ fn fresh_and_reused_hosts_render_the_same_plan() {
         )
     };
     let fresh = render("rebuilt");
-    build_or_stamp_dev_host(&apps.join("hello"), cache).unwrap();
+    let hello = build_or_stamp_dev_host(&apps.join("hello"), cache).unwrap();
+    let plan = hello.bundle.join("Contents/Resources/plan.bin");
+    let original = fs::read(&plan).unwrap();
+    let record = cache.join("host-decision.json");
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    assert!(build_or_stamp_dev_host(&apps.join("apple-vectors"), cache).is_err());
+    assert_eq!(
+        fs::read(plan).unwrap(),
+        original,
+        "failed publication replaced Hello"
+    );
+    fs::remove_dir(record).unwrap();
     assert_eq!(render("reused"), fresh);
 }

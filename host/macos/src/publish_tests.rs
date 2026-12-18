@@ -13,7 +13,7 @@ fn seeded_directory_in_place_of_image_preserves_previous_app() {
     fs::create_dir(&old).unwrap();
     fs::write(old.join("version"), b"previous").unwrap();
     fs::create_dir(dir.path().join("Sample.dmg")).unwrap();
-    assert!(publish(stage, dir.path(), &[&app, &image]).is_err());
+    assert!(publish(stage, &[(&app, dir.path()), (&image, dir.path())]).is_err());
     assert_eq!(fs::read(old.join("version")).unwrap(), b"previous");
 }
 
@@ -26,7 +26,7 @@ fn seeded_unrelated_files_in_pack_directory_are_preserved() {
     fs::create_dir(&old).unwrap();
     fs::create_dir(&new).unwrap();
     fs::write(old.join("notes"), b"original").unwrap();
-    assert!(publish(stage, dir.path(), &[&new]).is_err());
+    assert!(publish(stage, &[(&new, dir.path())]).is_err());
     assert_eq!(fs::read(old.join("notes")).unwrap(), b"original");
 }
 
@@ -41,7 +41,7 @@ fn exchange_replaces_nonempty_previous_app() {
         fs::create_dir(path).unwrap();
         fs::write(path.join("version"), version).unwrap();
     }
-    publish(stage, dir.path(), &[&new]).unwrap();
+    publish(stage, &[(&new, dir.path())]).unwrap();
     assert_eq!(fs::read(old.join("version")).unwrap(), b"new");
     assert!(!new.exists());
 }
@@ -84,7 +84,7 @@ fn native_layers_share_compilers_but_never_previous_imports() {
 fn native_cache_evicts_the_least_recently_used_recipe() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let open = |key: &str| super::super::reuse::core_slot(root, key, 2).unwrap();
+    let open = |key: &str| super::super::reuse::core_slot(root, key, 2).unwrap().0;
     let first = open("first");
     let second = open("second");
     fs::write(first.join("archive"), "kept").unwrap();
@@ -95,11 +95,14 @@ fn native_cache_evicts_the_least_recently_used_recipe() {
     assert_eq!(open("first"), first);
     let third = open("third");
     assert!(third.is_dir());
+    assert!(!second.exists());
     let guard = fs::File::open(&first).unwrap();
     guard.lock().unwrap();
     super::super::reuse::core_slot(root, "third", 1).unwrap();
-    assert!(!second.exists());
     assert_eq!(fs::read(first.join("archive")).unwrap(), b"kept");
+    drop(guard);
+    super::super::reuse::core_slot(root, "third", 1).unwrap();
+    assert!(!first.exists());
 }
 
 #[test]

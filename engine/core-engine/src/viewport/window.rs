@@ -17,17 +17,19 @@ where
         next.font = viewport.font;
         next.safe_area = insets;
         let gap = self.window.layout_env().keyboard_gap;
-        self.resize_placed_at::<true>(next, gap, Some(window))
+        self.resize_placed_at::<true>(next, gap, Some(window), None, false)
     }
 
     fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        if self.window.env.is_some() {
+        // An exactViewport resource can read the edges without any linked inset style.
+        if self.window.env.is_some() || self.window.points.is_some() {
             let mut next = self.viewport_sample();
             next.width = viewport.width;
             next.height = viewport.height;
             next.font = viewport.font;
             next.safe_area = insets;
-            return self.resize_with_sample(next);
+            let gap = self.window.layout_env().keyboard_gap;
+            return self.resize_placed_at::<true>(next, gap, None, None, false);
         }
         self.log.resize_refused = None;
         let mut values = [0; 4];
@@ -68,32 +70,46 @@ impl WindowState {
         &self,
     ) -> (
         exact_core::layout_seam::LayoutEnv,
-        Option<[exact_core_plan::NativeBand; 6]>,
+        Option<alloc::rc::Rc<[exact_core_plan::NativeBand]>>,
+        bool,
     ) {
-        let env = self.layout_env();
-        let Some(frames) = self.env.as_deref().and_then(|e| e.frames) else {
-            return (env, None);
-        };
-        let band =
-            |relation, rect: SegmentRect, insets: Option<[f32; 4]>| exact_core_plan::NativeBand {
-                relation,
-                kinds: 0,
-                available: u32::from(insets.is_some()),
-                frame: [rect.x, rect.y, rect.width, rect.height],
-                insets: insets.unwrap_or_default(),
-            };
-        // The content view is the AppKit window's root. Its own safe area
-        // may differ from the clearance supplied by contentLayoutRect.
-        let s = frames.content_safe;
-        let root = Some([s.top, s.right, s.bottom, s.left]);
-        let bands = [
-            band(0, frames.session, Some(env.safe_area)),
-            band(2, frames.session, Some(env.safe_area)),
-            band(3, frames.content, root),
-            band(4, frames.content, root),
-            band(6, frames.content, env.window_content),
-            band(7, frames.display, env.screen),
-        ];
-        (env, Some(bands))
+        (
+            self.layout_env(),
+            self.env.as_deref().and_then(|e| e.chain.clone()),
+            self.env.as_deref().is_some_and(|e| e.keyboard_reported),
+        )
     }
+}
+
+pub(super) fn band(
+    relation: u32,
+    rect: SegmentRect,
+    insets: Option<[f32; 4]>,
+) -> exact_core_plan::NativeBand {
+    exact_core_plan::NativeBand {
+        relation,
+        kinds: 0,
+        vertical_bar_edge: 0,
+        available: u32::from(insets.is_some()),
+        frame: [rect.x, rect.y, rect.width, rect.height],
+        insets: insets.unwrap_or_default(),
+    }
+}
+
+pub(super) fn appkit_bands(
+    frames: WindowFrames,
+    env: &exact_core::layout_seam::LayoutEnv,
+) -> [exact_core_plan::NativeBand; 6] {
+    // The content view is the AppKit window's root. Its own safe area
+    // may differ from the clearance supplied by contentLayoutRect.
+    let s = frames.content_safe;
+    let root = Some([s.top, s.right, s.bottom, s.left]);
+    [
+        band(0, frames.session, Some(env.safe_area)),
+        band(2, frames.session, Some(env.safe_area)),
+        band(3, frames.content, root),
+        band(4, frames.content, root),
+        band(6, frames.content, env.window_content),
+        band(7, frames.display, env.screen),
+    ]
 }

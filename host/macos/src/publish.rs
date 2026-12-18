@@ -44,41 +44,18 @@ fn shared_root(workspace: &Path, output: &Path) -> Option<PathBuf> {
     (output.starts_with(dev.join("apps")) || source_app).then_some(dev)
 }
 
-// Keep the import path stable for Swift's job keys. Only the compiler stores
-// may survive a change of app. In particular an old module must never satisfy
-// a new import. Hold the lock until the linker has consumed the archives.
 pub(super) fn native_workspace(
     workspace: &Path,
     output: &Path,
     links: &str,
 ) -> Option<(PathBuf, PathBuf, fs::File)> {
-    #[cfg(unix)]
-    {
-        let (_, core, lock) = locked_work(shared_root(workspace, output)?.join("native")).ok()?;
-        let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(4)
-            .max(1);
-        let slot = super::reuse::core_slot(&core.join("cores"), links, slots).ok()?;
-        let guard = fs::File::open(&slot).ok()?;
-        guard.lock().ok()?;
-        drop(lock);
-        let swift = slot.join("imports");
-        let cache = core.join("swift-cache");
-        fs::create_dir_all(&cache).ok()?;
-        if swift.try_exists().ok()? {
-            fs::remove_dir_all(&swift).ok()?;
-        }
-        fs::create_dir(&swift).ok()?;
-        std::os::unix::fs::symlink(cache, swift.join("swift-cache")).ok()?;
-        Some((slot, swift, guard))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (workspace, output, links);
-        None
-    }
+    let work = super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
+    let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(4);
+    super::reuse::core_slot(&work, links, slots).ok()
 }
 
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
@@ -144,15 +121,14 @@ fn install(from: &Path, to: &Path, existed: bool) -> std::io::Result<()> {
     }
 }
 
-/// All artifacts are siblings. On an error, reverse each completed rename
+/// Each pair names a staged artifact and its destination directory. On an error, reverse each completed rename
 /// while the previous generation is still available in the staging directory.
 pub(super) fn publish(
     stage: tempfile::TempDir,
-    dest: &Path,
-    artifacts: &[&Path],
+    artifacts: &[(&Path, &Path)],
 ) -> Result<(), String> {
     let mut paths: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for from in artifacts {
+    for &(from, dest) in artifacts {
         if from.parent() != Some(stage.path()) {
             return Err("release artifact is outside its staging directory".into());
         }

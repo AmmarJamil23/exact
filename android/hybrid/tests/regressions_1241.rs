@@ -250,6 +250,173 @@ component NotFound
     );
 }
 
+fn boot_scroll_listener(source: &str) -> (Session, Mirror) {
+    let plan = contract::compile(source).unwrap().encode();
+    let mut session = Session::boot(
+        &plan,
+        1,
+        exact_engine_api::DEFAULT_VIEWPORT,
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    (session, mirror)
+}
+
+#[cfg(exact_native)]
+#[test]
+fn authored_scroll_positions_reach_the_host_without_a_layout_change() {
+    let source = r#"component App:
+  state y = 0
+  action move:
+    y = (y == 0 ? 160 : 0)
+  view:
+    column width=320 height=640:
+      button "Move" press=move testId="move"
+      scroll width=240 height=160 scrollTop=y testId="port":
+        column width=240 height=480 flex-shrink=0
+      scroll width=200 height=120 scrollLeft=12.5 scrollTop=4 testId="both":
+        view width=600 height=400 flex-shrink=0
+"#;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let port = mirror.by_test_id("port").unwrap();
+    let both = mirror.by_test_id("both").unwrap();
+    let button = mirror.by_test_id("move").unwrap();
+    assert_eq!(mirror.nodes[&port].requested_scroll, [None, Some(0.)]);
+    assert_eq!(mirror.nodes[&both].requested_scroll, [Some(12.5), Some(4.)]);
+    let generation = mirror.nodes[&port].generation;
+    for (at, y) in [(1, 160.), (2, 0.)] {
+        assert!(session.press(
+            mirror.revision,
+            button,
+            mirror.nodes[&button].generation,
+            at
+        ));
+        let frame = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(!frame.whole);
+        assert_eq!(mirror.nodes[&port].generation, generation);
+        assert_eq!(mirror.nodes[&port].requested_scroll, [None, Some(y)]);
+    }
+}
+
+#[test]
+fn scroll_listeners_use_the_engine_axis_even_with_overflow_in_both_directions() {
+    let source = r#"component App:
+  state reading = "unreported"
+  action report(left: number, top: number):
+    reading = `${left},${top}`
+  view:
+    column width=320 height=640:
+      text reading testId="reading"
+      scroll width=240 height=120 overflow-x="auto" overflow-y="hidden" scroll=report testId="rail":
+        row width=720 height=600 flex-shrink=0:
+          text "Across"
+      scroll display="flex" flex-direction="row" width=240 height=120 overflow-x="hidden" overflow-y="auto" scroll=report testId="column":
+        column width=720 height=600 flex-shrink=0:
+          text "Down"
+      scroll width=240 height=120 overflow-x="auto" overflow-y="hidden" testId="quiet":
+        row width=720 height=120 flex-shrink=0:
+          text "Quiet"
+"#;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let rail = mirror.by_test_id("rail").unwrap();
+    let column = mirror.by_test_id("column").unwrap();
+    let quiet = mirror.by_test_id("quiet").unwrap();
+    assert!(mirror.nodes[&rail].reports_scroll_x && !mirror.nodes[&rail].inert);
+    assert!(!mirror.nodes[&column].reports_scroll_x);
+    assert!(!mirror.nodes[&quiet].reports_scroll_x);
+    assert_eq!(session.quiet_interval(rail), None);
+    assert_eq!(
+        session.quiet_interval(quiet),
+        Some((f32::NEG_INFINITY, f32::INFINITY))
+    );
+    for (node, offset, expected) in [
+        (rail, 480., "480,0"),
+        (rail, 0., "0,0"),
+        (column, 64., "0,64"),
+    ] {
+        assert!(session.scroll(node, offset, 1));
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(
+            mirror.nodes[&mirror.by_test_id("reading").unwrap()].text,
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_measured_list_reports_vertical_travel_past_wide_rows() {
+    let source = r#"component App:
+  state reading = "unreported"
+  action report(left: number, top: number):
+    reading = `${left},${top}`
+  view:
+    column width=320 height=640:
+      text reading testId="reading"
+      list id="items" virtualized=true listStyle="none" estimated-item-height=40 width=240 height=120 scroll=report testId="list":
+        for i in range(80) key=i:
+          column width="100%" height=40:
+            view width=720 height=40 flex-shrink=0
+"#;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let list = mirror.by_test_id("list").unwrap();
+    assert!(mirror.nodes[&list].content_width > mirror.nodes[&list].frame[2]);
+    assert!(!mirror.nodes[&list].reports_scroll_x);
+    assert_eq!(session.quiet_interval(list), None);
+    assert!(session.scroll(list, 400., 1));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(
+        mirror.nodes[&mirror.by_test_id("reading").unwrap()].text,
+        "0,400"
+    );
+    assert!(!mirror.nodes[&list].reports_scroll_x);
+}
+
+#[test]
+fn a_mounted_scroll_report_follows_an_axis_change() {
+    let source = r#"component App:
+  state across = true
+  state reading = "unreported"
+  action toggle:
+    across = !across
+  action report(left: number, top: number):
+    reading = `${left},${top}`
+  view:
+    column width=320 height=640:
+      button "Toggle" press=toggle testId="toggle"
+      text (across ? "Horizontal" : "Vertical")
+      text reading testId="reading"
+      scroll display="flex" flex-direction=(across ? "row" : "column") width=240 height=120 overflow-x="auto" overflow-y="auto" scroll=report testId="port":
+        view width=720 height=600 flex-shrink=0
+"#;
+    let (mut session, mut mirror) = boot_scroll_listener(source);
+    let port = mirror.by_test_id("port").unwrap();
+    let generation = mirror.nodes[&port].generation;
+    assert!(mirror.nodes[&port].reports_scroll_x);
+    for (at, across, offset, expected) in [(1, false, 64., "0,64"), (3, true, 240., "240,0")] {
+        let button = mirror.by_test_id("toggle").unwrap();
+        assert!(session.press(
+            mirror.revision,
+            button,
+            mirror.nodes[&button].generation,
+            at
+        ));
+        let frame = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(!frame.whole);
+        assert!(frame.masks.contains_key(&port));
+        assert_eq!(mirror.nodes[&port].generation, generation);
+        assert_eq!(mirror.nodes[&port].reports_scroll_x, across);
+        assert!(session.scroll(port, offset, at + 1));
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(
+            mirror.nodes[&mirror.by_test_id("reading").unwrap()].text,
+            expected
+        );
+    }
+}
+
 #[test]
 fn horizontal_scroll_container_emits_content_width_exceeding_viewport_and_refuses_seed() {
     let src = r#"

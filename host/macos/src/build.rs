@@ -139,15 +139,10 @@ fn compile_clock(
             .map_err(|e| format!("compile macOS Clock.c: {e:?}"))?
     } else {
         let path = work_dir.join("Clock.o");
-        let clang_status = Command::new("xcrun")
-            .args(&clock)
-            .arg("-o")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("invoke xcrun clang: {e}"))?;
-        if !clang_status.success() {
-            return Err(format!("compiling Clock.c failed with {clang_status}"));
-        }
+        package::checked(
+            Command::new("xcrun").args(&clock).arg("-o").arg(&path),
+            "compiling Clock.c failed",
+        )?;
         path
     };
 
@@ -235,6 +230,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     for (enabled, path) in [
         (s.native_views, "apple/native-views/NativeViewHost.swift"),
         (s.worker_engine, "apple/worker/CoreTextMeasure.swift"),
+        (s.tier2, "apple/selection/GlyphLayout.swift"),
         (
             s.webview,
             "modules/packages/webview/swift/ExactWebView.swift",
@@ -412,14 +408,9 @@ pub fn build_artifacts(
         crate::reader::documents(&compiled.plan, &app_dir, compiled.origin_envelope.is_some())
             .map_err(BuildError::Admission)?;
     build_compiled(
-        &app_dir, config, options, compiled, release, None, documents,
+        &app_dir, config, options, compiled, release, None, documents, None,
     )
     .map_err(BuildError::Tool)
-}
-
-struct Development<'a> {
-    generation: Option<u64>,
-    report: &'a mut serde_json::Value,
 }
 
 fn build_compiled(
@@ -434,8 +425,9 @@ fn build_compiled(
         resources,
     }: PresentedApp,
     release: &ReleaseOptions<'_>,
-    dev: Option<Development<'_>>,
+    generation: Option<u64>,
     documents: Vec<(usize, String)>,
+    mut decision: Option<(&Path, serde_json::Value)>,
 ) -> Result<(MacosProduct, Option<MacosPackage>), String> {
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
     let plan_digest = sha256_hex(origin_envelope.as_deref().unwrap_or(&plan_bytes));
@@ -493,8 +485,6 @@ fn build_compiled(
     resources.check_output(&out_dir)?;
     // Keep build caches outside the disposable generation.
     let work_dir = compiler_work_dir(&out_dir)?;
-    let cache_output = out_dir.clone();
-    let generation = dev.as_ref().and_then(|d| d.generation);
     if let Some(id) = generation {
         out_dir = out_dir.join(format!("app-gen-{id}"));
         fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
@@ -561,7 +551,7 @@ fn build_compiled(
         local_dev && !config.store && launch_sources.is_empty() && packages.can_reuse_host();
     let share = local_dev
         && !use_pack
-        && dev.is_some()
+        && decision.is_some()
         && packages.shares_compiler_work()
         && (reuse_host || ((config.store || !launch_sources.is_empty()) && !packages.selected()));
 
@@ -609,7 +599,9 @@ fn build_compiled(
             }
         })?;
         if share {
-            layers = publish::native_workspace(&root(), &cache_output, &links_source);
+            layers = decision
+                .as_ref()
+                .and_then(|(output, _)| publish::native_workspace(&root(), output, &links_source));
         }
         let archive = if let Some((core, _, _)) = &layers {
             if let Some(package) = &mut selected.archive_plan.mac_store_package {
@@ -636,8 +628,8 @@ fn build_compiled(
         .as_ref()
         .map_or(&local_work, |(_, swift, _)| swift)
         .clone();
-    if let Some(dev) = dev {
-        dev.report["native_cache"] = match &layers {
+    if let Some((_, report)) = &mut decision {
+        report["native_cache"] = match &layers {
             Some((core, _, _)) => serde_json::json!({
                 "scope": "shared", "core_slot": core.file_name().and_then(|s| s.to_str()),
             }),
@@ -1023,17 +1015,23 @@ fn build_compiled(
             )
         })
         .transpose()?;
-    let mut artifacts = vec![product.bundle.as_path()];
+    let dest = out_dir.as_path();
+    let mut artifacts = vec![(product.bundle.as_path(), dest)];
     if let Some(zip) = &product.dsym_archive {
-        artifacts.push(zip);
+        artifacts.push((zip, dest));
     }
     if let Some(pkg) = &image {
-        artifacts.push(&pkg.dmg);
+        artifacts.push((&pkg.dmg, dest));
     }
     if release.export_host_pack {
-        artifacts.push(&pack_dir);
+        artifacts.push((&pack_dir, dest));
     }
-    publish::publish(stage, &out_dir, &artifacts)?;
+    let record;
+    if let Some((cache, report)) = decision {
+        record = compatibility::record(stage_root, report, "dedicated", &product.plan_digest)?;
+        artifacts.push((&record, cache));
+    }
+    publish::publish(stage, &artifacts)?;
     product.bundle = out_dir.join(format!("{exec_name}.app"));
     product.executable = product.bundle.join("Contents/MacOS").join(exec_name);
     product.dsym_archive = product
@@ -1075,6 +1073,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
         hash.update([0]);
     }
     crate::links::hash_shared_images(&mut hash);
+    hash.update(crate::links_desktop::PICKER_VALUE);
     let apple = root().join("apple");
     for source in [
         "swift/Clock.c",
@@ -1157,13 +1156,10 @@ pub fn build_dev_generation_observing(
             &options,
             compiled,
             &ReleaseOptions::default(),
-            Some(Development {
-                generation,
-                report: &mut report,
-            }),
+            generation,
             documents,
+            Some((cache_dir, report)),
         )?;
-        compatibility::record(cache_dir, report, "dedicated", &product.plan_digest)?;
         return Ok(product);
     }
 
@@ -1250,6 +1246,8 @@ pub fn build_dev_generation_observing(
         report["validation"] = "full".into();
         let (archive, manifest) = std::thread::scope(|scope| {
             let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
+            #[cfg(target_os = "macos")]
+            compatibility::prepare_archive(&work_dir, &ws)?;
             let archive = build_target_dynamic_core_archive(
                 &work_dir,
                 macos_target_triple(),
@@ -1313,7 +1311,7 @@ pub fn build_dev_generation_observing(
             run_swift(&args, &work_dir).map_err(|e| format!("compile macOS dev host: {e:?}"))?;
 
             compatibility::seal(&staged, &stage_exec, &manifest)?;
-            publish::publish(stage, &templates, &[&staged])?;
+            publish::publish(stage, &[(&staged, &templates)])?;
         }
         if let Some((key, _)) = snapshot(&host_key) {
             let _ = fs::write(current.join(".validated"), key);
@@ -1326,18 +1324,23 @@ pub fn build_dev_generation_observing(
         Some(result) if mismatch.is_none() => result?,
         _ => prepare()?,
     };
-    drop(lock);
-    publish::publish(stage, cache_dir, &[&candidate_bundle])?;
-
-    let host_exec = target_bundle.join("Contents/MacOS/ExactDevHost");
-    let executable_bytes = fs::metadata(&host_exec).map_err(|e| e.to_string())?.len();
-    let bundle_bytes = directory_bytes(&target_bundle).map_err(|e| e.to_string())?;
+    let executable = "Contents/MacOS/ExactDevHost";
+    let executable_bytes = fs::metadata(candidate_bundle.join(executable))
+        .map_err(|e| e.to_string())?
+        .len();
+    let bundle_bytes = directory_bytes(&candidate_bundle).map_err(|e| e.to_string())?;
     let action = if mismatch.is_none() {
         "reused"
     } else {
         "rebuilt"
     };
-    compatibility::record(cache_dir, report, action, &plan_digest)?;
+    let record = compatibility::record(stage.path(), report, action, &plan_digest)?;
+    publish::publish(
+        stage,
+        &[(&candidate_bundle, cache_dir), (&record, cache_dir)],
+    )?;
+    drop(lock);
+    let host_exec = target_bundle.join(executable);
     Ok(MacosProduct {
         bundle: target_bundle,
         executable: host_exec,

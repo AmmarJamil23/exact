@@ -23,16 +23,17 @@ internal class PlanTextMeasurer(density: Float, fonts: ExactFontRegistry?, shape
         lineHeight: Float,
         tabularNums: Boolean,
         maxWidth: Float,
+        maxLines: Int,
         out: FloatArray,
         runs: ByteArray?,
     ) {
         if (runs == null || text.isEmpty()) {
-            measure(text, fontSize, fontWeight, fontFamily, italic, lineHeight, tabularNums, maxWidth, out)
+            measure(text, fontSize, fontWeight, fontFamily, italic, lineHeight, tabularNums, maxWidth, maxLines, out)
             return
         }
         val paint = paintFor(fontSize, fontWeight, fontFamily, italic, tabularNums)
         val width = if (maxWidth.isFinite()) ceil(maxWidth * density).toInt() else Int.MAX_VALUE
-        measureLines(styledText(text, runs), paint, width, lineHeight, out)
+        measureLines(styledText(text, runs), paint, width, lineHeight, maxLines, out)
     }
 
     private fun styledText(text: String, runs: ByteArray): SpannableString {
@@ -90,7 +91,7 @@ internal fun CanvasPrimitives.drawParagraph(canvas: Canvas, scene: SceneState, n
                 run.fontSize, run.fontWeight, run.fontFamily, run.italic, run.tabularNums,
                 if (run.textColor != 0) run.textColor else color,
             )
-            text.append(run.text, InlineStyle(paint, (run.textFlags shr 2) and 3), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.append(node.layoutText(run.text), InlineStyle(paint, (run.textFlags shr 2) and 3), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         text
     }.draw(canvas)
