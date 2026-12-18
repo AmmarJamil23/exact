@@ -96,29 +96,22 @@ impl LineHeights {
     /// Collect authored line heights and report whether the list is exhaustive.
     /// A restored setting can still read its initializer and the plan's literal writes.
     pub fn known(p: &Plan, b: &BindingsRow) -> (Vec<Value>, bool) {
-        let mut values = Vec::new();
-        let closed = Self::collect(p, b, |v, _| values.push(v));
-        (values, closed)
+        Self::collect(p, b, |v, _| v)
     }
 
     // A slot initializer can reach the first mount. Writes to an open slot
     // are checked when the action publishes and may roll back independently.
-    fn collect(p: &Plan, b: &BindingsRow, mut add: impl FnMut(Value, bool)) -> bool {
-        crate::code::known_values::<{ crate::GUARD_CALLS }, true>(
-            p,
-            b,
-            false,
-            false,
-            |v, initial| {
-                add(v, initial);
-                Some(())
-            },
-        )
-        .is_some()
-            || crate::fixed_template(p, b).is_some_and(|v| {
-                add(v, true);
-                true
-            })
+    fn collect<T>(p: &Plan, b: &BindingsRow, map: impl Fn(Value, bool) -> T) -> (Vec<T>, bool) {
+        let mut values = Vec::new();
+        let mut add = |v, initial| {
+            values.push(map(v, initial));
+            Some(())
+        };
+        let closed =
+            crate::code::known_values::<{ crate::GUARD_CALLS }, true>(p, b, false, false, &mut add)
+                .or_else(|| add(crate::fixed_template(p, b)?, true))
+                .is_some();
+        (values, closed)
     }
     pub fn needs_theme(p: &Plan) -> bool {
         p.theme.iter().any(|row| matches!(row.kind, 1 | 2))
@@ -225,8 +218,7 @@ impl StyleUnit {
         mounted: bool,
     ) -> Option<Binding> {
         let parse = self.reader(column);
-        let mut known = Vec::new();
-        let closed = LineHeights::collect(p, b, |v, initial| known.push((v, initial)));
+        let (known, closed) = LineHeights::collect(p, b, |v, initial| (v, initial));
         let mut forms = Alternatives::default();
         for (v, initial) in known {
             let d = parse(p, b, &v)?;
