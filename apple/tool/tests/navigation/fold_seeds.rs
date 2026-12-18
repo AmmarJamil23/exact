@@ -1,6 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const STRIPS: &str = concat!(
+    include_str!("../../../swift/ScrollPositionAxes.swift"),
+    include_str!("../../../swift/ScrollPosition.swift"),
+    include_str!("../ScrollPositionScene.swift"),
+    include_str!("InsetStrips.swift"),
+);
+
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
 ) -> [(PathBuf, &'static str, bool); 34] {

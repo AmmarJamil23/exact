@@ -679,9 +679,31 @@ extension FoldHostProbeMain {
         list.contentOffset.y == start, "the returning list lost \(start) at \(list.contentOffset.y)"
       )
     }
-    list.contentOffset.y = 69
+    let requests = Snapshot()
+    func publish(_ left: Float, _ top: Float, node: UInt32 = 11) {
+      let snapshot = node == 11 ? requests : Snapshot()
+      let row = ExactSceneScrollPosition(node: node, axes: 3, left: left, top: top)
+      let writes = ScrollPositionWrites(Revision(scroll_positions: [row]), snapshot)
+      snapshot.position = row
+      writes.apply(to: host)
+    }
+    publish(0, 69)
     resize(280, 564, 550)
     check(list.contentOffset.y == 0, "a short inspector scrolled beyond its contents")
+    host.views[12] = UIScrollView()
+    publish(0, 0, node: 12)
+    host.views[12] = nil
+    publish(14, 69)
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "an unrelated request lost the inspector row")
+    resize(280, 564, 550)
+    publish(14, 0)
+    resize(374, 565, 673)
+    check(
+      list.contentOffset.y == 0,
+      "restored the inspector over an explicit reset at \(list.contentOffset.y)")
+    list.contentOffset.y = 69
+    resize(280, 564, 550)
     resize(374, 565, 673)
     check(list.contentOffset.y == 69, "a fitting inspector lost the reader")
     resize(300, 564, 550)

@@ -19,7 +19,7 @@ fn properties<'a>(
 }
 
 fn literal_word<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
-    exact_core_plan::direct(p.code(b.expr), Opcode::Str).map(|s| p.str(exact_plan::StrId(s)))
+    exact_core_plan::direct(&p.code_at(b.expr), Opcode::Str).map(|s| p.str(exact_plan::StrId(s)))
 }
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
@@ -626,7 +626,7 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
 /// The only member of a constant gesture dataset. Conditional values and
 /// additional properties require a host that can rebind the whole program.
 pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
-    let mut ops = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0);
+    let mut ops = exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0);
     let key = ops.next()?.ok()?;
     let value = ops.next()?.ok()?;
     let build = ops.next()?.ok()?;

@@ -1035,19 +1035,20 @@ impl Turn<'_> {
         property: StylePropId,
         value: Option<StyleOperand>,
     ) -> Result<(), CoreFault> {
-        let collecting = self.style_run.is_some_and(|(target, _)| target == id);
+        let run = self.style_run.filter(|(target, _, _)| *target == id);
         let change = self.stage(|s| {
             let row = s.layout.edit(id, &mut s.scratch.journal)?;
             let pixel =
                 |operand| matches!(operand, Some(StyleOperand::Value(StyleValue::Length(_))));
-            let offset = collecting
+            let offset = run.is_some()
                 && matches!(
                     property,
                     StylePropId::TOP | StylePropId::RIGHT | StylePropId::BOTTOM | StylePropId::LEFT
                 )
                 && pixel(value)
                 && pixel(row.inline.get(property));
-            Ok(if !row.inline.set(property, value)? {
+            let initial = run.map_or(1, |(_, _, n)| n);
+            Ok(if !row.inline.set(property, value, initial)? {
                 InlineChanges::Clean
             } else if offset {
                 InlineChanges::Offsets(1 << (property.0 - StylePropId::TOP.0))
@@ -1058,7 +1059,7 @@ impl Turn<'_> {
         if matches!(change, InlineChanges::Clean) {
             return Ok(());
         }
-        if let Some((target, changes)) = &mut self.style_run {
+        if let Some((target, changes, _)) = &mut self.style_run {
             if *target == id {
                 *changes = changes.merge(change);
                 return Ok(());
@@ -1094,11 +1095,14 @@ impl Turn<'_> {
         &mut self,
         id: SlotId,
         peer: Option<SlotId>,
+        declarations: usize,
         publish: impl FnOnce(&mut Self) -> Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
-        let previous = self.style_run.replace((id, InlineChanges::Clean));
+        // Several bindings may write one property. Bound unused room even on a long run.
+        let initial = declarations.clamp(1, 16) as u8;
+        let previous = self.style_run.replace((id, InlineChanges::Clean, initial));
         let result = publish(self);
-        let changes = self.style_run.map(|(_, changes)| changes);
+        let changes = self.style_run.map(|(_, changes, _)| changes);
         self.style_run = previous;
         self.guarded(|_| result)?;
         match changes {

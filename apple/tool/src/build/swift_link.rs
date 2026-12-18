@@ -16,7 +16,7 @@ impl swift_hooks::SwiftHooks {
             out.push_str(
                 "struct ScrollPositionWrites {
   @inline(__always) init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
-  @inline(__always) func apply(to views: [UInt32: UIView]) {}
+  @inline(__always) func apply(to host: SessionView) {}
 }
 ",
             );
@@ -853,6 +853,7 @@ fn link_and_finalize(
                 &catalogue,
                 piece,
                 (ctx.probe.is_some(), origin, ctx.clock),
+                ctx.delivery_json.is_some(),
             )?;
             origin_product::link(&mut args, (ctx.bundle, ctx.identifier, simulator), origin)?;
             archive
