@@ -46,7 +46,13 @@ impl Cache {
     }
 
     fn lock(&self, name: &str) -> io::Result<File> {
-        fs::create_dir_all(&self.root)?;
+        let mut dir = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dir.mode(0o700);
+        }
+        dir.recursive(true).create(&self.root)?;
         let lock = File::options()
             .create(true)
             .append(true)

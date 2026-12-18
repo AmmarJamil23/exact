@@ -9,7 +9,6 @@ description = "Native macOS AppKit host and .app bundle builder over CoreEngine 
 publish = false
 
 [dependencies]
-exact-native-cache = { path = "../../js/native-cache" }
 exact-pkg-webview = { path = "../../modules/packages/webview" }
 contract = { path = "../../contract/cli", default-features = false }
 contract-types = { path = "../../contract/types" }

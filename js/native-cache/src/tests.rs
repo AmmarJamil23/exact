@@ -71,3 +71,13 @@ fn concurrent_builders_share_one_successful_result() {
     });
     assert_eq!(calls.into_inner(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn new_product_directory_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("v1");
+    Cache::new(root.clone(), 128).inspect("stats").unwrap();
+    assert_eq!(fs::metadata(root).unwrap().permissions().mode() & 0o077, 0);
+}

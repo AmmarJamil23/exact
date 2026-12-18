@@ -2663,7 +2663,6 @@ dependencies = [
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-js-ts-build",
- "exact-native-cache",
  "exact-origin-start",
  "exact-pkg-webview",
  "exact-plan",

@@ -3,6 +3,38 @@ use crate::{run, run_swift, strings, swift_module_cache, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Lock a Core target through linking. Swift resolves imports anew at the
+/// same path for each app. Only its job cache survives a change of app.
+#[cfg(unix)]
+pub fn core_slot(
+    work: &Path,
+    links: &str,
+    slots: usize,
+) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
+    use sha2::Digest;
+    use std::os::unix::fs::symlink;
+    let (slot, guard) = exact_native_cache::workspace_with_index(
+        &work.join("cores"),
+        sha2::Sha256::digest(links).into(),
+        slots,
+        fs::File::open(work)?,
+    )?;
+    let imports = slot.join("imports");
+    let cache = work.join("swift-cache");
+    fs::create_dir_all(&cache)?;
+    if imports.try_exists()? {
+        fs::remove_dir_all(&imports)?;
+    }
+    fs::create_dir(&imports)?;
+    symlink(cache, imports.join("swift-cache"))?;
+    Ok((slot, imports, guard))
+}
+
+#[cfg(not(unix))]
+pub fn core_slot(_: &Path, _: &str, _: usize) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
     let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
     Ok(swift_cache_options(out, &help))

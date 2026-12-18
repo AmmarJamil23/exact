@@ -81,6 +81,7 @@ fn evict(root: &Path, active: &Path, slots: usize) -> io::Result<()> {
     for (_, dir) in cold.into_iter().take(excess) {
         let guard = lease(&dir)?;
         if guard.try_lock().is_ok() {
+            #[cfg(not(unix))]
             drop(guard);
             fs::remove_dir_all(dir)?;
         }

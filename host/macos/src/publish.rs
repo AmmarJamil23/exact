@@ -49,39 +49,13 @@ pub(super) fn native_workspace(
     output: &Path,
     links: &str,
 ) -> Option<(PathBuf, PathBuf, fs::File)> {
-    #[cfg(unix)]
-    {
-        let core =
-            super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
-        let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|&count| count > 0)
-            .unwrap_or(4);
-        use sha2::Digest;
-        let key = sha2::Sha256::digest(links.as_bytes()).into();
-        let (slot, guard) = exact_native_cache::workspace_with_index(
-            &core.join("cores"),
-            key,
-            slots,
-            fs::File::open(&core).ok()?,
-        )
-        .ok()?;
-        let swift = slot.join("imports");
-        let cache = core.join("swift-cache");
-        fs::create_dir_all(&cache).ok()?;
-        if swift.try_exists().ok()? {
-            fs::remove_dir_all(&swift).ok()?;
-        }
-        fs::create_dir(&swift).ok()?;
-        std::os::unix::fs::symlink(cache, swift.join("swift-cache")).ok()?;
-        Some((slot, swift, guard))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (workspace, output, links);
-        None
-    }
+    let work = super::compiler_work_dir(&shared_root(workspace, output)?.join("native")).ok()?;
+    let slots = std::env::var("EXACT_MACOS_CORE_SLOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(4);
+    super::reuse::core_slot(&work, links, slots).ok()
 }
 
 pub(super) fn directory_bytes(path: &Path) -> std::io::Result<u64> {
