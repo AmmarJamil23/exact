@@ -273,29 +273,35 @@ fn role_fallbacks_use_the_product_image_catalogue() {
 
 #[test]
 fn role_and_href_choices_respect_a_shared_condition() {
-    for (guard, yes, no, link) in [
-        ("active", "button", "", false),
-        ("active", "", "button", true),
-        ("active", "button", "link", true),
-        ("separate", "button", "", true),
+    for (href_guard, guard, yes, no, link) in [
+        ("active", "active", "button", "", false),
+        ("active", "active", "", "button", true),
+        ("active", "active", "button", "link", true),
+        ("active", "separate", "button", "", true),
+        ("enabled", "enabled", "button", "", false),
+        ("enabled", "enabled", "", "button", true),
+        ("enabled", "other", "button", "", true),
+        ("active", "other", "button", "", true),
     ] {
         for (url, role) in [
             (
-                r#"(active ? "https://example.com" : "")"#,
+                format!(r#"({href_guard} ? "https://example.com" : "")"#),
                 format!(r#"({guard} ? "{yes}" : "{no}")"#),
             ),
             (
-                r#"(active ? "https://example.com" : "")"#,
+                format!(r#"({href_guard} ? "https://example.com" : "")"#),
                 "displayRole".into(),
             ),
-            ("address", "displayRole".into()),
+            ("address".into(), "displayRole".into()),
         ] {
             let plan = contract::compile(&format!(
                 r#"component App
   state active = true
   state separate = false
+  derive other = separate
+  derive enabled = active
   derive displayRole = {guard} ? "{yes}" : "{no}"
-  derive address = active ? "https://example.com" : ""
+  derive address = {href_guard} ? "https://example.com" : ""
   view
     link href={url} role={role} testId="target"
       text "Details"
@@ -306,10 +312,13 @@ fn role_and_href_choices_respect_a_shared_condition() {
             assert_eq!(
                 exact_core_link::plan_uses_link_role(&plan),
                 link,
-                "{guard} {yes} {no} {url} {role}"
+                "{href_guard} {guard} {yes} {no} {url} {role}"
             );
             #[cfg(all(exact_native, exact_hrefs))]
-            check_role(&plan.encode(), guard == "separate" || yes.is_empty());
+            check_role(
+                &plan.encode(),
+                matches!(guard, "separate" | "other") || yes.is_empty(),
+            );
         }
     }
 }

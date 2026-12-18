@@ -826,7 +826,7 @@ mod scalar {
         TypesId,
     };
 
-    fn input_type<const COMPONENTS: bool>(
+    pub(super) fn input_type<const COMPONENTS: bool>(
         p: &Plan,
         arm: Option<ArmsId>,
         op: Op,
@@ -1217,15 +1217,15 @@ pub(crate) fn offset_values(
     .is_some()
 }
 
-/// Paired literal outcomes for bindings on one node that test the same Boolean slot.
-/// A settled derive can expose the same test. Independent conditions stay separate.
+/// Pair literal outcomes only when both bindings on the node test the same
+/// Boolean slot or settled derive. Slots and derives have separate id spaces.
 pub fn paired_string_choices<'a>(
     p: &'a exact_plan::Plan,
     left: &exact_plan::BindingsRow,
     right: &exact_plan::BindingsRow,
 ) -> Option<[(&'a str, &'a str); 2]> {
-    let (left, a) = tested_strings(p, left)?;
-    let (right, b) = tested_strings(p, right)?;
+    let (left, a) = tested_strings::<true>(p, left)?;
+    let (right, b) = tested_strings::<true>(p, right)?;
     if left? != right? {
         return None;
     }
@@ -1238,12 +1238,15 @@ pub(crate) fn string_choice<'a>(
     p: &'a exact_plan::Plan,
     b: &exact_plan::BindingsRow,
 ) -> Option<[(u32, &'a str); 2]> {
-    Some(tested_strings(p, b)?.1)
+    Some(tested_strings::<false>(p, b)?.1)
 }
 
 // Only a direct Boolean test identifies the guard. Two comparisons of the
 // same string slot can select different arms.
-fn tested_strings<'a>(p: &'a Plan, b: &BindingsRow) -> Option<(Option<u64>, [(u32, &'a str); 2])> {
+fn tested_strings<'a, const PAIR: bool>(
+    p: &'a Plan,
+    b: &BindingsRow,
+) -> Option<(Option<(Opcode, u64)>, [(u32, &'a str); 2])> {
     let (expr, ty) = match crate::direct(p.code(b.expr), Opcode::LoadDerive) {
         // A component argument can replace the body of an at-read derive.
         Some(id) => {
@@ -1259,23 +1262,30 @@ fn tested_strings<'a>(p: &'a Plan, b: &BindingsRow) -> Option<(Option<u64>, [(u3
         return None;
     };
     // A branch inside the guard could bypass these arms with a component prop.
-    let (slot, kind) = match guard {
-        [(_, Opcode::LoadSlot, slot)] => (slot, exact_plan::TypeKind::Bool),
-        [(_, Opcode::LoadSlot, slot), (_, Opcode::Str, _), (_, Opcode::Eq | Opcode::Ne, _)]
-        | [(_, Opcode::Str, _), (_, Opcode::LoadSlot, slot), (_, Opcode::Eq | Opcode::Ne, _)] => {
-            (slot, exact_plan::TypeKind::String)
+    use exact_plan::TypeKind::{Bool, String};
+    let (op, id, kind) = match guard {
+        [(_, Opcode::LoadDerive, id)] if PAIR => (Opcode::LoadDerive, *id, Bool),
+        [(_, Opcode::LoadSlot, id)] => (Opcode::LoadSlot, *id, Bool),
+        [(_, Opcode::LoadSlot, id), (_, Opcode::Str, _), (_, Opcode::Eq | Opcode::Ne, _)]
+        | [(_, Opcode::Str, _), (_, Opcode::LoadSlot, id), (_, Opcode::Eq | Opcode::Ne, _)] => {
+            (Opcode::LoadSlot, *id, String)
         }
         _ => return None,
     };
-    let flag = (kind == exact_plan::TypeKind::Bool).then_some(*slot);
-    let slot = p.slots.get(*slot as usize)?;
-    // Settled derives run before late initialization and outside component instances.
-    if ty.is_some() && (slot.late || slot.owner.is_some()) {
+    let input = if op == Opcode::LoadDerive {
+        scalar::input_type::<false>(p, None, op, id.try_into().ok()?)?
+    } else {
+        let slot = p.slots.get(id as usize)?;
+        // Settled derives run before late initialization and outside component instances.
+        if ty.is_some() && (slot.late || slot.owner.is_some()) {
+            return None;
+        }
+        slot.ty
+    };
+    if target != no || *end != ret || p.type_(input).kind != kind {
         return None;
     }
-    if target != no || *end != ret || p.type_(slot.ty).kind != kind {
-        return None;
-    }
+    let flag = (kind == Bool).then_some((op, id));
     let literal = |pc: u64, id: u64| {
         let word = p.str(StrId(id as u32));
         if ty.is_some_and(|ty| !exact_plan::Value::str(word).conforms(p, ty)) {
