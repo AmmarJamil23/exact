@@ -71,7 +71,71 @@ protocol MacAccessibilityLeaf: AnyObject {
   var axHidden: Bool { get set }
 }
 
+// Matched rows keep their hierarchy. Only detached leaves reach these stacks.
+@MainActor struct MacRetiredViews {
+  private static let limit = 128
+  private static let defaultBorder = CALayer().borderColor
+  fileprivate var boxes: [SceneBoxView] = []
+  fileprivate var labels: [SceneTextView] = []
+  fileprivate var glyphs: [NSView] = []
+
+  var isEmpty: Bool { boxes.isEmpty && labels.isEmpty && glyphs.isEmpty }
+
+  mutating func save(_ view: NSView) {
+    func prepare() -> Bool {
+      guard view.superview == nil, view.subviews.isEmpty, view.constraints.isEmpty,
+        view.gestureRecognizers.isEmpty, view.menu == nil,
+        !view.isRotatedOrScaledFromBase, view.nextKeyView == nil, let layer = view.layer
+      else { return false }
+      // AppKit installs a tracking area for a tooltip. Anything left has another owner.
+      if view.toolTip != nil { view.toolTip = nil }
+      if view.accessibilityHelp() != nil { view.setAccessibilityHelp(nil) }
+      guard view.trackingAreas.isEmpty else { return false }
+      if view.focusRingType != .default { view.focusRingType = .default }
+      if view.isAccessibilityHidden() { view.setAccessibilityHidden(false) }
+      if view.alphaValue != 1 { view.alphaValue = 1 }
+      if view.isHidden { view.isHidden = false }
+      if view.bounds.origin != .zero { view.setBoundsOrigin(.zero) }
+      view.frame = .zero
+      layer.removeAllAnimations()
+      if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
+      layer.contents = nil
+      layer.backgroundColor = nil
+      layer.borderWidth = 0
+      layer.borderColor = Self.defaultBorder
+      layer.cornerRadius = 0
+      layer.cornerCurve = .circular
+      layer.opacity = 1
+      layer.zPosition = 0
+      layer.shadowOpacity = 0
+      layer.shadowPath = nil
+      layer.mask = nil
+      layer.masksToBounds = false
+      return true
+    }
+    if let box = view as? SceneBoxView {
+      guard type(of: box) == SceneBoxView.self, boxes.count < Self.limit,
+        !box.translatesAutoresizingMaskIntoConstraints, !box.headerFace.pinned,
+        !box.isFocusableNode, prepare()
+      else { return }
+      box.resetForRecycle(newId: 0)
+      if box.accessibilityValue() != nil { box.setAccessibilityValue(nil) }
+      if box.layer?.sublayers == nil { boxes.append(box) }
+    } else if let label = view as? SceneTextView, labels.count < Self.limit, prepare() {
+      label.resetForRecycle()
+      if label.layer?.sublayers == nil { labels.append(label) }
+    } else if isMacGlyphTextView(view), glyphs.count < Self.limit, prepare() {
+      resetRecycledMacGlyphText(view, nil, 0)
+      if view.layer?.sublayers == nil { glyphs.append(view) }
+    }
+  }
+}
+
 extension SessionView {
+  var rowRecycleAllowed: Bool {
+    !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
+  }
+
   // Only inherited input and accessibility changed. Leave the content and frame alone.
   private func applyInheritedState(_ id: UInt32, _ snapshot: Snapshot) -> Bool {
     guard let view = views[id], !macHeaderCovered(snapshot, id) else { return false }
@@ -193,11 +257,13 @@ extension SessionView {
     revisitAppScrollOrder(self, &dirtyParentViews)
     let detachedRecycled = detachAppRecycledViews(self, recyclePlan)
     let retiring = whole ? views.keys.filter { snapshot.node($0) == nil } : removed
+    let recycle = (!retiring.isEmpty || !retiredViews.isEmpty) && rowRecycleAllowed
+    if !recycle && !retiredViews.isEmpty { retiredViews = MacRetiredViews() }
     for id in retiring {
       if hoveredNode == id { hoveredNode = nil }
       if fieldFocus?.node == id { fieldFocus = nil }
       retireAppBoxShadow(self, id)
-      retireView(id)
+      retireView(id, recycle: recycle)
     }
     adoptAppRecycledViews(self, detachedRecycled)
 
@@ -411,14 +477,17 @@ extension SessionView {
     }
   }
 
-  private func retireView(_ id: UInt32, detach: Bool = true) {
+  private func retireView(_ id: UInt32, detach: Bool = true, recycle: Bool = false) {
     MacImageResults.reset(self, id: id)
     displayNoneHidden.remove(id)
     guard let view = views.removeValue(forKey: id) else { return }
     fieldMaterials.remove(id)
     retireMacNativeView(view)
     retireMacVideo(view)
-    if detach { detachView(view) }
+    if detach {
+      detachView(view)
+      if recycle { retiredViews.save(view) }
+    }
   }
 
   private func detachView(_ view: NSView) {
@@ -431,9 +500,9 @@ extension SessionView {
   private func ensureView(
     for id: UInt32, node: ExactSceneNode, focusChanged: inout Bool
   ) -> NSView {
-    func install(_ view: NSView) -> NSView {
+    func install(_ view: NSView, reused: Bool = false) -> NSView {
       views[id] = view
-      createdViewCount += 1
+      if reused { recycledViewCount += 1 } else { createdViewCount += 1 }
       focusChanged = true
       return view
     }
@@ -488,6 +557,9 @@ extension SessionView {
         if !wantGlyph && existing is SceneTextView { return existing }
       }
       retireView(id)
+      if let saved = wantGlyph ? retiredViews.glyphs.popLast() : retiredViews.labels.popLast() {
+        return install(saved, reused: true)
+      }
       return install(wantGlyph ? makeMacGlyphTextView() : SceneTextView(frame: .zero))
     case .field:
       let multiline = (node.flags & SceneFlag.fieldMultiline) != 0
@@ -499,10 +571,7 @@ extension SessionView {
       }
       retireView(id)
       let (field, reused) = makeMacFieldView(id, multiline: multiline, hints: hints, host: self)
-      views[id] = field
-      if reused { recycledViewCount += 1 } else { createdViewCount += 1 }
-      focusChanged = true
-      return field
+      return install(field, reused: reused)
     case .scroll:
       if let existing = views[id], isMacScrollView(existing) { return existing }
       retireView(id)
@@ -526,14 +595,19 @@ extension SessionView {
     if wantedType == AppSceneControl.self {
       return install(AppSceneControl(nodeId: id, frame: .zero))
     }
-    let box = SceneBoxView(nodeId: id)
     // The applier owns the frame unless a sheet or popover takes it over.
     if let snapshot,
       !isClosedAppDialog(self, id, snapshot) && !isExternallyHostedAppDialog(self, id)
     {
+      if let box = retiredViews.boxes.popLast() {
+        box.nodeId = id
+        return install(box, reused: true)
+      }
+      let box = SceneBoxView(nodeId: id)
       box.translatesAutoresizingMaskIntoConstraints = false
+      return install(box)
     }
-    return install(box)
+    return install(SceneBoxView(nodeId: id))
   }
 
   private struct ButtonCaption {
@@ -651,37 +725,50 @@ extension SessionView {
       return
     }
 
-    if let linkText = view as? SceneLinkTextView {
-      let fontSize = CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize))
+    let linkText = view as? SceneLinkTextView
+    if let textView = linkText?.textView ?? (view as? SceneTextView) {
+      if linkText == nil { textView.backgroundTransition.configure(snapshot, node) }
       let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-      let headingRow: ExactSceneHeading? = snapshot.row(id, .heading)
-      let weight = ts?.weight ?? headingRow?.weight ?? 0
       let clampInfo =
         ts.map(snapshotTextStyleExtra)
         ?? MacTextStyleExtra(
           clamp: 0, overflow: 0, decoration: 0, numeric: 0, spacing: 0, lineHeightSet: 0,
           lineHeight: 0, slant: 0, whitespace: 0, family: 0)
-      let fontSizePt = headingRow.map { CGFloat($0.size) } ?? fontSize
-      let font =
-        resolveMacCustomFont(
-          self, clampInfo.family, fontSizePt, weight, clampInfo.slant, clampInfo.numeric)
-        ?? fonts.resolve(
-          size: fontSizePt, weight: weight, slant: clampInfo.slant, numeric: clampInfo.numeric,
-          family: clampInfo.family)
+      let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
       let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
       let alignment = macTextAlignment(ts)
       let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
       let paint: ExactScenePaint? = snapshot.row(id, .paint)
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
+      let rawText = snapshot.text(id)
+      let runs =
+        linkText == nil && rawText.isEmpty
+        ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
+      let isInsideLink: Bool = {
+        if linkText != nil { return true }
+        var at = snapshot.parent(id)
+        while at >= 0 {
+          if snapshot.role(UInt32(at)) == .link { return true }
+          at = snapshot.parent(UInt32(at))
+        }
+        return false
+      }()
       let defaultLinkLight: UInt32 = 0x0066_CCFF
       let defaultLinkDark: UInt32 = 0x409C_FFFF
-      linkText.textView.axHidden = true
-      linkText.textView.configure(
-        text: snapshot.text(id), font: font,
-        lightInk: ink?.light ?? defaultLinkLight, darkInk: ink?.dark ?? defaultLinkDark,
-        hasInk: true, alignment: alignment, decoration: clampInfo.decoration,
-        spacing: clampInfo.spacing, lineHeight: lh, clamp: effectiveClamp,
-        ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace, paint: paint)
+      textView.axHidden = linkText != nil || axHidden
+      textView.configure(
+        text: rawText, font: font,
+        lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
+        darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
+        hasInk: ink != nil || isInsideLink,
+        alignment: alignment, decoration: clampInfo.decoration, spacing: clampInfo.spacing,
+        lineHeight: lh, clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1,
+        whitespace: clampInfo.whitespace, paint: paint, runs: runs)
+      guard let linkText else {
+        textView.syncMacIdentifier(identifier ?? "")
+        MacParagraph.configure(self, textView, snapshot, id, !inert && !disabled, pointerNone)
+        return
+      }
       linkText.paint = nil
       linkText.pointerEventsNone = pointerNone
       linkText.isDisabled = disabled || inert
@@ -700,51 +787,11 @@ extension SessionView {
       let role = mapAppKitRole(snapshot.role(id), pressable: true).0
       let name = snapshot.name(id)
       linkText.syncAccessibility(
-        role: role, label: name.isEmpty ? snapshot.text(id) : name, identifier: identifier ?? "",
+        role: role, label: name.isEmpty ? rawText : name, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
       linkText.onPress = { [weak self] mouse in
         _ = self?.performAccessiblePress(id, mouse: mouse)
       }
-      return
-    }
-
-    if let textView = view as? SceneTextView {
-      textView.backgroundTransition.configure(snapshot, node)
-      let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
-      let clampInfo =
-        ts.map(snapshotTextStyleExtra)
-        ?? MacTextStyleExtra(
-          clamp: 0, overflow: 0, decoration: 0, numeric: 0, spacing: 0, lineHeightSet: 0,
-          lineHeight: 0, slant: 0, whitespace: 0, family: 0)
-      let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
-      let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
-      let alignment = macTextAlignment(ts)
-      let lh: CGFloat? = clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil
-      let paint: ExactScenePaint? = snapshot.row(id, .paint)
-      let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
-      let rawText = snapshot.text(id)
-      let runs = rawText.isEmpty ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
-      let isInsideLink: Bool = {
-        var at = snapshot.parent(id)
-        while at >= 0 {
-          if snapshot.role(UInt32(at)) == .link { return true }
-          at = snapshot.parent(UInt32(at))
-        }
-        return false
-      }()
-      let defaultLinkLight: UInt32 = 0x0066_CCFF
-      let defaultLinkDark: UInt32 = 0x409C_FFFF
-      textView.axHidden = axHidden
-      textView.configure(
-        text: rawText, font: font,
-        lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
-        darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
-        hasInk: ink != nil || isInsideLink,
-        alignment: alignment, decoration: clampInfo.decoration, spacing: clampInfo.spacing,
-        lineHeight: lh, clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1,
-        whitespace: clampInfo.whitespace, paint: paint, runs: runs)
-      textView.syncMacIdentifier(identifier ?? "")
-      MacParagraph.configure(self, textView, snapshot, id, !inert && !disabled, pointerNone)
       return
     }
 

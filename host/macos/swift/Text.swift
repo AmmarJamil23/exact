@@ -624,11 +624,18 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface {
     MacParagraph.reader(self)?.removeFromSuperview()
     backgroundTransition.reset()
     label = nil
+    lightInk = 0
+    darkInk = 0
+    hasAuthoredInk = false
+    lastFontHeight = 17
     axHidden = false
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
     boxPaint = nil
+    cachedAppearance = nil
     cachedImage = nil
+    cachedSize = .zero
+    cachedScale = 0
     layer?.contents = nil
     clearBoxPaint()
   }
