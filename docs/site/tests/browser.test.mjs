@@ -549,7 +549,9 @@ test('small labels have at least 4.5:1 contrast in light and dark (WCAG 1.4.3)',
     await page.getByTestId('search-open').click();
     await page.locator('#search-hits a.exact-search-hit').first().waitFor();
     const inDialog = await ratios(['Get started', 'Navigate', 'Open', 'Close', 'Search by'].map(text => ['dialog', text]));
-    expect([colorScheme, [...onPage, ...inDialog].filter(([, ratio]) => !(ratio >= 4.5))]).toEqual([colorScheme, []]);
+    await visit(page, '/');
+    const landing = await ratios([['header', 'expo/exact'], ['.actions', 'Learn more'], ['.categories', 'Interaction'], ['thead', 'Median'], ['tbody', '1']]);
+    expect([colorScheme, [...onPage, ...inDialog, ...landing].filter(([, ratio]) => !(ratio >= 4.5))]).toEqual([colorScheme, []]);
   });
 });
 
@@ -1070,18 +1072,19 @@ for (const path of ['/', '/docs', '/docs/start-site', '/dev-components']) {
     const devtools = await page.context().newCDPSession(page);
     const { root } = await devtools.send('DOM.getDocument');
     await devtools.send('CSS.enable');
-    const { nodeIds } = await devtools.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector: '#exact-root a[data-exact-control][href]' });
+    const selector = path === '/' ? 'main a[href]' : '#exact-root a[data-exact-control][href]';
+    const { nodeIds } = await devtools.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector });
     expect(nodeIds.length).toBeGreaterThan(0);
     for (const nodeId of nodeIds) await devtools.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover', 'focus-visible'] });
-    const textLinks = await page.evaluate(() => {
+    const textLinks = await page.evaluate(selector => {
       const accent = document.createElement('span');
       accent.style.color = 'var(--exact-accent, AccentColor)';
-      document.getElementById('exact-root').append(accent);
+      (document.getElementById('exact-root') ?? document.body).append(accent);
       const drawnAsTextLink = a => getComputedStyle(a).color === getComputedStyle(accent).color || getComputedStyle(a).textDecorationLine.includes('underline');
-      const links = [...document.querySelectorAll('#exact-root a[data-exact-control][href]')].filter(a => drawnAsTextLink(a));
+      const links = [...document.querySelectorAll(selector)].filter(a => drawnAsTextLink(a));
       accent.remove();
       return links.map(a => a.getAttribute('href'));
-    });
+    }, selector);
     expect(textLinks).toEqual([]);
   }));
 }

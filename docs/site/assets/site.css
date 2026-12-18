@@ -329,10 +329,7 @@ html[data-sidebar="hidden"] [data-testid="page-layout"] {
 
 [data-testid="agent-prompt-copy"]:active,
 [data-testid="setup-more"]:active,
-[data-testid="agent-pill"]:active,
-[data-testid="placeholder-docs-link"]:active,
-[data-testid="placeholder-start-link"]:active,
-[data-testid="placeholder-agents-link"]:active {
+[data-testid="agent-pill"]:active {
   transform: scale(0.98);
 }
 

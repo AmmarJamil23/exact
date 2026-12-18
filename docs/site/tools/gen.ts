@@ -670,6 +670,7 @@ const allPageData: Record<string, unknown>[] = [];
 for (const built of builtVersions) {
   const markdownHref = (href: string, from: string, image: boolean): string => {
     if (/^[a-z]+:/i.test(href)) return href;
+    if (href.startsWith('/assets/')) return ORIGIN + href;
     if (image) {
       const candidate = resolve(built.input.docsRoot, dirname(from), href);
       const file = existsSync(candidate) ? candidate : resolve(DOCS, dirname(from), href);

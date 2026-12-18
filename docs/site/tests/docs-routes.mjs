@@ -102,6 +102,15 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await learnMore.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
     expect(await learnMore.evaluate(labelAndCaretOpacity)).toEqual([1, 1]);
     await page.setViewportSize({ width: 1440, height: 900 });
+    await learnMore.click();
+    await page.waitForURL('**/#principles');
+    await page.waitForFunction(() => {
+      const heading = document.querySelector(':target h2');
+      return heading && heading.getBoundingClientRect().bottom <= innerHeight;
+    });
+    expect(await page.locator(':target h2, :target p').evaluateAll(nodes =>
+      nodes.every(node => [node, ...node.querySelectorAll('*')].every(el => el.checkVisibility({ opacityProperty: true })))
+    )).toBe(true);
     for (const name of ['Web', 'iOS', 'Android']) {
       expect(await page.locator('.platforms').getByRole('img', { name, exact: true }).count()).toBe(1);
     }
@@ -116,7 +125,6 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       await link.hover();
       expect(await links.evaluateAll(underlined)).toEqual([]);
     }
-    expect(await page.getByRole('link', { name: 'Learn more', exact: true }).getAttribute('href')).toBe('#principles');
     expect(await page.evaluate(() => {
       const note = document.querySelector('[data-testid="agent-note"]');
       const box = note?.getBoundingClientRect();
@@ -196,6 +204,10 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     const docsHead = await headTags(page);
     await visit(page, '/');
     const rootHead = await headTags(page);
+    const analytics = tags => tags.find(tag => tag.includes('/assets/analytics.'));
+    expect(analytics(docsHead)).toBeDefined();
+    expect(analytics(rootHead)).toBe(analytics(docsHead));
+    expect(docsHead.some(tag => tag.includes('/assets/landing/'))).toBe(false);
     await openLandingDocs(page);
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     expect(await headBecomes(page, docsHead)).toEqual(docsHead);
@@ -235,9 +247,15 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     const report = await page.request.get(new URL('/assets/landing/conduit-current.md', page.url()).href);
     expect(report.ok()).toBe(true);
     expect(await report.text()).toContain('# Current Exact Conduit measurements');
+    expect(await page.getByRole('switch', { name: 'Dark mode' }).count()).toBe(0);
     await openLandingDocs(page);
     await page.getByTestId('home-page').waitFor();
   }));
+
+  test('landing Markdown links to the published Conduit report', () => {
+    const markdown = readFileSync(new URL('../dist/index.md', import.meta.url), 'utf8');
+    expect(markdown).toContain(`[View current Exact measurements](${site.origin}/assets/landing/conduit-current.md)`);
+  });
 
   test('landing chart keyboard controls, theme and mobile layout keep the recorded results accessible', () => withPage({
     viewport: { width: 320, height: 800 }, colorScheme: 'dark', reducedMotion: 'reduce',

@@ -69,7 +69,7 @@ header {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: #818387;
+  color: var(--muted);
   font-size: 12px;
 }
 .repository svg {
@@ -125,7 +125,7 @@ header {
 .platforms {
   display: flex;
   align-items: center;
-  gap: 17px;
+  gap: 9px;
   margin-top: 40px;
   border-top: 0;
   padding-top: 16px;
@@ -157,7 +157,7 @@ h1 {
   margin: 0 0 2px;
 }
 .summary {
-  color: #858585;
+  color: var(--muted);
   margin: 0;
   white-space: nowrap;
   font-size: 14px;
@@ -169,7 +169,7 @@ h1 {
   border-bottom: 1px solid var(--line);
   margin-top: 38px;
   height: 31px;
-  color: #858585;
+  color: var(--muted);
   font-size: 12px;
 }
 .category-items {
@@ -178,12 +178,8 @@ h1 {
   height: 100%;
   align-items: center;
 }
-.category-items .active {
-  color: #1b1b1b;
-  border-bottom: 1px solid #202428;
-  height: 100%;
-  display: flex;
-  align-items: center;
+.categories:has(.category-items:empty) {
+  display: none;
 }
 .metrics {
   display: inline-flex;
@@ -224,7 +220,7 @@ table {
 }
 th {
   text-transform: uppercase;
-  color: #858585;
+  color: var(--muted);
   font-size: 10px;
   font-weight: 400;
   text-align: left;
@@ -248,7 +244,7 @@ tbody tr:last-child td {
   border-bottom: 1px solid var(--line);
 }
 td:first-child {
-  color: #858585;
+  color: var(--muted);
   font-size: 12px;
   padding-left: 8px;
 }
@@ -467,15 +463,6 @@ footer p {
   width: 20px;
   height: 20px;
   object-fit: contain;
-}
-
-.platforms .platform-logo {
-  display: block;
-  width: 20px;
-  height: 20px;
-  object-fit: contain;
-  filter: brightness(0);
-  opacity: 0.6;
 }
 
 /* Typography and spacing aligned with the benchmark design reference. */
@@ -793,46 +780,9 @@ header {
   }
 }
 
-/* Intro choreography: copy, then platforms from left to right. */
 @media (prefers-reduced-motion: no-preference) {
-  .intro > p {
-    animation: intro-copy-reveal 750ms cubic-bezier(0.22, 1, 0.36, 1) 150ms both;
-  }
   .platforms > * {
     animation: platform-step-reveal 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-  .platforms > :nth-child(1) {
-    animation-delay: 1150ms;
-  }
-  .platforms > :nth-child(2) {
-    animation-delay: 1250ms;
-  }
-  .platforms > :nth-child(3) {
-    animation-delay: 1350ms;
-  }
-  .platforms > :nth-child(4) {
-    animation-delay: 1450ms;
-  }
-  .platforms > :nth-child(5) {
-    animation-delay: 1550ms;
-  }
-  .platforms > :nth-child(6) {
-    animation-delay: 1650ms;
-  }
-  .platforms .platform-logo {
-    --platform-opacity: 0.6;
-  }
-}
-@keyframes intro-copy-reveal {
-  from {
-    opacity: 0;
-    filter: blur(6px);
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    filter: blur(0);
-    transform: translateY(0);
   }
 }
 @keyframes intro-fade-reveal {
@@ -851,15 +801,12 @@ header {
     transform: translateY(5px);
   }
   to {
-    opacity: var(--platform-opacity, 1);
+    opacity: 1;
     transform: translateY(0);
   }
 }
 
 /* A feathered swipe per measured text line, with overlapping timing. */
-.intro > p {
-  animation: none;
-}
 .intro-lines,
 .intro-line {
   display: block;
@@ -891,12 +838,6 @@ header {
   }
   .platforms > :nth-child(4) {
     animation-delay: calc(var(--intro-copy-end, 900ms) + 550ms);
-  }
-  .platforms > :nth-child(5) {
-    animation-delay: calc(var(--intro-copy-end, 900ms) + 650ms);
-  }
-  .platforms > :nth-child(6) {
-    animation-delay: calc(var(--intro-copy-end, 900ms) + 750ms);
   }
 }
 @keyframes intro-line-swipe {
@@ -990,35 +931,8 @@ header {
   align-items: center;
   gap: 10px;
 }
-.theme-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  margin-right: -5px;
-  padding: 5px;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--muted);
-  opacity: 0.7;
-  flex-shrink: 0;
-}
-.theme-toggle:hover {
-  opacity: 1;
-  background: var(--line);
-}
-.theme-toggle svg {
-  display: block;
-}
-.theme-toggle svg > * {
+:root:not([data-color-mode]) .theme-toggle {
   display: none;
-}
-[data-color-mode='system'] .theme-system,
-[data-color-mode='light'] .theme-light,
-[data-color-mode='dark'] .theme-dark {
-  display: block;
 }
 [data-theme='dark'] .intro strong,
 [data-theme='dark'] .brand .logo-reveal {
@@ -1028,14 +942,6 @@ header {
 [data-theme='dark'] .logo-spiral {
   stroke: var(--text);
 }
-[data-theme='dark'] .repository,
-[data-theme='dark'] .summary,
-[data-theme='dark'] .categories,
-[data-theme='dark'] th,
-[data-theme='dark'] td:first-child {
-  color: var(--muted);
-}
-[data-theme='dark'] .category-items .active,
 [data-theme='dark'] .category-items button.active {
   color: var(--text);
   border-color: var(--text);
@@ -1049,9 +955,6 @@ header {
 }
 [data-theme='dark'] .platforms {
   color: #a4a7af;
-}
-[data-theme='dark'] .platforms .platform-logo {
-  filter: brightness(0) invert(1);
 }
 [data-theme='dark'] .metrics,
 [data-theme='dark'] .track {
@@ -1081,6 +984,8 @@ header {
 /* Two-state theme switch with a sliding thumb. */
 .theme-toggle {
   position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
   width: 36px;
   height: 22px;
   padding: 2px;
@@ -1117,9 +1022,6 @@ header {
 .theme-toggle .theme-thumb svg {
   width: 11px;
   height: 11px;
-}
-.theme-toggle svg > * {
-  display: block;
 }
 .theme-toggle .toggle-moon {
   display: none;
@@ -1180,34 +1082,6 @@ header {
   #read-docs:active {
     transform: none;
   }
-}
-
-/* Optical sizing: give detailed marks more room, and reduce the solid window. */
-.platforms {
-  gap: 9px;
-}
-.platforms svg[aria-label='Apple'] {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-}
-.platforms .platform-logo[alt='Android'] {
-  width: 14px;
-  height: 14px;
-  margin-inline: 0;
-  flex-shrink: 0;
-}
-.platforms svg[aria-label='Windows'] {
-  width: 12px;
-  height: 12px;
-  margin-inline: 1px;
-  flex-shrink: 0;
-}
-.platforms .platform-logo[alt='Linux'] {
-  width: 16px;
-  height: 16px;
-  margin-inline: 0;
-  flex-shrink: 0;
 }
 
 /* Consistent Lucide interface icons; brand marks keep their own artwork. */
@@ -1294,6 +1168,15 @@ header {
   .stack-wait:focus-within {
     opacity: 1;
     transition: opacity 450ms ease;
+  }
+  /* A fragment jump can finish before the introduction does. */
+  #principles:target,
+  #principles:target .text-swipe {
+    opacity: 1;
+    transition: none;
+    animation: none;
+    filter: none;
+    mask-image: none;
   }
 }
 

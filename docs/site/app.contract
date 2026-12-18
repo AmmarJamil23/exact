@@ -386,6 +386,8 @@ component App:
       if isLanding:
         main testId="landing-shell":
           h1 "Exact"
+          link href="/docs" testId="landing-docs-link":
+            text "Get started"
       else:
         view testId="page-shell":
           Article(

@@ -1,10 +1,10 @@
-test "the root placeholder says Exact and links to the docs"
+test "the landing page links to the docs before publication"
   size 1440x900
   at "/"
-  expect tree has "root-placeholder"
+  expect tree has "landing-shell"
   expect tree missing "sidebar-shown"
-  expect tree has "placeholder-docs-link"
-  tap "placeholder-docs-link"
+  expect tree has "landing-docs-link"
+  tap "landing-docs-link"
   expect tree has "home-page"
   expect tree has "sidebar-shown"
 

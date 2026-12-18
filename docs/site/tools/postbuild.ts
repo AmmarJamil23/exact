@@ -293,8 +293,8 @@ for (const p of pages) {
   writeFileSync(file, JSON.stringify(pageTags(p)));
 }
 
-function landingAsset(name: string, source = join(SITE, 'landing', name)): string {
-  const bytes = readFileSync(source);
+function landingAsset(name: string): string {
+  const bytes = readFileSync(join(SITE, 'landing', name));
   const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
   const file = `assets/landing/${name.replace(/\.(css|js)$/, `.${hash}.$1`)}`;
   mkdirSync(dirname(join(DIST, file)), { recursive: true });
@@ -308,10 +308,11 @@ function landingPage(page: Page): string {
   const theme = landingAsset('theme.js');
   const style = landingAsset('styles.css');
   const script = landingAsset('script.js');
-  const analytics = landingAsset('analytics.js', analyticsSrc);
+  const analytics = readdirSync(join(DIST, 'assets')).find(name => /^analytics\.[0-9a-f]{12}\.js$/.test(name));
+  if (!analytics) throw new Error('The web build did not emit the shared analytics script');
   const template = renderLanding(readFileSync(join(SITE, 'landing/index.html'), 'utf8'));
   if (!/<head>[\s\S]*?<\/head>/.test(template)) throw new Error('landing/index.html has no head');
-  const head = `<head><meta charset="utf-8">${PREPAINT}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(page.headTitle)}</title><meta name="description" content="${esc(page.description)}"><meta name="color-scheme" content="light dark">${FAVICON}<script src="${theme}"></script><link rel="stylesheet" href="${style}"><script defer src="${analytics}"></script>${headFor(page, '')}</head>`;
+  const head = `<head><meta charset="utf-8">${PREPAINT}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(page.headTitle)}</title><meta name="description" content="${esc(page.description)}"><meta name="color-scheme" content="light dark">${FAVICON}<script src="${theme}"></script><link rel="stylesheet" href="${style}"><script defer src="/assets/${analytics}"></script>${headFor(page, '')}</head>`;
   return template
     .replace(/<head>[\s\S]*?<\/head>/, () => head)
     .replaceAll('src="script.js"', `src="${script}"`)
