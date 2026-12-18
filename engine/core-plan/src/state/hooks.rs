@@ -471,7 +471,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 let arg = p.surface_arg(arg_id);
                                 names.push(p.str(arg.name).to_owned());
                                 let evaluated = if let Some(state) = self.state.as_ref() {
-                                    exact_core_eval::lower(p.code(arg.expr)).ok().and_then(
+                                    exact_core_eval::lower(&p.code_at(arg.expr)).ok().and_then(
                                         |steps| {
                                             let mut image = Image::<DATA>::new(state, &changes);
                                             if let Some(ctx) = ctx {
@@ -482,7 +482,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                     )
                                 } else {
                                     crate::code::Scan::default()
-                                        .literal(p.code(arg.expr))
+                                        .literal(&p.code_at(arg.expr))
                                         .ok()
                                         .map(|lit| match lit {
                                             crate::code::Value::Bool(b) => Value::Bool(b),
@@ -630,7 +630,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 else {
                     continue;
                 };
-                if let Ok(lit) = crate::code::Scan::default().literal(p.code(b.expr)) {
+                if let Ok(lit) = crate::code::Scan::default().literal(&p.code_at(b.expr)) {
                     if let Some(translated) = translate::binding::<SELECT>(p, &b, rule, lit, links)
                     {
                         match translated {
@@ -658,7 +658,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if let (Some(field), Some(eval), Some(state)) =
                     (rule.field(b.written), run, self.state.as_ref())
                 {
-                    let body = lower(p.code(b.expr))?;
+                    let body = lower(&p.code_at(b.expr))?;
                     let mut image = Image::<DATA>::new(state, &changes);
                     if let Some(ctx) = ctx {
                         image.context = ctx.clone();
@@ -1124,7 +1124,8 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
             if let Some(offset) = derive.checked_sub(def.props.start) {
                 if offset < def.props.len {
                     if let Some(arg_id) = u.args.iter().nth(offset as usize) {
-                        let Ok(steps) = exact_core_eval::lower(plan.code(plan.arg(arg_id).expr))
+                        let Ok(steps) =
+                            exact_core_eval::lower(&plan.code_at(plan.arg(arg_id).expr))
                         else {
                             break;
                         };
@@ -1168,7 +1169,7 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
             return Err(Trap::IterationLimit { pc });
         };
         self.remaining = next;
-        let Ok(steps) = exact_core_eval::lower(self.plan.code(row.body)) else {
+        let Ok(steps) = exact_core_eval::lower(&self.plan.code_at(row.body)) else {
             return self.inner.derive(index, pc);
         };
         self.depth += 1;
@@ -1235,7 +1236,7 @@ fn eval_reads_failure<const DATA: bool>(
     code: exact_plan::Code,
     target: FailureTarget,
 ) -> Result<bool, String> {
-    let Ok(steps) = exact_core_eval::lower(plan.code(code)) else {
+    let Ok(steps) = exact_core_eval::lower(&plan.code_at(code)) else {
         return Ok(false);
     };
     let mut image = Image::<DATA>::new(state, changes);

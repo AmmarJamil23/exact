@@ -30,7 +30,7 @@ pub(super) fn root_reads<'a>(
 pub(super) fn failure_readers(plan: &Plan) -> Vec<usize> {
     let mut readers = BTreeSet::new();
     plan.each_code(&mut |row| {
-        crate::code::Scan::default().walk(plan.code(row), |step| {
+        crate::code::Scan::default().walk(&plan.code_at(row), |step| {
             if step.op == Opcode::FailureResource {
                 readers.insert(step.operand as usize);
             }

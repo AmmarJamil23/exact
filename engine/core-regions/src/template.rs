@@ -251,7 +251,7 @@ impl SoleSite {
         derive
             .checked_sub(p.component_def(caller.def).props.start)
             .and_then(|i| caller.args.iter().nth(i as usize))
-            .is_some_and(|arg| is_literal_code(p.code(p.arg(arg).expr)))
+            .is_some_and(|arg| is_literal_code(&p.code_at(p.arg(arg).expr)))
     }
 }
 /// Renders a keyed region that is a node's only content, so that its caller can keep it:
@@ -628,13 +628,13 @@ impl Template {
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
         let nodes = self
             .nodes
-            .compile(|id| lower(p.code(p.binding(id).expr)).map(|body| (id, body)))?;
+            .compile(|id| lower(&p.code_at(p.binding(id).expr)).map(|body| (id, body)))?;
         let regions = p
             .regions
             .iter()
             .map(|r| {
                 // A settled slot or derive, read whole, holds no number that is not finite.
-                let held = match *p.code(r.subject) {
+                let held = match *p.code_at(r.subject) {
                     [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
                         let id = u32::from_le_bytes([a, b, c, d]);
                         load == Opcode::LoadSlot as u8
@@ -645,9 +645,9 @@ impl Template {
                 };
                 Ok(Region {
                     computed: !held,
-                    subject: lower(p.code(r.subject))?,
+                    subject: lower(&p.code_at(r.subject))?,
                     key: (r.kind == RegionKind::Each)
-                        .then(|| lower(p.code(r.key)))
+                        .then(|| lower(&p.code_at(r.key)))
                         .transpose()?,
                 })
             })
@@ -655,7 +655,7 @@ impl Template {
         let mut initializers = vec![Vec::new(); p.arms.len()];
         for (i, s) in p.slots.iter().enumerate() {
             if let Some(arm) = s.owner {
-                initializers[arm.0 as usize].push((SlotsId(i as u32), lower(p.code(s.init))?));
+                initializers[arm.0 as usize].push((SlotsId(i as u32), lower(&p.code_at(s.init))?));
             }
         }
         let calls = components::lower_calls(p, lower, &self.scopes)?;
@@ -883,7 +883,7 @@ impl Forest {
         let Some(key) = &program.key else {
             return Ok(None);
         };
-        if !delivered::own(p.code(p.regions[region as usize].key)) {
+        if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
             return Ok(None);
         }
         program

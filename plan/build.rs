@@ -793,7 +793,7 @@ fn main() {
 
     // ---- Plan -------------------------------------------------------------
     let _ = writeln!(w, "/// A plan: pools plus tables. Constructed by a compiler or decoded from bytes; a decoded plan is validated whole before any row is readable.");
-    let _ = writeln!(w, "#[derive(Debug, Clone, PartialEq, Default)]");
+    let _ = writeln!(w, "#[derive(Debug, Clone, Default)]");
     let _ = writeln!(w, "pub struct Plan {{");
     let _ = writeln!(
         w,
@@ -827,6 +827,10 @@ fn main() {
     let _ = writeln!(w, "    pub code: alloc::borrow::Cow<'static, [u8]>,");
     let _ = writeln!(
         w,
+        "    pub(crate) code_pages: Option<crate::code_pool::PagedCode>,"
+    );
+    let _ = writeln!(
+        w,
         "    /// Data pool (compiled values): borrowed from a static plan's bytes, else owned."
     );
     let _ = writeln!(w, "    pub data: alloc::borrow::Cow<'static, [u8]>,");
@@ -844,6 +848,28 @@ fn main() {
             pascal(&t.name)
         );
     }
+    let _ = writeln!(w, "}}");
+    let _ = writeln!(w);
+    let _ = writeln!(w, "impl PartialEq for Plan {{");
+    let _ = writeln!(w, "    fn eq(&self, other: &Self) -> bool {{");
+    let _ = writeln!(
+        w,
+        "        self.kernel_schema_digest == other.kernel_schema_digest"
+    );
+    let _ = writeln!(
+        w,
+        "            && self.compiler_identity == other.compiler_identity"
+    );
+    for f in &schema.header {
+        let _ = writeln!(w, "            && self.{0} == other.{0}", f.name);
+    }
+    let _ = writeln!(w, "            && self.strings == other.strings");
+    let _ = writeln!(w, "            && self.code_eq(other)");
+    let _ = writeln!(w, "            && self.data == other.data");
+    for t in &schema.tables {
+        let _ = writeln!(w, "            && self.{0} == other.{0}", t.name);
+    }
+    let _ = writeln!(w, "    }}");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
     let _ = writeln!(w, "/// Magic at byte 0 of an encoded plan.");
@@ -874,8 +900,76 @@ fn main() {
         w,
         "    pub fn str(&self, id: StrId) -> &str {{ &self.strings[id.0 as usize] }}"
     );
-    let _ = writeln!(w, "    /// The bytes of one code range.");
-    let _ = writeln!(w, "    pub fn code(&self, c: Code) -> &[u8] {{ &self.code[c.offset as usize..(c.offset + c.len) as usize] }}");
+    let _ = writeln!(
+        w,
+        "    /// The bytes of one code range as a contiguous slice."
+    );
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn code(&self, c: Code) -> &[u8] {{ let start = c.offset as usize; let end = (c.offset + c.len) as usize; match &self.code_pages {{ Some(paged) => &paged.materialize()[start..end], None => &self.code[start..end] }} }}"
+    );
+    let _ = writeln!(
+        w,
+        "    /// The bytes of one code range without materializing a paged compressed pool."
+    );
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn code_at(&self, c: Code) -> crate::CodeSlice<'_> {{ let start = c.offset as usize; let len = c.len as usize; match &self.code_pages {{ Some(paged) => paged.get(start, len).expect(\"validated code range\"), None => crate::CodeSlice::borrowed(&self.code[start..start + len]) }} }}"
+    );
+    let _ = writeln!(
+        w,
+        "    pub(crate) fn code_in<'a>(&'a self, raw: Option<&'a [u8]>, c: Code) -> crate::CodeSlice<'a> {{ match raw {{ Some(bytes) => crate::CodeSlice::borrowed(&bytes[c.offset as usize..(c.offset + c.len) as usize]), None => self.code_at(c) }} }}"
+    );
+    let _ = writeln!(
+        w,
+        "    pub(crate) fn code_get_in<'a>(&'a self, raw: Option<&'a [u8]>, c: Code) -> Option<crate::CodeSlice<'a>> {{ let start = c.offset as usize; let len = c.len as usize; let end = start.checked_add(len)?; match raw {{ Some(bytes) => bytes.get(start..end).map(crate::CodeSlice::borrowed), None => match &self.code_pages {{ Some(paged) => paged.get(start, len), None => self.code.get(start..end).map(crate::CodeSlice::borrowed) }} }} }}"
+    );
+    let _ = writeln!(w, "    /// Logical byte length of the bytecode pool.");
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn code_len(&self) -> usize {{ self.code_pages.as_ref().map_or(self.code.len(), |p| p.len()) }}"
+    );
+    let _ = writeln!(w, "    /// Whether the bytecode pool is empty.");
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn code_is_empty(&self) -> bool {{ self.code_len() == 0 }}"
+    );
+    let _ = writeln!(
+        w,
+        "    /// Owned heap bytes currently retained for the bytecode pool (0 for borrowed mappings)."
+    );
+    let _ = writeln!(
+        w,
+        "    pub fn code_owned_bytes(&self) -> usize {{ match &self.code_pages {{ Some(paged) => paged.owned_bytes(), None => match &self.code {{ alloc::borrow::Cow::Borrowed(_) => 0, alloc::borrow::Cow::Owned(bytes) => bytes.len() }} }} }}"
+    );
+    let _ = writeln!(
+        w,
+        "    /// Whether the bytecode pool is stored in paged compressed form."
+    );
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn is_code_paged(&self) -> bool {{ self.code_pages.is_some() }}"
+    );
+    let _ = writeln!(
+        w,
+        "    /// Whether the legacy flat bytecode fallback buffer was materialized."
+    );
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn is_code_materialized(&self) -> bool {{ self.code_pages.as_ref().is_some_and(|p| p.is_materialized()) }}"
+    );
+    let _ = writeln!(
+        w,
+        "    /// Number of decompressed pages currently resident in the bounded hot-page cache."
+    );
+    let _ = writeln!(
+        w,
+        "    #[inline] pub fn code_cache_pages(&self) -> usize {{ self.code_pages.as_ref().map_or(0, |p| p.cached_pages()) }}"
+    );
+    let _ = writeln!(
+        w,
+        "    pub(crate) fn code_eq(&self, other: &Plan) -> bool {{ match (&self.code_pages, &other.code_pages) {{ (None, None) => self.code == other.code, (Some(a), None) => a.eq_slice(&other.code), (None, Some(b)) => b.eq_slice(&self.code), (Some(a), Some(b)) => a.eq_paged(b) }} }}"
+    );
     let _ = writeln!(w, "    /// The bytes of one data range.");
     let _ = writeln!(w, "    pub fn bytes(&self, b: Bytes) -> &[u8] {{ &self.data[b.offset as usize..(b.offset + b.len) as usize] }}");
     // Every code range a row names: what a scan of the plan's calls walks,

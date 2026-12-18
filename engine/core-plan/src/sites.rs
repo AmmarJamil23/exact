@@ -148,7 +148,7 @@ pub(super) fn native_paragraph(
                     Some(S::OverflowWrap | S::TextAlign)
                 )
                 && !promoted.is_empty()
-                && crate::direct(p.code(binding.expr), Opcode::Str).is_none()
+                && crate::direct(&p.code_at(binding.expr), Opcode::Str).is_none()
             {
                 return false;
             }
@@ -250,7 +250,7 @@ impl Site {
         if h.args.len != 0 || action.params.len != 0 {
             return false;
         }
-        let mut code = exact_plan::bytecode::instructions(p.read_code(p.code(action.body)).0);
+        let mut code = exact_plan::bytecode::instructions_of(p.read_code_at(action.body).0);
         let mut next = || code.next()?.ok().map(|i| (i.op, i.args[0]));
         let slot = u64::from(router.0);
         next() == Some((Opcode::LoadSlot, slot))
@@ -289,7 +289,7 @@ impl Site {
                 && node.bindings.iter().map(|id| p.binding(id)).any(|b| {
                     b.kind == BindingKind::Style
                         && b.id == crate::vocab::StyleId::FieldSizing as u16
-                        && crate::direct(p.code(b.expr), Opcode::Str)
+                        && crate::direct(&p.code_at(b.expr), Opcode::Str)
                             .is_some_and(|s| p.str(StrId(s)) == "content")
                 }),
             placeholder_colour: node
@@ -302,7 +302,7 @@ impl Site {
                 })
                 .last()
                 .and_then(|b| {
-                    let id = crate::direct(p.code(b.expr), Opcode::Str)?;
+                    let id = crate::direct(&p.code_at(b.expr), Opcode::Str)?;
                     match styles?(p, &b, &exact_plan::Value::str(p.str(StrId(id))))? {
                         crate::Declaration::PlaceholderColour(pair) => Some(pair),
                         _ => None,
@@ -347,7 +347,7 @@ impl Site {
 
 /// The layout operand of a directly authored button size.
 pub fn button_size(p: &Plan, b: &exact_plan::BindingsRow) -> Option<u32> {
-    let id = crate::direct(p.code(b.expr), Opcode::Str)?;
+    let id = crate::direct(&p.code_at(b.expr), Opcode::Str)?;
     button_size_word(p, p.str(StrId(id)))
 }
 
@@ -417,7 +417,7 @@ pub(super) fn editor_sizing(
     {
         return false;
     }
-    let value = crate::direct(plan.code(binding.expr), Opcode::Str).map(|s| plan.str(StrId(s)));
+    let value = crate::direct(&plan.code_at(binding.expr), Opcode::Str).map(|s| plan.str(StrId(s)));
     if binding.id == crate::vocab::StyleId::Resize as u16 {
         return value == Some("none");
     }
@@ -443,7 +443,7 @@ pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, prop: PropId) 
         .map(|id| p.binding(id))
         .filter(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
         .last()
-        .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
+        .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .map(StrId)
 }
 /// A pressable that may lay out as a button box: any pressable without a literal
@@ -470,7 +470,7 @@ pub(super) fn popover_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
                 && b.id == crate::vocab::StyleId::PositionType as u16
         })
         .last()
-        .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
+        .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .is_some_and(|s| p.str(StrId(s)) == "sticky");
     !sticky
 }
@@ -543,7 +543,7 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
         if b.kind == BindingKind::Prop
             && (b.id == PropId::Value as u16 || b.id == PropId::Start as u16)
         {
-            if may_emit_none(p.code(b.expr)) {
+            if may_emit_none(&p.code_at(b.expr)) {
                 return None;
             }
             determinate = true;
@@ -641,7 +641,7 @@ pub fn bound_overflow(p: &Plan, b: &exact_plan::BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::OverflowX as u16
         && matches!(
-            crate::code::Scan::default().literal(p.code(b.expr)),
+            crate::code::Scan::default().literal(&p.code_at(b.expr)),
             Err(crate::code::ExpressionError::Opcode(_))
         )
 }
@@ -661,7 +661,7 @@ fn scrolls_right(p: &Plan, mut id: NodesId, all_ltr: &mut Option<bool>) -> bool 
         b.kind == BindingKind::Style && b.id == crate::vocab::StyleId::Direction as u16
     };
     let ltr = |b: exact_plan::BindingsRow| {
-        crate::direct(p.code(b.expr), Opcode::Str).is_some_and(|id| p.str(StrId(id)) == "ltr")
+        crate::direct(&p.code_at(b.expr), Opcode::Str).is_some_and(|id| p.str(StrId(id)) == "ltr")
             && crate::theme::any_token(p, "ltr").is_none()
     };
     loop {
@@ -695,7 +695,7 @@ fn frame_height(p: &Plan, n: &exact_plan::NodesRow, port: bool) -> Option<f64> {
     let mut height = None;
     let mut fixed = n.parent.is_none() && n.arm.is_none();
     for b in n.bindings.iter().map(|id| p.binding(id)) {
-        let word = || crate::direct(p.code(b.expr), Opcode::Str).map(|id| p.str(StrId(id)));
+        let word = || crate::direct(&p.code_at(b.expr), Opcode::Str).map(|id| p.str(StrId(id)));
         if b.kind == BindingKind::Prop {
             match PropId::from_wire(b.id)? {
                 PropId::TestId | PropId::AccessibilityLabel => {}
@@ -823,7 +823,7 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
     for b in n.bindings.iter().map(|id| p.binding(id)) {
         if b.kind == BindingKind::Style
             && b.id == StyleId::JustifyContent as u16
-            && !crate::direct(p.code(b.expr), Opcode::Str).is_some_and(|id| {
+            && !crate::direct(&p.code_at(b.expr), Opcode::Str).is_some_and(|id| {
                 let word = p.str(StrId(id));
                 matches!(word, "flex-start" | "start" | "normal") && unthemed(word)
             })
@@ -855,7 +855,7 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
     // A shared binding can escape its arm. Late slots and the route hold slot
     // have no guaranteed value when the port mounts.
     let mut scoped = true;
-    crate::code::Scan::default().walk(p.code(binding.expr), |step| {
+    crate::code::Scan::default().walk(&p.code_at(binding.expr), |step| {
         if step.op == Opcode::LoadSlot {
             let id = exact_plan::SlotsId(step.operand as u32);
             let slot = p.slot(id);
@@ -882,7 +882,7 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
         unique(key)
             // Scroll layout replaces an implied Y axis with auto.
             .filter(|b| key != StyleId::OverflowY || b.written)
-            .and_then(|b| crate::direct(p.code(b.expr), Opcode::Str))
+            .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
             .is_some_and(|id| p.str(StrId(id)) == word && unthemed(word))
     })
 }
@@ -906,7 +906,7 @@ pub(super) fn clip_axes(p: &Plan, n: &exact_plan::NodesRow) -> [bool; 2] {
         {
             continue;
         }
-        if let Some(v) = crate::direct(p.code(b.expr), Opcode::Str)
+        if let Some(v) = crate::direct(&p.code_at(b.expr), Opcode::Str)
             .and_then(|id| Overflow::from_name(p.str(StrId(id))))
         {
             axes[usize::from(b.id == StyleId::OverflowY as u16)] = v;

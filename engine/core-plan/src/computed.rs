@@ -951,7 +951,7 @@ fn node_display<const SELECT: u32>(
         }) {
             continue;
         }
-        match crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+        match crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str) {
             Some(id) => {
                 word(p.str(exact_plan::StrId(id)));
             }
@@ -966,13 +966,12 @@ fn node_display<const SELECT: u32>(
 
 /// The typed literal a generated style link answers for, including numeric paint rows.
 pub fn literal_value(p: &Plan, b: &BindingsRow) -> Option<Value> {
-    Some(
-        match crate::code::Scan::default().literal(p.code(b.expr)).ok()? {
-            crate::code::Value::Number(n) => Value::Number(n),
-            crate::code::Value::Bool(v) => Value::Bool(v),
-            crate::code::Value::Str(s) => Value::str(p.str(s)),
-        },
-    )
+    use crate::code::{Scan, Value as Lit};
+    Some(match Scan::default().literal(&p.code_at(b.expr)).ok()? {
+        Lit::Number(n) => Value::Number(n),
+        Lit::Bool(v) => Value::Bool(v),
+        Lit::Str(s) => Value::str(p.str(s)),
+    })
 }
 
 #[inline(never)]

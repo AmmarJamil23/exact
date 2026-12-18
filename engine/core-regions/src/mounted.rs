@@ -2,10 +2,9 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::btree_map::Entry;
 use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
-use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
+use exact_plan::{ActionsId, Code, EventKind, NodesId, Plan, StrId, Value};
 
 /// Instruction positions are relative to each body. Identical bytecode
 /// can share its lowered steps even when the plan stores it twice.
@@ -15,23 +14,21 @@ pub struct Bodies {
     ranges: Box<[core::ops::Range<usize>]>,
 }
 impl Bodies {
-    pub fn lower<'a>(
-        bodies: impl ExactSizeIterator<Item = &'a [u8]>,
+    pub fn lower(
+        p: &Plan,
+        codes: impl ExactSizeIterator<Item = Code>,
         lower: fn(&[u8]) -> Result<Vec<Step>, String>,
     ) -> Result<Self, String> {
-        let mut ranges = Vec::with_capacity(bodies.len());
+        let mut ranges = Vec::with_capacity(codes.len());
         let mut steps = Vec::new();
-        let mut seen = alloc::collections::BTreeMap::new();
-        for bytes in bodies {
-            let range = match seen.entry(bytes) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => {
-                    let start = steps.len();
-                    steps.extend(lower(bytes)?);
-                    e.insert(start..steps.len())
-                }
-            };
-            ranges.push(range.clone());
+        let mut seen = exact_plan::code_pool::CodeInterner::default();
+        for code in codes {
+            let range = seen.get_or_try_insert(p, code, |bytes| {
+                let start = steps.len();
+                steps.extend(lower(bytes)?);
+                Ok::<_, String>(start..steps.len())
+            })?;
+            ranges.push(range);
         }
         Ok(Self {
             steps: steps.into_boxed_slice(),
@@ -61,7 +58,7 @@ pub enum EventError {
 impl Sites {
     pub fn new(p: &Plan, lower: fn(&[u8]) -> Result<Vec<Step>, String>) -> Result<Self, String> {
         Ok(Self {
-            arguments: Bodies::lower(p.args.iter().map(|a| p.code(a.expr)), lower)?,
+            arguments: Bodies::lower(p, p.args.iter().map(|a| a.expr), lower)?,
             ..Self::default()
         })
     }
@@ -199,13 +196,11 @@ fn named_event(p: &Plan, site: NodesId, text: &str) -> Result<(ActionsId, Vec<Va
 #[test]
 fn repeated_bodies_share_steps_without_merging_distinct_programs() {
     use exact_plan::Opcode::{Bool, Return};
-    let yes = [Bool as u8, 1, Return as u8];
-    let no = [Bool as u8, 0, Return as u8];
-    let bodies = Bodies::lower(
-        [&yes[..], &no[..], &yes[..]].into_iter(),
-        exact_core_eval::lower,
-    )
-    .unwrap();
+    let (yes, no) = ([Bool as u8, 1, Return as u8], [Bool as u8, 0, Return as u8]);
+    let mut plan = Plan::default();
+    plan.code = [yes, no, yes].concat().into();
+    let codes = [0, 3, 6].map(|offset| Code { offset, len: 3 });
+    let bodies = Bodies::lower(&plan, codes.into_iter(), exact_core_eval::lower).unwrap();
     assert!(!core::ptr::eq(bodies.get(0), bodies.get(1)));
     assert!(core::ptr::eq(bodies.get(0), bodies.get(2)));
 }

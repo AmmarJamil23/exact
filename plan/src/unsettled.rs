@@ -24,6 +24,23 @@ impl Plan {
         (code, owner)
     }
 
+    /// Follow a body consisting of one at-read load without materializing a paged pool.
+    pub fn read_code_at(
+        &self,
+        code: crate::Code,
+    ) -> (crate::CodeSlice<'_>, Option<Option<crate::ArmsId>>) {
+        let mut slice = self.code_at(code);
+        let mut owner = None;
+        for _ in 0..64 {
+            let Some(row) = self.executable_alias(&slice) else {
+                break;
+            };
+            slice = self.code_at(row.body);
+            owner = Some(row.owner);
+        }
+        (slice, owner)
+    }
+
     fn executable_alias(&self, code: &[u8]) -> Option<&DerivesRow> {
         let [op, a, b, c, d, ret] = code else {
             return None;
@@ -86,7 +103,7 @@ impl Plan {
         Some(cut)
     }
 
-    pub(crate) fn validate_unsettled(&self) -> Result<(), PlanError> {
+    pub(crate) fn validate_unsettled_in(&self, code: Option<&[u8]>) -> Result<(), PlanError> {
         for (i, row) in self.derives.iter().enumerate() {
             if !row.unsettled {
                 if row.owner.is_some() {
@@ -98,7 +115,8 @@ impl Plan {
                 }
                 continue;
             }
-            let mut reader = crate::bytes::Reader::new(self.code(row.body));
+            let bytes = self.code_in(code, row.body);
+            let mut reader = crate::bytes::Reader::new(&bytes);
             while !reader.is_empty() {
                 let op = Opcode::from_wire(reader.u8()?).expect("validated opcode");
                 for operand in op.operands() {
@@ -137,10 +155,10 @@ impl Plan {
 /// (LLP 1035.002 D5: a row bound by an expression is `dynamic`). Malformed
 /// code is not a literal.
 pub fn is_literal(plan: &Plan, code: &[u8]) -> bool {
-    let mut bodies = alloc::vec![code];
+    let mut bodies = alloc::vec![crate::CodeSlice::borrowed(code)];
     let mut seen = alloc::collections::BTreeSet::new();
     while let Some(body) = bodies.pop() {
-        let mut r = crate::bytes::Reader::new(body);
+        let mut r = crate::bytes::Reader::new(&body);
         while !r.is_empty() {
             let Some(op) = r.u8().ok().and_then(Opcode::from_wire) else {
                 return false;
@@ -165,7 +183,7 @@ pub fn is_literal(plan: &Plan, code: &[u8]) -> bool {
                     return false;
                 };
                 if seen.insert(first) {
-                    bodies.push(plan.code(row.body));
+                    bodies.push(plan.code_at(row.body));
                 }
             } else if !matches!(
                 op,

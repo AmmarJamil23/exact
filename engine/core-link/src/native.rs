@@ -161,7 +161,7 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
     if session {
         p.each_code(&mut |row| {
             if row.len > 0 {
-                bodies.insert(p.code(row));
+                bodies.insert(p.code_at(row));
             }
         });
     }
@@ -169,7 +169,7 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
     // Validate the same code as a release, then resolve it from the current plan on boot.
     if session && development {
         for bytes in bodies {
-            exact_core_eval::lower(bytes)?;
+            exact_core_eval::lower(&bytes)?;
         }
         out.push_str(
             "    body: exact_core_eval::lower,\n    opcodes: exact_core_eval::supports,\n",
@@ -194,7 +194,7 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
             } else {
                 write!(out, "        {bytes:?} => Ok((").unwrap();
             }
-            exact_core_eval::write_linked_body(bytes, &mut out)?;
+            exact_core_eval::write_linked_body(&bytes, &mut out)?;
             out.push_str(if indexed { "),\n" } else { ").to_vec()),\n" });
         }
         out.push_str(if indexed {

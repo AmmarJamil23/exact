@@ -146,7 +146,7 @@ impl EvalState {
         let steps: Rc<[Step]> = if same_plan {
             self.index.steps(code)?
         } else {
-            exact_core_eval::lower(plan.code(code))?.into()
+            exact_core_eval::lower(&plan.code_at(code))?.into()
         };
         let mut extra_derives = HashMap::new();
         let mut scope = DevScope {
@@ -190,7 +190,7 @@ impl EvalState {
         let steps: Rc<[Step]> = if std::ptr::eq(plan, self.index.plan.as_ref()) {
             self.index.steps(code)?
         } else {
-            exact_core_eval::lower(plan.code(code))?.into()
+            exact_core_eval::lower(&plan.code_at(code))?.into()
         };
         let mut tracked = Vec::new();
         let mut extra_derives = HashMap::new();
@@ -321,7 +321,7 @@ impl Scope for DevScope<'_> {
             } else if let Some(s) = self.extra_derives.get(&index) {
                 s.clone()
             } else {
-                let lowered: Rc<[Step]> = exact_core_eval::lower(self.plan.code(d_row.body))
+                let lowered: Rc<[Step]> = exact_core_eval::lower(&self.plan.code_at(d_row.body))
                     .map_err(|_| Trap::Malformed { pc })?
                     .into();
                 self.extra_derives.insert(index, lowered.clone());

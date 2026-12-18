@@ -110,7 +110,7 @@ fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
                 && b.kind == exact_plan::BindingKind::Style
                 && super::support::unread_style::<ROWS>(b.id)
             {
-                let literal = crate::code::Scan::default().literal(p.code(b.expr));
+                let literal = crate::code::Scan::default().literal(&p.code_at(b.expr));
                 return literal
                     .map(|_| None)
                     .or(Err("regions.style-binding.computed"));

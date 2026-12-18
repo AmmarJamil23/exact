@@ -628,7 +628,7 @@ fn emit_for_with_sites(
             let own = (delivered.iter())
                 .map(|(region, _)| {
                     let row = &p.regions[*region as usize];
-                    let (subject, key) = (p.code(row.subject), p.code(row.key));
+                    let (subject, key) = (p.code_at(row.subject), p.code_at(row.key));
                     format!("({region}, &{subject:?}, &{key:?}), ")
                 })
                 .collect::<String>();

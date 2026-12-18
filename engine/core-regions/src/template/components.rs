@@ -128,7 +128,7 @@ pub(super) fn lower_calls(
             let args = u
                 .args
                 .iter()
-                .map(|id| lower(p.code(p.arg(id).expr)))
+                .map(|id| lower(&p.code_at(p.arg(id).expr)))
                 .collect::<Result<_, _>>()?;
             Ok(Rc::new(Call {
                 scope,

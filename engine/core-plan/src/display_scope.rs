@@ -289,7 +289,7 @@ fn input_order(p: &Plan, inputs: &[Vec<Argument>]) -> Vec<usize> {
     let slot_base = p.derives.len();
     let mut order = DependencyOrder::new(slot_base + p.slots.len());
     let rank = |order: &mut DependencyOrder, i, expr| {
-        crate::code::Scan::default().walk(p.code(expr), |step| {
+        crate::code::Scan::default().walk(&p.code_at(expr), |step| {
             let source = step.operand as usize;
             match step.op {
                 Opcode::LoadDerive => order.reads(i, source),
@@ -362,9 +362,9 @@ impl DisplayScope<'_> {
     ) -> Readiness {
         let p = self.plan;
         let mut ready = Readiness::default();
-        let code = p.code(expr);
+        let code = p.code_at(expr);
         let mut check_flow = false;
-        crate::code::Scan::default().walk(code, |step| {
+        crate::code::Scan::default().walk(&code, |step| {
             let index = step.operand as usize;
             let owner = match step.op {
                 Opcode::LoadSlot => {
@@ -429,7 +429,7 @@ impl DisplayScope<'_> {
                 }
             }
         });
-        ready.unavailable |= check_flow && !crate::code::valid_guard_flow(code);
+        ready.unavailable |= check_flow && !crate::code::valid_guard_flow(&code);
         ready
     }
 
@@ -503,7 +503,7 @@ impl DisplayScope<'_> {
             // derives evaluate before late slot initialization.
             if row.unsettled
                 || input == Readiness::default()
-                || crate::direct(p.code(row.body), Opcode::LoadSlot).is_some()
+                || crate::direct(&p.code_at(row.body), Opcode::LoadSlot).is_some()
             {
                 input.caller_only |=
                     COMPONENTS && row.owner.is_some_and(|id| inputs.calls(id).unframed);

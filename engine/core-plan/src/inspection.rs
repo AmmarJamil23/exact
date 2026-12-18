@@ -213,7 +213,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut opcodes = [0; Opcode::ALL.len()];
     let mut calls = [0; Stdlib::ALL.len()];
     p.each_code(&mut |body| {
-        scan.walk(p.code(body), |i| {
+        scan.walk(&p.code_at(body), |i| {
             opcodes[i.op as usize] += 1;
             if let Some(f) = i.function {
                 calls[f as usize] += 1;
@@ -371,9 +371,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     mapped("nodes.empty-revision".into(), usize::from(nodes == 0));
     mapped("nodes.boot-budget".into(), nodes.saturating_sub(limit));
     for row in &p.derives {
-        let alias = state::direct(p.code(row.body), Opcode::LoadSlot).map(SlotsId);
+        let alias = state::direct(&p.code_at(row.body), Opcode::LoadSlot).map(SlotsId);
         if row.unsettled && row.owner.is_none() {
-            scan.walk(p.code(row.body), |i| {
+            scan.walk(&p.code_at(row.body), |i| {
                 if matches!(
                     i.op,
                     Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
@@ -566,7 +566,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             } else {
                 mapped(reason.into(), 1);
             }
-            if controls_need_style && scan.literal(p.code(b.expr)).is_err() {
+            if controls_need_style && scan.literal(&p.code_at(b.expr)).is_err() {
                 site(AdmissionSite::Binding(id), "style-binding.computed");
                 refused_layout += 1;
             }
@@ -589,7 +589,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
             check_press_target = crate::active_press_cue(p, &b);
         } else if let Some(rule) = rule {
-            match scan.literal(p.code(b.expr)) {
+            match scan.literal(&p.code_at(b.expr)) {
                 Ok(value) => {
                     constant = translate::binding::<SELECT>(p, &b, rule, value, links);
                     let word = match value {
@@ -676,8 +676,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             )
                         )
                     {
-                        let initial = state::direct(p.code(b.expr), Opcode::LoadSlot)
-                            .and_then(|id| scan.literal(p.code(p.slot(SlotsId(id)).init)).ok());
+                        let initial = state::direct(&p.code_at(b.expr), Opcode::LoadSlot)
+                            .and_then(|id| scan.literal(&p.code_at(p.slot(SlotsId(id)).init)).ok());
                         if let Some(code::Value::Str(word)) = initial {
                             if !translate::first_word(rule, p.str(word)) {
                                 mapped(format!("value.{key}"), 1);
@@ -942,7 +942,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(id);
                 b.kind == BindingKind::Prop
                     && b.id == crate::vocab::PropId::SemanticTag as u16
-                    && direct(p.code(b.expr), Opcode::Str).is_none()
+                    && direct(&p.code_at(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
             })
@@ -967,7 +967,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     continue;
                 }
                 if b.id == crate::vocab::PropId::SemanticTag as u16
-                    && direct(p.code(b.expr), Opcode::Str)
+                    && direct(&p.code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
                 {
                     mapped("node.Audio".into(), 1);
@@ -1031,7 +1031,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
                         b.kind == BindingKind::Prop
                             && catalog::name(catalog::PROPS, b.id) == Some("semanticTag")
-                            && direct(p.code(b.expr), Opcode::Str)
+                            && direct(&p.code_at(b.expr), Opcode::Str)
                                 .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
                     }))
             {
@@ -1293,7 +1293,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
                 if grid {
                     // A wire binding may be shared by nodes in different arms.
-                    scan.walk(p.code(b.expr), |step| {
+                    scan.walk(&p.code_at(b.expr), |step| {
                         if step.op == Opcode::LoadSlot {
                             let owner = p.slot(SlotsId(step.operand as u32)).owner;
                             if owner.is_some_and(|id| {
@@ -1481,7 +1481,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             a.count("evaluator.unlinked".into(), 1, false);
         } else if links.product.is_some() && a.missing.is_empty() {
             p.each_code(&mut |row| {
-                if row.len != 0 && (links.body)(p.code(row)).is_err() {
+                if row.len != 0 && (links.body)(&p.code_at(row)).is_err() {
                     a.count("evaluator.body-unlinked".into(), 1, false);
                 }
             });

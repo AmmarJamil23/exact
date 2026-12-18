@@ -91,7 +91,7 @@ fn uses_layers(p: &Plan, style: StyleId) -> bool {
         if b.kind != exact_plan::BindingKind::Style || b.id != style as u16 {
             return false;
         }
-        if p.code(b.expr)
+        if p.code_at(b.expr)
             == [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,
@@ -124,7 +124,7 @@ pub fn plan_uses_translate(p: &Plan) -> bool {
         {
             return false;
         }
-        if p.code(b.expr)
+        if p.code_at(b.expr)
             == [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,
@@ -163,7 +163,7 @@ pub fn press_feedback_bindings(p: &Plan) -> impl Iterator<Item = BindingsId> + '
         {
             return false;
         }
-        if p.code(b.expr)
+        if p.code_at(b.expr)
             == [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,
@@ -221,7 +221,7 @@ pub fn animation_bindings(p: &Plan) -> impl Iterator<Item = BindingsId> + '_ {
         if b.kind != exact_plan::BindingKind::Style || (b.id != enter && b.id != exit) {
             return false;
         }
-        if p.code(b.expr)
+        if p.code_at(b.expr)
             == [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,

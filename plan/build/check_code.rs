@@ -11,22 +11,21 @@ pub(super) fn write_check_code(
         r#"
     /// Validate one body, including its operands and final return.
     pub fn check_code(&self, c: Code) -> Result<(), CodeError> {
-        self.check_code_admitted::<{ table_id::ALL_MASK }>(c)
+        self.check_code_admitted_in::<{ table_id::ALL_MASK }>(None, c)
     }
-    fn check_code_admitted<const ADMITTED: u128>(&self, c: Code) -> Result<(), CodeError> {
+    fn check_code_admitted_in<const ADMITTED: u128>(&self, code: Option<&[u8]>, c: Code) -> Result<(), CodeError> {
         // Only page support affects operands. Specializing on the full table
         // mask would duplicate this loop in the loader and the engine.
         if ADMITTED & table_id::PAGINATED_MASK == 0 {
-            self.check_instructions::<false>(c)
+            self.check_instructions_in::<false>(code, c)
         } else {
-            self.check_instructions::<true>(c)
+            self.check_instructions_in::<true>(code, c)
         }
     }
-    fn check_instructions<const PAGES: bool>(&self, c: Code) -> Result<(), CodeError> {
-        let end = c.offset.checked_add(c.len).ok_or(CodeError::Truncated { pc: 0 })?;
-        let bytes = self.code.get(c.offset as usize..end as usize).ok_or(CodeError::Truncated { pc: 0 })?;
+    fn check_instructions_in<const PAGES: bool>(&self, code: Option<&[u8]>, c: Code) -> Result<(), CodeError> {
+        let bytes = self.code_get_in(code, c).ok_or(CodeError::Truncated { pc: 0 })?;
         if bytes.is_empty() { return Err(CodeError::Empty); }
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::new(&bytes);
         let mut last = None;
         let mut boundaries = Vec::new();
         let mut jumps = Vec::new();
