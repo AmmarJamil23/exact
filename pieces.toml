@@ -393,6 +393,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [6, "Compile checked TypeScript for signed-in Linux collections (LLP 1231.000 D25)."],
   [21, "Type-check imported functions for Linux device collections (LLP 1231.000 D25)."],
   [1, "Verify Linux collection menu presenters during packaging (LLP 1231.000 D15)."],
   [2, "Verify collection field support before publishing a Linux application (LLP 1231.000 D10)."],
@@ -641,6 +642,8 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [22, "Share the UIKit push decision with split navigation and settle native insets before resolving scroll positions (LLP 1172.007 and LLP 1245.000 S3)."],
+  [3, "Keep the selected list behind the home indicator when fractional UIKit edges round differently (LLP 1245.000 S3)."],
   [10, "Match UIKit and layout edges at fractional insets and share list clearance across galleries in one update (LLP 1245.000 S3)."],
   [7, "Keep a clamped gallery reader distinct from the last card within the UIKit edge tolerance (LLP 1245.000 S3)."],
   [-6, "Share the UIKit content and indicator remainder calculation and preserve the native inspector end (LLP 1245.000 S3)."],
@@ -3733,6 +3736,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [185, "Isolate Linux application calls by login on one window worker (LLP 1231.000 D25)."],
   [102, "Deliver application calls independently of the device collection writer (LLP 1231.000 D25)."],
   [132, "Show multiline hints without affecting editing, layout or Undo (LLP 1231.000 D3)."],
   [272, "Keep focus on the editor, group native replacements and publish the final value on Undo and Redo (LLP 1231.000 D22)."],
@@ -3953,6 +3957,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [60, "Bind a checked module to the Linux account package (LLP 1231.000 D25)."],
   [56, "Bind device collections to verified application bytecode and a matching presenter (LLP 1231.000 D25)."],
   [21, "Select and verify a Linux presenter that can apply text commands (LLP 1231.000 D22)."],
   [1, "Select the collection command presenter for hover handlers (LLP 1231.000 D10)."],

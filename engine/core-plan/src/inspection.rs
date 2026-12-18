@@ -36,7 +36,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
-    let shape = links.selected_regions::<SELECT>(p).map(|r| r.shape);
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let mut a = Admission::default();
@@ -381,7 +380,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else {
             unmounted.as_ref()
         };
-        if let Err(r) = shape
+        if let Err(r) = links
+            .region_shape::<SELECT>(p)
             .ok_or("regions.unlinked")
             .and_then(|f| f(p, region_styles, columns))
         {

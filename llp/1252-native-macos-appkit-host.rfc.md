@@ -1738,6 +1738,35 @@ At a scroll position of 120 points the document must stay within half a
 point of its original position in the window.
 They then check the hit targets and all four edges of a stationary overlay (LLP 1263.000 D1).
 
+Apply changed `scrollLeft` and `scrollTop` axes after the document and its
+insets settle, before commands such as `scrollIntoView` (LLP 1172.023.000).
+A live gesture keeps the clip until settlement. A scroller under an inert
+ancestor waits until it can report its position. On activation a list
+reports its clip once even if the new request leaves the origin unchanged.
+The worker may have prepared different rows while the list was inert.
+When an entry changes or disappears, retry pending writes after inset
+layout. A split can uncover a retained list without moving its frame.
+Keep deferred axes and their generation in the session, keyed weakly by
+view. Allocate the table on the first deferral. A plan without authored
+positions reserves zero bytes for it and for each scroller's requests.
+An empty windowed list waits for its first rows. Unless a reveal has chosen the
+window, the worker clamps the original request again as row measurements
+change the range. Test the follow tolerance against that clamped offset.
+For a changed vertical request above the start, AppKit uses the measured
+end when the remaining gap is positive, strictly inside that tolerance
+and at most half a physical pixel. This keeps pixel rounding from moving
+the clip a full pixel away. Only the measured native position can fire a reach
+action. With four initial rows, 100 rows of 90 points and a 360-point
+clip, `mail::authored_positions_on_worker` and
+`mail::authored_positions_on_main` check the last four rows at 8,640 points
+and one end notification. A request for 8,639.5 must show the last four
+rows too. Reactivating a retained list must show row 50 after a seek to
+4,500 or row 0 when activation resets that request to zero.
+`mail::retained::retained_position_on_split` checks that widening a
+640-point window to 1,000 points exposes row 50 with one report. The first
+worker publication must cover the clip at 9,500 points when rows
+estimated at 90 points measure 360.
+
 Lists with `scroll`, `reachstart` or `reachend` can use the worker. The
 window posts the latest position through the same observation path as
 other lists. A scroll handler needs each movement, so the window cannot

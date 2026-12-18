@@ -195,10 +195,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
         }
       #endif
       if animateTransitions, mainUncovered, splitColumnCount(outlet) <= 1,
-        let stack = stacks[outlet], let current = nav.topViewController,
-        current.viewIfLoaded?.window != nil, !nav.view.isHidden,
-        nav.visibleViewController === current,
-        nav.transitionCoordinator == nil
+        let stack = stacks[outlet], let current = settledTop(nav)
       {
         if !stack.isEmpty, stack.count + 1 == nav.viewControllers.count,
           let layer = current.viewIfLoaded?.layer, departingLayers.contains(layer),
@@ -210,9 +207,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           pendingPops[outlet] = stack.last
           continue
         }
-        if stack.last?.parent == nil, stack.count == nav.viewControllers.count + 1,
-          stack.dropLast().elementsEqual(nav.viewControllers)
-        {
+        if singlePush(stack, on: nav) != nil {
           pushes.insert(outlet)
           continue
         }
@@ -261,7 +256,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       }
       if let group = groups[outlet],
         syncSplitColumns(
-          outlet, group, { self.modalEntryController($0) },
+          outlet, group, animatePush: animateTransitions && mainUncovered,
+          { self.modalEntryController($0) },
           { self.makeNavigationController(outlet: $0) })
       {
         continue
@@ -320,7 +316,23 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     return presenter
   }
-  private func pushAnimated(
+  func settledTop(_ nav: UINavigationController) -> UIViewController? {
+    guard let current = nav.topViewController, current.viewIfLoaded?.window != nil,
+      !nav.view.isHidden, nav.visibleViewController === current, nav.transitionCoordinator == nil
+    else { return nil }
+    return current
+  }
+
+  func singlePush(_ stack: [UIViewController], on nav: UINavigationController) -> UIViewController?
+  {
+    let previous = nav.viewControllers
+    guard stack.count == previous.count + 1, let destination = stack.last,
+      destination.parent == nil, stack.dropLast().elementsEqual(previous)
+    else { return nil }
+    return destination
+  }
+
+  func pushAnimated(
     _ destination: UIViewController, _ entry: ExactSceneEntry?, on nav: UINavigationController
   ) {
     #if NAV_CHROME
@@ -525,10 +537,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           let guardedModalPop = false
         #endif
         if animateTransitions, liveModal, let current = nav.topViewController,
-          let destination = stack.last, destination.parent == nil,
-          stack.count == nav.viewControllers.count + 1,
-          stack.dropLast().elementsEqual(nav.viewControllers),
-          current.viewIfLoaded?.window != nil, nav.visibleViewController === current
+          current.viewIfLoaded?.window != nil, nav.visibleViewController === current,
+          let destination = self.singlePush(stack, on: nav)
         {
           self.pushAnimated(destination, item.entries.last, on: nav)
         } else if liveModal, let outgoing = nav.topViewController, !stack.isEmpty,

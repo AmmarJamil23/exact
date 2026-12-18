@@ -423,7 +423,9 @@ The region renderer gives a fixed `dl` or `dd` the same implied margins as a sta
 
 A regional description needs a single literal tag binding. The product must know each authored margin value before mount. A conditional expression can choose between fixed values. A slot supplied by the host, a theme substitution or a write with unproved results could introduce a value absent from the generated declarations. Two bindings for the same style cannot compete if either is computed. Only changed fields publish on a retained row, so an earlier writer could override the last declaration. The nearest direction must be a single literal without theme substitution, or default to left-to-right. A condition gives the description a fresh mount when the branch reopens. Within a repeated row or option match, the guarantee covers a nested `if` so the description has its own branch key. Regions inside list containers or component frames remain unsupported. Hosts with controls keep the same refusals for unsupported `dl` and `dd` tags. They also refuse open tag bindings because those can select a description at runtime.
 
-Only products that mount regional descriptions link the scope check and the margin function. All renderers share the same pair of tree operations so the optional link fits in the existing mounted region.
+Only products that mount regional descriptions link the scope check and the margin function. All renderers share the same pair of tree operations.
+
+The mounted region omits the three function pointers used to check the shape, locate the interval and lower the program. The hostless list flag fits beside the other flags. On 64-bit targets, `the_window_payload_keeps_the_region_and_prepared_sizes` measures 320 bytes per mounted region in debug tests and 304 in release tests.
 
 The test `conditional_description_margins_match_static_layout_after_remount` checks both directions after hiding and restoring a list. The test `descriptions_between_conditions_keep_their_margins` compares the generated and dynamic scenes for a fixed list between two conditions.
 

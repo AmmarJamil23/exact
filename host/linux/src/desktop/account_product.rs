@@ -47,6 +47,15 @@ pub(super) fn verify_install(id: &str, login: &package_api::AuthConfig) -> Resul
 
 pub fn run(commands: bool) -> Result<(), String> {
     let provider = api::Provider::account(commands && cfg!(feature = "commands"));
+    run_with(provider, commands)
+}
+
+#[cfg(feature = "script")]
+pub fn run_script() -> Result<(), String> {
+    run_with(api::Provider::AccountScript, true)
+}
+
+fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let (entry, args) = super::LaunchUrl::split(&args)?;
     let arg = match args {
@@ -85,6 +94,8 @@ pub fn run(commands: bool) -> Result<(), String> {
     let Some(api::Payload::Account(record)) = app.payload else {
         unreachable!()
     };
+    #[cfg(feature = "script")]
+    let script = record.module.map(|module| (plan, module));
     let package_api::Account { auth, envelope, .. } = *record;
     browser::launch(&app.id, auth.clone(), callback, move |browser| {
         let root = data_root()?.join("accounts");
@@ -106,6 +117,14 @@ pub fn run(commands: bool) -> Result<(), String> {
             }
             Ok(SharedStore::new(store))
         };
-        present(config, open, browser, app.name, options)
+        present(
+            config,
+            open,
+            browser,
+            app.name,
+            options,
+            #[cfg(feature = "script")]
+            script,
+        )
     })
 }
