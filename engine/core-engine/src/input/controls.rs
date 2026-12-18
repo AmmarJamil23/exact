@@ -248,7 +248,7 @@ where
             }
         }
         use exact_engine_api::FieldAction::*;
-        if matches!(action, Control(_) | Choose(_)) {
+        if matches!(action, Control(_) | Choose(_) | Files(_)) {
             #[cfg(feature = "form-controls")]
             return self.dispatch_shown_control(node, id, action, writes);
             #[cfg(not(feature = "form-controls"))]
@@ -336,6 +336,7 @@ where
         let Some(target) = self.form_target(node) else {
             return Verdict::Dropped;
         };
+        let mut picker = None;
         let (value, commit) = match action {
             Control(edit) => match self.control_edit(node, *edit) {
                 Some(value) => value,
@@ -344,6 +345,18 @@ where
             Choose(choice) if self.choice_target(node, choice) == Ok(Some(target)) => {
                 (choice.value.clone(), true)
             }
+            Files(selection) => {
+                picker = self.picker(node);
+                if !picker.as_ref().is_some_and(|p| {
+                    !p.read_only
+                        && p.file.as_ref().is_some_and(|file| {
+                            file.accept == selection.accept && file.multiple == selection.multiple
+                        })
+                }) {
+                    return Verdict::Dropped;
+                }
+                (selection.wire.clone(), true)
+            }
             _ => return Verdict::Dropped,
         };
         let session = self.session.as_ref().expect("mounted target");
@@ -351,12 +364,17 @@ where
             session.handler(id, Input).is_some(),
             commit && session.handler(id, Change).is_some(),
         );
-        let Some((payload, record)) = self
-            .control_value(id, &value)
-            .filter(|_| events != (false, false))
-        else {
+        let Some((payload, record)) = self.control_value(id, &value) else {
             return Verdict::Dropped;
         };
+        if events == (false, false) {
+            // A file button also owns a caption when the app has no handler.
+            return if picker.is_some() {
+                Verdict::Accepted
+            } else {
+                Verdict::Dropped
+            };
+        }
         self.deliver_input_then_change(
             id,
             events,
@@ -364,6 +382,7 @@ where
                 engine.live_native_slot(target, true) == Some(id)
                     && match action {
                         Choose(choice) => engine.choice_target(node, choice) == Ok(Some(target)),
+                        Files(_) => engine.picker(node) == picker,
                         _ => true,
                     }
             },

@@ -364,3 +364,50 @@ fn seeded_collection_choices_and_pickers_stay_with_the_account() {
         assert!(note_ids(&locked).is_empty());
     });
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_preview_and_retire_with_the_account() {
+    let source = fixture::NOTES.replace(
+        "  action add:",
+        r#"  state selected: Picked[] = []
+  action preview(files: Picked[]):
+    selected = files
+  action remember(files: Picked[]):
+    write notes.add(Note(title=selected.slice(0, 2).map(f => f.name).join("+"), updatedAt=1))
+  action add:"#,
+    ).replace(
+        r#"button "Add note" press=add"#,
+        r#"input type="file" multiple accept="image/*" input=preview change=remember aria-label="Choose"
+          for item in selected key=item.path:
+            image item.path width=48 height=48
+          button "Add note" press=add"#,
+    );
+    signed_in(&source, |input, pages, list, _, store| {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/apple-images/assets/sample.png");
+        let picker = list.controls.iter().find(|c| c.name == "Choose").unwrap();
+        let select = |pages: &mut Pages| {
+            forms::files::tests::pick(input, picker, vec![file.clone(), file.clone()], Some(pages))
+        };
+        assert_eq!(select(&mut *pages).unwrap(), "2 files selected");
+        let saved = wait_for(input, pages, |f| {
+            target(f, "sample.png+sample.png").is_some()
+                && f.controls
+                    .iter()
+                    .filter(|c| c.photo.as_ref().is_some_and(raster::Photo::ready))
+                    .count()
+                    == 2
+        });
+        store.backend().set_locked(true);
+        input.send(Action::Wake).unwrap();
+        let blank = page(pages);
+        assert!(matches!(blank.screen, Screen::Waiting));
+        assert!(saved.screen.expired());
+        let locked = page(pages);
+        assert!(target(&locked, "Sign in").is_some());
+        assert!(locked.controls.iter().all(|c| c.photo.is_none()));
+        input.send(Action::Presented(locked.receipt.id)).unwrap();
+        assert_eq!(select(pages).unwrap_err(), "retired");
+    });
+}

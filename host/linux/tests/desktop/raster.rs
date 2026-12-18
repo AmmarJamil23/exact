@@ -434,3 +434,36 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         assert!(source.preview.take().is_none());
     }
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_ignore_retired_decodes_even_for_reused_handles() {
+    let (send, _events) = std::sync::mpsc::channel();
+    let mut cache = Cache::new(api::Images::default(), send);
+    let url = "app:/tmp/picked/test/0".to_string();
+    cache.current.insert(url.clone(), State::Pending(1));
+    cache.displayed.insert((1, 0), url.clone());
+    cache.pending = 1;
+    cache.serial = 1;
+    cache.revoke();
+    assert_eq!(cache.serial, 1);
+    assert!(cache.displayed.is_empty());
+    assert!(cache.current.is_empty());
+    cache.start(&(), &url);
+    assert!(matches!(cache.current[&url], State::Failed));
+    cache.current.insert(url.clone(), State::Pending(2));
+    cache.pending += 1;
+    cache.finish(url.clone(), 1, None);
+    assert_eq!(cache.pending, 1);
+    assert!(matches!(cache.current[&url], State::Pending(2)));
+    cache.finish(url.clone(), 2, None);
+    assert_eq!(cache.pending, 0);
+    assert!(matches!(cache.current[&url], State::Failed));
+}
+
+#[cfg(all(feature = "account", feature = "commands"))]
+impl Photo {
+    pub(in crate::desktop) fn ready(&self) -> bool {
+        self.asset.is_some()
+    }
+}

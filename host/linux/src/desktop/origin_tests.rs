@@ -489,3 +489,57 @@ fn seeded_collection_pickers_validate_ranges_and_consume_each_selection_once() {
     );
     assert_eq!(saved, ["01:30", "2028-02-29"]);
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_publish_only_accepted_selections() {
+    let folder = tempfile::tempdir().unwrap();
+    let one = folder.path().join("one.txt");
+    let two = folder.path().join("two.txt");
+    std::fs::write(&one, "1").unwrap();
+    std::fs::write(&two, "22").unwrap();
+    let extra = "    write notes.add(Note(title=\"Overflow\", updatedAt=1))\n".repeat(8);
+    let saved = saved_by_controls(
+        &format!(
+            r#"  action record(files: Picked[]):
+    write notes.add(Note(title=files.slice(0, 2).map(f => f.name).join("+"), updatedAt=2))
+  action overflow(files: Picked[]):
+{extra}"#
+        ),
+        r#"input type="file" input=record aria-label="Single"
+        input type="file" multiple input=record change=overflow aria-label="Save""#,
+        |frame, input| {
+            let choose = |name, paths| {
+                let c = frame.controls.iter().find(|c| c.name == name).unwrap();
+                forms::files::tests::pick(input, c, paths, None)
+            };
+            assert_eq!(
+                choose("Single", vec![two.clone(), one.clone()]).unwrap_err(),
+                "This control cannot receive the selection."
+            );
+            assert_eq!(choose("Save", vec![two, one]).unwrap(), "2 files selected");
+        },
+    );
+    assert_eq!(saved, ["two.txt+one.txt"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_files_allow_a_caption_without_writing_a_row() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let saved = saved_by_controls(
+        "",
+        r#"input type="file" aria-label="Display only""#,
+        |frame, input| {
+            let control = frame
+                .controls
+                .iter()
+                .find(|c| c.name == "Display only")
+                .unwrap();
+            let name =
+                forms::files::tests::pick(input, control, vec![file.path().into()], None).unwrap();
+            assert_eq!(name, file.path().file_name().unwrap().to_str().unwrap());
+        },
+    );
+    assert!(saved.is_empty());
+}

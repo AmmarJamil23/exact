@@ -11,7 +11,7 @@ pub(super) fn field_kind(action: &exact_engine_api::FieldAction) -> exact_plan::
     match action {
         Focus => EventKind::Focus,
         Control(exact_engine_api::ControlEdit::Adjust { commit: false, .. }) => EventKind::Input,
-        Change(_) | Control(_) | Choose(_) => EventKind::Change,
+        Change(_) | Control(_) | Choose(_) | Files(_) => EventKind::Change,
         Blur => EventKind::Blur,
         Submit => EventKind::Submit,
     }

@@ -270,6 +270,15 @@ impl Backend for Device {
         self.view.take_change(target, serial)
     }
 
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let accepted = self
+            .view
+            .pick_files(&mut self.session.engine.0, target, wire)?;
+        self.settle()?;
+        Ok(accepted)
+    }
+
     fn input(&mut self, action: Action) -> Result<(), String> {
         self.view
             .input(&mut self.session.engine.0, &mut self.size, action)?;
@@ -462,6 +471,57 @@ impl Display {
             Verdict::Queued => Ok(()),
             why => Err(format!("Collection field action refused: {why:?}")),
         }
+    }
+
+    #[cfg(feature = "commands")]
+    pub(super) fn pick_files(
+        &mut self,
+        engine: &mut Collecting,
+        target: Target,
+        wire: &str,
+    ) -> Result<bool, String> {
+        if !engine.engine().posted_is_empty() {
+            return Ok(false);
+        }
+        let Some(file) = engine.engine().picker(target.node).and_then(|p| p.file) else {
+            return Ok(false);
+        };
+        let selection = exact_engine_api::FileSelection {
+            accept: file.accept,
+            multiple: file.multiple,
+            wire: wire.to_owned(),
+        };
+        let before = engine.next_turn_index();
+        self.shown(
+            engine,
+            target,
+            Event::Field {
+                node: target.node,
+                action: FieldAction::Files(Box::new(selection)),
+            },
+        )?;
+        // run() can return an unrelated timer refusal. Only this input's
+        // recorded disposition permits the worker to publish the copies.
+        engine.run();
+        let accepted = engine.turns(before).iter().any(|turn| {
+            let exact_engine_api::Cause::Event(Event::Shown { input, .. }) = &turn.cause else {
+                return false;
+            };
+            turn.verdict == Verdict::Accepted
+                && matches!(input.as_ref(), Event::Field { node, action: FieldAction::Files(_) } if *node == target.node)
+        });
+        if accepted
+            && self.media.is_none()
+            && engine
+                .engine()
+                .plan()
+                .nodes
+                .iter()
+                .any(|n| n.node_type == exact_schema::NodeType::Image as u8)
+        {
+            self.media = Some(Box::default());
+        }
+        Ok(accepted)
     }
 
     pub(super) fn input(

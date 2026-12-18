@@ -571,6 +571,21 @@ dismissal finishes even when no further scene arrives. Exercise the same
 return without any sheet routes in `mail::fullscreen_dialog_on_main`.
 A queued dismissal callback must leave focus alone after retirement.
 
+An AppKit dialog sheet uses the first height in `navigationDetent`.
+Limit it to the smaller of the presenting view’s height and the window’s
+content layout height so a covering view leaves room for the title bar.
+`large` fills that space, `medium` takes half and percentages use the same
+limit. Clamp point heights and `fit-content` to that limit too. Until the
+content has a height, use 240 points for `fit-content`. Validate
+`navigationGrabber` with the same rules as UIKit. AppKit draws no grabber.
+
+Keep the sheet open when a button edits its content. Present a child
+sheet or alert on the front sheet and dismiss children first. In
+`mail::fullscreen_dialog_on_main`, change the parent’s height with a
+half-height child open. Both windows must resize in place. In a background
+preview the child takes half the parent card’s height while both
+backdrops cover the document.
+
 A route sheet follows its presenter's explicit window appearance for
 the life of the presentation. When the presenter clears the override,
 clear it on the sheet so AppKit can follow the application. A nested

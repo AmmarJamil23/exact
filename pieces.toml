@@ -1451,6 +1451,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
   [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
   [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
   [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
@@ -3709,6 +3710,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [87, "Publish accepted file selections through the collection writer and revoke the session copies and previews on retirement (LLP 1231.000 D22 and D23)."],
   [106, "Prepare a fixed reduction while waiting for allocation, then validate the paint and keep the original for resizing (LLP 1231.000 D3)."],
   [3, "Take checked pixels once for a first frame and release unused buffers (LLP 1231.000 D3)."],
   [30, "Post native controls through the collection engine with their displayed identity (LLP 1231.000 D22)."],
@@ -3910,6 +3912,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [-4, "Select collection presenters for file controls through the existing control rule (LLP 1231.000 D15)."],
   [17, "Offer checked pixels for an exact proportional reduction at most one quarter of each side (LLP 1231.000 D3)."],
   [49, "Keep checked large PNGs for fixed first-frame sources and verify the file digest before reuse (LLP 1231.000 D3)."],
   [9, "Select versioned collection presenters for native controls and keep file grants separate (LLP 1231.000 D15)."],
@@ -4304,6 +4307,7 @@ grow = [
   [2, "Preserve the reading position when a primary AppKit scroll moves between windows (LLP 1252 D3)."],
   [44, "Route local and text drops through the active AppKit window and its field editor (LLPs 1252 D3 and 1263.003 D2)."],
   [23, "Size growing AppKit strips before widening their clip so only the final range limits the reader (LLP 1252 D3)."],
+  [34, "Size AppKit dialog sheets within the presenting window, update their height in place and serialize nested presentations per window (LLP 1252 D3)."],
   [6, "Accept the development handshake in debug drawing presenters (LLP 1231.000 D30)."],
   [-6, "Remove the Linux development handshake allowance from AppKit because the GTK trial has its own exception (LLP 1231.000 D30)."],
   [23, "Preserve native segment identifiers across selection, replacement and accessibility changes (LLP 1252 D3)."],

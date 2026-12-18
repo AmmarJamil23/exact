@@ -184,11 +184,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
                     exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
                 {
                     let name = plan.str(exact_plan::StrId(id));
-                    if name == "file" {
-                        other_commands |= cfg!(feature = "commands");
-                    } else {
-                        collection_commands |= command_control(name);
-                    }
+                    collection_commands |= command_control(name);
                 }
             }
             _ => {}

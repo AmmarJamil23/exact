@@ -868,6 +868,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     // advance another engine, even if the scene starts at the same ids.
                     pending = None;
                     displayed = paint::Palette::default();
+                    #[cfg(feature = "commands")]
+                    {
+                        cache.revoke();
+                        pickers = input::Pickers::default();
+                    }
                     queued.clear();
                     resume_input = false;
                     previous = None;
@@ -891,6 +896,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     match account::wait(&events, host.deadline(), clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
+                        Action::Image(url, serial, image) => cache.finish(url, serial, image),
                         size @ Action::Size(..) => host.input(size)?,
                         _ => host.settle()?,
                     }

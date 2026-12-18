@@ -215,6 +215,16 @@ pub enum FieldAction {
     Submit,
     Control(ControlEdit),
     Choose(Box<FieldChoice>),
+    Files(Box<FileSelection>),
+}
+
+/// A shown file field's constraints and the session's Picked metadata.
+/// Only the presenting window can resolve the handles in this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileSelection {
+    pub accept: String,
+    pub multiple: bool,
+    pub wire: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

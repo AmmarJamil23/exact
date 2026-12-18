@@ -141,17 +141,26 @@ fn seeded_collection_commands_require_a_matching_presenter() {
         assert!(app
             .provider(&plan)
             .protocol()
-            .ends_with("/origin-commands-v2"));
+            .ends_with("/origin-commands-v3"));
         origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
-    for other in [
-        r#"input type="file" aria-label="Import""#,
-        r#"button "Other" -exact-menu="file""#,
-    ] {
-        let edited = menu.replace(
+    for source in [&source, &menu] {
+        let files = source.replace(
             "button \"Done\"",
-            &format!("{other}\n        button \"Done\""),
+            r#"input type="file" aria-label="Import"
+        button "Done""#,
         );
-        assert!(compile(&edited).is_err(), "{other}");
+        let (app, plan) = compile(&files).unwrap();
+        assert!(app
+            .provider(&plan)
+            .protocol()
+            .ends_with("/origin-commands-v3"));
+        origin::decode(&encode(&app, &plan).unwrap()).unwrap();
     }
+    let inert = menu.replace(
+        "button \"Done\"",
+        r#"button "Other" -exact-menu="file"
+        button "Done""#,
+    );
+    assert!(compile(&inert).is_err());
 }

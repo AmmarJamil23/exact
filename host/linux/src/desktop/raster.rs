@@ -177,7 +177,7 @@ impl Cache {
 
     #[cfg(feature = "commands")]
     pub fn revoke(&mut self) {
-        self.imports = Default::default();
+        self.imports.revoke();
         // Keep serials and the in-flight count until old callbacks retire.
         self.current.clear();
         self.notified.clear();
