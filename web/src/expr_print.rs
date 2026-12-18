@@ -499,10 +499,6 @@ pub(super) fn call(
                 ..entry(print(form, &args), !option && !lists.contains(&f))
             })
         }
-        Disposition::Elsewhere(_) if f == Stdlib::FormatDate => {
-            Helper::Date.require(plan);
-            Ok(entry(print("$date({0},{1},{2})", &args), true))
-        }
         Disposition::Elsewhere(_) if f == Stdlib::QuerySelectorAll => {
             Helper::SelectIds.require(plan);
             Ok(entry(print("$selectIds(r,{0})", &args), false))

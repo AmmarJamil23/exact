@@ -5,6 +5,7 @@
 use super::*;
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use exact_core_eval::ResourcePart;
 
 /// Only boxes whose visible bounds differ from layout need a second entry.
 #[derive(Default)]
@@ -18,6 +19,15 @@ pub(super) struct ActionFrames {
 pub trait RootSettings: Send + Sync {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value>;
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value);
+}
+
+impl State {
+    fn resource_flag(&self, index: usize, part: ResourcePart) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| self.graph.slots.get(data.cell(index, part)))
+            .is_some_and(|slot| slot.value == Value::Bool(true))
+    }
 }
 
 impl<const DATA: bool, const SELECT: u32> Admitted<DATA, SELECT> {
@@ -209,63 +219,37 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.derive(exact_plan::DerivesId(index as u32))
     }
 
-    /// Read the canonical asked arguments held for root resource `name`, if any.
-    pub fn resource_asked_by_name(&self, name: &str) -> Option<&[Value]> {
+    fn resource_index(&self, name: &str) -> Option<usize> {
         if !DATA {
             return None;
         }
-        let state = self.state.as_ref()?;
-        let data = state.data.as_ref()?;
-        let (index, _) = self
-            .plan
+        self.plan
             .resources
             .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        data.resource_asked(index)
+            .position(|row| self.plan.str(row.name) == name)
+    }
+
+    /// Read the canonical asked arguments held for root resource `name`, if any.
+    pub fn resource_asked_by_name(&self, name: &str) -> Option<&[Value]> {
+        let index = self.resource_index(name)?;
+        self.state.as_ref()?.data.as_ref()?.resource_asked(index)
     }
 
     /// Read a scalar resource's settled value by its declared Contract name.
     pub fn resource_by_name(&self, name: &str) -> Option<&Value> {
-        if !DATA {
-            return None;
-        }
-        let index = self
-            .plan
-            .resources
-            .iter()
-            .position(|r| self.plan.str(r.name) == name)?;
-        self.resource_value(index)
+        self.resource_value(self.resource_index(name)?)
     }
 
     /// Read a scalar resource's settled value (excluding failed or never-loaded resources).
     pub fn resource_settled_value(&self, name: &str) -> Option<&Value> {
-        if !DATA {
-            return None;
-        }
+        let index = self.resource_index(name)?;
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        let (index, _) = self
-            .plan
-            .resources
-            .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        let failed = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Failed))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        if failed {
+        if state.resource_flag(index, ResourcePart::Failed) {
             return None;
         }
-        let pending = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Pending))
-            .is_some_and(|s| s.value == Value::Bool(true));
         let value = self.resource_value(index)?;
-        if pending && value == data.stand_in(index) {
+        if state.resource_flag(index, ResourcePart::Pending) && value == data.stand_in(index) {
             return None;
         }
         Some(value)
@@ -294,27 +278,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &self,
         name: &str,
     ) -> Option<(bool, bool, bool, Value, Option<String>)> {
-        if !DATA {
-            return None;
-        }
+        let index = self.resource_index(name)?;
         let state = self.state.as_ref()?;
-        let data = state.data.as_ref()?;
-        let (index, _) = self
-            .plan
-            .resources
-            .iter()
-            .enumerate()
-            .find(|(_, row)| self.plan.str(row.name) == name)?;
-        let pending = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Pending))
-            .is_some_and(|s| s.value == Value::Bool(true));
-        let current = state
-            .graph
-            .slots
-            .get(data.cell(index, exact_core_eval::ResourcePart::Current))
-            .is_some_and(|s| s.value == Value::Bool(true));
+        state.data.as_ref()?;
+        let pending = state.resource_flag(index, ResourcePart::Pending);
+        let current = state.resource_flag(index, ResourcePart::Current);
         let value = self.resource_value(index)?.clone();
         let failure_message = match self.failed_resource(index) {
             Some((FailureTarget::Head(_), message)) => Some(message.to_owned()),
@@ -381,13 +349,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        let failed = |part| {
-            state
-                .graph
-                .slots
-                .get(data.cell(index, part))
-                .is_some_and(|slot| slot.value == Value::Bool(true))
-        };
         let message = |cell: usize| {
             let Value::Option(Some(inner)) = &state.graph.slots.get(cell)?.value else {
                 return None;
@@ -397,7 +358,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             };
             fields.get(1)?.as_str()
         };
-        if failed(Failed) {
+        if state.resource_flag(index, Failed) {
             let detail = state
                 .failure_cell(index)
                 .and_then(message)
@@ -410,7 +371,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .plan
                 .pagination(exact_plan::ResourcesId(index as u32))
                 .is_some()
-            && failed(FailedMore)
+            && state.resource_flag(index, FailedMore)
         {
             let detail = message(data.cell(index, FailureMore)).unwrap_or("failed");
             return Some((FailureTarget::Tail(index), detail));

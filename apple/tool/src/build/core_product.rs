@@ -849,10 +849,14 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     if plan.tier2 {
         flags.extend(["--cfg", TIER2_TEXT]);
     }
+    // AppKit module packs can reuse an archive across plans. Its settings
+    // callbacks must still match Links.swift when there is no links file.
+    if plan.root_settings {
+        flags.extend(["--cfg", "exact_root_settings"]);
+    }
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
-            (plan.root_settings, "exact_root_settings"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
             (plan.select_control, "exact_select_control"),
