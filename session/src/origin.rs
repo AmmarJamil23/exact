@@ -212,6 +212,7 @@ type Report = exact_partition_writer::Report<CollectionCapability>;
 pub(super) struct PreparedCollection {
     compiled: contract::CompiledCollection,
     authored: bool,
+    pub(super) offline_images: bool,
     app_id: String,
     path: PathBuf,
     default_path: bool,
@@ -294,6 +295,7 @@ impl PreparedCollection {
         Ok(Self {
             compiled,
             authored: false,
+            offline_images: false,
             app_id,
             path,
             default_path,
@@ -549,6 +551,7 @@ pub(crate) fn launch_prepared<D: Door>(
     let PreparedCollection {
         compiled,
         authored,
+        offline_images,
         app_id,
         path,
         default_path,
@@ -585,7 +588,15 @@ pub(crate) fn launch_prepared<D: Door>(
             epoch: launched.epoch,
             draws: Draws::Live(Box::new(draw)),
         };
-        compiled_with_application(&compiled, identity, origin, selection, authored).map(Opened)
+        compiled_with_application(
+            &compiled,
+            identity,
+            origin,
+            selection,
+            authored,
+            offline_images,
+        )
+        .map(Opened)
     };
     let refused = |why| rendered(app, &app_id, why);
     let directory = collection_directory(&app_id, &name);

@@ -406,6 +406,7 @@ admission! {
         (Display, First),
         (Display, At),
         (Display, Length),
+        (Width, Length),
         (TextColor, First),
         (TextColor, Includes),
         (TextColor, Top),

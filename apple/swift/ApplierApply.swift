@@ -117,11 +117,11 @@ extension SessionView {
       let oldKids = snapshot.children(n.node)
       #if SCROLL || NOTES
         // A moving inset can translate direct rows without changing their content.
-        if !whole, revision.removals.isEmpty, !shape, let old, old.y != n.y,
+        if !whole, !shape, let old, old.y != n.y,
           (old.x, old.width, old.height) == (n.x, n.width, n.height),
           n.children_count == 0, oldKids.isEmpty,
           let view = views[n.node], view.superview is UIScrollView,
-          (n.kind == SceneKind.text.rawValue && type(of: view) == PlatformLabel.self)
+          (n.kind == SceneKind.text.rawValue && isScrollLabel(type(of: view)))
             || (n.kind == SceneKind.box.rawValue && type(of: view) == PlatformBox.self)
         {
           translated.insert(n.node)
@@ -357,8 +357,12 @@ extension SessionView {
     noteListPlacementsHook(self, revision)
     addVectorTouched(&touched, revision, snapshot)
     addGlyphTextTouched(&touched, revision)
+    for r in revision.removals
+    where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
+      touched.insert(UInt32(truncatingIfNeeded: r.key))
+    }
     #if SCROLL || NOTES
-      let stableTree = !navChanged && !rootsChanged && movedChildren.isEmpty
+      let stableTree = !navChanged && !rootsChanged && movedChildren.isEmpty && removed.isEmpty
       translated.subtract(touched)
     #endif
     touched.formUnion(revision.nodes.map(\.node))
@@ -372,10 +376,6 @@ extension SessionView {
       removed.forEach { paintOrderNodes.remove($0) }
       reordered += revision.stacking.map(\.node) + droppedStack
     #endif
-    for r in revision.removals
-    where r.table != SceneTable.node.rawValue && r.table != SceneTable.entry.rawValue {
-      touched.insert(UInt32(truncatingIfNeeded: r.key))
-    }
     prepareHeaderSearch(
       self, snapshot, revision, navChanged || !generations.isEmpty, &touched, &gates, &geometry)
     var ancestors = Set<UInt32>()

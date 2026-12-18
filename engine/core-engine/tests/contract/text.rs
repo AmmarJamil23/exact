@@ -325,6 +325,65 @@ fn a_controlled_editor_discards_a_refused_edit_and_measures_the_next_key() {
 }
 
 #[test]
+fn text_edits_supply_the_input_event_after_bound_and_forwarded_arguments() {
+    use super::find;
+    use exact_engine_api::{Answered, Event, Question};
+
+    let source = r#"component App:
+  state draft = ""
+  action edit(value: string, e: InputEvent):
+    draft = value
+  action save(prefix: string, value: string, e: InputEvent):
+    let unselected = e.selectionStart == 0 && e.selectionEnd == 0 && e.selectionDirection == "none"
+    let unspecified = e.inputType == "" && e.data == none && !e.cancelable && !e.isComposing
+    if e.value == value && !e.checked && unselected && unspecified:
+      draft = prefix + value
+  action plain(value: string):
+    draft = value
+  view:
+    column:
+      textarea testId="direct" aria-label="Message" value=draft input=edit
+      Composer(onEdit=save("child:"))
+      Field(id="name", onEdit=save("change:"))
+      Field(id="other", onEdit=edit)
+      input testId="plain" aria-label="Title" input=plain
+      text draft testId="saved"
+component Composer(onEdit: action(string, InputEvent)):
+  view:
+    textarea testId="forwarded" aria-label="Reply" input=onEdit
+component Field(id: string, onEdit: action(string, InputEvent)):
+  view:
+    view:
+      input testId=id aria-label=id change=onEdit
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    assert!(plan.uses_frames_format());
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let saved = find(&mut engine, "saved").unwrap();
+    for (id, value, expected) in [
+        ("direct", "one\ntwo", "one\ntwo"),
+        ("forwarded", "a🌱\nb", "child:a🌱\nb"),
+        ("name", "Ada", "change:Ada"),
+        ("other", "Second", "Second"),
+        ("plain", "Title", "Title"),
+    ] {
+        let node = find(&mut engine, id).unwrap();
+        let edit = Event::Text {
+            node,
+            text: value.into(),
+        };
+        assert_eq!(engine.post(edit), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{id}");
+        assert_eq!(
+            engine.sync(Question::Text { node: saved }),
+            Ok(Answered::Texts(vec![expected.into()])),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn date_and_time_controls_report_values_and_deliver_hostless_text() {
     use super::find;
     use exact_engine_api::{Answered, Event, Question};

@@ -159,6 +159,17 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
         );
     }
 
+    let retire = host.split_once("private fun retireExcept(").unwrap().1;
+    let clear = retire
+        .find(r#"setEditTextSafely(binding, "", preserveCursor = false)"#)
+        .unwrap();
+    let before_clear = &retire[..clear];
+    assert!(before_clear.contains("edit.autofocusOnWindowFocus = null"));
+    assert!(before_clear.contains("edit.onCompositionChanged = null"));
+    assert!(before_clear.contains("scene.nodes[id]?.generation == binding.generation"));
+    assert!(before_clear.contains("flushChangeDraft(id, binding)"));
+    assert!(before_clear.contains(r#"recordEngineText(binding, "")"#));
+
     // ExactActivity syncs native fields whenever live editable nodes exist so ancestor shifts / overlays update EditText.
     assert!(
         activity.contains("if (scene.editableChanged || scene.editableIds.isNotEmpty())"),

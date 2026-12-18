@@ -60,12 +60,9 @@ pub use hosts::Hosts;
 use startup::{app_calls, start_chosen};
 pub use startup::{start_app, start_app_verifying, start_app_with_data};
 use test_driver::CompileMode;
-/// What serves `verify` (LLP 1172.025 A8): given the app's directory and the walk's depth and
-/// states, the receipt as a handle's verdict. It
-/// is given nothing of the session's own state, so a walk cannot move its checkpoint.
-/// `exact-session` links the walk; a session started without one refuses `verify` by name.
-pub type Verifier =
-    Arc<dyn Fn(&Path, Option<u32>, Option<u64>, Option<String>) -> api::OpenVerdict + Send + Sync>;
+/// The verifier receives only the app directory and request so the walk cannot
+/// move the session's checkpoint (LLP 1172.025 A8).
+pub type Verifier = Arc<dyn Fn(&Path, api::VerifyRequest) -> api::OpenVerdict + Send + Sync>;
 
 /// A carrier bound to one app; `Hosts::carrier` uses the shared host launch type.
 pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>, String> + Send>;
@@ -880,24 +877,14 @@ fn serve<E: Carries + Resolved + Provenance>(
             Ok(Msg::Verified(handle, verdict, finished)) => {
                 handles.finish(&handle, verdict, finished)
             }
-            Ok(Msg::Call(
-                seq,
-                Ok(Op::StartVerify {
-                    depth,
-                    states,
-                    merge,
-                }),
-                tell,
-            )) => {
-                let app = state.app.as_deref();
-                let verify = handles::Verify {
-                    app,
-                    dir: hosts.dir(),
-                    depth,
-                    states,
-                    merge,
-                };
-                let result = handles.verify(verifier.as_ref(), verify, hosts.owner());
+            Ok(Msg::Call(seq, Ok(Op::StartVerify(request)), tell)) => {
+                let result = handles.verify(
+                    verifier.as_ref(),
+                    state.app.as_deref(),
+                    hosts.dir(),
+                    request,
+                    hosts.owner(),
+                );
                 let _ = tell.send(reply(
                     state.checkpoint(),
                     seq,

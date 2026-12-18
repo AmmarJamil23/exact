@@ -124,6 +124,8 @@ enum WorkerSignal {
     #[cfg(exact_button_metrics)]
     Buttons(exact_apple_session::button_metrics::Snapshot),
     Deadline(ArmedDeadline, f64),
+    #[cfg(exact_wall_clock)]
+    WallClock,
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -262,6 +264,13 @@ impl WorkerCore {
                     #[cfg(exact_button_metrics)]
                     Some(WorkerSignal::Buttons(snapshot)) => {
                         snapshot.install(&mut self.loaded.engine)
+                    }
+                    #[cfg(exact_wall_clock)]
+                    Some(WorkerSignal::WallClock) => {
+                        match self.loaded.engine.refresh_wall_clock() {
+                            Ok(()) => Verdict::Accepted,
+                            Err(_) => Verdict::CommitRefused,
+                        }
                     }
                     Some(WorkerSignal::Deadline(arm, now_ms)) => {
                         self.loaded.engine.post_deadline(arm, now_ms)
@@ -549,7 +558,7 @@ impl WorkerSession {
         })
     }
 
-    fn failed(error: String) -> Self {
+    fn unstarted(error: String) -> Self {
         Self {
             worker: None,
             meta: Arc::new((Mutex::new(PublishedMeta::default()), Condvar::new())),
@@ -573,19 +582,14 @@ impl WorkerSession {
         open_at_creation: bool,
         viewport_height: f64,
     ) -> Self {
-        let meta = Arc::new((Mutex::new(PublishedMeta::default()), Condvar::new()));
-        let fixtures_rx: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let clock = Arc::new(Mutex::new(SharedClock::new()));
-        let pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let meta_construct = meta.clone();
-        let fixtures_construct = fixtures_rx.clone();
-        let clock_construct = clock.clone();
-        let clock_core = clock.clone();
-        let signals_construct = pending_signals.clone();
-        let kept_construct = pending_kept_seed.clone();
-        let meta_wake = meta.clone();
+        let mut session = Self::unstarted(String::new());
+        let meta_construct = session.meta.clone();
+        let fixtures_construct = session.fixtures_rx.clone();
+        let clock_construct = session.clock.clone();
+        let clock_core = session.clock.clone();
+        let signals_construct = session.pending_signals.clone();
+        let kept_construct = session.pending_kept_seed.clone();
+        let meta_wake = session.meta.clone();
 
         let started = Worker::start_with_host(
             WORKER_QUEUE_CAPACITY,
@@ -682,25 +686,16 @@ impl WorkerSession {
             WorkerCore::publish_host_commands,
         );
 
-        match started {
-            Ok(worker) => Self {
-                worker: Some(worker),
-                meta,
-                fixtures_rx,
-                clock,
-                pending_signals,
-                pending_kept_seed,
-                output: String::new(),
-                error: String::new(),
-                work_queue: VecDeque::new(),
-                cancelled_queue: VecDeque::new(),
-                pending_replies: VecDeque::new(),
-                wait_next_take_ms: 0,
-                last_scroll_offset: BTreeMap::new(),
-                viewport_height,
-            },
-            Err(e) => Self::failed(format!("start Apple worker thread: {e}")),
-        }
+        session.worker = match started {
+            Ok(worker) => Some(worker),
+            Err(e) => return Self::unstarted(format!("start Apple worker thread: {e}")),
+        };
+        session.viewport_height = viewport_height;
+        session
+    }
+
+    fn failed_handle(error: &str) -> *mut c_void {
+        Box::into_raw(Box::new(Self::unstarted(error.into()))).cast()
     }
 
     fn set_wake(
@@ -848,6 +843,14 @@ mod worker_text;
 use worker_text::ContextStyledMeasure;
 pub use worker_text::{WorkerCtxCreate, WorkerCtxDrop, WorkerPlainMeasure, WorkerStyledMeasure};
 
+fn worker_viewport(width: f32, height: f32, font: f32) -> Viewport {
+    Viewport {
+        width,
+        height,
+        font,
+    }
+}
+
 /// # Safety
 /// Transient bytes are copied before spawning the worker thread. `create_ctx`/`measure`/`drop_ctx`
 /// execute exclusively on the worker thread (zero global state, `P12`).
@@ -868,11 +871,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
         bytes,
         len,
         id,
-        Viewport {
-            width,
-            height,
-            font,
-        },
+        worker_viewport(width, height, font),
         links,
         move || {
             Box::new(ContextStyledMeasure {
@@ -893,10 +892,7 @@ unsafe fn start_styled(
     platform: impl FnOnce() -> Box<dyn StyledPlatform> + Send + 'static,
 ) -> *mut c_void {
     if bytes.is_null() || len == 0 {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "empty plan; embed a compiled plan".into(),
-        )))
-        .cast();
+        return WorkerSession::failed_handle("empty plan; embed a compiled plan");
     }
     let bytes = slice::from_raw_parts(bytes, len);
     let plan_bytes = match exact_apple_session::bundled_plan(bytes) {
@@ -930,23 +926,13 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
     links: *mut c_void,
 ) -> *mut c_void {
     if bytes.is_null() || len == 0 {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "empty plan; embed a compiled plan".into(),
-        )))
-        .cast();
+        return WorkerSession::failed_handle("empty plan; embed a compiled plan");
     }
     let Some(measure) = measure else {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "missing text measurer; supply the platform callback".into(),
-        )))
-        .cast();
+        return WorkerSession::failed_handle("missing text measurer; supply the platform callback");
     };
     let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
+    let viewport = worker_viewport(width, height, font);
     let open = links.is_null();
     let m = SendMeasure(measure);
     let session = WorkerSession::start(
@@ -974,11 +960,7 @@ pub unsafe extern "C" fn exact_worker_create_styled_inputs(
         bytes,
         len,
         id,
-        Viewport {
-            width,
-            height,
-            font,
-        },
+        worker_viewport(width, height, font),
         links,
         move || Box::new(PlatformStyledMeasure(measure)),
     )
@@ -1186,13 +1168,7 @@ pub unsafe extern "C" fn exact_worker_resize(
     let Some(ref worker) = s.worker else {
         return false;
     };
-    worker
-        .resize(Viewport {
-            width,
-            height,
-            font,
-        })
-        .is_ok()
+    worker.resize(worker_viewport(width, height, font)).is_ok()
 }
 
 #[no_mangle]
@@ -1335,15 +1311,7 @@ pub unsafe extern "C" fn exact_worker_text(
     if !queued.is_null() {
         *queued = false;
     }
-    if bytes.is_null() && len > 0 {
-        return false;
-    }
-    let slice = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(bytes, len)
-    };
-    let Ok(text) = core::str::from_utf8(slice) else {
+    let Some(text) = exact_apple_session::read_utf8_slice(bytes, len) else {
         return false;
     };
     s.post_input(

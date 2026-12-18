@@ -48,11 +48,7 @@ pub unsafe extern "C" fn exact_worker_create_mac_fonts(
         bytes,
         len,
         id,
-        Viewport {
-            width,
-            height,
-            font,
-        },
+        worker_viewport(width, height, font),
         links,
         move || seed.into_platform(),
     )
@@ -99,11 +95,7 @@ pub unsafe extern "C" fn exact_worker_create_mac_window(
                 id,
                 primary,
                 rooted,
-                Viewport {
-                    width,
-                    height,
-                    font,
-                },
+                worker_viewport(width, height, font),
                 platform,
                 move || mailbox.request_revision(),
             )
@@ -253,7 +245,7 @@ pub(super) fn apply_window(
 
 impl WorkerSession {
     // Read only the displayed frame. The worker may already have staged the next one.
-    pub(super) fn frame_value<T: Default>(&self, read: impl FnOnce(&Frame) -> T) -> T {
+    fn frame_value<T: Default>(&self, read: impl FnOnce(&Frame) -> T) -> T {
         let meta = self.meta.0.lock().unwrap();
         meta.appkit.visible.as_deref().map(read).unwrap_or_default()
     }
@@ -903,7 +895,7 @@ pub(super) struct Frame {
     fonts: exact_apple_session::tier2_text::appkit::DrawFonts,
     quiet: Quiet,
     #[cfg(exact_native)]
-    pub(super) revision: u64,
+    revision: u64,
     #[cfg(exact_native)]
     cover: bool,
     #[cfg(exact_native)]
@@ -1253,7 +1245,13 @@ pub unsafe extern "C" fn exact_worker_native(
     match exact_apple_session::captured_session::native_input(
         *target, kind, request, value, len, bound,
     ) {
-        Ok(input) if !s.current_text_target(*target, &input) => false,
+        // A shared field editor can detach while a newer scene is being applied.
+        Ok(Event::Native {
+            target,
+            kind:
+                exact_scene::NativeEvent::SelectionChange | exact_scene::NativeEvent::RangeReplacement,
+            ..
+        }) if !s.frame_value(|frame| frame.revision == target.revision) => false,
         Ok(input) => s.queue_input(*target, *identity, input, queued),
         Err(error) => {
             s.error = error;

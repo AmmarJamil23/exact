@@ -526,7 +526,7 @@ pub(crate) fn select_with_modules(
     let video = exact_core_link::plan_uses_video(plan);
     let (window_content_insets, screen_insets) = selection::appkit_window_insets(plan);
     let viewport = window_content_insets || screen_insets || selection::appkit_viewport(plan);
-    let mouse_press = takes_event_record(plan, Press, 0);
+    let mouse_press = plan.takes_mouse_record();
     let has_style = |id: StyleId| {
         plan.bindings
             .iter()

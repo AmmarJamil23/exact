@@ -505,6 +505,22 @@ impl Selected {
         Ok(())
     }
 
+    pub(super) fn emit_wall_clock(
+        &self,
+        archive: Option<SessionArchive>,
+        worker: bool,
+        header: &mut String,
+        registry: &mut String,
+    ) {
+        if self.wall_clock || self.is_dynamic_core() || archive.is_some_and(|a| a.wall_clock) {
+            let owner = if worker { "worker" } else { "session" };
+            let entry = format!("exact_{owner}_refresh_wall_clock");
+            *header += &format!("bool {entry}(void *);\n");
+            *registry += &format!("let refreshSessionWallClock = {entry}\n");
+            *registry += include_str!("../../../swift/WallClock.swift");
+        }
+    }
+
     /// Wire `exact_images_sizes` for a core product with images to the session or captured
     /// archive's real `image_sizes` entry instead of a no-op stub (`LLP 1224.000` D2).
     pub(super) fn emit_image_sizes(

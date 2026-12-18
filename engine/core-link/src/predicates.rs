@@ -1,5 +1,6 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
+use crate::style::paint_values::{active_text, has_style_value, literal_none, TRANSLATIONS};
 use exact_kernel_style::StyleId;
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, Value};
 
@@ -90,30 +91,6 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
         }
         sym_tabs >= 2 || (has_repeated_tab && sym_tabs >= 1)
     })
-}
-
-fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    p.code(b.expr) == [Opcode::None as u8, Opcode::Return as u8]
-}
-
-pub(crate) fn active_text(text: &str) -> bool {
-    let t = text.trim();
-    !t.is_empty()
-        && !t.eq_ignore_ascii_case("none")
-        && !t.eq_ignore_ascii_case("unset")
-        && !t.eq_ignore_ascii_case("initial")
-}
-
-pub(crate) const TRANSLATIONS: &[StyleId] = &[
-    StyleId::Translate,
-    StyleId::TranslatePercent,
-    StyleId::TranslateZ,
-];
-
-pub(crate) fn has_style_value(p: &Plan, b: &BindingsRow, styles: &[StyleId]) -> bool {
-    b.kind == BindingKind::Style
-        && styles.iter().any(|&id| b.id == id as u16)
-        && !literal_none(p, b)
 }
 
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,

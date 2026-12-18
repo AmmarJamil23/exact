@@ -20,6 +20,19 @@ use std::time::{Duration, Instant};
 pub(super) mod links;
 pub(super) mod startup;
 
+impl Options {
+    pub(super) fn collection(_commands: bool, _plan: &exact_plan::Plan, dev: bool) -> Self {
+        Self {
+            dev,
+            collection: Some(opening::Collection::Device),
+            drain_on_close: true,
+            #[cfg(feature = "commands")]
+            commands: _commands.then(|| commands::Policy::read(_plan)),
+            ..Default::default()
+        }
+    }
+}
+
 pub fn run_product(commands: bool) -> Result<(), String> {
     let provider = api::Provider::origin(commands && cfg!(feature = "commands"));
     let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
@@ -180,6 +193,8 @@ pub(super) struct Display {
     modal_serial: u64,
     #[cfg(feature = "commands")]
     launches: links::Launches,
+    #[cfg(feature = "commands")]
+    pub(super) aim: Vec<(u32, crate::host::Aimed)>,
     focus_serial: u64,
     editor: Option<Edit>,
     scene: Snapshot,
@@ -210,6 +225,11 @@ impl Backend for Device {
     fn provider(&self) -> &impl Http {
         &()
     }
+    #[cfg(feature = "commands")]
+    fn aim(&mut self) -> Vec<(u32, crate::host::Aimed)> {
+        std::mem::take(&mut self.view.aim)
+    }
+
     fn stale(&self) -> bool {
         self.view.dirty
     }
@@ -408,6 +428,13 @@ impl Display {
                 let open = engine.engine().open_modals();
                 if self.companion.open_modals != open {
                     self.companion.open_modals = open;
+                    self.dirty = true;
+                }
+            }
+            #[cfg(feature = "commands")]
+            for (id, edit) in engine.take_editor_commands() {
+                if let Some(node) = crate::host::editor_node(&self.companion, &id) {
+                    self.aim.push((node, crate::host::Aimed::Edit(edit)));
                     self.dirty = true;
                 }
             }

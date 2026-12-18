@@ -141,12 +141,7 @@ pub enum Op {
     /// Walk the session's app from launch with no host (LLP 1172.025 A8), to `depth` inputs
     /// after each open and `states` states (the walk's own bound where none), on a worker of
     /// its own: a handle at once, whose verdict is the receipt.
-    StartVerify {
-        depth: Option<u32>,
-        states: Option<u64>,
-        #[serde(default)]
-        merge: Option<String>,
-    },
+    StartVerify(VerifyRequest),
     Url,
     Turns(u64),
     /// Post one input and run it, before the session takes another request: the posted

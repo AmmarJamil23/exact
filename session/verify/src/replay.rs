@@ -179,18 +179,14 @@ pub(crate) fn observe(client: &mut Client, router: &str) -> Result<key::Observed
 pub(crate) fn test_steps(inputs: &[String]) -> Result<Vec<String>, String> {
     inputs
         .iter()
-        .map(|input| {
-            if let Some(url) = input.strip_prefix("open ") {
-                Ok(format!("at {}", quote(url)))
-            } else if let Some(target) =
-                input.strip_prefix("press ").filter(|t| !t.starts_with("node "))
-            {
-                Ok(format!("tap {}", quote(target)))
-            } else if input == "back" || input.starts_with("clock +") {
-                Ok(input.clone())
-            } else {
-                Err(format!("Contract needs a named test step for `{input}`"))
+        .map(|input| match input.split_once(' ') {
+            Some(("open", url)) => Ok(format!("at {}", quote(url))),
+            Some(("press", id)) if !id.starts_with("node ") => Ok(format!("tap {}", quote(id))),
+            Some(("enter", id)) if !id.starts_with("node ") => {
+                Ok(format!("type {} key \"Enter\"", quote(id)))
             }
+            _ if input == "back" || input.starts_with("clock +") => Ok(input.clone()),
+            _ => Err(format!("Contract needs a named test step for `{input}`")),
         })
         .collect()
 }

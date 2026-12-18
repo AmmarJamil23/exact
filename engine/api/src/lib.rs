@@ -192,6 +192,10 @@ pub enum Event {
     Submit {
         target: exact_scene::Target,
     },
+    /// An authored Enter on a single-line field with a submit handler.
+    Enter {
+        node: Node,
+    },
     /// An authored context gesture on the current test surface.
     ContextMenu {
         node: Node,
