@@ -489,6 +489,11 @@ impl Storage {
         self.arena.borrow().copied
     }
 
+    #[cfg(test)]
+    pub(super) fn pages_bytes(&self) -> usize {
+        self.arena.borrow().pages.bytes()
+    }
+
     pub(super) fn index(&self, key: u64) -> usize {
         self.arena.borrow().leaf(self.root, key)
     }
@@ -651,7 +656,7 @@ mod tests {
             for slot in 0..n {
                 kept.insert_in_turn(slot, SlotId::initial(slot), 1).unwrap();
             }
-            let reserved = || kept.storage.arena.borrow().pages.bytes();
+            let reserved = || kept.arena_pages_bytes();
             let before = reserved();
             {
                 let mut prepared = kept.clone();
@@ -676,7 +681,7 @@ mod tests {
         for slot in 0..500 {
             tree.insert_in_turn(slot, SlotId::initial(slot), 1).unwrap();
         }
-        let reserved = tree.storage.arena.borrow().pages.bytes();
+        let reserved = tree.arena_pages_bytes();
         let again = SlotId {
             slot: 7,
             generation: 9,
@@ -689,7 +694,7 @@ mod tests {
         let beyond = tree.insert_in_turn(900, SlotId::initial(5_000), 1);
         assert_eq!(beyond, Err(CoreFault::OutOfBounds));
         assert_eq!(tree.len(), 500);
-        assert_eq!(tree.storage.arena.borrow().pages.bytes(), reserved);
+        assert_eq!(tree.arena_pages_bytes(), reserved);
         for slot in [0, 7, 250, 499] {
             assert_eq!(tree.rank_logical(SlotId::initial(slot)), Ok(slot));
             assert_eq!(tree.select_logical(slot), Ok(SlotId::initial(slot)));

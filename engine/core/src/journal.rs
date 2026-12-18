@@ -552,12 +552,34 @@ impl TurnScratch {
         trim(&mut self.effects);
         trim(&mut self.splices);
     }
+    /// Return bulk-turn mark pages and excess scratch capacity once a turn is idle.
+    pub(crate) fn release_idle(&mut self) {
+        let j = &mut self.journal;
+        if j.records.is_empty() {
+            j.layout_marks.release_if_bulk();
+            j.meta_marks.release_if_bulk();
+            j.node_marks.release_if_bulk();
+        }
+        trim_to(&mut j.records, IDLE_RETAINED);
+        trim_to(&mut j.cells, IDLE_RETAINED);
+        trim_to(&mut j.layout_rows, IDLE_RETAINED);
+        trim_to(&mut self.touched, IDLE_RETAINED);
+        trim_to(&mut self.writes, IDLE_RETAINED);
+        trim_to(&mut self.text_memos, IDLE_RETAINED);
+        trim_to(&mut self.effects, IDLE_RETAINED);
+        trim_to(&mut self.splices, IDLE_RETAINED);
+    }
 }
 
 /// The bytes of capacity an emptied scratch list keeps: 80 layout preimages.
 const RETAINED: usize = 64 * 1024;
+/// The bytes of capacity kept per scratch list after a published bulk revision settles.
+const IDLE_RETAINED: usize = 8 * 1024;
 fn trim<T>(v: &mut Vec<T>) {
-    let keep = RETAINED / core::mem::size_of::<T>().max(1);
+    trim_to(v, RETAINED);
+}
+fn trim_to<T>(v: &mut Vec<T>, limit: usize) {
+    let keep = limit / core::mem::size_of::<T>().max(1);
     if v.is_empty() && v.capacity() > keep {
         v.shrink_to(keep);
     }

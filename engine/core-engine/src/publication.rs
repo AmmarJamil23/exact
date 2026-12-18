@@ -472,6 +472,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         if tables.items.len() != reader.len() as usize {
             return Err("publish every core node in a rooted scene tree".into());
         }
+        tables.items.shrink_to_fit();
         Ok(Projection {
             tables,
             rows,
