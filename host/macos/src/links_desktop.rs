@@ -583,12 +583,8 @@ fn emit_form_control_links(selected: &SelectedPlan, swift: &mut String) {
   }
   if let rg = view as? SceneRangeView {
     rg.host = host
-    let hasBounds = ((fc?.flags ?? 0) & (1 << 2)) != 0
-    let minVal = hasBounds ? Double(fc?.min ?? 0) : 0.0
-    let maxVal = hasBounds ? Double(fc?.max ?? 100) : 100.0
-    let val = hasBounds ? Double(fc?.value ?? 50) : ((minVal + maxVal) * 0.5)
-    rg.configure(
-      value: val, min: minVal, max: maxVal, disabled: off, label: label, testId: testId)
+    let bounds = flags & (1 << 2) != 0 ? fc : nil
+    rg.configure(bounds, disabled: off, label: label, testId: testId)
     return true
   }
   return false
