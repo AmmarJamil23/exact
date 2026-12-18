@@ -720,7 +720,7 @@ extension SessionView {
       let titleCoverageChanged = false
     #endif
     #if VIEWPORT
-      fitViewport(cover: cover)
+      applyViewportFit(cover: cover, revision: revision)
     #endif
     refreshFitDetents(self, geometry)
     applyNativeAppearances(touched, gates)
@@ -905,6 +905,8 @@ extension SessionView {
     if hasLabel || !paragraphOwner(self, id) || role == .none {
       view.accessibilityLabel =
         (role == .none || role == .list || role == .listitem) && !hasLabel ? "" : s.name(id)
+    } else if view is UIControl {
+      nameInlineControl(self, id)
     }
     setSceneTraits(self, view, role.traits(for: n.kind).union(disabled ? .notEnabled : []))
     if !(view is UIImageView) && !isVideoViewHook(self, view) && !isNativeViewHook(self, view) {
@@ -1016,6 +1018,7 @@ extension SessionView {
         {
           type = PlainTypographyLabel.self
         }
+        type = inlineTextType(self, n, type)
         type = textBoxType(self, id, type)
       #endif
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
@@ -1384,6 +1387,12 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   _: T, _: UInt32, _: UIView, _: CGRect, _: Bool
 ) -> Bool { false }
 @inline(__always) private func retireTabBarAccessoryHook<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func nameInlineControl<T: UIView>(_: T, _: UInt32) {}
+@inline(__always) private func inlineTextType<T: UIView>(
+  _: T, _: ExactSceneNode, _ type: UIView.Type
+)
+  -> UIView.Type
+{ type }
 @inline(__always) private func textBoxType<T: UIView>(_: T, _: UInt32, _ type: UIView.Type)
   -> UIView.Type
 { type }

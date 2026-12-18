@@ -1,9 +1,17 @@
 use super::*;
 
 fn format(factory: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
+    family_format(factory, w!("Segoe UI"), scale)
+}
+
+fn family_format(
+    factory: &IDWriteFactory,
+    family: windows_core::PCWSTR,
+    scale: f32,
+) -> Result<IDWriteTextFormat> {
     unsafe {
         let format = factory.CreateTextFormat(
-            w!("Segoe UI"),
+            family,
             None,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
@@ -258,6 +266,308 @@ fn seeded_tail_reflow_matches_native_layout() -> Result<()> {
                     verify(&old, &full, &tail, &lines[..row], start, changed.len())?;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+// The original layout stays alive during a sequence of edits. Only
+// the current suffix may supply draws after its starting position.
+struct Ending {
+    row: usize,
+    start: usize,
+    layout: IDWriteTextLayout,
+}
+
+// Symbol fonts can map the first word differently after a restart
+// even when every line breaks at the same position.
+fn text_font(format: &IDWriteTextFormat) -> Result<bool> {
+    unsafe {
+        let collection = format.GetFontCollection()?;
+        let mut name = vec![0; format.GetFontFamilyNameLength() as usize + 1];
+        format.GetFontFamilyName(&mut name)?;
+        let (mut index, mut found) = (0, BOOL::default());
+        collection.FindFamilyName(windows_core::PCWSTR(name.as_ptr()), &mut index, &mut found)?;
+        if !found.as_bool() {
+            return Ok(false);
+        }
+        let font = collection.GetFontFamily(index)?.GetFirstMatchingFont(
+            format.GetFontWeight(),
+            format.GetFontStretch(),
+            format.GetFontStyle(),
+        )?;
+        Ok(!font.IsSymbolFont().as_bool())
+    }
+}
+
+struct Paragraph {
+    text: Vec<u16>,
+    // Each style change gets a new format. Never mutate a shared one.
+    format: IDWriteTextFormat,
+    text_font: bool,
+    original: IDWriteTextLayout,
+    lines: Vec<DWRITE_LINE_METRICS>,
+    ending: Option<Ending>,
+}
+
+impl Paragraph {
+    fn new(
+        factory: &IDWriteFactory,
+        text: Vec<u16>,
+        format: &IDWriteTextFormat,
+        width: f32,
+    ) -> Result<Self> {
+        let original = unsafe { factory.CreateTextLayout(&text, format, width, f32::MAX)? };
+        Ok(Self {
+            lines: rows(&original)?,
+            original,
+            text,
+            format: format.clone(),
+            text_font: text_font(format)?,
+            ending: None,
+        })
+    }
+
+    fn candidate(
+        &self,
+        text: &[u16],
+        format: &IDWriteTextFormat,
+        width: f32,
+    ) -> Option<(usize, usize)> {
+        if !self.text_font
+            || self.format != *format
+            || unsafe { self.original.GetMaxWidth() } != width
+        {
+            return None;
+        }
+        let mut cut = restart(&self.text, text, &self.lines)?;
+        // Moving forward could expose stale rows in the original.
+        // Moving back is safe because the prefix is still unchanged.
+        if let Some(end) = &self.ending {
+            cut = cut.min((end.row, end.start));
+        }
+        (text.len() - cut.1 <= 4096).then_some(cut)
+    }
+
+    fn reuse(
+        &mut self,
+        factory: &IDWriteFactory,
+        text: &[u16],
+        format: &IDWriteTextFormat,
+        width: f32,
+    ) -> Result<bool> {
+        let Some((row, start)) = self.candidate(text, format, width) else {
+            return Ok(false);
+        };
+        let layout = unsafe { factory.CreateTextLayout(&text[start..], format, width, f32::MAX)? };
+        let lines = rows(&layout)?;
+        if lines.len() > 16 {
+            return Ok(false);
+        }
+        self.lines.truncate(row);
+        self.lines.extend(lines);
+        self.text.clear();
+        self.text.extend_from_slice(text);
+        self.ending = Some(Ending { row, start, layout });
+        Ok(true)
+    }
+
+    fn update(
+        &mut self,
+        factory: &IDWriteFactory,
+        text: Vec<u16>,
+        format: &IDWriteTextFormat,
+        width: f32,
+    ) -> Result<()> {
+        if !self.reuse(factory, &text, format, width)? {
+            *self = Self::new(factory, text, format, width)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_reuse(p: &Paragraph, end: &Ending, full: &IDWriteTextLayout) -> Result<()> {
+    verify(
+        &p.original,
+        full,
+        &end.layout,
+        &p.lines[..end.row],
+        end.start,
+        p.text.len(),
+    )?;
+    let pitch = p.lines[0].height;
+    let height = pitch * 7.;
+    let bottom = p.lines.len() as f32 * pitch;
+    let split = end.row as f32 * pitch;
+    let cut = end.start as u32;
+    let len = p.text.len() as u32;
+    let visible = |m: &&DWRITE_HIT_TEST_METRICS| m.top < height && m.top + m.height > 0.;
+    for y in [
+        0.,
+        height - split - 1.,
+        pitch * 0.5 - split,
+        -split,
+        height - bottom,
+    ] {
+        let clip = Some((height, pitch));
+        let (prefix, _) = runs::query(&p.original, 0..cut, 0., y..y + split, clip)?;
+        let (mut rest, _) =
+            runs::query(&end.layout, 0..len - cut, 0., y + split..y + bottom, clip)?;
+        for hit in &mut rest {
+            hit.textPosition += cut;
+        }
+        let (expected, _) = runs::query(full, 0..len, 0., y..y + bottom, None)?;
+        assert!(
+            prefix
+                .iter()
+                .chain(&rest)
+                .filter(visible)
+                .eq(expected.iter().filter(visible)),
+            "scrolled selection at {y}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_rows_survive_typing_and_undo() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use exact_windows_editor::{tsf::Store, Document, Field};
+    use windows::Win32::Foundation::HWND;
+
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let face = format(&factory, 1.)?;
+    let width = 144.;
+    let initial = "Latin עברית كتب ".repeat(80) + "draft";
+    let mut doc = Document::new(
+        Field {
+            session: 1,
+            generation: 1,
+            node: 1,
+        },
+        1,
+        &initial,
+    )
+    .unwrap();
+    let at = initial.encode_utf16().count();
+    doc.select(at..at).unwrap();
+    let store = Store::multiline(HWND::default(), doc);
+    store.enable_history();
+    let wide = || -> Result<Vec<u16>> { Ok(store.value()?.encode_utf16().collect()) };
+    let mut p = Paragraph::new(&factory, wide()?, &face, width)?;
+    let mut reused = [0; 2];
+    for step in 0..96 {
+        if step < 48 {
+            store.insert([" Windows", " בית", " كتب"][step % 3])?;
+        } else {
+            assert!(store.undo()?);
+        }
+        let text = wide()?;
+        assert_eq!(store.selection(), text.len()..text.len());
+        let full = unsafe { factory.CreateTextLayout(&text, &face, width, f32::MAX)? };
+        p.update(&factory, text.clone(), &face, width)?;
+        assert_eq!(p.text, text);
+        assert_eq!(p.lines, rows(&full)?);
+        if let Some(end) = &p.ending {
+            assert!(p.lines.len() - end.row <= 16);
+            assert!(p.text.len() - end.start <= 4096);
+            check_reuse(&p, end, &full)?;
+            reused[step / 48] += 1;
+        } else {
+            assert_eq!(draws(&p.original, 0, 0.)?, draws(&full, 0, 0.)?);
+        }
+    }
+    assert_eq!(store.value()?, initial);
+    // Exercise repeated reuse and a fresh start in both directions.
+    assert!(reused.iter().all(|&n| (24..48).contains(&n)), "{reused:?}");
+
+    let larger = format(&factory, 1.25)?;
+    for (font, w, reuse) in [
+        (&face, width, true),
+        (&face, 206., false),
+        (&larger, 206., false),
+        (&larger, 206., true),
+    ] {
+        store.insert("s")?;
+        p.update(&factory, wide()?, font, w)?;
+        assert_eq!(p.ending.is_some(), reuse);
+    }
+    let mut paste = wide()?;
+    paste.extend(std::iter::repeat_n(b' ' as u16, 4096));
+    assert!(restart(&p.text, &paste, &p.lines).is_some());
+    assert!(p.candidate(&paste, &larger, 206.).is_none());
+    store.insert("\u{301}")?;
+    p.update(&factory, wide()?, &larger, 206.)?;
+    assert!(p.ending.is_none());
+    Ok(())
+}
+
+// A completed background layout can be several keystrokes behind.
+// Never publish its earlier text, even if its line breaks still fit.
+fn catch_up(
+    mut ready: Paragraph,
+    factory: &IDWriteFactory,
+    current: &[u16],
+    format: &IDWriteTextFormat,
+    width: f32,
+) -> Result<Option<Paragraph>> {
+    if !current.starts_with(&ready.text) || !ready.reuse(factory, current, format, width)? {
+        return Ok(None);
+    }
+    Ok(Some(ready))
+}
+
+#[test]
+fn seeded_late_layout_only_catches_up_with_appends() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let face = format(&factory, 1.)?;
+    let width = 406.;
+    let text = "Latin עברית كتب ".repeat(80) + "draft";
+    let snapshot = || Paragraph::new(&factory, text.encode_utf16().collect(), &face, width);
+    for ending in ["draf", "drain", "draft\u{301}"] {
+        let changed: Vec<_> = text.replace("draft", ending).encode_utf16().collect();
+        assert!(
+            catch_up(snapshot()?, &factory, &changed, &face, width)?.is_none(),
+            "{ending}"
+        );
+    }
+    let current: Vec<_> = format!("{text} Windows בית كتب Windows בית كتب")
+        .encode_utf16()
+        .collect();
+    assert!(catch_up(snapshot()?, &factory, &current, &face, 219.5)?.is_none());
+    let larger = format(&factory, 1.25)?;
+    assert!(catch_up(snapshot()?, &factory, &current, &larger, width)?.is_none());
+    let p = catch_up(snapshot()?, &factory, &current, &face, width)?.expect("append");
+    assert_eq!(p.text, current);
+    let end = p.ending.as_ref().unwrap();
+    let full = unsafe { factory.CreateTextLayout(&current, &face, width, f32::MAX)? };
+    check_reuse(&p, end, &full)
+}
+
+#[test]
+fn seeded_restarts_require_a_known_text_font() -> Result<()> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    for (name, reuse) in [
+        (w!("Symbol"), false),
+        (w!("Segoe MDL2 Assets"), false),
+        (w!("Missing layout trial font"), false),
+        (w!("Segoe UI"), true),
+        (w!("Arial"), true),
+    ] {
+        let format = family_format(&factory, name, 1.)?;
+        let width = 42.;
+        let body = "אב ة مسجد لا רחל House אב ".repeat(23) + "draft";
+        let wide: Vec<_> = body.encode_utf16().collect();
+        let mut p = Paragraph::new(&factory, wide.clone(), &format, width)?;
+        assert!(restart(&wide, &wide, &p.lines).is_some());
+        let mut text = wide;
+        text.push(u16::from(b'X'));
+        p.update(&factory, text.clone(), &format, width)?;
+        assert_eq!(p.ending.is_some(), reuse);
+        let full = unsafe { factory.CreateTextLayout(&text, &format, width, f32::MAX)? };
+        if let Some(end) = &p.ending {
+            check_reuse(&p, end, &full)?;
+        } else {
+            assert_eq!(draws(&p.original, 0, 0.)?, draws(&full, 0, 0.)?);
         }
     }
     Ok(())

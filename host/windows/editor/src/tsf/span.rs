@@ -157,6 +157,42 @@ impl Store {
             .map_err(position)
     }
 
+    /// Walk all requested wraps in one paragraph before visiting the
+    /// next. Outside the painted layout only hard breaks are available.
+    pub fn span_lines(&self, mut at: usize, count: i32, expand: bool) -> Result<(usize, i32)> {
+        let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
+        doc.chars(&(at..at)).map_err(position)?;
+        let forward = count > 0;
+        let edge = if forward { doc.units() } else { 0 };
+        let view = self.painted_layout();
+        let mut moved = 0;
+        while moved != count && at != edge {
+            let ch = doc.text.utf16_cu_to_char(at);
+            let line = doc.text.char_to_line(if forward { ch } else { ch - 1 });
+            let rows = match &view {
+                Some(layout) => {
+                    layout.line_steps(line, at, forward, count.abs_diff(moved) as usize)?
+                }
+                None => None,
+            };
+            let (next, steps) = rows.unwrap_or_else(|| {
+                let target = doc.text.line_to_char(line + usize::from(forward));
+                (doc.text.char_to_utf16_cu(target), 1)
+            });
+            if expand && forward && next == edge {
+                // A nonempty range must still cover a line after moving.
+                if steps > 1 {
+                    at = self.span_step(edge, SpanUnit::Line, false)?;
+                    moved += steps as i32 - 1;
+                }
+                break;
+            }
+            at = next;
+            moved += count.signum() * steps as i32;
+        }
+        Ok((at, moved))
+    }
+
     pub fn span_step(&self, at: usize, unit: SpanUnit, forward: bool) -> Result<usize> {
         let doc = self.document.try_borrow().map_err(|_| TS_E_SYNCHRONOUS)?;
         let ch = doc.chars(&(at..at)).map_err(position)?.start;
@@ -173,7 +209,7 @@ impl Store {
                 let line = doc.text.char_to_line(if forward { ch } else { ch - 1 });
                 if matches!(unit, SpanUnit::Line) {
                     if let Some(view) = self.painted_layout() {
-                        if let Some(stop) = view.line_stop(line, at, forward)? {
+                        if let Some((stop, _)) = view.line_steps(line, at, forward, 1)? {
                             return Ok(stop);
                         }
                     }
