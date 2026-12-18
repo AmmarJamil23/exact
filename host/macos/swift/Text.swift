@@ -90,11 +90,17 @@ func measureStyledTextMac(
         family: s.family)
   }
 
+  func runText(_ run: ExactSceneMeasureRun) -> String {
+    let start = Int(run.text_offset)
+    let end = start + Int(run.text_count)
+    guard end <= arena.count else { return "" }
+    return String(decoding: arena[start..<end], as: UTF8.self)
+  }
+
   if runBuf.count == 1 {
     let run = runBuf[0]
     let font = runFont(run)
-    let text = normalizeMacWhitespace(
-      sliceUTF8(arena, run.text_offset, run.text_count), whitespace: whitespace)
+    let text = normalizeMacWhitespace(runText(run), whitespace: whitespace)
     var attrs: [CFString: Any] = [kCTFontAttributeName: font]
     if run.style.spacing != 0 { attrs[kCTKernAttributeName] = CGFloat(run.style.spacing) }
     let label = CFAttributedStringCreate(nil, text as CFString, attrs as CFDictionary)!
@@ -118,7 +124,7 @@ func measureStyledTextMac(
     let font = runFont(run)
     if idx == 0 { leadFont = font }
     // The layout seam resolved spaces across the whole paragraph.
-    let text = sliceUTF8(arena, run.text_offset, run.text_count)
+    let text = runText(run)
     var attrs: [NSAttributedString.Key: Any] = [.font: font]
     if run.style.spacing != 0 { attrs[.kern] = CGFloat(run.style.spacing) }
     if let paragraphStyle { attrs[.paragraphStyle] = paragraphStyle }
@@ -127,16 +133,6 @@ func measureStyledTextMac(
   out.pointee = measureAttributedMac(
     composed, font: leadFont, width: effectiveWidth, lineHeight: lineHeight,
     clamp: clamp)
-}
-
-private func sliceUTF8(
-  _ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32
-) -> String {
-  let start = Int(offset)
-  let len = Int(count)
-  guard len > 0, start >= 0, start + len <= arena.count else { return "" }
-  return String(
-    decoding: UnsafeBufferPointer(rebasing: arena[start..<(start + len)]), as: UTF8.self)
 }
 
 func normalizeMacWhitespace(_ input: String, whitespace: UInt32) -> String {
