@@ -834,6 +834,18 @@ fn no_chrome_badges(out: &mut String) {
     );
 }
 
+/// Give isolated fold tests the same hooks as a linked app.
+pub fn emit_fold_hooks(appearance: bool) -> String {
+    let mut out = String::from("import UIKit\n");
+    super::SwiftHooks {
+        fold_env: true,
+        appearance,
+        ..Default::default()
+    }
+    .emit_fold_hooks_body(&mut out);
+    out
+}
+
 impl super::SwiftHooks {
     pub(crate) fn select_chrome_badges(&mut self, chrome: bool, sources: &mut Vec<PathBuf>) {
         self.chrome_badges = chrome && self.appearance;
@@ -931,7 +943,7 @@ impl super::SwiftHooks {
         }
     }
 
-    pub(super) fn emit_fold_hooks_body(&self, out: &mut String) {
+    fn emit_fold_hooks_body(&self, out: &mut String) {
         let paint_lookup = if self.appearance {
             "host.layers[node]"
         } else {

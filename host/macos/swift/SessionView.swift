@@ -422,6 +422,7 @@ final class SessionView: NSView {
       if macCoreOffMain {
         if !retired, self.session == session {
           routeOwners.retry(self)
+          routeSheets.retry(self)
           scrollGeometry.retry(self)
         }
         pumpAppTransport(self)

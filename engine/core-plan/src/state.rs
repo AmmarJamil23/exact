@@ -7,6 +7,7 @@ use crate::{support, translate};
 use exact_core::demand::bindings::{Binding, Bindings, Candidate, Source};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::text::named_except;
+use exact_core::keyed::tree::{Siblings, Subscriptions};
 use exact_core::scene_names::RegionPosition;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -70,7 +71,7 @@ struct MountedRegion {
     position: RegionPosition,
     row_names: core::cell::OnceCell<bool>,
     program: Box<dyn core::any::Any>,
-    reads: BTreeSet<usize>,
+    reads: Subscriptions,
     /// The kept occurrences, when the region is the root's only content, behind the link
     /// that keeps them.
     rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
@@ -79,7 +80,7 @@ struct MountedRegion {
 /// A turn's change to the mounted region, installed when the turn commits.
 enum RegionChange {
     Whole {
-        reads: BTreeSet<usize>,
+        reads: Subscriptions,
         live: Instances<Value>,
         rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
     },
@@ -902,9 +903,14 @@ impl MountedRegion {
         #[cfg(not(test))]
         let rendered = 0;
         if let Some(sites) = sites {
-            sites
-                .borrow_mut()
-                .place(turn, self.position.parent, nodes, &self.live, &mut live)?;
+            sites.borrow_mut().place(
+                turn,
+                self.position.parent,
+                nodes,
+                &self.live,
+                &mut live,
+                image.siblings.as_deref(),
+            )?;
         } else {
             (self.links.tree.reconcile)(
                 turn,
@@ -912,6 +918,7 @@ impl MountedRegion {
                 nodes,
                 &self.live,
                 &mut live,
+                image.siblings.as_deref(),
                 publish,
             )?;
         }
@@ -921,7 +928,7 @@ impl MountedRegion {
         });
         Ok((
             RegionChange::Whole {
-                reads: core::mem::take(&mut image.reads),
+                reads: Subscriptions::new(core::mem::take(&mut image.reads), image.siblings.take()),
                 live,
                 rows,
             },
@@ -1101,6 +1108,7 @@ struct Image<'a, const DATA: bool> {
     journal: Vec<String>,
     context: Context<Value>,
     state: &'a State,
+    siblings: Option<Box<Siblings>>,
     deriving: u32,
     questions: Option<&'a BTreeMap<usize, exact_core_data::Question>>,
     changes: &'a BTreeMap<usize, Value>,
@@ -1118,6 +1126,7 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
         Self {
             state,
             context: Default::default(),
+            siblings: None,
             deriving: u32::MAX,
             questions: None,
             journal: Vec::new(),
@@ -1134,6 +1143,9 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
+    fn siblings(&mut self) -> Option<(&mut Siblings, &mut BTreeSet<usize>)> {
+        Some((self.siblings.as_deref_mut()?, &mut self.reads))
+    }
     fn note_route_reset(&mut self) {
         self.did_reset = true;
     }
@@ -1144,6 +1156,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         args: &[Value],
         pc: usize,
     ) -> Result<Value, Trap> {
+        if let Some(parts) = &mut self.siblings {
+            parts.invalidate();
+        }
         hooks::eval_geometry(&self.state.geometry_frames, op, args, pc)
     }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
@@ -1250,6 +1265,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         Ok(())
     }
     fn refuse(&mut self, intent: &str, message: &str) {
+        if let Some(parts) = &mut self.siblings {
+            parts.invalidate();
+        }
         self.journal
             .push(format!("router {intent} refused: {message}"));
     }
@@ -1459,6 +1477,8 @@ mod component_work_tests;
 mod landed_tests;
 #[cfg(test)]
 mod remount_tests;
+#[cfg(test)]
+mod sibling_tests;
 
 #[cfg(all(test, not(exact_core_no_std)))]
 mod settings_tests;

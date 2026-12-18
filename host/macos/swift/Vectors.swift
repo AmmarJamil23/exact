@@ -52,7 +52,7 @@ enum MacVectorRowValue {
   case metric(CGFloat)
 }
 
-final class SceneVectorView: NSView {
+final class SceneVectorView: NSView, MacAccessibilityLeaf {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
   private var record: VectorRecord?

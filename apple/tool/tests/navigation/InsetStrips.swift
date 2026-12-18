@@ -506,7 +506,61 @@ extension FoldHostProbeMain {
     check(list.contentOffset.y == 680, "the returning bar followed an append")
   }
 
+  private static func returningList() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 374, height: 565))
+    host.snapshot?.header.revision = 9
+    let pane = SceneContent(frame: host.bounds)
+    pane.tag = 73
+    host.addSubview(pane)
+    let list = ResizingStrip(frame: pane.bounds)
+    pane.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: pane)
+    host.applyReportedInsets()
+    func resize(_ width: CGFloat, _ height: CGFloat, _ content: CGFloat, visit: UInt64 = 42) {
+      host.entryByNode[73] = ProbeEntry(
+        column: width == 280 ? 3 : 0, modal_group: width == 280 ? 0 : 4, visit: visit)
+      let prior = ViewportScrollInsets.Position(list)
+      list.contentSize = CGSize(
+        width: max(width, prior.size.width), height: max(content, prior.size.height))
+      list.frame.size = CGSize(width: width, height: height)
+      list.contentSize = CGSize(width: width, height: content)
+      host.applyReportedInsets([11: prior])
+    }
+    for start: CGFloat in [0, 26, 69, 108] {
+      resize(374, 565, 673)
+      list.contentOffset.y = start
+      resize(280, 564, 597)
+      check(list.contentOffset.y == min(33, start), "list exceeded the shorter document")
+      resize(374, 565, 673)
+      check(
+        list.contentOffset.y == start, "the returning list lost \(start) at \(list.contentOffset.y)"
+      )
+    }
+    list.contentOffset.y = 69
+    resize(280, 564, 597)
+    resize(374, 565, 673, visit: 43)
+    check(list.contentOffset.y == 33, "a new visit inherited the old reader")
+    for motion in ResizingStrip.Motion.allCases where motion != .idle {
+      list.contentOffset.y = 108
+      resize(280, 564, 597)
+      list.motion = motion
+      if motion == .moved { list.contentOffset.y = 14 }
+      if motion == .returnedToStart { list.contentOffset.y = 0 }
+      let expected = list.contentOffset.y
+      resize(374, 565, 673)
+      list.motion = .idle
+      check(list.contentOffset.y == expected, "the returning list overrode \(motion)")
+    }
+    list.contentOffset.y = 108
+    resize(280, 564, 597)
+    resize(280, 564, 677)
+    resize(374, 565, 753)
+    check(list.contentOffset.y == 33, "the returning list followed an append")
+  }
+
   static func movingScrollGroup() {
+    returningList()
     appendedRows()
     appendedCards()
     changedLeadingInsets()

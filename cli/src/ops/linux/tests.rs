@@ -71,6 +71,29 @@ fn seeded_release_pngs_keep_samples_and_never_grow() {
 }
 
 #[test]
+fn seeded_release_pngs_shrink_a_balanced_gradient() {
+    let mut input = Vec::new();
+    let mut encoder = png::Encoder::new(&mut input, 256, 256);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_compression(png::Compression::Balanced);
+    encoder.set_filter(png::Filter::Sub);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels: Vec<_> = (0..=255u8)
+        .flat_map(|y| {
+            (0..=255u8).flat_map(move |x| [x, y, (u16::from(x) * u16::from(y) / 255) as u8])
+        })
+        .collect();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    let packed = super::refilter_png(&input).expect("the gradient should shrink");
+    assert!(packed.len() < input.len());
+    assert_eq!(
+        exact_linux_api::png(&packed).unwrap().rgba,
+        exact_linux_api::png(&input).unwrap().rgba
+    );
+}
+
+#[test]
 fn presenter_verification_and_handoff_keep_their_scopes() {
     use exact_linux_api::{MotionWindow as Window, Provider::*, World as Scene};
     let handoff = [

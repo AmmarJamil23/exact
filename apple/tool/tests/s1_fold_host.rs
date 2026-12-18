@@ -415,6 +415,8 @@ final class ProbeScroll: UICollectionView {
 }
 
 struct ProbeEntry {
+  var column: UInt32 = 0
+  var modal_group: UInt32 = 0
   var route: UInt32 = 1
   var visit: UInt64 = 42
 }
@@ -1398,6 +1400,11 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         "if followTop {",
         "if followTop && shift.y == 0 {",
     );
+    let inspector_bin = viewport_seed(
+        "lost_inspector",
+        "target.offset.y = held.y - prior.leading.y",
+        "target.offset.y = prior.offset.y",
+    );
     let end_bin = viewport_seed(
         "lost_end",
         "prior.bottom ? !live.bottom",
@@ -1422,6 +1429,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         (stale_bin, "trailing clearance undid the native adjustment"),
         (doubled_bin, "top padding counted the bar twice"),
         (end_bin, "the returning bar lost the end"),
+        (inspector_bin, "the returning list lost"),
         (follow_bin, "clearance followed appended rows"),
         (band_bin, "an interim owner band undid UIKit's move"),
         (paid_bin, "accessibility entered covered space"),

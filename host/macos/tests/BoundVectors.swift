@@ -1,3 +1,7 @@
+protocol MacAccessibilityLeaf: AnyObject {
+  var axHidden: Bool { get set }
+}
+
 func packedNSColor(_ rgba: UInt32) -> NSColor {
   NSColor(
     srgbRed: CGFloat((rgba >> 24) & 255) / 255.0,

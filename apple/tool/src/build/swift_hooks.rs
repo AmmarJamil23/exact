@@ -44,18 +44,6 @@ pub(super) fn account_delivery_hooks() -> String {
     super::account_origin::DELIVERY_HOOKS.to_owned()
 }
 
-/// Emit fold Swift hooks for test fixtures compiled without a full `Links.swift`.
-pub fn emit_fold_hooks(appearance: bool) -> String {
-    let mut out = String::from("import UIKit\n");
-    SwiftHooks {
-        fold_env: true,
-        appearance,
-        ..Default::default()
-    }
-    .emit_fold_hooks_body(&mut out);
-    out
-}
-
 /// Emit image-loader Swift hooks into `source` for test fixtures compiled without a session.
 pub fn emit_image_loader_hooks(source: &mut String) {
     SwiftHooks {
@@ -208,6 +196,7 @@ pub(super) struct SwiftHooks {
     pub drag_links: bool,
     pub local_drops: bool,
     pub images: bool,
+    pub image_companion: bool,
     pub image_events: super::images::ImageEvents,
     pub image_edges: bool,
     pub symbol_paint: bool,
@@ -1128,13 +1117,8 @@ impl SwiftHooks {
                 "func rebalanceImagePriorities(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n",
             );
         }
-        if self.images && self.row_recycle && !self.canvas {
-            out.push_str(
-                "@MainActor func renewNearbyImagesHook(_ view: SessionView) { view.renewNearbyImages() }\n",
-            );
-            out.push_str(
-                "@MainActor func startNearbyImagesHook(_ view: SessionView, _ scroll: UIScrollView, _ delta: Double) { view.startNearbyImages(scroll, delta) }\n",
-            );
+        if self.images && self.row_recycle && self.image_companion {
+            out.push_str(include_str!("../../../swift/ImageLookahead.swift"));
         }
         if self.images && self.appearance {
             out.push_str(

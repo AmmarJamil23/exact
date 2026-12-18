@@ -319,7 +319,7 @@ fn run<B: LeasedBackend + 'static>(
         agent: reads::agent(),
     };
     session.settle()?;
-    worker::drive::<false>(
+    worker::drive::<false, _>(
         session,
         Default::default(),
         Default::default(),
@@ -327,6 +327,8 @@ fn run<B: LeasedBackend + 'static>(
         row,
         zero,
         channels,
+        #[cfg(feature = "signed-live")]
+        None,
     )
 }
 

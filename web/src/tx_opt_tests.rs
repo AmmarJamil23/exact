@@ -7,7 +7,7 @@ fn build_app(
     let out = dir.path().join("out");
     std::fs::write(dir.path().join("app.json"), manifest).unwrap();
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let res = crate::build(&crate::Build {
+    let res = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out,
         development,
@@ -382,7 +382,7 @@ component App:
     )
     .unwrap();
     std::fs::write(dir.path().join("app.contract"), src).unwrap();
-    let built = crate::build(&crate::Build {
+    let built = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out: out.clone(),
         development: false,
@@ -500,7 +500,7 @@ component App:
     )
     .unwrap();
     std::fs::write(dir.path().join("app.contract"), src).unwrap();
-    let built = crate::build(&crate::Build {
+    let built = crate::build_unmeasured(&crate::Build {
         app: dir.path().into(),
         out: out.clone(),
         development: false,

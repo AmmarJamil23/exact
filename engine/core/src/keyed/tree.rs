@@ -5,6 +5,9 @@ use super::{
     *,
 };
 use crate::scene_delta::Field;
+#[path = "siblings.rs"]
+mod siblings;
+pub use siblings::{Siblings, Subscriptions};
 
 /// A node's bindings before and after its selected bodies have been lowered.
 pub struct Declaration<T> {
@@ -258,7 +261,7 @@ pub fn place_with<V: Clone>(
             }
         }
         if !children.is_empty() || turn.collection(id).is_some() {
-            pending.push((id, children));
+            pending.push((id, children, &[][..]));
         }
     }
     if !pending.is_empty() {
@@ -292,6 +295,9 @@ fn publish_from<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    if fields.is_empty() {
+        return Ok(());
+    }
     let old = Some(previous.fields(id)).filter(|f| !f.is_empty());
     let style = |field: Field| matches!(field, Field::Style(..) | Field::Border { .. });
     let mut start = 0;
@@ -321,9 +327,7 @@ fn publish_from<V: Clone>(
         }
         start += run.len();
     }
-    if !fields.is_empty() {
-        next.set_fields(id, fields);
-    }
+    next.set_fields(id, fields);
     Ok(())
 }
 
@@ -337,9 +341,25 @@ pub fn reconcile<V: Clone>(
     same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
+    reconcile_siblings(
+        None, turn, parent, nodes, previous, next, text, same, publish,
+    )
+}
+
+pub fn reconcile_siblings<V: Clone>(
+    siblings: Option<&Siblings>,
+    turn: &mut Turn<'_>,
+    parent: SlotId,
+    nodes: Vec<Node<V>>,
+    previous: &Instances<V>,
+    next: &mut Instances<V>,
+    text: fn(&V) -> &str,
+    same: Same<V>,
+    publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
+) -> Result<(), CoreFault> {
     descend(
         turn,
-        vec![(parent, nodes)],
+        vec![(parent, nodes, siblings.map_or(&[][..], Siblings::retained))],
         Some(parent),
         previous,
         next,
@@ -353,6 +373,7 @@ pub fn reconcile<V: Clone>(
 /// Reconcile the enclosing forest, leaving the children of independently
 /// managed occurrences to their owner. The owner sees the placed slot.
 pub fn reconcile_with<V: Clone>(
+    siblings: Option<&Siblings>,
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
@@ -365,7 +386,7 @@ pub fn reconcile_with<V: Clone>(
 ) -> Result<(), CoreFault> {
     descend(
         turn,
-        vec![(parent, nodes)],
+        vec![(parent, nodes, siblings.map_or(&[][..], Siblings::retained))],
         Some(parent),
         previous,
         next,
@@ -402,7 +423,7 @@ fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> Opti
 /// as the region's rows.
 fn descend<V: Clone>(
     turn: &mut Turn<'_>,
-    mut pending: Vec<(SlotId, Vec<Node<V>>)>,
+    mut pending: Vec<(SlotId, Vec<Node<V>>, &[siblings::Part])>,
     region: Option<SlotId>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
@@ -414,30 +435,45 @@ fn descend<V: Clone>(
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 16];
     let mut ids = Vec::new();
-    while let Some((parent, mut nodes)) = pending.pop() {
-        if Some(parent) == region {
+    let mut replaced = siblings::Replaced::default();
+    let partial = pending
+        .first()
+        .is_some_and(|(_, _, parts)| !parts.is_empty());
+    while let Some((parent, mut nodes, parts)) = pending.pop() {
+        if region == Some(parent) {
             turn.table_work()
                 .count(|c| c.rows_reconciled += nodes.len() as u64);
         }
-        if turn.collection(parent).is_none() {
+        replaced.record(parts);
+        let fresh = turn.collection(parent).is_none();
+        if fresh {
             if nodes.is_empty() {
                 continue;
             }
             attach(turn, parent)?;
         }
-        let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
-        let take = |node: &mut Node<V>| take_fields(node, text);
-        if !turn.update_matching(parent, &mut nodes, compare, take)? {
-            let rows = nodes.iter_mut().map(take).collect();
-            turn.replace_order(parent, rows)?;
+        if !parts.is_empty() {
+            ids = replaced.place(parts, turn, parent, &mut nodes, previous, text)?;
+        } else {
+            let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
+            let take = |node: &mut Node<V>| take_fields(node, text);
+            if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
+                let rows = nodes.iter_mut().map(take).collect();
+                turn.replace_order(parent, rows)?;
+            }
+            ids.clear();
+            ids.extend(
+                turn.collection(parent)
+                    .ok_or(CoreFault::InvalidPlan)?
+                    .iter(),
+            );
         }
-        ids.clear();
-        ids.extend(
-            turn.collection(parent)
-                .ok_or(CoreFault::InvalidPlan)?
-                .iter(),
-        );
+        let mut below = parts
+            .iter()
+            .filter(|part| !part.reuse)
+            .flat_map(|part| core::iter::repeat_n(&*part.children, part.rows));
         for (&id, node) in ids.iter().zip(nodes) {
+            let nested = below.next().unwrap_or_default();
             let Node {
                 declaration,
                 fields,
@@ -452,8 +488,14 @@ fn descend<V: Clone>(
                     continue;
                 }
             }
-            pending.push((id, children));
+            // A leaf needs a visit only to retire a previously mounted collection.
+            if !nested.is_empty() || !children.is_empty() || turn.collection(id).is_some() {
+                pending.push((id, children, nested));
+            }
         }
+    }
+    if partial {
+        *next = previous.staged_sites(&replaced.paths, &replaced.fields, core::mem::take(next));
     }
     Ok(())
 }

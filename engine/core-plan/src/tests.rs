@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, path::Path};
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
 mod grid;
+#[path = "paint_tests.rs"]
+mod paint_tests;
 
 #[test]
 fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
