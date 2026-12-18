@@ -85,6 +85,11 @@ struct Selection {
     foreground: u32,
 }
 
+fn rgba(value: u32) -> D2D1_COLOR_F {
+    let [r, g, b, a] = value.to_be_bytes().map(|v| v as f32 / 255.);
+    D2D1_COLOR_F { r, g, b, a }
+}
+
 fn color(value: u32) -> D2D1_COLOR_F {
     let [r, g, b, _] = value.to_le_bytes().map(|n| n as f32 / 255.);
     D2D1_COLOR_F { r, g, b, a: 1. }
@@ -132,7 +137,7 @@ impl FieldDevice {
 
     fn acquire(&self) -> Weak<Hardware> {
         self.0.borrow_mut().acquire(|| {
-            let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE).ok()?;
+            let target = Line::target(D2D1_RENDER_TARGET_TYPE_HARDWARE, false).ok()?;
             let brush = unsafe { target.CreateSolidColorBrush(&color(0), None).ok()? };
             Some(Hardware { target, brush })
         })
@@ -204,30 +209,28 @@ impl Line {
         Self::decorated(|_, _| Vec::new())
     }
 
-    /// Plain text control. Drop before destroying its window.
+    /// Editable text control. Drop before destroying its window.
     /// A pending draw returns TS_E_NOLAYOUT and schedules a repaint.
     pub fn interactive(hwnd: HWND) -> Result<Self> {
         require(!hwnd.is_invalid())?;
-        let mut line = Self::new()?;
-        line.prepare = Some(Preparation::new(hwnd));
-        Ok(line)
+        Self::create(|_, _| Vec::new(), Some(Preparation::new(hwnd)))
     }
 
     /// Empty fields use the live layout's format. The hint has no text positions.
     pub fn with_placeholder(mut self, text: &str, rgba: u32) -> Result<Self> {
-        let [r, g, b, a] = rgba.to_be_bytes().map(|v| v as f32 / 255.);
-        let brush = unsafe {
-            self.target
-                .CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None)?
-        };
+        let brush = self.brush(rgba)?;
         self.placeholder = Some((text.encode_utf16().collect(), brush));
         self.rendered.take();
         Ok(self)
     }
 
+    pub(super) fn brush(&self, value: u32) -> Result<ID2D1SolidColorBrush> {
+        unsafe { self.target.CreateSolidColorBrush(&rgba(value), None) }
+    }
+
     /// Use the same software rasterizer for the form labels and the editor.
     pub fn software_target() -> Result<ID2D1DCRenderTarget> {
-        Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE)
+        Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE, false)
     }
 
     fn properties(kind: D2D1_RENDER_TARGET_TYPE) -> D2D1_RENDER_TARGET_PROPERTIES {
@@ -243,27 +246,35 @@ impl Line {
         }
     }
 
-    fn target(kind: D2D1_RENDER_TARGET_TYPE) -> Result<ID2D1DCRenderTarget> {
+    fn target(kind: D2D1_RENDER_TARGET_TYPE, shared: bool) -> Result<ID2D1DCRenderTarget> {
         unsafe {
-            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            // Worker layouts can hold brushes from this software target.
+            let threading = if shared {
+                D2D1_FACTORY_TYPE_MULTI_THREADED
+            } else {
+                D2D1_FACTORY_TYPE_SINGLE_THREADED
+            };
+            let d2d: ID2D1Factory = D2D1CreateFactory(threading, None)?;
             d2d.CreateDCRenderTarget(&Self::properties(kind))
         }
     }
 
     pub fn decorated(decorate: fn(usize, &[u16]) -> Vec<Decoration>) -> Result<Self> {
+        Self::create(decorate, None)
+    }
+
+    fn create(
+        decorate: fn(usize, &[u16]) -> Vec<Decoration>,
+        prepare: Option<Preparation>,
+    ) -> Result<Self> {
         unsafe {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let bitmap = factory
                 .GetGdiInterop()?
                 .CreateBitmapRenderTarget(None, 1, 1)?;
-            let target = Self::software_target()?;
-            let ink = target.CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    a: 1.,
-                    ..Default::default()
-                },
-                None,
-            )?;
+            let shared = cfg!(feature = "markdown") && prepare.is_some();
+            let target = Self::target(D2D1_RENDER_TARGET_TYPE_SOFTWARE, shared)?;
+            let ink = target.CreateSolidColorBrush(&color(0), None)?;
             Ok(Self {
                 contrast: Cell::default(),
                 clip: Cell::default(),
@@ -272,7 +283,7 @@ impl Line {
                 factory,
                 target,
                 decorate,
-                prepare: None,
+                prepare,
                 ink,
                 placeholder: None,
                 bitmap,
@@ -411,6 +422,7 @@ impl Line {
                     }
                     // Ink can cross a narrow edit from either side or the row above.
                     if visible_only
+                        && row.effects().is_empty()
                         && (local != field || row.height > height as f32 || row.x < -(width as f32))
                     {
                         match visible::draw(target, ink, row, local) {
@@ -427,7 +439,7 @@ impl Line {
                         // default ink. Restore its authored color on a normal pass.
                         for (span, brush) in row.effects() {
                             if span.rgba as u8 != 0 {
-                                brush.SetColor(&tint.unwrap_or_else(|| span.color()));
+                                brush.SetColor(&tint.unwrap_or_else(|| rgba(span.rgba)));
                             }
                         }
                         // Only the run visitor can rule out color glyphs.

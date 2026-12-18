@@ -651,21 +651,9 @@ pub(crate) fn select_with_modules(
         window_content_insets,
         screen_insets,
         native_chain: selection::native_chain(plan),
-        // Only the first unconditional root is known before the worker opens its URL.
         opening_cover: worker_engine
             && viewport
-            && plan.nodes.iter().any(|node| {
-                node.parent.is_none()
-                    && node.arm.is_none()
-                    && node.surface.is_none()
-                    && node.order == 0
-                    && node.bindings.iter().any(|id| {
-                        exact_core_plan::native_tables::literal_viewport_cover(
-                            plan,
-                            &plan.binding(id),
-                        )
-                    })
-            }),
+            && exact_core_plan::native_tables::opening_viewport_cover(plan),
         keep_running: config.window.keep_running,
         accessory: config.accessory,
         window_name: plan.resources.iter().any(|row| {

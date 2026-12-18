@@ -108,6 +108,28 @@ impl SwiftHooks {
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         self.window_split_acceptance = navigation && development && self.route_split;
+        self.menu_interactions |= dynamic_core;
+    }
+
+    pub(super) fn uses_menu_interactions(&self) -> bool {
+        self.menu_interactions
+            || self.native_views
+            || self.app_modules
+            || self.worlds
+            || self.resident
+    }
+
+    pub(super) fn select_menus(
+        &mut self,
+        out: &mut String,
+        sources: &mut Vec<std::path::PathBuf>,
+        chrome: bool,
+        menus: bool,
+        contexts: bool,
+        images: bool,
+    ) {
+        self.menu_interactions |= menus && contexts;
+        window_hooks::select_menus(out, sources, chrome, menus, contexts, images);
     }
 }
 
@@ -166,6 +188,7 @@ pub(super) struct SwiftHooks {
     pub heading: bool,
     pub text_styles: bool,
     pub typography: bool,
+    pub inline_controls: bool,
     pub button: bool,
     pub field: bool,
     pub header_search: bool,
@@ -187,6 +210,7 @@ pub(super) struct SwiftHooks {
     pub video: bool,
     pub native_views: bool,
     pub app_modules: bool,
+    pub menu_interactions: bool,
     pub select_control: bool,
     pub slider: bool,
     pub switch_control: bool,
@@ -217,6 +241,7 @@ pub(super) struct SwiftHooks {
     pub pinned_headers: bool,
     pub grouped_rows: bool,
     pub chrome_badges: bool,
+    pub chrome_readouts: bool,
     pub viewport: bool,
     pub fold_env: bool,
     pub keyboard_geometry: bool,
@@ -432,6 +457,9 @@ impl SwiftHooks {
             if self.hrefs {
                 out.push_str("extension LinkTextControl: SceneTapTarget {}\n");
             }
+            if self.inline_controls {
+                out.push_str("extension InlineControl: SceneTapTarget {}\n");
+            }
         }
         if !self.row_recycle {
             out.push_str("typealias RowRecyclePlan = Void\ntypealias RecycledViews = Void\n");
@@ -472,10 +500,18 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] }\n");
         }
         super::world::emit_view_hooks(out, self);
+        let menu_interactions = self.uses_menu_interactions();
         if self.tier2_text {
             out.push_str("  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { (snapshot?.row(id, .glyphlines) as ExactSceneGlyphLines?) != nil ? GlyphTextView.self : nil }\n");
             out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool {\n");
-            out.push_str("    if view is UILabel { return true }\n");
+            if self.inline_controls {
+                out.push_str("    if view is InlineLabel { return false }\n");
+            }
+            if menu_interactions {
+                out.push_str("    if view is UILabel { return !hasMenuInteraction(view) }\n");
+            } else {
+                out.push_str("    if view is UILabel { return true }\n");
+            }
             out.push_str("    guard view is GlyphTextView else { return false }\n");
             out.push_str("    var cur = view.superview\n");
             out.push_str("    while let ancestor = cur {\n");
@@ -498,7 +534,20 @@ impl SwiftHooks {
             }
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
-            out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }\n");
+            match (self.inline_controls, menu_interactions) {
+                (true, true) => {
+                    out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !(view is InlineLabel) && !hasMenuInteraction(view) }\n");
+                }
+                (true, false) => {
+                    out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !(view is InlineLabel) }\n");
+                }
+                (false, true) => {
+                    out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !hasMenuInteraction(view) }\n");
+                }
+                (false, false) => {
+                    out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }\n");
+                }
+            }
             out.push_str("  @inline(__always) func glyphTextFace(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) {}\n");
             out.push_str("  @inline(__always) func resetRecycledGlyphText(_ view: UIView) {}\n");
@@ -614,6 +663,15 @@ impl SwiftHooks {
             self.route_split,
             &self.route_splits,
             &self.route_detents,
+        );
+        let shape_flags = if self.hover {
+            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline"
+        } else {
+            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline"
+        };
+        let _ = writeln!(
+            out,
+            "  @inline(__always) func viewShapeFlags() -> UInt32 {{ {shape_flags} }}"
         );
         self.emit_row_recycle_hooks(out);
         if !(self.scroll && self.viewport) {
@@ -849,6 +907,11 @@ impl SwiftHooks {
 
     fn emit_host_hooks(&self, out: &mut String) {
         gesture_hooks::emit_shadow(out, self);
+        if self.uses_menu_interactions() {
+            out.push_str("@MainActor func hasMenuInteraction(_ view: UIView) -> Bool { view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction } }\n");
+        } else {
+            out.push_str("@MainActor @inline(__always) func hasMenuInteraction(_ view: UIView) -> Bool { false }\n");
+        }
         if self.colour_scopes {
             let content = if self.window_host {
                 "host.controllers[visit]?.viewIfLoaded"
@@ -973,6 +1036,7 @@ impl SwiftHooks {
         if self.slider {
             out.push_str(super::swift_link::SLIDER_HOOKS);
         }
+        window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
         self.emit_control_hooks(out);
         if self.switch_control {
             out.push_str(&super::swift_link::switch_hooks(self.colour_scopes));
@@ -1058,6 +1122,14 @@ impl SwiftHooks {
         if self.images && self.row_recycle {
             out.push_str(
                 "func rebalanceImagePriorities(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n",
+            );
+        }
+        if self.images && self.row_recycle && !self.canvas {
+            out.push_str(
+                "@MainActor func renewNearbyImagesHook(_ view: SessionView) { view.renewNearbyImages() }\n",
+            );
+            out.push_str(
+                "@MainActor func startNearbyImagesHook(_ view: SessionView, _ scroll: UIScrollView, _ delta: Double) { view.startNearbyImages(scroll, delta) }\n",
             );
         }
         if self.images && self.appearance {
@@ -1357,15 +1429,6 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func takePooledLayer() -> CALayer? { nil }\n");
             return;
         }
-        let shape_flags = if self.hover {
-            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline"
-        } else {
-            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline"
-        };
-        let _ = writeln!(
-            out,
-            "  @inline(__always) func rowRecycleShapeFlags() -> UInt32 {{ {shape_flags} }}"
-        );
         let poolable_label = if self.typography {
             "PlainTypographyLabel.self"
         } else {

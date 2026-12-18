@@ -1,5 +1,6 @@
 //! Collect the layout's native draws without asking the trial to segment text.
 use super::run::Glyph;
+use exact_windows_editor::Decoration;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -22,11 +23,14 @@ pub struct Reference {
     pub lines: Vec<usize>,
 }
 
+#[derive(Debug, PartialEq)]
 struct Draw {
+    x: f32,
+    size: f32,
+    level: u32,
     baseline: f32,
     start: usize,
     face: IDWriteFontFace,
-    rtl: bool,
     glyphs: Vec<Glyph>,
     map: Vec<u16>,
 }
@@ -99,14 +103,15 @@ pub fn render(text: &[u16], width: Option<f32>) -> Result<Reference> {
         analyzer,
         face: first.face.clone(),
         script: capture.script.get().ok_or(E_UNEXPECTED)?,
-        rtl: first.rtl,
+        rtl: first.level % 2 == 1,
         glyphs: Vec::new(),
         map: Vec::new(),
         starts: draws.iter().map(|r| r.start).collect(),
     };
     for draw in draws {
+        assert_eq!(draw.size, 16.);
         assert_eq!(draw.start, result.map.len());
-        assert_eq!(draw.rtl, result.rtl);
+        assert_eq!(draw.level % 2 == 1, result.rtl);
         assert_eq!(draw.face, result.face);
         let base = result.glyphs.len();
         result
@@ -141,7 +146,7 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
     fn DrawGlyphRun(
         &self,
         _: *const c_void,
-        _: f32,
+        x: f32,
         baseline: f32,
         mode: DWRITE_MEASURING_MODE,
         run: *const DWRITE_GLYPH_RUN,
@@ -151,8 +156,7 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
         unsafe {
             let r = run.as_ref().ok_or(E_INVALIDARG)?;
             let d = description.as_ref().ok_or(E_INVALIDARG)?;
-            if r.fontEmSize != 16.
-                || mode != DWRITE_MEASURING_MODE_NATURAL
+            if mode != DWRITE_MEASURING_MODE_NATURAL
                 || r.isSideways.as_bool()
                 || d.clusterMap.is_null()
                 || r.glyphIndices.is_null()
@@ -172,10 +176,12 @@ impl IDWriteTextRenderer_Impl for Capture_Impl {
                 })
                 .collect();
             let draw = Draw {
+                x,
+                size: r.fontEmSize,
+                level: r.bidiLevel,
                 baseline,
                 start: d.textPosition as usize,
                 face: r.fontFace.as_ref().ok_or(E_UNEXPECTED)?.clone(),
-                rtl: r.bidiLevel % 2 == 1,
                 glyphs,
                 map: slice::from_raw_parts(d.clusterMap, d.stringLength as usize).to_vec(),
             };
@@ -394,6 +400,9 @@ fn field_format(factory: &IDWriteFactory) -> Result<IDWriteTextFormat> {
         )
     }
 }
+
+#[path = "suffix.rs"]
+mod suffix;
 
 #[path = "worker.rs"]
 mod worker;

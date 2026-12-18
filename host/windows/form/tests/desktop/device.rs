@@ -26,6 +26,10 @@ fn sample(
     dpi: u32,
 ) -> Result<(Option<RECT>, RECT, Vec<u32>)> {
     line.paint(store, AREA, dpi)?;
+    read_field(hwnd, store)
+}
+
+fn read_field(hwnd: HWND, store: &Store) -> Result<(Option<RECT>, RECT, Vec<u32>)> {
     let caret = store.owned_caret()?;
     let selection = store.selection_bounds()?;
     if caret.is_some() {
@@ -128,6 +132,90 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
 
 #[cfg(feature = "markdown")]
 #[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
+    use exact_windows_editor::tsf::Binding;
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
+    let _desktop = isolated::enter()?;
+    let window = desktop::window()?;
+    let hwnd = window.0;
+    desktop::show(hwnd)?;
+    let field = Field {
+        session: 1,
+        generation: 1,
+        node: 2,
+    };
+    let source =
+        "~~\n\n".to_owned() + &"Latin עברית كتب ".repeat(384) + "**bold** *italic* ~~gone~~ 🦊";
+    let end = source.encode_utf16().count();
+    let create =
+        |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
+    let store = create(&source);
+    store.enable_history();
+    let _binding = Binding::focus(&store)?;
+    let line = Line::interactive(hwnd)?;
+    for dpi in [96, 120, 144, 192] {
+        store.invalidate_layout();
+        store.select_span(end..end)?;
+        let request = || line.paint(&store, AREA, dpi);
+        // Submit the emphasized line, then open a fence before accepting
+        // the answer. The paragraph text and wrap width do not change.
+        for _ in 0..2 {
+            assert_eq!(request().unwrap_err().code(), TS_E_NOLAYOUT);
+        }
+        store.select_span(2..2)?;
+        store.insert("~")?;
+        for fenced in [true, false, true] {
+            let at = end + usize::from(fenced);
+            store.select_span(at..at)?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while let Err(e) = request() {
+                assert_eq!(e.code(), TS_E_NOLAYOUT);
+                unsafe {
+                    let left = || {
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis() as u32
+                    };
+                    assert!(left() > 0, "Markdown layout did not settle");
+                    while !GetUpdateRect(hwnd, None, false).as_bool() {
+                        assert!(left() > 0, "missing repaint");
+                        MsgWaitForMultipleObjectsEx(None, left(), QS_PAINT, MWMO_INPUTAVAILABLE);
+                    }
+                    ValidateRect(Some(hwnd), None).ok()?;
+                }
+            }
+            let fresh = create(&store.value()?);
+            let full = Line::new()?;
+            // Read the first accepted paint before a second request
+            // has a chance to replace stale ink.
+            for selection in [None, Some(at - 13..at), Some(at..at)] {
+                if let Some(range) = selection {
+                    store.select_span(range)?;
+                    request()?;
+                }
+                fresh.select_span(store.selection())?;
+                let (caret, bounds, ink) = read_field(hwnd, &store)?;
+                let (cursor, expected, pixels) = sample(hwnd, &fresh, &full, dpi)?;
+                assert_eq!(caret, cursor);
+                assert_eq!(bounds, expected);
+                assert!(ink == pixels, "{dpi} DPI, fenced={fenced}");
+                assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
+            }
+            if fenced {
+                assert!(store.undo()?);
+            } else {
+                assert!(store.redo()?);
+            }
+        }
+        assert_eq!(store.value()?, source);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+#[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<()> {
     markdown_edit("*Report* on visits to the museum")
@@ -152,6 +240,13 @@ fn seeded_inline_code_keeps_distant_markdown_edits_local() -> Result<()> {
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_fenced_code_keeps_markdown_edits_local() -> Result<()> {
     markdown_edit("~~~rust")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_checklist_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("- [ ] *Report* on visits to the museum")
 }
 
 #[cfg(feature = "markdown")]
@@ -188,22 +283,28 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let mut source = String::with_capacity(1 << 20);
     writeln!(source, "{first_row:<58}00000").unwrap();
     let fenced = first_row.starts_with("~~~");
+    let prefix = if first_row.starts_with("- [ ] ") {
+        "- [ ] "
+    } else {
+        ""
+    };
+    let row = format!("{prefix}*Report* on visits to the museum");
     for i in 1..16384 {
         if fenced && i == 16383 {
             writeln!(source, "{:<63}", "~~~").unwrap();
             break;
         }
-        writeln!(source, "{:<58}{i:05}", "*Report* on visits to the museum").unwrap();
+        writeln!(source, "{row:<58}{i:05}").unwrap();
     }
     assert_eq!(source.len(), 1 << 20);
-    let point = 8192 * 64 + 2;
+    let point = 8192 * 64 + prefix.len() + 2;
     let mut doc = Document::new(field, 1, &source).unwrap().with_markdown();
     doc.select(point..point).unwrap();
     let mut view = doc.markdown().unwrap();
     let store = Store::multiline(hwnd, doc);
     store.enable_history();
     let _binding = Binding::focus(&store)?;
-    let line = Line::new()?;
+    let line = Line::interactive(hwnd)?;
     let first = line.draw(&store, area, 96, 0)?;
     assert_eq!(first, 22);
     let pixels = || -> Result<_> {
@@ -249,7 +350,11 @@ fn markdown_edit(first_row: &str) -> Result<()> {
         assert_eq!(runs[0].rgba, 0x126553ff);
     } else {
         assert!(view.context(8192).len() <= 64);
-        assert_eq!(runs.iter().find(|s| s.italic).unwrap().range, 1..7);
+        let start = prefix.len() + 1;
+        assert_eq!(
+            runs.iter().find(|s| s.italic).unwrap().range,
+            start..start + 6
+        );
     }
     Ok(())
 }
