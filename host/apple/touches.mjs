@@ -1,16 +1,16 @@
 // Real touches on iOS through an XCTest UI test in Xcode's XCTRunner.app (LLP 1080.000 D1/D2).
-// The runner starts before the app and connects to the Mac's authenticated bridge. Each phone drive
-// starts its own runner. A simulator keeps one over loopback. A lock admits one drive per device.
+// The runner starts before the app. The Mac connects to each phone runner over CoreDevice.
+// A simulator keeps one runner over loopback. A lock admits one drive per device.
 import { spawn, spawnSync } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { connect } from 'node:net';
+import { connect, isIPv6 } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 import { iosTriple } from './build.mjs';
 import { claimLive, readManifest } from '../../scripts/app.mjs';
-import { chooseSimulator, decodeProfile, identity, installedProfiles, phoneBridge, profile, simulatorTempDirectory, useXcode } from './devices.mjs';
+import { chooseSimulator, decodeProfile, identity, installedProfiles, phoneBridge, profile, readPhoneHello, simulatorTempDirectory, useXcode } from './devices.mjs';
 import { watchCloak } from './cloak.mjs';
 import { lockHeld, takeLock } from '../web/build-lock.mjs';
 import { retainCleanupError, simulatorDisplay, simulatorDisplayLockPath } from '../../scripts/agent-launch.mjs';
@@ -599,6 +599,62 @@ export async function restoreAccessibility(udid, found, run = simDefaults) {
   });
 }
 
+function tunnelAddress(udid, run) {
+  const dir = mkdtempSync(resolve(tmpdir(), 'exact-touch-tunnel-'));
+  try {
+    const out = resolve(dir, 'device.json');
+    run('xcrun', ['devicectl', 'device', 'info', 'details', '--device', udid, '--timeout', '10', '--json-output', out]);
+    const host = JSON.parse(readFileSync(out, 'utf8')).result?.connectionProperties?.tunnelIPAddress;
+    if (!isIPv6(host) || !/^f[cd][\da-f]{2}:/i.test(host)) {
+      throw new Error('no CoreDevice tunnel address for the touch runner. Unlock the paired phone and reconnect it to Xcode.');
+    }
+    return host;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// The phone runner cannot prompt for Local Network in the background. Accepting TCP needs
+// no prompt (Apple TN3179). Only the paired Mac and this runner receive both launch tokens.
+export async function touchBridge({ device, udid, appId }, { run = must, openSocket = connect } = {}) {
+  if (!device) {
+    const { env, ready, close } = await phoneBridge();
+    return {
+      env: { EXACT_TOUCH_CONNECT: env.EXACT_AGENT_CONNECT, EXACT_TOUCH_TOKEN: env.EXACT_AGENT_TOKEN, EXACT_TOUCH_APP: appId },
+      ready, close,
+    };
+  }
+  const host = tunnelAddress(udid, run), port = randomInt(16384, 49152);
+  const driver = randomBytes(32).toString('hex'), token = randomBytes(32).toString('hex');
+  let socket, retry, closed = false;
+  const ready = new Promise((accept, reject) => {
+    // XCTest has no event for the listener opening. The launch deadline and xcodebuild's exit bound the retries.
+    function dial() {
+      socket = openSocket(port, host);
+      const failed = error => {
+        if (closed) return;
+        if (error.code === 'ECONNREFUSED') retry = setTimeout(dial, 100);
+        else reject(new Error(`cannot reach the touch runner through CoreDevice: ${error.message}`));
+      };
+      socket.once('error', failed);
+      socket.once('connect', () => {
+        socket.removeListener('error', failed);
+        const hungUp = () => reject(new Error('the touch runner closed before sending an authenticated hello'));
+        socket.once('close', hungUp);
+        readPhoneHello(socket, token, announcement => {
+          socket.removeListener('close', hungUp);
+          accept({ socket, announcement });
+        });
+        socket.write(driver + '\n');
+      });
+    }
+    dial();
+  });
+  return {
+    env: { EXACT_TOUCH_HOST: host, EXACT_TOUCH_PORT: String(port), EXACT_TOUCH_DRIVER: driver, EXACT_TOUCH_TOKEN: token, EXACT_TOUCH_APP: appId },
+    ready,
+    close() { closed = true; clearTimeout(retry); socket.destroy(); },
+  };
+}
+
 /**
  * The runner for `appId` on `udid`: the simulator's kept one when it
  * answers (a connection, milliseconds), else a new one, started and waited
@@ -677,13 +733,13 @@ export async function openTouches({ udid, appId, foldable, device = false, insta
     else {
       if (!device) await readKeys();
       const { app } = touchRunner(udid, identity);
-      bridge = await phoneBridge();
+      bridge = await touchBridge({ device, udid, appId });
       const run = resolve(tmpdir(), `exact-touches-${udid}.xctestrun`), log = resolve(tmpdir(), `exact-touches-${udid}.log`);
       rmSync(run, { force: true });
       writeFileSync(run, plist({
         ExactTouches: {
           ...touchTestTarget({ device, app, appId }),
-          TestingEnvironmentVariables: { EXACT_TOUCH_CONNECT: bridge.env.EXACT_AGENT_CONNECT, EXACT_TOUCH_TOKEN: bridge.env.EXACT_AGENT_TOKEN, EXACT_TOUCH_APP: appId },
+          TestingEnvironmentVariables: bridge.env,
         },
         __xctestrun_metadata__: { FormatVersion: 1 },
       }), { flag: 'wx', mode: 0o600 });
@@ -696,7 +752,7 @@ export async function openTouches({ udid, appId, foldable, device = false, insta
       exited = childEnd(child);
       closeSync(out);
       // Recorded before its hello: a driver killed while it waits leaves a runner the next one can retire.
-      kept = { key: identity.key, port: null, token: bridge.env.EXACT_AGENT_TOKEN, pid: child.pid, run, log };
+      kept = { key: identity.key, port: null, token: bridge.env.EXACT_TOUCH_TOKEN, pid: child.pid, run, log };
       writeFileSync(keptPath(udid), JSON.stringify(kept), { mode: 0o600 });
       const first = await within(Promise.race([bridge.ready.then((x) => ({ x })), exited]), 30000, () => 'timeout');
       if (!first?.x) throw new Error(runnerStartFailure(first, device, logTail(log)));
@@ -727,7 +783,7 @@ export async function openTouches({ udid, appId, foldable, device = false, insta
       ask, pid: kept.pid, started: Date.now() - started, kept: reused, cloak,
       end,
       async handoff() {
-        if (device) throw new Error('A phone touch session has one outbound connection.');
+        if (device) throw new Error('A phone touch session has one connection.');
         if (closing || handedOff || talk.broken()) throw new Error('the touch connection is no longer available for handoff');
         handedOff = true;
         // The hosted xcodebuild blocks this event loop, so flush the EOF before it starts.

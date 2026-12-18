@@ -1029,6 +1029,28 @@ export function phoneStartupFailure(reason, lines) {
   return `${details}${silent}${prompt}\nUnlock the phone and keep the app in the foreground; the phone must reach this Mac on the same LAN.`;
 }
 
+/** Admit a phone app or a touch runner only after it proves it has this launch's token. */
+export function readPhoneHello(socket, token, accept) {
+  socket.on('error', () => {});
+  socket.setTimeout(5000, () => socket.destroy());
+  let buf = '';
+  socket.setEncoding('utf8');
+  const hello = (chunk) => {
+    buf += chunk;
+    if (buf.length > 4096) { socket.destroy(); return; }
+    if (!buf.includes('\n')) return;
+    let announcement;
+    try { announcement = JSON.parse(buf); } catch { socket.destroy(); return; }
+    if (!announcement || announcement.token !== token || announcement.ready !== true) { socket.destroy(); return; }
+    delete announcement.token;
+    socket.pause();
+    socket.removeListener('data', hello);
+    socket.setTimeout(0);
+    accept(announcement);
+  };
+  socket.on('data', hello);
+}
+
 /** One launch, one phone connection; reject other peers before any agent request.
  * The token crosses via the paired device's launch environment, not a public URL. */
 export async function phoneBridge() {
@@ -1044,26 +1066,11 @@ export async function phoneBridge() {
     if (sockets.size >= 8) { socket.destroy(); return; }
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
-    socket.on('error', () => {});
-    socket.setTimeout(5000, () => socket.destroy());
-    let buf = '';
-    socket.setEncoding('utf8');
-    const hello = (chunk) => {
-      buf += chunk;
-      if (buf.length > 4096) { socket.destroy(); return; }
-      if (!buf.includes('\n')) return;
-      let announcement;
-      try { announcement = JSON.parse(buf); } catch { socket.destroy(); return; }
-      if (!announcement || announcement.token !== token || announcement.ready !== true) { socket.destroy(); return; }
-      delete announcement.token;
-      socket.pause();
-      socket.removeListener('data', hello);
-      socket.setTimeout(0);
+    readPhoneHello(socket, token, announcement => {
       server.close();
       for (const other of sockets) if (other !== socket) other.destroy();
       accept({ socket, announcement });
-    };
-    socket.on('data', hello);
+    });
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, address, resolve); });
   server.on('error', fail);
