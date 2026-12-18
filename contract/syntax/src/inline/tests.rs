@@ -659,6 +659,12 @@ component Label
         }
         assert_eq!(whens(&plain.root.view), 1);
         assert_eq!(whens(&typed.root.view), 1);
+        let implicit = source.replace(r#" navigationBack="back""#, "");
+        let implicit = crate::parse(&implicit).unwrap();
+        let (implicit, errors) = super::expand_typed(&implicit);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(whens(&implicit.root.view), 1);
+        assert_eq!(implicit.owners, plain.owners);
         assert_eq!(plain.owners, typed.owners);
         assert!(matches!(
             plain.owners.last(),
@@ -668,6 +674,43 @@ component Label
     let dynamic = src.replace(r#""tabpanel""#, "`tab${t.name}`");
     let expanded = super::expand(&crate::parse(&dynamic).unwrap()).unwrap();
     assert!(!Node::walk(&expanded.root.view).any(|n| matches!(n, Node::When { .. })));
+}
+
+#[test]
+fn only_the_outlet_panel_owns_a_lazy_arm() {
+    use crate::Node;
+    let file = crate::parse(
+        r#"routes nav:
+  tab home "/" Screen
+  tab saved "/saved" Screen
+component App:
+  view:
+    main:
+      outlet
+component Screen:
+  view:
+    column:
+      column role="tabpanel":
+        text "Local"
+"#,
+    )
+    .unwrap();
+    let app = super::expand(&file).unwrap();
+    let panels: Vec<_> = Node::walk(&app.root.view)
+        .filter_map(|node| match node {
+            Node::Element {
+                attrs, children, ..
+            } if attrs.iter().any(|a| a.name == "role") => Some(matches!(
+                children.as_slice(),
+                [Node::When {
+                    cond: Expr::Bool(true, _),
+                    ..
+                }]
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(panels, [true, false, false]);
 }
 
 #[test]

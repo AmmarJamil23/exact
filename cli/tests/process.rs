@@ -445,7 +445,7 @@ fn offline_images_report_each_mounted_source_once() {
       button "Toggle" press=toggle testId="toggle"
 "#;
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    for offline in [false, true] {
+    let cases = [false, true].map(|offline| {
         let (first, next, remounted, message) = if offline {
             (2, 3, 4, "error")
         } else {
@@ -469,20 +469,38 @@ fn offline_images_report_each_mounted_source_once() {
 "#
         );
         std::fs::write(dir.path().join("app.test.contract"), test).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
-        cmd.env_remove("EXACT_TEST_OFFLINE_IMAGES");
-        if offline {
-            cmd.env("EXACT_TEST_OFFLINE_IMAGES", "1");
-        }
-        let out = cmd
-            .current_dir(dir.path())
-            .args(["test", "--json"])
-            .output()
-            .unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(out.status.success(), "offline={offline}: {report}");
-        assert_eq!(report["result"]["tests"][0]["carrier_asks"], 0);
+        let outputs = ["test", "verify"].map(|verb| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_exact"));
+            cmd.env_remove("EXACT_TEST_OFFLINE_IMAGES");
+            if offline {
+                cmd.env("EXACT_TEST_OFFLINE_IMAGES", "1");
+            }
+            cmd.current_dir(dir.path())
+                .args([verb, "--json"])
+                .output()
+                .unwrap()
+        });
+        (offline, outputs)
+    });
+    let closed = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(dir.path())
+        .arg("close")
+        .output()
+        .unwrap();
+    for (offline, outputs) in cases {
+        let [tested, verified] = outputs.map(|out| {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(out.status.success(), "offline={offline}: {report}");
+            report
+        });
+        let test = &tested["result"]["tests"][0];
+        let claim = &verified["result"]["properties"][0];
+        assert_eq!(test["carrier_asks"], 0);
+        assert_eq!(claim["fact"], "unavailable image");
+        assert_eq!(claim["verdict"], "held");
+        assert_eq!(claim["evidence"]["walk"]["fixed"], test["inputs"]);
     }
+    assert!(closed.status.success());
 }
 
 #[test]

@@ -157,7 +157,8 @@ fn start_process(
     let clock = case.as_ref().and_then(|test| test.clock.as_ref());
     let (plan, map) = match plan {
         AppPlan::Ordinary(plan, map) => (plan, map),
-        AppPlan::Collection(prepared) => {
+        AppPlan::Collection(mut prepared) => {
+            prepared.offline_images = build.offline_images;
             if let Some(start) = carriers.origin {
                 let boot = || start(begun, ready, &app, prepared, carriers.process);
                 if let Some((time, zone)) = clock {
@@ -192,6 +193,9 @@ fn start_process(
         Ok(engine) => engine,
         Err(e) => return ready.send(Err(e)).unwrap_or(()),
     };
+    if build.offline_images {
+        engine.test_offline_images();
+    }
     if let Some((time, zone)) = clock {
         engine.update_host_facts(|facts| {
             facts.epoch_at_zero = time.epoch_at_zero;
@@ -240,6 +244,11 @@ enum Source<'a> {
 }
 
 impl<'a> SuitePlan<'a> {
+    pub fn with_offline_images(mut self, offline: bool) -> Self {
+        self.build.offline_images = offline;
+        self
+    }
+
     fn compiled(&self) -> Option<(&exact_plan::Plan, &contract::SourceMap)> {
         match &self.source {
             Source::Single => None,
@@ -259,6 +268,7 @@ impl<'a> SuitePlan<'a> {
             source: Source::Verified(plan, map),
             build: SuiteBuild {
                 host,
+                offline_images: false,
                 bundle: build,
                 cache: Some(Default::default()),
             },
@@ -285,6 +295,7 @@ impl<'a> SuitePlan<'a> {
             },
             build: SuiteBuild {
                 host: None,
+                offline_images: false,
                 bundle: build,
                 cache: shared.then(Default::default),
             },
@@ -295,6 +306,7 @@ impl<'a> SuitePlan<'a> {
 #[derive(Clone, Default)]
 pub(super) struct SuiteBuild {
     host: Option<HostEngine>,
+    offline_images: bool,
     pub bundle: Option<crate::cli::AppBuilder>,
     pub cache: Option<std::sync::Arc<std::sync::OnceLock<Result<Vec<u8>, String>>>>,
 }

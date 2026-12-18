@@ -655,7 +655,7 @@ component App:
 }
 
 #[test]
-fn desktop_and_apple_hosts_admit_error_only_on_images() {
+fn image_errors_require_a_provider_and_an_image_target() {
     let source = r#"component App:
   state result = ""
   action failed(message: string):
@@ -666,27 +666,35 @@ fn desktop_and_apple_hosts_admit_error_only_on_images() {
       text result
 "#;
     let image = contract::compile(source).unwrap();
-    let inspect = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap();
+    let mut images = DYNAMIC;
+    images.property_mask |= IMAGES;
+    let mut driver = images;
+    driver.property_mask |= IMAGE_ERRORS;
     let iframe = contract::compile(&source.replace("image \"", "iframe src=\"")).unwrap();
-    for host in [
-        AdmissionHost::UIKit,
-        AdmissionHost::AppKit,
-        AdmissionHost::Gtk,
+    for (host, links) in [
+        (AdmissionHost::UIKit, DYNAMIC),
+        (AdmissionHost::AppKit, DYNAMIC),
+        (AdmissionHost::Gtk, DYNAMIC),
+        (AdmissionHost::Portable, driver),
     ] {
-        let accepted = inspect(host, &image);
+        let inspect = |plan: &Plan| links.admit_on(host, plan, |_, _| {}).unwrap();
+        let accepted = inspect(&image);
         assert_eq!(accepted.used.get("handlers.event.error"), Some(&1));
         assert!(!accepted.missing.contains_key("handlers.event.error"));
         assert!(!accepted.missing.contains_key("handlers.error-target"));
         assert_eq!(
-            inspect(host, &iframe).missing.get("handlers.error-target"),
+            inspect(&iframe).missing.get("handlers.error-target"),
             Some(&1)
         );
     }
-    for host in [AdmissionHost::Portable, AdmissionHost::AndroidCanvas] {
-        assert_eq!(
-            inspect(host, &image).missing.get("handlers.event.error"),
-            Some(&1)
-        );
+    for (host, links) in [
+        (AdmissionHost::Portable, DYNAMIC),
+        (AdmissionHost::Portable, images),
+        (AdmissionHost::AndroidCanvas, DYNAMIC),
+        (AdmissionHost::AndroidCanvas, driver),
+    ] {
+        let refused = links.admit_on(host, &image, |_, _| {}).unwrap();
+        assert_eq!(refused.missing.get("handlers.event.error"), Some(&1));
     }
 }
 
