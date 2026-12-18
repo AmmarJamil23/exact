@@ -388,7 +388,8 @@ fn set(
         return paint_values::parse(plan, binding, id, field, value, allow_roles)
             .map(Declaration::Paint);
     }
-    let box_property = super::style_operand(id).filter(|&p| box_values::supports(p));
+    let operand = super::style_operand(id);
+    let box_property = operand.filter(|&p| box_values::supports(p));
     // Read a computed percentage from its original text before the row setter
     // narrows it to f32. Authored dimensions still go through box_values.
     if box_property.is_some()
@@ -398,36 +399,10 @@ fn set(
     {
         return super::parse_scalar_open(plan, binding, value);
     }
+    // Placeholder ink and field sizing have dedicated setters but no open scalar reader.
     if box_property.is_none()
-        && !matches!(
-            id,
-            K::TextColor
-                | K::FontSize
-                | K::LineHeight
-                | K::FontStyle
-                | K::FontFamily
-                | K::FontVariantNumeric
-                | K::FontWeight
-                | K::TextAlign
-                | K::Direction
-                | K::PlaceholderColor
-                | K::PointerEvents
-                | K::ScrollbarWidth
-                | K::ScrollSnapType
-                | K::ScrollSnapAlign
-                | K::AspectRatio
-                | K::LetterSpacing
-                | K::LineClamp
-                | K::WhiteSpace
-                | K::TextOverflow
-                | K::TextDecorationLine
-                | K::OverflowWrap
-                | K::Hyphens
-                | K::TextWrapStyle
-                | K::FieldSizing
-                | K::TextBoxTrim
-                | K::TextBoxEdge
-        )
+        && !matches!(id, K::PlaceholderColor | K::FieldSizing)
+        && !operand.is_some_and(exact_core_plan::open_style_supported)
     {
         return None;
     }
