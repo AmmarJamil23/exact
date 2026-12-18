@@ -26,8 +26,8 @@
     <main class="page" data-testid="landing-page">
       <h1 class="sr-only">Exact</h1>
       <p class="sr-only" data-testid="agent-note" data-markdown-ignore="true">
-        This site is available as Markdown. See <a href="https://exact.expo.dev/llms.txt" tabindex="-1">/llms.txt</a> or
-        add .md to a page URL.
+        This site is available as Markdown. See
+        <a href="https://exact.expo.dev/llms.txt" tabindex="-1">/llms.txt</a> or add .md to a page URL.
       </p>
       <header data-markdown-ignore="true">
         <a class="brand" href="/" aria-label="Exact home"
@@ -128,8 +128,8 @@
               stroke-linejoin="round"
             >
               <path d="m9 18 6-6-6-6" /></svg></a
-          ><a href="#principles"
-            >Learn more
+          ><a class="learn-more" href="#principles"
+            ><span>Learn more</span>
             <svg
               class="lucide chevron-icon"
               aria-hidden="true"
@@ -147,7 +147,25 @@
               <path d="m6 9 6 6 6-6" /></svg
           ></a>
         </div>
-        <div class="platforms"><span>Build for</span><span>Web</span><span>iOS</span><span>Android</span></div>
+        <div class="platforms">
+          <span>Build for</span>
+          <span class="platform" role="img" aria-label="Web">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="12" cy="12" r="9" />
+              <ellipse cx="12" cy="12" rx="4" ry="9" />
+              <path d="M3 12h18M5 6.5h14M5 17.5h14" />
+            </svg>
+            <span class="sr-only">Web</span>
+          </span>
+          <span class="platform" role="img" aria-label="iOS">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" d="M17 12.7c0-2.4 2-3.5 2.1-3.6-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.7.8-3.4.8-.7 0-1.8-.8-3-.8-1.6 0-3 .9-3.8 2.3-1.6 2.8-.4 6.9 1.1 9.2.8 1.1 1.6 2.3 2.8 2.2 1.1 0 1.5-.7 2.9-.7 1.3 0 1.7.7 2.9.7s2-1.1 2.7-2.2c.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.3-.9-2.3-3.4zM14.8 5.8c.6-.8 1.1-1.9 1-3-.9 0-2 .6-2.7 1.4-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.5 2.7-1.3z"/></svg>
+            <span class="sr-only">iOS</span>
+          </span>
+          <span class="platform" role="img" aria-label="Android">
+            <svg aria-hidden="true" viewBox="0 0 128 128"><path fill="currentColor" d="M21.005 43.003c-4.053-.002-7.338 3.291-7.339 7.341l.005 30.736a7.338 7.338 0 007.342 7.343 7.33 7.33 0 007.338-7.342V50.34a7.345 7.345 0 00-7.346-7.337m59.193-27.602l5.123-9.355a1.023 1.023 0 00-.401-1.388 1.022 1.022 0 00-1.382.407l-5.175 9.453c-4.354-1.938-9.227-3.024-14.383-3.019-5.142-.005-10.013 1.078-14.349 3.005L44.45 5.075a1.01 1.01 0 00-1.378-.406 1.007 1.007 0 00-.404 1.38l5.125 9.349c-10.07 5.193-16.874 15.083-16.868 26.438l66.118-.008c.002-11.351-6.79-21.221-16.845-26.427M48.942 29.858a2.772 2.772 0 01.003-5.545 2.78 2.78 0 012.775 2.774 2.776 2.776 0 01-2.778 2.771m30.106-.005a2.77 2.77 0 01-2.772-2.771 2.793 2.793 0 012.773-2.778 2.79 2.79 0 012.767 2.779 2.767 2.767 0 01-2.768 2.77M31.195 44.39l.011 47.635a7.822 7.822 0 007.832 7.831l5.333.002.006 16.264c-.001 4.05 3.291 7.342 7.335 7.342 4.056 0 7.342-3.295 7.343-7.347l-.004-16.26 9.909-.003.004 16.263c0 4.047 3.293 7.346 7.338 7.338 4.056.003 7.344-3.292 7.343-7.344l-.005-16.259 5.352-.004a7.835 7.835 0 007.836-7.834l-.009-47.635-65.624.011zm83.134 5.943a7.338 7.338 0 00-7.341-7.339c-4.053-.004-7.337 3.287-7.337 7.342l.006 30.738a7.334 7.334 0 007.339 7.339 7.337 7.337 0 007.338-7.343l-.005-30.737z"/></svg>
+            <span class="sr-only">Android</span>
+          </span>
+        </div>
       </section>
       <section class="benchmarks" aria-labelledby="results-title">
         <h2 id="results-title">Conduit lab results</h2>
@@ -156,7 +174,6 @@
           <div class="category-items">
             <span class="active">Load</span><span>Interaction</span><span>Memory and weight</span>
           </div>
-          <span class="version">{{BENCHMARK_VERSION}}</span>
         </div>
         <div class="metrics" aria-label="Displayed metric: {{BENCHMARK_LABEL}}" data-markdown-ignore="true">
           <span class="selected">{{BENCHMARK_LABEL}}</span>
@@ -220,7 +237,9 @@
               <stop offset="50%" stop-color="currentColor" stop-opacity=".07" />
               <stop offset="85%" stop-color="currentColor" stop-opacity="0" />
             </linearGradient>
-            <clipPath id="footer-sheen-clip"><rect x="1" y="1" width="520" height="320" /></clipPath>
+            <clipPath id="footer-sheen-clip">
+              <rect x="1" y="1" width="520" height="320" />
+            </clipPath>
           </defs>
           <g clip-path="url(#footer-sheen-clip)">
             <rect class="footer-sheen" width="522" height="322" fill="url(#footer-sheen)" />

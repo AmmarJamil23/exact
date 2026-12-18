@@ -1,6 +1,5 @@
 {
   "schemaVersion": 1,
-  "label": "Preliminary results",
   "source": {
     "kind": "prototype",
     "archive": "exact-shareout-deploy.tar.gz",

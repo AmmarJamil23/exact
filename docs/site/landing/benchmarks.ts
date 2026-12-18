@@ -14,7 +14,6 @@ type Metric = {
 };
 type Results = {
   schemaVersion: number;
-  label: string;
   source: { kind: string; archive: string; path: string; sha256: string };
   frameworks: Framework[];
   metrics: Metric[];
@@ -43,8 +42,7 @@ export function landingBenchmarks(repo = REPO) {
   const data = JSON.parse(readFileSync(join(repo, SOURCE), 'utf8')) as Results;
   if (data.schemaVersion !== 1 || data.source?.kind !== 'prototype' || !/^[a-f0-9]{64}$/.test(data.source.sha256))
     throw new Error('Invalid prototype benchmark provenance');
-  if (!data.source.archive || !data.source.path || data.label !== 'Preliminary results')
-    throw new Error('Prototype benchmarks must retain their source and preliminary label');
+  if (!data.source.archive || !data.source.path) throw new Error('Prototype benchmarks must retain their source');
   if (!data.frameworks.length || !data.metrics.length) throw new Error('No prototype Conduit measurements');
   const ids = new Set(data.frameworks.map((row) => row.id));
   if (ids.size !== data.frameworks.length) throw new Error('Duplicate Conduit framework');
@@ -71,15 +69,24 @@ export function landingBenchmarks(repo = REPO) {
         throw new Error(`Missing or invalid benchmark ${metric.id}`);
     });
   }
-  const metrics = data.metrics.map((metric) => ({ ...metric, rows: rankedRows(data.frameworks, metric) }));
+  const metrics = data.metrics.map((metric) => ({
+    ...metric,
+    rows: rankedRows(data.frameworks, metric),
+  }));
   const summary = 'Median of initial Conduit lab runs for each framework. Lower is better.';
-  const note = 'Initial Conduit benchmark supplied with the prototype. Not yet reproduced against the current repo.';
-  const details = [
-    `Values are transcribed from ${data.source.path} in ${data.source.archive}.`,
-    'The test date, environment, sample counts, framework versions and Exact revision were not included. Treat these as preliminary results from the initial benchmark.',
-    'Metric definitions, units and precision follow the supplied table. A dash means no result was provided. The table does not specify the compression used for JavaScript bytes or the method used to count requests.',
-  ];
-  return { rows: data.frameworks, metrics, summary, note, label: data.label, source: data.source, details };
+  const note = 'Initial comparison; the current Exact check uses a different setup.';
+  const report = {
+    href: '/assets/landing/conduit-current.md',
+    label: 'View current Exact measurements',
+  };
+  return {
+    rows: data.frameworks,
+    metrics,
+    summary,
+    note,
+    report,
+    source: data.source,
+  };
 }
 
 function rankedRows(frameworks: Framework[], metric: Metric) {
@@ -109,12 +116,11 @@ export function renderLanding(template: string): string {
         `<tr data-framework="${row.id}"><td>${row.rank}</td><td><span class="framework"><span class="icon ${row.icon}" aria-hidden="true">${row.iconHtml}</span>${escapeHtml(row.name)}</span></td><td class="bar-cell">${row.value === null ? '' : `<div class="track" aria-hidden="true"><div class="bar ${row.icon === 'exact' ? 'best' : ''}" style="width:${row.width}%"></div></div>`}</td><td class="median"${row.value === null ? ' aria-label="Not provided" title="No result provided in the initial benchmark"' : ''}>${row.display}</td></tr>`,
     )
     .join('\n');
-  const note = `<div class="benchmark-note"><p>${escapeHtml(data.note)}</p><details><summary>About these results</summary>${data.details.map((detail) => `<p>${escapeHtml(detail)}</p>`).join('')}</details></div>`;
+  const note = `<p class="benchmark-note">${escapeHtml(data.note)} <a href="${data.report.href}">${escapeHtml(data.report.label)}</a>.</p>`;
   const replacements = {
     BENCHMARK_DATA: JSON.stringify(data).replaceAll('<', '\\u003c'),
     BENCHMARK_ROWS: rows,
     BENCHMARK_NOTE: note,
-    BENCHMARK_VERSION: data.label,
     BENCHMARK_LABEL: escapeHtml(data.metrics[0].label),
     BENCHMARK_SUMMARY: escapeHtml(data.summary),
     BENCHMARK_DESCRIPTION: escapeHtml(data.metrics[0].description),
@@ -131,10 +137,8 @@ export function benchmarkMarkdown(): string {
   const data = landingBenchmarks();
   return [
     '## Conduit lab results',
-    data.label,
     data.summary,
-    data.note,
-    ...data.details,
+    `${data.note} [${data.report.label}](${data.report.href}).`,
     ...data.metrics.map((metric) =>
       [
         `### ${metric.label}`,

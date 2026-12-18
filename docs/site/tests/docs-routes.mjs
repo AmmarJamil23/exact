@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { ogSiteName, site } from '../constants/site.ts';
 
 export function registerDocsRouteTests({ visit, withPage, visitWithTools, headingInView, headTags, headBecomes, getOrigin }) {
-  async function openLandingDocs(page) {
+  async function openLandingDocs(page, checkVisible = false) {
     const link = page.getByTestId('landing-docs-link');
     expect((await link.innerText()).trim()).toBe('Get started');
     expect(await link.getAttribute('href')).toBe('https://exact.expo.dev/docs');
@@ -11,7 +11,27 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       status: 302,
       headers: { location: getOrigin() + '/docs' },
     }));
-    await link.click();
+    if (checkVisible) {
+      await link.hover();
+      await page.mouse.down();
+      try {
+        const opacity = await link.evaluate(async node => {
+          const samples = [];
+          for (let frame = 0; frame < 4; frame++) {
+            await new Promise(requestAnimationFrame);
+            for (const element of [node, ...node.querySelectorAll('span,svg')]) {
+              let visible = 1;
+              for (let parent = element; parent; parent = parent.parentElement) visible *= Number(getComputedStyle(parent).opacity);
+              samples.push(visible);
+            }
+          }
+          return samples;
+        });
+        expect(opacity.every(value => value === 1)).toBe(true);
+      } finally { await page.mouse.up(); }
+    } else {
+      await link.click();
+    }
   }
 
   test('known moved paths redirect to /docs/... with their redirect banner', () => withPage({}, async page => {
@@ -55,7 +75,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await headingInView(page);
   }));
 
-  test('landing links to the docs and preserves head tags through navigation and Back', () => withPage({}, async page => {
+  test('landing links to the docs and preserves head tags through navigation and Back', () => withPage({ viewport: { width: 1440, height: 180 }, reducedMotion: 'no-preference' }, async page => {
     const readHead = () => page.evaluate(() => {
       const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? null;
       const markdown = document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') ?? null;
@@ -70,6 +90,21 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
 
     await visit(page, '/');
     await page.getByTestId('landing-page').waitFor();
+    const learnMore = page.getByRole('link', { name: 'Learn more', exact: true });
+    const labelAndCaretOpacity = node => [...node.children].map(element => {
+      let opacity = 1;
+      for (let parent = element; parent; parent = parent.parentElement) opacity *= Number(getComputedStyle(parent).opacity);
+      return opacity;
+    });
+    expect(await learnMore.evaluate(labelAndCaretOpacity)).toEqual([0, 0]);
+    await learnMore.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => document.querySelector('.learn-more').classList.contains('text-shown'));
+    await learnMore.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+    expect(await learnMore.evaluate(labelAndCaretOpacity)).toEqual([1, 1]);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const name of ['Web', 'iOS', 'Android']) {
+      expect(await page.locator('.platforms').getByRole('img', { name, exact: true }).count()).toBe(1);
+    }
     expect(await page.getByRole('heading', { level: 1, name: 'Exact', exact: true }).count()).toBe(1);
     expect(await page.getByTestId('sidebar-shown').count()).toBe(0);
     const links = page.locator('.repository, .actions a, footer a');
@@ -106,7 +141,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       breadcrumbs: [],
     });
 
-    await openLandingDocs(page);
+    await openLandingDocs(page, true);
     await page.waitForURL(url => new URL(url).pathname === '/docs');
     await page.getByTestId('home-page').waitFor();
     await page.waitForFunction(expected => document.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href') === expected, `${site.origin}/docs.md`);
@@ -188,11 +223,18 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
 
   test('landing keeps recorded benchmark values and the docs link without JavaScript', () => withPage({ javaScriptEnabled: false }, async page => {
     await visit(page, '/', false);
+    expect(await page.getByRole('link', { name: 'Learn more', exact: true }).evaluate(node => getComputedStyle(node).opacity)).toBe('1');
     expect(await tableValues(page)).toEqual(expectedValues('lcp-home'));
     expect(await frameworkResult(page, 'exact')).toEqual({ value: '56 ms', rank: '1', bars: 1 });
     expect(await frameworkResult(page, 'vanilla')).toEqual({ value: '68 ms', rank: '3=', bars: 1 });
-    expect(await page.getByTestId('landing-page').innerText()).toContain(comparison.label);
-    expect(await page.getByTestId('landing-page').innerText()).toContain('Initial Conduit benchmark supplied with the prototype. Not yet reproduced against the current repo.');
+    const landingText = await page.getByTestId('landing-page').innerText();
+    expect(landingText).not.toContain('Preliminary results');
+    expect(landingText).not.toContain('About these results');
+    expect(landingText).toContain('Initial comparison; the current Exact check uses a different setup.');
+    expect(await page.getByRole('link', { name: 'View current Exact measurements' }).getAttribute('href')).toBe('/assets/landing/conduit-current.md');
+    const report = await page.request.get(new URL('/assets/landing/conduit-current.md', page.url()).href);
+    expect(report.ok()).toBe(true);
+    expect(await report.text()).toContain('# Current Exact Conduit measurements');
     await openLandingDocs(page);
     await page.getByTestId('home-page').waitFor();
   }));
@@ -203,6 +245,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await visit(page, '/');
+    expect(await page.getByRole('link', { name: 'Learn more', exact: true }).evaluate(node => getComputedStyle(node).opacity)).toBe('1');
     expect(await tableValues(page)).toEqual(expectedValues('lcp-home'));
     expect(await frameworkResult(page, 'exact')).toEqual({ value: '56 ms', rank: '1', bars: 1 });
     expect(await frameworkResult(page, 'vanilla')).toEqual({ value: '68 ms', rank: '3=', bars: 1 });

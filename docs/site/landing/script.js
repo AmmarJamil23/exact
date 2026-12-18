@@ -363,6 +363,11 @@
           { threshold: 0.15 },
         )
       : null;
+  const learnMore = document.querySelector('.learn-more');
+  if (!reducedMotion.matches && textRevealObserver) {
+    learnMore.classList.add('text-ready');
+    textRevealObserver.observe(learnMore);
+  }
   function refreshPageText(animate = true) {
     const pending = [];
     for (const root of [document.querySelector('main')]) {
@@ -371,7 +376,7 @@
       while ((node = walker.nextNode())) {
         if (
           !node.textContent.trim() ||
-          node.parentElement.closest('.text-swipe,.intro>p,.sr-only,svg,script,[aria-hidden="true"]')
+          node.parentElement.closest('.text-swipe,.intro>p,.actions,.sr-only,svg,script,[aria-hidden="true"]')
         )
           continue;
         node.textContent = node.textContent.replace(/\s+/g, ' ');
@@ -414,6 +419,10 @@
   }
   refreshPageText();
   document.addEventListener('focusin', (event) => {
+    if (event.target.closest('.learn-more')) {
+      learnMore.classList.remove('text-ready');
+      textRevealObserver?.unobserve(learnMore);
+    }
     event.target.querySelectorAll?.('.text-ready').forEach((span) => {
       span.classList.add('text-shown');
       textRevealObserver?.unobserve(span);
@@ -431,6 +440,9 @@
         .forEach((span) => span.replaceWith(document.createTextNode(span.textContent)));
       document.querySelector('main').normalize();
       refreshPageText(false);
+      if (learnMore.classList.contains('text-ready') && !learnMore.classList.contains('text-shown')) {
+        textRevealObserver?.observe(learnMore);
+      }
     },
     { passive: true },
   );

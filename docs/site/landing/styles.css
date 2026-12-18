@@ -136,6 +136,14 @@ header {
 .platforms > span:first-child {
   color: var(--muted);
 }
+.platforms .platform {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
 .platforms svg {
   width: 20px;
   height: 20px;
@@ -176,16 +184,6 @@ h1 {
   height: 100%;
   display: flex;
   align-items: center;
-}
-.version {
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  font-size: 10px;
-  padding: 4px 10px;
-  white-space: nowrap;
-}
-.version i {
-  margin-left: 3px;
 }
 .metrics {
   display: inline-flex;
@@ -378,10 +376,6 @@ footer p {
     gap: 12px;
     font-size: 11px;
   }
-  .version {
-    font-size: 9px;
-    padding: 4px 6px;
-  }
   .metrics {
     font-size: 11px;
   }
@@ -525,19 +519,6 @@ body {
   border-bottom: 2px solid var(--text);
   color: var(--text);
 }
-.version {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  line-height: 16px;
-  padding: 5px 10px;
-  margin-top: 2px;
-}
-.version i {
-  margin: 0 1px 3px 2px;
-}
 .metrics {
   display: inline-flex;
   align-items: center;
@@ -621,10 +602,6 @@ body {
   .category-items {
     gap: 14px;
   }
-  .version {
-    font-size: 10px;
-    padding: 4px 8px;
-  }
   .metrics {
     font-size: 12px;
     margin: 26px 0 28px;
@@ -653,9 +630,6 @@ body {
     width: 100%;
     min-height: 40px;
     gap: 20px;
-  }
-  .version {
-    margin-left: auto;
   }
   .metrics:has(button:nth-child(4)) {
     border-radius: 14px;
@@ -819,16 +793,10 @@ header {
   }
 }
 
-/* Intro choreography: copy, actions, then platforms from left to right. */
+/* Intro choreography: copy, then platforms from left to right. */
 @media (prefers-reduced-motion: no-preference) {
   .intro > p {
     animation: intro-copy-reveal 750ms cubic-bezier(0.22, 1, 0.36, 1) 150ms both;
-  }
-  .intro .actions {
-    animation: intro-fade-reveal 450ms ease-out 900ms both;
-  }
-  .intro .actions:focus-within {
-    animation: none;
   }
   .platforms > * {
     animation: platform-step-reveal 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -912,9 +880,6 @@ header {
     mask-repeat: no-repeat;
     animation: intro-line-swipe 900ms cubic-bezier(0.22, 1, 0.36, 1) calc(120ms + var(--line-index) * 110ms) both;
   }
-  .intro .actions {
-    animation-delay: var(--intro-copy-end, 900ms);
-  }
   .platforms > :nth-child(1) {
     animation-delay: calc(var(--intro-copy-end, 900ms) + 250ms);
   }
@@ -990,8 +955,11 @@ header {
   .text-swipe.text-ready.text-shown {
     animation: intro-line-swipe 1200ms cubic-bezier(0.22, 1, 0.36, 1) var(--text-line-delay, 0ms) both;
   }
-  .actions .text-swipe.text-ready.text-shown {
-    animation-delay: var(--intro-copy-end, 1320ms);
+  .learn-more.text-ready {
+    opacity: 0;
+  }
+  .learn-more.text-ready.text-shown {
+    animation: intro-fade-reveal 450ms ease-out both;
   }
   .platforms .text-swipe.text-ready.text-shown {
     animation-delay: calc(var(--intro-copy-end, 1320ms) + 250ms);
@@ -1255,11 +1223,6 @@ header {
   width: 12px;
   height: 12px;
 }
-.version .chevron-icon {
-  width: 11px;
-  height: 11px;
-  margin: 0;
-}
 .metrics .info-icon {
   width: 12px;
   height: 12px;
@@ -1344,18 +1307,10 @@ header {
   margin-top: 0;
 }
 .benchmark-note {
+  margin-top: 22px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.6;
-}
-.benchmark-note {
-  margin-top: 22px;
-}
-.benchmark-note summary {
-  cursor: pointer;
-}
-.benchmark-note li {
-  margin-bottom: 8px;
 }
 @media (max-width: 390px) {
   .rank-column {
