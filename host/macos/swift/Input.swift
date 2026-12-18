@@ -487,6 +487,7 @@ extension NSWindow {
 /// so the key-view loop rebuilds lazily only when Tab/Full Keyboard Access/VoiceOver traverses.
 final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
+  var resigningKey = false
 
   override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
     let accepted = super.makeFirstResponder(responder)
@@ -534,6 +535,8 @@ final class ExactWindow: NSWindow {
     super.resignKey()
     // Update visual window key state without blurring logical text-field focus (`LLP 1252` D3.3).
     sessionView?.isWindowKey = false
+    resigningKey = true
+    defer { resigningKey = false }
     if let sessionView { deactivateAppWindowMenus(sessionView) }
   }
 }

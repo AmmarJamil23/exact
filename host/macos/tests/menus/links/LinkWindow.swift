@@ -131,8 +131,36 @@ extension ExactMacAppDelegate {
     precondition(registry.liveCount == 4)
     precondition(registry.findWindow(sessionId: 6, targetId: nil) === compose)
     let beforeClose = dockPin()
+    let menuHost = host.menuHostStorage as! MacMenuHost
+    let settingsBefore = app.items.first { $0.keyEquivalent == "," }!
+    let installsBefore = menuHost.projectionInstallCount
+    // App deactivation retains the window's projection across reactivation.
+    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    window.resignKey()
+    window.becomeKey()
+    NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+    guard menuHost.projectionInstallCount == installsBefore,
+      app.items.first(where: { $0.keyEquivalent == "," }) === settingsBefore
+    else { fatalError("single-window reactivation rebuilt link window menus") }
+    // Switching to another window while retained replaces the projection cleanly.
+    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
+    window.resignKey()
+    compose.becomeKey()
+    precondition(!app.items.contains { $0.keyEquivalent == "," })
+    checkStandardItems()
+    compose.resignKey()
+    window.becomeKey()
+    guard app.items.contains(where: { $0.keyEquivalent == "," }) else {
+      fatalError("returning from second window did not reinstall Settings")
+    }
+    // Closing the window while retained tears down its projection and restores standard menus.
+    NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: NSApp)
     window.resignKey()
     window.close()
+    precondition(close.keyEquivalent == "w" && close.keyEquivalentModifierMask == .command)
+    precondition(
+      windows.items.contains(where: { $0.action == #selector(NSWindow.performMiniaturize(_:)) }))
+    precondition(!app.items.contains { $0.keyEquivalent == "," })
     precondition(host.retired)
     precondition(NSApp.delegate?.applicationDockMenu?(NSApp) == nil)
     choose(beforeClose, pinned: true)
