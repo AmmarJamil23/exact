@@ -86,7 +86,7 @@ refuse lost matches by name, and the ordinary replay names new matches.
   relative sizes and margins. Preformatted blocks preserve whitespace and have
   1 em block margins. The default family on `pre` and `code` is monospace.
   The browser profile uses 16 px proportional and 13 px fixed defaults.
-  Monospace text and line-box metrics are refused. Lists with markers
+  The converter does not measure monospace glyphs. Lists with markers
   are outside admission. Replaced elements with verified dimensions or
   ratios use measured leaves. A matching `::before` rule stays in the browser
   reading and generates no layout child on a replaced element.
@@ -261,6 +261,32 @@ refuse lost matches by name, and the ordinary replay names new matches.
   Anonymous flex and grid items group contiguous text across comments and elements that generate no box. A box,
   including an out-of-flow box, separates runs. Runs made entirely of document
   whitespace are suppressed.
+- **Vertical baseline alignment.** A vertical line with a positive, even
+  integer pixel line height has a central baseline halfway across the line.
+  The converter can pass that height and baseline to the solver without
+  measuring the word's advance. Each line must contain a single word of
+  ASCII letters or digits in regular `serif` or `monospace`, with normal
+  wrapping. Only an unstyled `br` may separate words.
+
+  The unstyled body must contain one flex or grid container with a fixed
+  width and automatic height. The items must occupy a single flex line
+  or a grid with only automatic and fixed tracks. All items must be
+  baseline-aligned with automatic sizes. A nested flex row or grid may
+  contain a single unstyled text block.
+  Refuse aspect ratios, percentage edges, bounds, generated boxes and
+  scripted changes. Only the direct items' horizontal offsets may be checked.
+
+  In a vertical flex column, the items may instead share the first
+  baseline of horizontal words. Require `nowrap`, a fixed or automatic
+  width and the same regular monospace size and line height throughout
+  the group. Only vertical offsets qualify. Subtracting the common
+  ascent shifts the group's baseline and every item's baseline by the
+  same amount, so each offset stays the same.
+
+  Both browser documents retain the words, line breaks and font families
+  and must fit the viewport.
+  [CSS Align 3 §9](https://www.w3.org/TR/css-align-3/#baseline-rules) ·
+  [CSS Writing Modes 4 §4.2](https://www.w3.org/TR/css-writing-modes-4/#text-baselines)
 - **Grid placement.** A stretched block can contain an unmeasured label when
   fixed tracks determine its size. The grid must be a relatively positioned
   child of the body, with fixed explicit tracks and text-only items. If either
@@ -318,9 +344,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   [CSS 2 §9.5](https://www.w3.org/TR/CSS22/visuren.html#floats) ·
   [CSSOM View §7](https://www.w3.org/TR/cssom-view-1/#extensions-to-the-htmlelement-interface)
 - **Forced breaks.** An unstyled, non-clearing `br` emits a forced break
-  in a block or inline-block with normal white space. In a text run, each
-  line contains ASCII letters or digits in verified Ahem, with optional
-  internal spaces.
+  in a block or inline-block with normal white space. In a measured text
+  run, each line contains ASCII letters or digits in verified Ahem, with
+  optional internal spaces. The baseline cases above need no glyph advances.
   In an atomic run, each line contains one empty, in-flow inline-block
   with the parent’s writing mode, nonnegative pixel margins, a definite
   block size of at least one parent em and no maximum block size. The

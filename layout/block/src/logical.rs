@@ -7,6 +7,16 @@ use exact_layout::*;
 
 pub(crate) type U = LayoutUnit;
 
+/// Convert between distances from line-over and block-start. In both
+/// vertical modes line-over is on the right (CSS Writing Modes 4 §6.3).
+pub(crate) fn line_offset(mode: WritingMode, span: U, offset: U) -> U {
+    if mode == WritingMode::VerticalLr {
+        span - offset
+    } else {
+        offset
+    }
+}
+
 #[inline]
 pub(crate) fn physical_axis_sides(writing: Writing, s: LayoutSides) -> [[U; 2]; 2] {
     let edges = [s.top, s.right, s.bottom, s.left];

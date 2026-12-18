@@ -1042,6 +1042,19 @@ component App:
             &mut String::new(),
         )
         .unwrap();
+        let shared = Selected::of(&BuildAction::Link);
+        for (product, archive, worker, entry) in [
+            (&own, None, false, "exact_session_"),
+            (&own, None, true, "exact_worker_"),
+            (&shared, ordinary, false, "exact_session_"),
+        ] {
+            let (mut header, mut registry) = (String::new(), String::new());
+            product.emit_wall_clock(archive, worker, &mut header, &mut registry);
+            let symbol = format!("{entry}refresh_wall_clock");
+            assert_eq!(header.contains(&symbol), selected);
+            assert_eq!(registry.contains(&symbol), selected);
+            assert_eq!(registry.contains("observeWallClock"), selected);
+        }
         for piece in ["session", "inputs"] {
             let plan = own.ios_plan(false, ("rust", "aarch64-apple-ios", piece), false);
             let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();

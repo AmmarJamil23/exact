@@ -69,6 +69,23 @@ cargo run --locked -p exact-cli --bin exact -- check ../my-app/app.contract
 
 Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `device`, `keyboard`, `local-auth`, `local-server`, `media`, `notifications`, `oauth`, `photos`, `sign-in` and `webview`.
 
+## Migrate an SVG chart to iOS
+
+UIKit can update a path's `d` value, but the build fixes the number of shapes in each `svg`. If `exact check ios` reports `host.ios.vector` for a loop of independent paths, move the loop outside the `svg`. Give each series a stable ID so it keeps its identity when paths change or coincide.
+
+```contract
+type Series = { id: string, d: string }
+component App:
+  state series = [Series(id="sales", d="M0 0L10 10"), Series(id="costs", d="M0 10L10 0")]
+  view:
+    column width=20 height=20 position="relative":
+      for s in series key=s.id:
+        svg position="absolute" inset=0 width=20 height=20 viewBox="0 0 20 20":
+          path d=s.d stroke="#127654" fill="none"
+```
+
+The column keeps the chart's size even when the list is empty. Give every SVG the original dimensions, `viewBox` and `preserveAspectRatio` so the paths line up in list order. Keep paths that share a clip, blending or group opacity in one drawing. Splitting them can change how overlaps look.
+
 ## Move app logic and data
 
 Exact 3 gives each Contract source its own named export in `app.ts`, in place of the single `answer` dispatcher. Declare HTTP reads and writes as Contract `source` blocks, declare persisted settings explicitly with `state ... persist`, and keep durable local rows in a Contract `collection`. On mobile, `app.ts` compiles to `.ibc` for ibex3, not Hermes bytecode. See [Data on the web](../../@main/web/DATA.md) for the TypeScript exports, which hosts admit collections and the web storage alternatives. Before moving over-the-air updates, follow [Build an app and check a mobile update](../../@main/toolchain/guides/app.md) and ship a store binary built with Exact 3's update trust root.

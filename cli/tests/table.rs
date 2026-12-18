@@ -2,6 +2,8 @@
 //! reference page (P15), and every verb's passing envelope against the
 //! schema generated from its row.
 
+#[path = "table/android.rs"]
+mod android;
 #[path = "table/authored.rs"]
 mod authored;
 #[path = "table/macos.rs"]
@@ -150,6 +152,29 @@ fn finding_sites<'a>(out: &'a Envelope, key: &str) -> Vec<(&'a str, usize)> {
         .chain(finding.related.iter().map(|loc| &loc.range))
         .map(|r| (r.file.as_str(), r.line))
         .collect::<Vec<_>>()
+}
+
+#[test]
+fn named_source_checks_locate_the_unsupported_sqlite_grant() {
+    let contract = b"component App:\n  resource answer = probe() as shape string else empty()\n  view:\n    text answer\n";
+    let entry = br#"import type { Storage } from './app.contract';
+export const grants = "sqlite.open app:/data/probe.db";
+export function probe() { return "ready"; }"#;
+    let files: Files = &[("app.contract", contract), ("app.ts", entry)];
+    for command in [
+        "exact check ios",
+        "exact check android",
+        "exact check --strict",
+    ] {
+        let (out, _) = run(command, files);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(finding_sites(&out, "contract-ts-grants"), [("app.ts", 2)]);
+        let error = finding(&out, "contract-ts-grants").unwrap();
+        assert!(error.message.contains("sqlite.open"));
+    }
+    let static_view = b"component App:\n  view:\n    text \"Ready\"\n";
+    let plain: Files = &[("app.contract", static_view), files[1]];
+    assert_eq!(run("exact check ios", plain).0.exit_code, 0);
 }
 
 #[test]

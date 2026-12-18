@@ -17,6 +17,27 @@ pub const CASES: &[(&str, &str, &str, &str)] = &[
         "amount",
     ),
     (
+        "card-width",
+        r#"component App:
+  state shown = false
+  state cards = [1, 2]
+  action show:
+    shown = true
+  action shrink:
+    cards = [1]
+  view:
+    column:
+      button "Show" press=show testId="show"
+      button "Keep one" press=shrink testId="shrink"
+      column testId="cards":
+        if shown:
+          for n in cards key=n:
+            row width=(cards.length > 1 ? "calc(100vw - 96px)" : "calc(100vw - 48px)") height=32
+"#,
+        "cards.length > 1",
+        "n > 0",
+    ),
+    (
         "fractional-percent",
         r#"component App:
   state amount = 100
