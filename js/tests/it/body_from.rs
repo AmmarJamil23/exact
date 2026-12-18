@@ -17,6 +17,16 @@ struct Server {
     received: Receiver<(String, Vec<u8>)>,
 }
 
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    let mut values = head.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then(|| value.trim())
+    });
+    let value = values.next()?;
+    assert!(values.next().is_none(), "duplicate {name} in {head}");
+    Some(value)
+}
+
 impl Server {
     fn start() -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -26,17 +36,18 @@ impl Server {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let (mut head, mut length) = (String::new(), 0usize);
+                let mut head = String::new();
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                         break;
                     }
-                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = n.trim().parse().unwrap();
-                    }
                     head.push_str(&line);
                 }
+                let length = header(&head, "content-length")
+                    .unwrap_or("0")
+                    .parse()
+                    .unwrap();
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let _ = stream.write_all(
@@ -134,11 +145,7 @@ fn a_two_megabyte_body_from_a_file_arrives_byte_for_byte_and_only_its_path_cross
     assert!(head.starts_with("POST /upload "), "{head}");
     assert_eq!(body.len(), bytes.len());
     assert!(body == bytes, "the body differs from the file");
-    let types: Vec<_> = head
-        .lines()
-        .filter(|l| l.to_ascii_lowercase().starts_with("content-type:"))
-        .collect();
-    assert_eq!(types, ["content-type: image/jpeg"], "{head}");
+    assert_eq!(header(&head, "content-type"), Some("image/jpeg"), "{head}");
     let Answer::Now(value) = m.parse(&mut s, "work", &a, outcome).unwrap() else {
         panic!("the reply answers")
     };
@@ -199,11 +206,7 @@ fn a_body_from_a_file_over_64_mib_is_streamed_whole() {
         .received
         .recv_timeout(Duration::from_secs(30))
         .unwrap();
-    assert!(
-        head.to_ascii_lowercase()
-            .contains(&format!("content-length: {len}\r\n")),
-        "{head}"
-    );
+    assert_eq!(header(&head, "content-length").unwrap(), len.to_string());
     assert_eq!(body.len() as u64, len);
     assert!(body == expected, "the body differs from the file");
     let Answer::Now(value) = m.parse(&mut s, "work", &a, outcome).unwrap() else {
@@ -311,11 +314,7 @@ fn a_body_range_sends_that_part_of_the_file_and_only_its_path_and_range_cross() 
             .recv_timeout(Duration::from_secs(30))
             .unwrap();
         assert!(head.starts_with("PUT /upload "), "{head}");
-        assert!(
-            head.to_ascii_lowercase()
-                .contains(&format!("content-length: {length}\r\n")),
-            "{head}"
-        );
+        assert_eq!(header(&head, "content-length").unwrap(), length.to_string());
         assert!(
             body == bytes[offset as usize..(offset + length) as usize],
             "wrong part at {offset}"
