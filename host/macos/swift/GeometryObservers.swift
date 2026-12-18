@@ -13,9 +13,9 @@ class SessionViewBase: NSView {
 }
 
 @MainActor final class MacGeometryObservers {
-  private struct Root: Equatable {
-    let node, generation: UInt32
-  }
+  static let batchLimit = 16
+  static let backpressureDelay = 0.008
+  private struct Root: Equatable { let node, generation: UInt32 }
 
   private struct Reading {
     let generation: UInt32
@@ -24,19 +24,20 @@ class SessionViewBase: NSView {
     var inside: Bool?
   }
 
-  private var session: UInt64 = 0
+  private var session: UInt64 = 0, revision: UInt64 = 0, scheduleToken: UInt64 = 0
   private var generation: UInt32 = 0
-  private var revision: UInt64 = 0
   private var readings = [UInt32: Reading]()
   private var order = [UInt32]()
   private var byRoot = [Int64: [UInt32]]()
   private var dirty = Set<Int64>()
   private var layout = false
-  private(set) var scheduled = false
+  private var scheduledDelay: Double?
+  var scheduled: Bool { scheduledDelay != nil }
 
   func applied(_ host: SessionView, _ change: Revision, _ accepted: Bool) {
     guard accepted, let scene = host.snapshot else {
       revision = 0
+      cancelSchedule()
       return
     }
     let header = change.header
@@ -74,11 +75,14 @@ class SessionViewBase: NSView {
     dirty.removeAll(keepingCapacity: true)
     byRoot.removeAll(keepingCapacity: true)
     layout = !order.isEmpty
-    if layout { schedule(host) }
+    if layout { schedule(host, preempt: true) } else { cancelSchedule() }
   }
 
-  private func rootKey(_ node: UInt32?) -> Int64 {
-    node.map(Int64.init) ?? -1
+  private func rootKey(_ node: UInt32?) -> Int64 { node.map(Int64.init) ?? -1 }
+
+  private func cancelSchedule() {
+    scheduledDelay = nil
+    scheduleToken &+= 1
   }
 
   func moved(_ host: SessionView, _ root: UInt32?) {
@@ -88,17 +92,24 @@ class SessionViewBase: NSView {
     schedule(host)
   }
 
-  private func schedule(_ host: SessionView, after delay: Double = 0) {
-    guard !scheduled else { return }
-    scheduled = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak host] in
-      guard let host else { return }
+  private func schedule(_ host: SessionView, after delay: Double = 0, preempt: Bool = false) {
+    if let pending = scheduledDelay, !(preempt && pending > 0 && delay == 0) { return }
+    scheduledDelay = delay
+    scheduleToken &+= 1
+    let token = scheduleToken
+    let fire: @MainActor () -> Void = { [weak host] in
+      guard let host, self.scheduledDelay != nil, self.scheduleToken == token else { return }
       self.drain(host)
+    }
+    if delay > 0 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
+    } else {
+      DispatchQueue.main.async(execute: fire)
     }
   }
 
   private func drain(_ host: SessionView) {
-    scheduled = false
+    scheduledDelay = nil
     guard !host.retired, let handle = host.session, let scene = host.snapshot,
       revision != 0, scene.header.session == session, scene.header.generation == generation,
       scene.header.revision == revision
@@ -112,10 +123,10 @@ class SessionViewBase: NSView {
     // Bound each pass, including callbacks that ran and refused their commit. Only worker
     // backpressure leaves a reading pending. Report a terminal error before the next callback.
     var finished = 0
-    var deferred = false
+    var retryDelay: Double?
     func deliver(_ target: ExactSceneTarget, _ kind: UInt32, _ value: String) -> Bool {
-      guard finished < 4 else {
-        deferred = true
+      guard finished < Self.batchLimit else {
+        retryDelay = 0
         return false
       }
       // Worker admission writes errors synchronously. Drain earlier input once
@@ -127,7 +138,7 @@ class SessionViewBase: NSView {
       if !postAppNativeEvent(handle, target, kind, value, scene) {
         let error = host.sessionError()
         if error.isEmpty && geometryCanDefer(scene) {
-          deferred = true
+          retryDelay = Self.backpressureDelay
           return false
         }
         host.presentRefusal(error.isEmpty ? "Geometry input requires a displayed target" : error)
@@ -135,7 +146,7 @@ class SessionViewBase: NSView {
       finished += 1
       return true
     }
-    for id in targets where !deferred {
+    for id in targets where retryDelay == nil {
       guard var reading = readings[id], let node = scene.node(id),
         reading.generation == node.generation,
         let site: ExactSceneSite = scene.row(id, .site)
@@ -148,7 +159,7 @@ class SessionViewBase: NSView {
           readings[id] = reading
         }
       }
-      if site.intersect != 0 && !deferred {
+      if site.intersect != 0 && retryDelay == nil {
         let (root, inside, ratio) = intersection(host, scene, id, site)
         if reindex { byRoot[rootKey(root?.node), default: []].append(id) }
         if reading.root != root || reading.inside != inside,
@@ -160,11 +171,11 @@ class SessionViewBase: NSView {
         }
       }
     }
-    if deferred {
+    if let delay = retryDelay {
       // Moves are ignored during a layout pass, so `roots` is empty when `reindex` is set.
       layout = reindex
       dirty.formUnion(roots)
-      schedule(host, after: 0.016)
+      schedule(host, after: delay)
     }
     if finished > 0 { host.take() }
   }
@@ -174,8 +185,7 @@ class SessionViewBase: NSView {
   ) -> (Root?, Bool, CGFloat) {
     let (parent, frame, _) = host.placement(id, in: scene)
     let view = host.views[id]
-    let source = view ?? parent
-    let box = view?.bounds ?? frame
+    let (source, box) = (view ?? parent, view?.bounds ?? frame)
     var visible = box
     var root: Root?
     var at = scene.parent(id)
@@ -192,8 +202,7 @@ class SessionViewBase: NSView {
         } ?? container.bounds
       let info: ExactSceneSite? = scene.row(owner, .site)
       if let scroll = container as? NSScrollView {
-        let content = scroll.contentView
-        port = source.convert(content.bounds, from: content)
+        port = source.convert(scroll.contentView.bounds, from: scroll.contentView)
       } else if info?.observer_root == 1 {
         port = source.convert(rect, from: container)
       } else {
@@ -207,12 +216,11 @@ class SessionViewBase: NSView {
     func margin(_ value: Float, _ bit: UInt32, _ extent: CGFloat) -> CGFloat {
       CGFloat(value) * (site.margin_percent & bit == 0 ? 1 : extent / 100)
     }
-    let top = margin(site.margin.0, 1, port.height)
-    let right = margin(site.margin.1, 2, port.width)
-    let bottom = margin(site.margin.2, 4, port.height)
-    let left = margin(site.margin.3, 8, port.width)
-    let width = port.width + left + right
-    let height = port.height + top + bottom
+    let (top, right) = (margin(site.margin.0, 1, port.height), margin(site.margin.1, 2, port.width))
+    let (bottom, left) = (
+      margin(site.margin.2, 4, port.height), margin(site.margin.3, 8, port.width)
+    )
+    let (width, height) = (port.width + left + right, port.height + top + bottom)
     guard width >= 0, height >= 0 else { return (root, false, 0) }
     port = CGRect(x: port.minX - left, y: port.minY - top, width: width, height: height)
     visible = visible.intersection(port)

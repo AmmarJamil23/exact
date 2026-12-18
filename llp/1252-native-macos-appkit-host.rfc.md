@@ -204,7 +204,9 @@ invalidate the old mount. Each session owns its readings and pending delivery. O
 and captured inputs check the displayed revision and generation against the live site.
 Report earlier worker input errors separately. Resample after worker backpressure
 even if another input failed. Report a failed callback once for that reading and
-continue with later listeners. Each pass handles at most four readings.
+continue with later listeners. Each pass handles at most sixteen readings, continuing
+immediately on the next main-queue turn at the batch limit and backing off by at most
+8 ms on worker queue backpressure, while collapsing multiple resize updates before drain.
 `cargo test -p exact-macos --test geometry_observers` checks selection and native delivery.
 
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**

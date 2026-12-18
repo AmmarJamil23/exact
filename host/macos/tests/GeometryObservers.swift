@@ -41,6 +41,9 @@ final class Snapshot {
   var scroll = true
   var worker = true
   var refusals = 0
+  var queueLimit = 0
+  var queuedInFlight = 0
+  var backpressureHits = 0
   var afterDeferral: (() -> Void)?
   var extra: [ExactSceneSite] = []
   var failing: UInt32?
@@ -48,6 +51,7 @@ final class Snapshot {
   var error = ""
   var reported: [String] = []
   var events: [String] = []
+  var deliveredSizes: [UInt32: (Float, Float, UInt64)] = [:]
   func node(_ id: UInt32) -> ExactSceneTarget? {
     if id == 2 && !present { return nil }
     return ExactSceneTarget(revision: header.revision, node: id, generation: id == 2 ? mount : 1)
@@ -55,7 +59,12 @@ final class Snapshot {
   func parent(_ id: UInt32) -> Int { id == 2 && scroll ? 1 : -1 }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     guard present && table == .site else { return nil }
-    return (id == 2 ? site : extra.first { $0.node == id }) as? T
+    if id == 2 { return site as? T }
+    if id >= 3 {
+      let index = Int(id - 3)
+      if index < extra.count && extra[index].node == id { return extra[index] as? T }
+    }
+    return extra.first { $0.node == id } as? T
   }
   func hiddenByAuthor(_ id: UInt32) -> Bool { hidden }
 }
@@ -76,16 +85,28 @@ func exact_session_native(
   }
   if snapshot.refusals > 0 {
     snapshot.refusals -= 1
+    snapshot.backpressureHits += 1
     if let action = snapshot.afterDeferral {
       snapshot.afterDeferral = nil
       DispatchQueue.main.async { action() }
     }
     return false
   }
+  if snapshot.worker && snapshot.queueLimit > 0 && snapshot.queuedInFlight >= snapshot.queueLimit {
+    snapshot.backpressureHits += 1
+    DispatchQueue.main.async { snapshot.queuedInFlight = 0 }
+    return false
+  }
   queued = true
+  if snapshot.worker && snapshot.queueLimit > 0 { snapshot.queuedInFlight += 1 }
   if target.node != snapshot.failing {
     let value = String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
     snapshot.events.append(kind == EXACT_GEOMETRY_RESIZE ? "size" : value)
+    if kind == EXACT_GEOMETRY_RESIZE, let row: ExactSceneSite = snapshot.row(target.node, .site) {
+      snapshot.deliveredSizes[target.node] = (
+        row.content_width, row.content_height, target.revision
+      )
+    }
   }
   return true
 }
@@ -129,10 +150,13 @@ final class SessionView: SessionViewBase {
     samples += 1
     return (scene.scroll ? document : self, CGRect(x: 0, y: markerY, width: 80, height: 40), .zero)
   }
-  func apply(_ publishSite: Bool = false, accepted: Bool = true) {
+  func apply(
+    _ publishSite: Bool = false, accepted: Bool = true, extraSites: [ExactSceneSite] = []
+  ) {
     scene.header.revision += 1
     let change = Revision(
-      header: scene.header, sites: publishSite ? [scene.site] + scene.extra : [])
+      header: scene.header,
+      sites: publishSite ? [scene.site] + scene.extra + extraSites : extraSites)
     observers.applied(self, change, accepted)
   }
   func move(_ offset: CGFloat) {
@@ -270,21 +294,21 @@ final class SessionView: SessionViewBase {
   scene.site.resize = 0
   scene.worker = false
   scene.failing = 2
-  scene.extra = (3...7).map { ExactSceneSite(node: $0, resize: 0) }
+  scene.extra = (3...19).map { ExactSceneSite(node: $0, resize: 0) }
   host.apply(true)
-  host.expect(Array(repeating: "1,1.0", count: 5))
-  precondition(scene.reported == ["CommitRefused"] && scene.attempts == Array(2...7))
+  host.expect(Array(repeating: "1,1.0", count: 17))
+  precondition(scene.reported == ["CommitRefused"] && scene.attempts == Array(2...19))
   host.apply()
   host.expect([])
-  precondition(scene.attempts.count == 6)
+  precondition(scene.attempts.count == 18)
   precondition(host.takes == 2)
   scene.failing = nil
   host.setFrameSize(CGSize(width: 100, height: 70))
-  host.expect(Array(repeating: "0,0.0", count: 6))
+  host.expect(Array(repeating: "0,0.0", count: 18))
   scene.worker = true
   scene.failing = 2
   host.setFrameSize(CGSize(width: 100, height: 150))
-  host.expect(Array(repeating: "1,1.0", count: 5))
+  host.expect(Array(repeating: "1,1.0", count: 17))
   precondition(scene.reported == ["CommitRefused", "CommitRefused"])
   // A deferred crossing can disappear before the worker accepts another reading.
   scene.failing = nil
@@ -322,8 +346,174 @@ final class SessionView: SessionViewBase {
   precondition(scene.attempts.count == before + 4)
 }
 
+@MainActor func afterMainHops(_ count: Int, _ action: @escaping @MainActor () -> Void) {
+  guard count > 0 else {
+    action()
+    return
+  }
+  DispatchQueue.main.async { afterMainHops(count - 1, action) }
+}
+
+@MainActor func exerciseBurstAndDeduplication() {
+  precondition(MacGeometryObservers.batchLimit == 16)
+  precondition(MacGeometryObservers.backpressureDelay <= 0.008)
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+  let scene = host.scene
+  scene.scroll = false
+  scene.site = ExactSceneSite(
+    node: 2, resize: 1, intersect: 0, content_width: 80, content_height: 40)
+  scene.extra = (3...13).map {
+    ExactSceneSite(node: $0, resize: 1, intersect: 0, content_width: 80, content_height: 40)
+  }
+  func setWidth(_ width: Float) {
+    scene.site.content_width = width
+    for index in scene.extra.indices { scene.extra[index].content_width = width }
+  }
+  // 12-observer initial mount drains in a single pass on the first main-queue turn.
+  var firstTurnDone = false
+  host.apply(true, extraSites: [scene.site])
+  afterMainHops(1) {
+    firstTurnDone = !host.observers.scheduled && host.takes == 1 && scene.events.count == 12
+  }
+  host.expect(Array(repeating: "size", count: 12))
+  precondition(firstTurnDone, "12-observer burst did not drain in a single immediate pass")
+  precondition(scene.attempts == Array(2...13) && scene.reported.isEmpty)
+
+  // Multiple resize updates collapsing before drain() deliver once per target at the final revision.
+  scene.attempts.removeAll()
+  firstTurnDone = false
+  let beforeCollapseTakes = host.takes
+  setWidth(100)
+  host.apply(true)
+  setWidth(120)
+  host.apply(true)
+  setWidth(140)
+  host.apply(true, extraSites: [scene.site])
+  let finalRev = scene.header.revision
+  afterMainHops(1) {
+    firstTurnDone =
+      !host.observers.scheduled && host.takes == beforeCollapseTakes + 1 && scene.events.count == 12
+  }
+  host.expect(Array(repeating: "size", count: 12))
+  precondition(firstTurnDone, "collapsed 12-observer resize did not drain in one pass")
+  precondition(scene.attempts == Array(2...13))
+  for id: UInt32 in 2...13 {
+    let delivered = scene.deliveredSizes[id]
+    precondition(delivered?.0 == 140 && delivered?.1 == 40 && delivered?.2 == finalRev)
+  }
+
+  // Resizing away and back to the last delivered size before drain() suppresses redundant delivery.
+  scene.attempts.removeAll()
+  let takesBeforeBounce = host.takes
+  setWidth(160)
+  host.apply(true)
+  setWidth(140)
+  host.apply(true)
+  host.expect([])
+  precondition(scene.attempts.isEmpty && host.takes == takesBeforeBounce)
+
+  // A new acknowledged revision preempts a pending backpressure timer without duplicate delivery.
+  scene.attempts.removeAll()
+  scene.refusals = 1
+  setWidth(180)
+  var backedOffAcrossTurn = false
+  host.apply(true)
+  afterMainHops(2) { backedOffAcrossTurn = host.observers.scheduled && scene.attempts == [2] }
+  let waitBackoff = Date().addingTimeInterval(0.2)
+  while !backedOffAcrossTurn && Date() < waitBackoff {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+  }
+  precondition(backedOffAcrossTurn, "worker backpressure did not defer off the immediate turn")
+  var preemptedOnFirstTurn = false
+  setWidth(200)
+  host.apply(true)
+  let preemptRev = scene.header.revision
+  afterMainHops(1) {
+    preemptedOnFirstTurn = !host.observers.scheduled && scene.events.count == 12
+  }
+  host.expect(Array(repeating: "size", count: 12))
+  precondition(preemptedOnFirstTurn, "new revision did not preempt backpressure backoff")
+  // Let the invalidated 8 ms backoff timer elapse to confirm it does not re-deliver.
+  RunLoop.main.run(until: Date().addingTimeInterval(0.015))
+  precondition(scene.events.isEmpty && scene.reported.isEmpty)
+  for id: UInt32 in 2...13 {
+    precondition(scene.deliveredSizes[id]?.0 == 200 && scene.deliveredSizes[id]?.2 == preemptRev)
+  }
+}
+
+@MainActor func exerciseLargeBurstAndQueueFull() {
+  let host = SessionView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+  let scene = host.scene
+  scene.scroll = false
+  let count: UInt32 = 210
+  let lastId: UInt32 = 1 + count
+  func setSizes(scale: Float, heightOffset: Float) {
+    scene.site = ExactSceneSite(
+      node: 2, resize: 1, intersect: 0, content_width: 2 * scale, content_height: 2 + heightOffset)
+    scene.extra = (3...lastId).map { id in
+      ExactSceneSite(
+        node: id, resize: 1, intersect: 0,
+        content_width: Float(id) * scale, content_height: Float(id) + heightOffset)
+    }
+  }
+
+  // 210-observer burst drains cleanly across 14 immediate main-queue turns (zero timer deferral).
+  setSizes(scale: 2, heightOffset: 0)
+  var drainedAcrossImmediateTurns = false
+  host.apply(true)
+  afterMainHops(14) {
+    drainedAcrossImmediateTurns =
+      !host.observers.scheduled && host.takes == 14 && scene.events.count == Int(count)
+  }
+  host.expect(Array(repeating: "size", count: Int(count)))
+  precondition(
+    drainedAcrossImmediateTurns,
+    "210-observer batch-cap continuation deferred onto a timer instead of immediate main turns")
+  precondition(scene.attempts == Array(2...lastId) && scene.reported.isEmpty)
+  for id in 2...lastId {
+    let delivered = scene.deliveredSizes[id]
+    precondition(delivered?.0 == Float(id) * 2 && delivered?.1 == Float(id))
+  }
+
+  // 210-observer burst under repeated worker QueueFull backpressure retries cleanly without drops.
+  scene.attempts.removeAll()
+  scene.backpressureHits = 0
+  scene.queueLimit = 32
+  scene.queuedInFlight = 0
+  setSizes(scale: 3, heightOffset: 10)
+  host.apply(true)
+  host.expect(Array(repeating: "size", count: Int(count)))
+  precondition(scene.backpressureHits >= 6, "expected repeated QueueFull backpressure")
+  precondition(scene.reported.isEmpty, "QueueFull must not fail the session: \(scene.reported)")
+  for id in 2...lastId {
+    let delivered = scene.deliveredSizes[id]
+    precondition(delivered?.0 == Float(id) * 3 && delivered?.1 == Float(id) + 10)
+  }
+
+  // A superseding resize during QueueFull backpressure settles every observer to final geometry.
+  scene.queueLimit = 0
+  scene.queuedInFlight = 0
+  scene.refusals = 1
+  setSizes(scale: 4, heightOffset: 20)
+  scene.afterDeferral = {
+    setSizes(scale: 5, heightOffset: 30)
+    host.apply(true)
+  }
+  host.apply(true)
+  host.expect(Array(repeating: "size", count: Int(count)))
+  let finalRev = scene.header.revision
+  precondition(scene.reported.isEmpty)
+  for id in 2...lastId {
+    let delivered = scene.deliveredSizes[id]
+    precondition(
+      delivered?.0 == Float(id) * 5 && delivered?.1 == Float(id) + 30 && delivered?.2 == finalRev)
+  }
+}
+
 MainActor.assumeIsolated {
   exerciseBackpressure()
+  exerciseBurstAndDeduplication()
+  exerciseLargeBurstAndQueueFull()
   exerciseCapturedResize()
   exerciseRefusal()
   exerciseViewport()
