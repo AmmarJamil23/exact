@@ -1,8 +1,26 @@
 //! Plan-level capability predicates shared across build tools and `exact-core-link` (`P9`).
 
 use crate::style::paint_values::{active_text, has_style_value, literal_none, TRANSLATIONS};
-use exact_kernel_style::StyleId;
-use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, Value};
+use exact_kernel_style::{
+    generated::{NodeType, PropId},
+    StyleId,
+};
+use exact_plan::{BindingKind, BindingsRow, NodesRow, Opcode, Plan, Value};
+
+fn properties<'a>(
+    p: &'a Plan,
+    n: &NodesRow,
+    prop: PropId,
+) -> impl Iterator<Item = BindingsRow> + 'a {
+    n.bindings
+        .iter()
+        .map(|id| p.binding(id))
+        .filter(move |b| b.kind == BindingKind::Prop && b.id == prop as u16)
+}
+
+fn literal_word<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
+    exact_core_plan::direct(p.code(b.expr), Opcode::Str).map(|s| p.str(exact_plan::StrId(s)))
+}
 
 /// Whether `p` declares any `Image` node (`LLP 1224.000` D2).
 pub fn plan_uses_images(p: &Plan) -> bool {
@@ -18,28 +36,19 @@ pub fn plan_uses_images(p: &Plan) -> bool {
 /// Conservative for dynamic roles/sources and repeated `for`-generated tab templates so a
 /// build never omits `TabBarHost.swift` when the engine projects `Table::TabBar`.
 pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
-    use exact_kernel_style::generated::{NodeType, PropId};
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
         return false;
     }
-    let may_have_role = |n: &exact_plan::NodesRow, expected: &str| {
-        n.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.kind == BindingKind::Prop
-                && b.id == PropId::AccessibilityRole as u16
-                && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
-                    Some(s) => p.str(exact_plan::StrId(s)) == expected,
-                    None => true,
-                }
-        })
+    let may_have_role = |n: &NodesRow, expected: &str| {
+        properties(p, n, PropId::AccessibilityRole)
+            .any(|b| literal_word(p, &b).is_none_or(|word| word == expected))
     };
     let is_literal_appearance_none = |n: &exact_plan::NodesRow| {
         n.bindings.iter().any(|id| {
             let b = p.binding(id);
             b.kind == BindingKind::Style
                 && b.id == StyleId::Appearance as u16
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
-                    .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
+                && literal_word(p, &b) == Some("none")
         })
     };
     // A for inside an if has no direct node parent until the enclosing arm.
@@ -57,18 +66,11 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
         p.nodes.iter().any(|child| {
             parent(&child) == Some(tab_idx)
                 && child.node_type == NodeType::Image as u8
-                && child.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == BindingKind::Prop
-                        && b.id == PropId::ImageSource as u16
-                        && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
-                            Some(s) => {
-                                let src = p.str(exact_plan::StrId(s));
-                                src.starts_with("symbol:")
-                                    || exact_core_plan::native_tables::bundled_tab_icon(src)
-                            }
-                            None => true,
-                        }
+                && properties(p, &child, PropId::ImageSource).any(|b| {
+                    literal_word(p, &b).is_none_or(|src| {
+                        src.starts_with("symbol:")
+                            || exact_core_plan::native_tables::bundled_tab_icon(src)
+                    })
                 })
         })
     };
@@ -96,7 +98,6 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
 /// Whether `p` declares any active `backgroundMaterial`, `glassGroup`, `glassInteractive`,
 /// `-exact-glass-tint`, or `buttonStyle` binding (`LLP 1053.000`, `LLP 1069.011`).
 pub fn plan_uses_material(p: &Plan) -> bool {
-    use exact_kernel_style::generated::PropId;
     let is_active_material = |name: &str| exact_kernel_style::generated::material(name).is_some();
     let is_active_button_style =
         |name: &str| exact_kernel_style::generated::button_style(name).is_some();
@@ -542,20 +543,9 @@ pub fn plan_uses_dialogs(p: &Plan) -> bool {
 
 /// Whether `p` declares any `Video` node (excluding `<audio>`, which carries `SemanticTag = "audio"`).
 pub fn plan_uses_video(p: &Plan) -> bool {
-    let video_type = exact_kernel_style::generated::NodeType::Video as u8;
-    let semantic_tag = exact_kernel_style::generated::PropId::SemanticTag as u16;
     p.nodes.iter().any(|n| {
-        if n.node_type != video_type {
-            return false;
-        }
-        let is_audio = n.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == semantic_tag
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
-                    .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
-        });
-        !is_audio
+        n.node_type == NodeType::Video as u8
+            && !properties(p, &n, PropId::SemanticTag).any(|b| literal_word(p, &b) == Some("audio"))
     })
 }
 
@@ -585,20 +575,10 @@ pub fn plan_uses_vectors(p: &Plan) -> bool {
 /// Whether any node can publish a link role, explicitly or from a nonempty href.
 pub fn plan_uses_link_role(p: &Plan) -> bool {
     use exact_core_plan::{closed_string_words, role_token};
-    use exact_kernel_style::generated::PropId;
     let images = plan_uses_images(p) || plan_uses_vectors(p);
     p.nodes.iter().any(|n| {
-        let (mut href, mut role) = (None, None);
-        for id in n.bindings.iter() {
-            let b = p.binding(id);
-            if b.kind == exact_plan::BindingKind::Prop {
-                match PropId::from_wire(b.id) {
-                    Some(PropId::Href) => href = Some(b),
-                    Some(PropId::AccessibilityRole) => role = Some(b),
-                    _ => {}
-                }
-            }
-        }
+        let href = properties(p, &n, PropId::Href).last();
+        let role = properties(p, &n, PropId::AccessibilityRole).last();
         let link = |word: &str| word.eq_ignore_ascii_case("link");
         if let Some(role) = role {
             if let Some(choices) = href
@@ -632,18 +612,14 @@ pub fn plan_uses_link_role(p: &Plan) -> bool {
 /// Whether `p` declares any `href` property binding that can resolve to an external URL
 /// (matching `core-engine` `publication.rs`: non-empty and not a single-leading-slash app path).
 pub fn plan_uses_hrefs(p: &Plan) -> bool {
-    let href = exact_kernel_style::generated::PropId::Href as u16;
     p.bindings.iter().any(|b| {
-        if b.kind != exact_plan::BindingKind::Prop || b.id != href {
+        if b.kind != BindingKind::Prop || b.id != PropId::Href as u16 {
             return false;
         }
-        let mut may_be_external = false;
-        let closed = exact_core_plan::closed_string_words(p, &b, |val| {
-            if !val.is_empty() && (!val.starts_with('/') || val.starts_with("//")) {
-                may_be_external = true;
-            }
-        });
-        !closed || may_be_external
+        let mut external = false;
+        !exact_core_plan::closed_string_words(p, &b, |url| {
+            external |= !url.is_empty() && (!url.starts_with('/') || url.starts_with("//"));
+        }) || external
     })
 }
 
@@ -673,13 +649,8 @@ pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&
 ///
 /// Mirrors `core-engine` `publication.rs`: gesture-owned nodes do not project into `Table::Transform`.
 pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
-    let dataset = exact_kernel_style::generated::PropId::Dataset as u16;
     p.nodes.iter().any(|node| {
-        let has_gesture = node
-            .bindings
-            .iter()
-            .map(|bid| p.binding(bid))
-            .filter(|b| b.kind == exact_plan::BindingKind::Prop && b.id == dataset)
+        let has_gesture = properties(p, &node, PropId::Dataset)
             .last()
             .is_some_and(|b| literal_gesture(p, &b).is_some());
         if has_gesture {
