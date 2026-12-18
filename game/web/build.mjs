@@ -11,7 +11,7 @@ import { placeStart } from './head.mjs';
 import { publication } from './plain.mjs';
 import { assertNoDevelopment } from './development-scan.mjs';
 import { checkContent, commandsFrom } from '../dev/content.mjs';
-import { placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
+import { pageHeaders, placeOf, seedHeld, withPageContent } from '../dev/place.mjs';
 
 assertBunVersion();
 const { rolldown } = await import('./bundler-pin.mjs');
@@ -518,7 +518,7 @@ export async function assertFreeSpace(destination, read = statfs, path = destina
   const where = checked === destination ? destination : `${destination} (checked ${checked})`;
   throw Object.assign(Error(`disk capacity for ${where} is ${Math.floor(gib * 100) / 100} GiB free, below the 15 GiB minimum. fix: free space on this volume and retry`), { name: 'DiskCapacityError' });
 }
-export const pageHeaders = file => ({ 'Content-Type': file.type.split(';', 1)[0] });
+export { pageHeaders };
 export function serve(port, root, seen = () => {}) {
   return Bun.serve({ port, hostname: '127.0.0.1', async fetch(request) {
     const pathname = decodeURIComponent(new URL(request.url).pathname), answered = await seen(pathname);

@@ -234,6 +234,7 @@ pub(super) struct SwiftHooks {
     pub scroll_touch: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
+    pub delete_rows: bool,
     pub chrome_badges: bool,
     pub chrome_readouts: bool,
     pub viewport: bool,
@@ -410,10 +411,8 @@ impl SwiftHooks {
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
             if self.appearance {
                 "SceneControl"
-            } else if self.scroll_touch {
-                "PlainSceneTapControl"
             } else {
-                "UIControl"
+                "SceneControlBase"
             },
             if self.appearance { "SceneScroll" } else { scroll },
             if self.appearance {
@@ -430,20 +429,10 @@ impl SwiftHooks {
             }
         );
         self.emit_scroll_base(out, scroll);
-        if self.scroll_touch {
-            if self.appearance {
-                out.push_str("extension SceneControl: SceneTapTarget {}\n");
-            } else {
-                out.push_str("final class PlainSceneTapControl: UIControl, SceneTapTarget {}\n");
-            }
+        if !self.scroll_touch {
+            out.push_str("typealias SceneControlBase = UIControl\n");
             if self.button {
-                out.push_str("extension SceneButton: SceneTapTarget {}\n");
-            }
-            if self.hrefs {
-                out.push_str("extension LinkTextControl: SceneTapTarget {}\n");
-            }
-            if self.inline_controls {
-                out.push_str("extension InlineControl: SceneTapTarget {}\n");
+                out.push_str("typealias SceneButtonBase = UIButton\n");
             }
         }
         if !self.row_recycle {
@@ -1012,9 +1001,7 @@ impl SwiftHooks {
         }
         if self.field && self.textarea {
             out.push_str(
-                "@MainActor @inline(__always) func retireTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { view.retireTextInput(id, area) } }\n\
-                 @MainActor @inline(__always) func disposeTextArea(_ view: SessionView, _ id: UInt32, _ child: UIView) { if let area = child as? SceneTextArea { area.textInputRetireDelegate(); view.retireTextInput(id, area) } }\n\
-                 @MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
+                "@MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
             );
         }
         window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);

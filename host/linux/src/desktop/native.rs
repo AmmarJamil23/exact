@@ -4,7 +4,7 @@ use super::*;
 use exact_scene::{state, Role};
 use gtk4::{
     accessible::State, AccessibleRole as Ar, AccessibleTristate as Tri, InputHints, InputPurpose,
-    ProgressBar, ScrolledWindow, Spinner, TextView,
+    ProgressBar, ScrolledWindow, Spinner, StateFlags as Flags, TextView,
 };
 use std::cell::LazyCell;
 use std::fmt::Write;
@@ -146,7 +146,7 @@ glib::wrapper! {
 #[derive(Default)]
 struct PressableData {
     fill: Cell<u32>,
-    caption: RefCell<Option<(String, pango::AttrList)>>,
+    caption: RefCell<Option<(String, pango::AttrList, Option<text::Run>)>>,
 }
 
 #[glib::object_subclass]
@@ -154,6 +154,11 @@ impl ObjectSubclass for PressableData {
     const NAME: &'static str = "ExactDesktopPressable";
     type Type = Pressable;
     type ParentType = Button;
+
+    // The app draws the face. Keep native hover rules off this class.
+    fn class_init(class: &mut Self::Class) {
+        class.set_css_name("exact-pressable");
+    }
 }
 
 impl ObjectImpl for PressableData {}
@@ -161,9 +166,9 @@ impl ButtonImpl for PressableData {}
 impl WidgetImpl for PressableData {
     #[allow(deprecated)]
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+        let w = self.obj();
         let rgba = self.fill.get();
         if rgba & 255 != 0 {
-            let w = self.obj();
             let [r, g, b, a] = rgba.to_be_bytes().map(|v| f32::from(v) / 255.);
             snapshot.append_color(
                 &gdk::RGBA::new(r, g, b, a),
@@ -173,10 +178,9 @@ impl WidgetImpl for PressableData {
         self.parent_snapshot(snapshot);
         // Rows can leave the list before GTK draws them. Shape text only here.
         let caption = self.caption.borrow();
-        let Some((text, attrs)) = caption.as_ref() else {
+        let Some((text, attrs, _)) = caption.as_ref() else {
             return;
         };
-        let w = self.obj();
         let layout = w.create_pango_layout(Some(text));
         layout.set_attributes(Some(attrs));
         layout.set_ellipsize(pango::EllipsizeMode::End);
@@ -215,13 +219,14 @@ impl Pressable {
         if self.child().is_some() {
             self.set_child(None::<&Widget>);
         }
-        let attrs = text::attrs(c);
-        if !caption
-            .borrow()
-            .as_ref()
-            .is_some_and(|(s, a)| *s == c.title && *a == attrs)
-        {
-            caption.replace(Some((c.title.clone(), attrs)));
+        let run = c.runs.first().filter(|_| c.runs.len() == 1).copied();
+        let attrs = std::cell::OnceCell::new();
+        if !caption.borrow().as_ref().is_some_and(|(title, list, old)| {
+            *title == c.title
+                && (run.is_some() && run == *old || list == attrs.get_or_init(|| text::attrs(c)))
+        }) {
+            let attrs = attrs.into_inner().unwrap_or_else(|| text::attrs(c));
+            caption.replace(Some((c.title.clone(), attrs, run)));
             self.queue_draw();
         }
         true
@@ -641,13 +646,28 @@ pub(super) fn editor(w: &Widget) -> Option<TextView> {
     w.downcast_ref::<ScrolledWindow>()?.child()?.downcast().ok()
 }
 
+#[derive(Default)]
+pub(super) struct Siblings {
+    first: Option<Widget>,
+    pub tail: Vec<Widget>,
+}
+
+impl Siblings {
+    pub fn push(&mut self, widget: Widget) {
+        if self.first.is_none() {
+            self.first = Some(widget);
+        } else {
+            self.tail.push(widget);
+        }
+    }
+}
+
 pub(super) fn restack<'a>(
-    siblings: HashMap<Fixed, Vec<Widget>>,
+    siblings: HashMap<Fixed, Siblings>,
     retired: impl IntoIterator<Item = &'a Widget, IntoIter: Clone>,
     root: &gtk4::Overlay,
     editors: &Editors,
 ) {
-    use gtk4::StateFlags as Flags;
     // GTK picks the next pointer target at unmap. A button can leave before
     // its row, so find the surviving container while the tree is intact.
     let retired = retired.into_iter();
@@ -692,7 +712,7 @@ pub(super) fn restack<'a>(
     // A departing sibling can make every following child look out of order.
     for (container, children) in siblings {
         let mut previous = None;
-        for child in &children {
+        for child in children.first.iter().chain(&children.tail) {
             if child.prev_sibling().as_ref() != previous {
                 child.insert_after(&container, previous);
             }
@@ -1068,14 +1088,9 @@ impl Native {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
-                // The app draws the face. Avoid matching native hover rules on
-                // each pointer crossing, but keep the keyboard focus indicator.
                 let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
-                    let button: Button = glib::Object::builder::<Pressable>()
-                        .property("css-name", "exact-pressable")
-                        .property("has-frame", false)
-                        .build()
-                        .upcast();
+                    let button: Button = glib::Object::new::<Pressable>().upcast();
+                    button.set_has_frame(false);
                     let style = button_focus.get_or_init(|| {
                         let style = gtk4::CssProvider::new();
                         style.load_from_string(
@@ -1278,11 +1293,14 @@ impl Native {
         w.set_sensitive(c.enabled);
         // A group can have a descendant that restores pointer-events:auto.
         w.set_can_target(c.group || !c.meta.pointer_ignored);
-        if c.sticky.is_some() {
-            w.add_css_class("background");
-        } else {
-            w.remove_css_class("background");
-        }
+        let class = |name: &str, on| {
+            if on {
+                w.add_css_class(name)
+            } else {
+                w.remove_css_class(name)
+            }
+        };
+        class("background", c.sticky.is_some());
         w.set_size_request(c.rect.w, c.rect.h);
         #[cfg(feature = "reader-trial")]
         if let Some(reader) = &mut self.reader {
@@ -1294,10 +1312,7 @@ impl Native {
         } else {
             &c.name
         };
-        w.update_state(&[
-            State::Hidden(c.hidden),
-            State::Busy(c.state & state::BUSY != 0),
-        ]);
+        content::set_flags(w, c.hidden, c.state & state::BUSY != 0);
         // GTK 4.14 collapses several distinct roles in the AT-SPI bridge.
         // Changing a region's name must not replace the editors it contains.
         match c.role {
@@ -1346,16 +1361,8 @@ impl Native {
             }
             _ => {}
         }
-        for (class, on) in [
-            ("suggested-action", selected || checked || pressed),
-            ("destructive-action", c.meta.destructive),
-        ] {
-            if on {
-                w.add_css_class(class)
-            } else {
-                w.remove_css_class(class)
-            }
-        }
+        class("suggested-action", selected || checked || pressed);
+        class("destructive-action", c.meta.destructive);
         #[cfg(feature = "commands")]
         if let (Some(picker), Some(field)) = (&self.picker, &c.picker) {
             picker.update(c, field);
@@ -1368,10 +1375,8 @@ impl Native {
             self.applying.set(false);
         }
         if pressable.is_some_and(|button| button.update_caption(c)) {
-            w.update_property(&[Property::Label(name)]);
-            return;
-        }
-        if c.kind == Kind::Button
+            // The button draws this caption itself. It still needs its name below.
+        } else if c.kind == Kind::Button
             && !c.title.is_empty()
             && (c.symbol.is_some() || c.graphic.is_some())
         {
@@ -1480,6 +1485,6 @@ impl Native {
             text::apply(text, c);
         }
         // Setting a label's text can replace its accessible name.
-        w.update_property(&[Property::Label(name)]);
+        content::set_name(w, name);
     }
 }

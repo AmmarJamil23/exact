@@ -575,7 +575,6 @@ pub fn plan_uses_vectors(p: &Plan) -> bool {
 /// Whether any node can publish a link role, explicitly or from a nonempty href.
 pub fn plan_uses_link_role(p: &Plan) -> bool {
     use exact_core_plan::{closed_string_words, role_token};
-    let images = plan_uses_images(p) || plan_uses_vectors(p);
     p.nodes.iter().any(|n| {
         let href = properties(p, &n, PropId::Href).last();
         let role = properties(p, &n, PropId::AccessibilityRole).last();
@@ -587,10 +586,10 @@ pub fn plan_uses_link_role(p: &Plan) -> bool {
             {
                 return choices
                     .into_iter()
-                    .any(|(url, word)| role_token(word, images).map_or(!url.is_empty(), link));
+                    .any(|(url, word)| role_token(word).map_or(!url.is_empty(), link));
             }
             let (mut explicit, mut implicit) = (false, false);
-            let closed = closed_string_words(p, &role, |s| match role_token(s, images) {
+            let closed = closed_string_words(p, &role, |s| match role_token(s) {
                 Some(t) => explicit |= link(t),
                 None => implicit = true,
             });

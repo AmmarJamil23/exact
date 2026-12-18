@@ -437,7 +437,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    #[cfg(any(exact_native, not(exact_core_no_std)))]
     let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
@@ -533,7 +532,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(not(exact_core_no_std))]
         if apple
             && matches!(key.as_str(), "style.transition" | "style.layout_transition")
-            && !presentation::transition_supported(p, &b, host)
+            && styles.is_none_or(|s| !presentation::transition_supported(p, &b, host, s.parse))
         {
             emit(&format!("value.{key}"));
         }
@@ -1198,8 +1197,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             #[cfg(not(exact_core_no_std))]
             if (apple || android_motion)
                 && presentation::rotates(&b)
-                && rotations.is_some_and(|check| {
-                    !*rotation.get_or_insert_with(|| (check.node)(p, &n, host))
+                && rotations.zip(styles).is_some_and(|(check, unit)| {
+                    !*rotation.get_or_insert_with(|| (check.node)(p, &n, host, unit.parse))
                 })
             {
                 mark(location, &format!("value.{bname}"), true);
@@ -1253,9 +1252,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
                 && rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
-                && !(uikit && (uikit_inert(p, &n, &b) || selectable_group(p, node_id, &b)))
+                && !(uikit && uikit_inert(p, &n, &b))
+                && !(uikit
+                    && links.native.is_some_and(|n| n.selection_groups)
+                    && selectable_group(p, node_id, &b))
                 && !(host == AdmissionHost::AppKit && style_selection::appkit_inert(p, &n, &b))
-                && !((host == AdmissionHost::AppKit || uikit)
+                && !(apple
+                    && links.native.is_some_and(|n| n.selectable_paragraphs)
                     && selection_binding(p, &b)
                     && selectable_text::<SELECT>(p, node_id)
                     && is_leaf(i)

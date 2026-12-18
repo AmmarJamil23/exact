@@ -242,7 +242,7 @@ fn android_link_role_keeps_its_wire_number_with_or_without_vectors() {
 }
 
 #[test]
-fn role_fallbacks_use_the_product_image_catalogue() {
+fn image_and_link_fallbacks_are_independent_of_drawing_support() {
     let bitmap = "      image \"symbol:check\" width=24 height=24\n";
     let svg =
         "      svg width=24 height=24 viewBox=\"0 0 24 24\"\n        path d=\"M4 12 L20 12\"\n";
@@ -258,14 +258,19 @@ fn role_fallbacks_use_the_product_image_catalogue() {
             )).unwrap();
             assert_eq!(exact_core_link::plan_uses_images(&plan), image);
             assert_eq!(exact_core_link::plan_uses_vectors(&plan), vector);
-            let link = !image && !vector || role == "link image";
+            let link = role == "link image";
             assert_eq!(
                 exact_core_link::plan_uses_link_role(&plan),
                 link,
                 "{role} {icon}"
             );
             if cfg!(exact_canvas_images) == image && cfg!(exact_vectors) == vector {
-                check_role(&plan.encode(), link);
+                let (role, tag) = published_role(&plan.encode());
+                if link {
+                    assert_eq!((role, tag), (exact_scene::Role::Link, 39));
+                } else {
+                    assert_eq!((role, tag), (exact_scene::Role::Image, 6));
+                }
             }
         }
     }
@@ -362,7 +367,14 @@ fn role_overrides_only_its_own_implicit_link() {
     check_role(&mixed.encode(), true);
 }
 
+#[cfg(all(exact_native, exact_hrefs))]
 fn check_role(plan: &[u8], link: bool) {
+    let (role, tag) = published_role(plan);
+    assert_eq!(role == exact_scene::Role::Link, link);
+    assert_eq!(tag == 39, link);
+}
+
+fn published_role(plan: &[u8]) -> (exact_scene::Role, u8) {
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
     let viewport = Viewport {
@@ -376,6 +388,8 @@ fn check_role(plan: &[u8], link: bool) {
     view.apply(&session.take_and_acknowledge_delta().unwrap());
     let id = view.by_test_id("target").expect("mounted role");
     let scene = session.snapshot();
-    assert_eq!(scene.role(id) == Some(exact_scene::Role::Link), link);
-    assert_eq!(view.nodes[&id].role == 39, link);
+    (
+        scene.role(id).expect("published role"),
+        view.nodes[&id].role,
+    )
 }

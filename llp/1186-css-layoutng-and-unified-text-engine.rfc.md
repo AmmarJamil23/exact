@@ -314,6 +314,12 @@ size. With one fixed it returns the corresponding size on the other axis. The
 reply distinguishes natural size from default object size and includes both
 axes’ min-content and max-content contributions, the optional inline-to-block
 ratio and the optional baseline from content block-start.
+A plain text source can supply its unwrapped width, height and baseline alone
+for an automatic inline size at max-content with no competing bounds, ratio
+or scrolling. The layout keeps the maximum separately. A later intrinsic or
+min-content question still requires the true minimum, including when a flex
+line begins to shrink. A constrained width that fits the maximum can reuse the
+height and baseline. The epoch and environment guard both readings.
 The solver applies CSS sizes, box edges and bounds. One uncached question reads
 the snapshot at most three times, independently of tree size: once for the
 initial constraints, once if the used inline size differs from the one the block
