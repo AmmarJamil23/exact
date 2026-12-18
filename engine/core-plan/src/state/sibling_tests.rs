@@ -17,9 +17,24 @@ fn pair(p: &Plan, links: crate::Links) -> [Session; 2] {
 fn compare([fast, full]: &mut [Session; 2]) {
     let (a, b) = (fast.reader(), full.reader());
     assert_eq!(a.len(), b.len());
+    assert_eq!(a.epoch(), b.epoch());
+    assert_eq!(
+        fast.windows().map(Windows::charges),
+        full.windows().map(Windows::charges)
+    );
+    assert_eq!(fast.virtualized_list_slots(), full.virtualized_list_slots());
+    for id in fast.virtualized_list_slots() {
+        assert_eq!(fast.window_position(id), full.window_position(id));
+        assert_eq!(fast.list_placement(id), full.list_placement(id));
+        assert_eq!(
+            fast.window_quiet_interval(id),
+            full.window_quiet_interval(id)
+        );
+    }
     for i in 0..a.len() {
         let node = a.node_at(i).unwrap();
         assert_eq!(Some(&node), b.node_at(i).as_ref());
+        assert_eq!(a.extended(node.id), b.extended(node.id));
         let (x, y) = (a.child_order(node.id), b.child_order(node.id));
         assert_eq!(x.len(), y.len());
         for j in 0..x.len() {
@@ -579,4 +594,279 @@ component Counter(label: string):
     for (id, count) in [("count-left", "2"), ("count-right", "1")] {
         assert_eq!(s.reader().get(s.target(id).unwrap()).unwrap().text, count);
     }
+}
+
+fn panels(n: usize, nested: bool) -> Plan {
+    let mut children = String::from(
+        r#"if sidebar:
+  button press=toggleSidebar testId="hide" tabindex=0:
+    text "sidebar"
+if showing:
+  list virtualized=true estimated-item-height=24 height=96 width=120 testId="port":
+    for i in range(count) key=(i / divisor):
+      view height=24 testId=`item-${i}`:
+        text `${label} ${i}`
+"#,
+    );
+    for i in 0..10 {
+        children.push_str(&format!(
+            "column width=32:\n  for j in range({n}) key=j:\n    text `panel {i} ${{j}}`\n"
+        ));
+    }
+    children.push_str(
+        r#"if drawer:
+  text "drawer" testId="drawer"
+if modal:
+  button press=toggleModal testId="close" tabindex=0:
+    text "overlay"
+"#,
+    );
+    let mut source = String::from(
+        r#"component App:
+  state sidebar = true
+  state modal = false
+  state drawer = false
+  state showing = true
+  state count = 100
+  state divisor = 1
+  state label = "start"
+  action toggleSidebar:
+    sidebar = !sidebar
+  action toggleModal:
+    modal = !modal
+  action toggleDrawer:
+    drawer = !drawer
+  action toggleList:
+    showing = !showing
+  action shrink:
+    count = 12
+    drawer = !drawer
+  action change:
+    label = "next"
+    modal = !modal
+  action fail:
+    divisor = 0
+    sidebar = !sidebar
+  view:
+    main:
+"#,
+    );
+    if nested {
+        source.push_str("      column:\n        row inert=modal testId=\"wrap\":\n");
+    }
+    for line in children.lines() {
+        source.push_str(if nested { "          " } else { "      " });
+        source.push_str(line);
+        source.push('\n');
+    }
+    if nested {
+        // Keep the row inside the region interval so it is itself rendered.
+        source.push_str("      if !showing:\n        text \"empty\"\n");
+    }
+    contract::compile(&source).unwrap()
+}
+
+fn panel_session(p: &Plan) -> Session {
+    let s = crate::boot(p, 1, Constraints::new(960 * 64, 600 * 64)).unwrap();
+    assert!(s.windows().is_some());
+    assert_eq!(s.keeps_rows(), Some(false));
+    s
+}
+
+fn refill(sessions: &mut [Session; 2], mut offset: f64) {
+    for _ in 0..10 {
+        let [a, b] = sessions.each_mut().map(|s| {
+            let port = s.target("port").unwrap();
+            let f = s.report_window(port, offset).unwrap();
+            (f.offset, f.maximum, f.measured, f.reached_start, f.reached)
+        });
+        assert_eq!(a, b);
+        compare(sessions);
+        if a.2 && a.0 == offset {
+            return;
+        }
+        offset = a.0;
+    }
+    panic!("fixed rows did not settle");
+}
+
+fn exercise_panels(nested: bool) {
+    use crate::vocab::PropId;
+    let p = panels(16, nested);
+    let mut sessions = core::array::from_fn(|_| panel_session(&p));
+    compare(&mut sessions);
+    refill(&mut sessions, 0.);
+    let port = sessions[0].target("port").unwrap();
+    let hide = sessions[0].target("hide").unwrap();
+    for id in [1, 1, 2, 0, 0, 2] {
+        // Ten columns of sixteen rows, the managed list node, and either
+        // the open drawer or the sidebar button and its label.
+        let saved = action(&mut sessions, id);
+        assert_eq!(saved, 171 + if id == 0 { 1 } else { 2 });
+        for name in ["port", "wrap", "hide", "drawer", "close"] {
+            assert_eq!(sessions[0].target(name), sessions[1].target(name));
+        }
+        for s in &sessions {
+            assert_eq!(s.target("port"), Some(port));
+            if nested {
+                let row = s.reader().get(s.target("wrap").unwrap()).unwrap();
+                assert_eq!(
+                    row.properties.flag(PropId::Inert as u16),
+                    Some(s.target("close").is_some())
+                );
+                if id == 1 {
+                    assert_eq!(s.target("hide"), Some(hide));
+                    let reader = s.reader();
+                    let inert = reader.ancestor(hide, |id| {
+                        reader
+                            .get(id)
+                            .unwrap()
+                            .properties
+                            .flag(PropId::Inert as u16)
+                            == Some(true)
+                    });
+                    assert_eq!(inert.is_some(), s.target("close").is_some());
+                    let button = reader.get(hide).unwrap();
+                    assert!(matches!(
+                        button
+                            .properties
+                            .carried()
+                            .unwrap()
+                            .get(PropId::TabIndex as u16),
+                        Some(exact_core::scene_delta::columns::Value::Int(0))
+                    ));
+                }
+            }
+        }
+    }
+    refill(&mut sessions, 1200.);
+    assert!(sessions[0].target("item-50").is_some());
+    assert!(action(&mut sessions, 2) >= 171);
+    for s in &mut sessions {
+        assert!(s
+            .action_with(ActionsId(4), &[], |_, _| Err(CoreFault::BudgetExceeded))
+            .is_err());
+    }
+    compare(&mut sessions);
+    let errors = sessions
+        .each_mut()
+        .map(|s| format!("{:?}", s.action(ActionsId(6), &[]).unwrap_err()));
+    assert_eq!(errors[0], errors[1]);
+    assert!(errors[0].contains("NonFiniteKey"));
+    compare(&mut sessions);
+    for id in [5, 1, 4] {
+        assert!(action(&mut sessions, id) >= 170);
+    }
+    refill(&mut sessions, 180.);
+    assert!(sessions[0].target("item-50").is_none());
+    action(&mut sessions, 3);
+    for s in &sessions {
+        assert!(s.target("port").is_none());
+        assert!(s.window_position(port).is_none());
+    }
+    action(&mut sessions, 2);
+    action(&mut sessions, 3);
+    refill(&mut sessions, 0.);
+    saved_nodes(&mut sessions, |s| {
+        let target = s.target("hide").unwrap();
+        s.dispatch(target, EventKind::Press, None).unwrap();
+        assert!(s.target("hide").is_none());
+    });
+}
+
+#[test]
+fn managed_windows_survive_sibling_edits_refills_and_refusals() {
+    exercise_panels(false);
+}
+
+#[test]
+fn changing_a_wrappers_inert_flag_keeps_its_clean_children() {
+    exercise_panels(true);
+}
+
+#[test]
+fn a_gated_walk_retains_nested_sites_until_a_panel_needs_selection() {
+    let p = contract::compile(
+        r#"component App:
+  state open = false
+  state shown = false
+  action toggle:
+    open = !open
+  action show:
+    shown = !shown
+  view:
+    main navigationKey="none" navigationBack="back" position="relative":
+      row inert=open:
+        if open:
+          text "drawer"
+        for i in range(12) key=i:
+          text `item ${i}`
+      row role="tablist":
+        button role="tab" aria-selected=true aria-controls="panel" press=toggle:
+          text "choose"
+      if shown:
+        column position="static" role="tabpanel" id="panel":
+          column navigationKey="none":
+            text "contents" testId="inside"
+"#,
+    )
+    .unwrap();
+    let mut sessions = pair(
+        &p,
+        crate::Links {
+            regions: Some(crate::TAB_REGIONS),
+            columns: Some(&crate::TAB_COLUMNS),
+            ..crate::DYNAMIC
+        },
+    );
+    assert_eq!(action(&mut sessions, 0), 15);
+    action(&mut sessions, 1);
+    assert!(sessions[0].target("inside").is_some());
+    for id in [0, 0, 1, 0, 1] {
+        action(&mut sessions, id);
+    }
+}
+
+#[test]
+fn two_windows_in_one_branch_keep_their_own_readers_and_scroll_positions() {
+    let p = contract::compile(
+        r#"component App:
+  state open = false
+  state label = "a"
+  state shown = true
+  action toggle:
+    open = !open
+  action edit:
+    open = !open
+    label = "b"
+  action show:
+    shown = !shown
+  view:
+    column:
+      if open:
+        text "drawer"
+      if shown:
+        for group in [1, 2] key=group:
+          list virtualized=true height=96 width=120 estimated-item-height=24 testId=(group == 1 ? "port" : "other"):
+            for i in range(100) key=i:
+              view height=24:
+                text (group == 1 ? label : "stable") testId=`row-${group}-${i}`
+      for n in range(8) key=n:
+        text `fixed ${n}`
+"#,
+    )
+    .unwrap();
+    let mut sessions = core::array::from_fn(|_| panel_session(&p));
+    compare(&mut sessions);
+    refill(&mut sessions, 960.);
+    assert_eq!(action(&mut sessions, 0), 10);
+    assert_eq!(action(&mut sessions, 1), 8);
+    let s = &sessions[0];
+    for (id, label) in [("row-1-40", "b"), ("row-2-0", "stable")] {
+        assert_eq!(s.reader().get(s.target(id).unwrap()).unwrap().text, label);
+    }
+    for id in [0, 2, 0, 2] {
+        action(&mut sessions, id);
+    }
+    refill(&mut sessions, 0.);
 }

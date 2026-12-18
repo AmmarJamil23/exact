@@ -294,10 +294,10 @@ impl<V: Clone> Instances<V> {
             self.sites.insert(key.clone(), site.clone());
         }
     }
-    /// A root site owns both its direct node path and every keyed arm
+    /// A static site owns both its direct node path and every keyed arm
     /// at that position. A colon can also occur *inside* a key, so this
-    /// broader match is valid only for the root's decimal positions.
-    pub(super) fn staged_roots(
+    /// broader match is valid only along a path of decimal positions.
+    pub(super) fn staged_sites(
         &self,
         replaced: &[String],
         dropped: &[SlotId],

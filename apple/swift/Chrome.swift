@@ -538,10 +538,10 @@ extension SessionView {
     _ c: UIViewController, _ node: UInt32, in scene: Snapshot, on bar: UINavigationBar
   ) -> ExactSceneChrome? {
     let row = chrome(node)
-    c.title = chromeTitle(node)
     if !arrangementOwnsBar(self, c) {
       c.navigationItem.largeTitleDisplayMode = row?.large == 1 ? .always : .never
     }
+    syncBlankLargeTitle(self, c, node)
     let key = ObjectIdentifier(c)
     let prior = ChromeBarCache.attached(to: self)?.titles[key]
     let styled = row.map { $0.mode == 2 || $0.subtitle != 0 || $0.title_weight != 0 } ?? false
@@ -690,6 +690,21 @@ private func refreshInspectorPaint<T: UIView>(_: T, _: UINavigationController, _
   -> UIViewController?
 {
   nil
+}
+
+@MainActor
+func syncBlankLargeTitle(_ host: SessionView, _ c: UIViewController, _ node: UInt32) {
+  let raw = host.chromeTitle(node)
+  let blank = raw.unicodeScalars.allSatisfy {
+    $0.properties.isWhitespace || $0.properties.isDefaultIgnorableCodePoint
+  }
+  // UIKit quotes invisible titles; reserve a large title line separately on iOS 26+.
+  c.title = blank ? "" : raw
+  if #available(iOS 26.0, *) {
+    let large =
+      blank && !raw.isEmpty && c.navigationItem.largeTitleDisplayMode == .always ? raw : nil
+    if c.navigationItem.largeTitle != large { c.navigationItem.largeTitle = large }
+  }
 }
 
 @inline(__always) private func arrangementOwnsBar<T: UIView>(_: T, _: UIViewController) -> Bool {

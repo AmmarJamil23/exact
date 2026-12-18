@@ -325,6 +325,12 @@ pub trait Sole {
     /// Charge the enclosing traversal before it evaluates the next site.
     fn charge_outer(&mut self, p: &Plan, bytes: usize) -> Result<(), Trap>;
     fn release_outer(&mut self, bytes: usize);
+    fn outer_bytes(&self) -> usize {
+        0
+    }
+    fn retain(&mut self, _path: &str, _outer: usize) -> bool {
+        false
+    }
     fn panel_facts(&mut self, facts: Box<dyn core::any::Any>);
     fn collects_panel_facts(&self) -> bool;
     /// The panel facts of the rows of the window at the node `node`, as this render leaves
@@ -1096,15 +1102,15 @@ impl Forest {
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
         let children = self.tree.children(at);
-        let split = prefix.is_empty() && children.len() > 1;
+        let split = !children.is_empty() && scope.siblings().is_some();
         for (position, (_, site)) in children.iter().enumerate() {
-            if split && budget.reuse(scope, position, rows.len()) {
-                continue;
-            }
             let mut path = String::with_capacity(prefix.len() + 4);
             path.push_str(prefix);
             path.push('/');
             push_decimal(&mut path, position);
+            if split && budget.reuse(scope, position, &path, rows.len(), hook) {
+                continue;
+            }
             match site {
                 Site::Node(id) => {
                     if !p.node(NodesId(*id)).handlers.is_empty() {
@@ -1269,9 +1275,7 @@ impl Forest {
                 }
             }
             if split {
-                if let Some((parts, reads)) = scope.siblings() {
-                    parts.finish(position, reads, rows.len(), budget.0);
-                }
+                budget.finish(scope, position, rows.len(), hook);
             }
         }
         Ok(())

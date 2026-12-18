@@ -645,16 +645,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if reads_changed || !locals.is_empty() || windows.is_some() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
-                    if windows.is_none() && region.rows.is_none() {
-                        // Only this whole render needs the wider set. A family
-                        // aggregate and every page projection read the same
-                        // value cell as the resource whose draft they consult.
-                        if DATA {
-                            for &resource in questions.keys() {
-                                changed.insert(cell(&self.plan, resource, ResourcePart::Value));
-                            }
+                    // A family aggregate and each page projection read the
+                    // value cell of the resource whose draft they consult.
+                    if DATA && region.rows.is_none() {
+                        for &resource in questions.keys() {
+                            changed.insert(cell(&self.plan, resource, ResourcePart::Value));
                         }
-                        image.siblings = Some(region.reads.candidate(&changed, &locals));
                     }
                     let base = region.links.kept.map(|links| rows::Program {
                         page_append: if const { DATA && SELECT & crate::PAGINATED != 0 }
@@ -696,6 +692,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     });
                     let whole;
                     if reads_changed || !outer.is_empty() {
+                        if region.rows.is_none() {
+                            image.siblings = Some(region.reads.candidate(&changed, &locals));
+                        }
                         let kept = match (&region.rows, &program) {
                             (Some((k, rows)), Some(program)) => (k.fns.turn)(
                                 rows.as_ref(),

@@ -32,7 +32,7 @@ pub mod origin;
 pub use artwork::illustration;
 use exact_plan::{BindingKind, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
-pub use images::{origin as http_origin, png, raster, Images, Raster};
+pub use images::{origin as http_origin, png, png_pixels, raster, Images, Raster};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};

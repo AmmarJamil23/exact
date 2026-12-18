@@ -597,7 +597,7 @@ fn render(
         // needs a complete pass, including any previously skipped rows.
         if scope
             .siblings()
-            .is_some_and(|(parts, reads)| parts.require_complete(reads))
+            .is_some_and(|(parts, _)| parts.require_complete())
         {
             continue;
         }

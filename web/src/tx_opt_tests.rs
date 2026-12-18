@@ -631,3 +631,27 @@ component Detail(line: Entry, previous: Entry?):
         "the keyed child must read its named index frame"
     );
 }
+
+#[test]
+fn seeded_large_range_shares_the_parent_binding_cache() {
+    let manifest = r#"{"name":"Rows","app":{"id":"test.rows","name":"Rows"}}"#;
+    let base = include_str!("../tests/workloads/routes.contract");
+    for (count, development) in [(48, false), (47, false), (48, true)] {
+        let source = base.replace(
+            "      button press=open testId=\"open\"\n        text \"Open\"",
+            &format!(
+                "      scroll testId=\"master\" height=120\n        for i in range({count}) key=i\n          button press=open testId=`open-${{i}}`\n            text `Item ${{i}}`"
+            ),
+        );
+        let (dir, result) = build_app(manifest, &source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let (html, script) = doc_script(dir.path(), "index.html");
+        assert!(html.contains("open-46"));
+        assert!(script.contains("kept('n3'"), "the outer list owns its rows");
+        assert_eq!(
+            script.contains("kept('n4'"),
+            development || count < 48,
+            "an item with the same inputs needs no separate cache"
+        );
+    }
+}

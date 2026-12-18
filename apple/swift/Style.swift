@@ -85,6 +85,7 @@ class SceneBox: UIView {
     sceneHit(self, point, event)
   }
 }
+@MainActor
 private func sceneHitChild(
   _ view: UIView, _ child: UIView, _ point: CGPoint, _ event: UIEvent?,
   _ scrollSurface: inout UIView?
@@ -113,6 +114,7 @@ private func sceneHitChild(
   }
   return nil
 }
+@MainActor
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   #if VISUAL_STYLE
     guard cssCanTraverse(view) else { return nil }
@@ -155,6 +157,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
         #endif
       }
       if view is SceneBox || view is UILabel,
+        !(inside && !clipped && hasMenuInteraction(view)),
         node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
           && !hasGestureBridge(view)
       {
@@ -163,7 +166,9 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
     }
   #endif
   if isInlineLabel(view) { return nil }
-  if let box = view as? SceneBox, let host = box.host, let n = host.snapshot?.node(UInt32(box.tag)),
+  if let box = view as? SceneBox, let host = box.host,
+    let n = host.snapshot?.node(UInt32(box.tag)),
+    !(inside && !clipped && hasMenuInteraction(view)),
     n.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
       && !hasGestureBridge(box)
   {
@@ -783,3 +788,4 @@ private func adjustSidebarPaint<T: UIView>(_: T, _: UInt32, _: inout ExactSceneP
 @inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
   width
 }
+@MainActor @inline(__always) private func hasMenuInteraction<T: UIView>(_: T) -> Bool { false }
