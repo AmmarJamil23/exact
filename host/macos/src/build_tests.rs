@@ -142,6 +142,127 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn bundle_plan_round_trip() {
+    #[link(name = "compression")]
+    unsafe extern "C" {
+        fn compression_decode_buffer(
+            dst: *mut u8,
+            capacity: usize,
+            src: *const u8,
+            size: usize,
+            scratch: *mut std::ffi::c_void,
+            algorithm: u32,
+        ) -> usize;
+    }
+    let (raw, frame) = compiled_plan();
+    assert!(frame.len() < raw.len());
+    assert_eq!(&frame[..8], b"EXACTZ1\0");
+    assert_eq!(&frame[8..16], &(raw.len() as u64).to_le_bytes());
+    let payload = &frame[16..];
+    let mut decoded = vec![0; raw.len() + 1];
+    // SAFETY: Both buffers are live, disjoint and sized as passed.
+    let n = unsafe {
+        compression_decode_buffer(
+            decoded.as_mut_ptr(),
+            decoded.len(),
+            payload.as_ptr(),
+            payload.len(),
+            std::ptr::null_mut(),
+            0x801,
+        )
+    };
+    assert_eq!(&decoded[..n], raw);
+}
+
+#[cfg(target_os = "macos")]
+fn compiled_plan() -> (Vec<u8>, Vec<u8>) {
+    use sha2::{Digest, Sha256};
+    let text = "repeated text ".repeat(1024);
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        format!("component App:\n  view:\n    text \"{text}\"\n"),
+    )
+    .unwrap();
+    let compiled = super::compile_presented_app(app.path(), None).unwrap();
+    let raw = compiled.plan.encode();
+    assert!(raw.starts_with(b"EXPL"));
+    assert_eq!(compiled.plan_digest, format!("{:x}", Sha256::digest(&raw)));
+    let config = super::MacosAppConfig::defaults_for("reader");
+    let dedicated = super::select_for_plan(&compiled.plan, &config, true);
+    for host in [dedicated, dynamic_dev_selection(&config.minimum_os)] {
+        let (_, links) = super::emit_links(&host);
+        assert_eq!(
+            links
+                .matches(exact_apple_tool::build::delivery::MACOS_PLAN_READER)
+                .count(),
+            1
+        );
+    }
+    (raw, compiled.plan_bytes)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_swift_bundle_plan_decoder() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("decoder");
+    let (raw, frame) = compiled_plan();
+    fs::write(dir.path().join("plain"), &raw).unwrap();
+    fs::write(dir.path().join("plan.bin"), frame).unwrap();
+    assert!(Command::new("xcrun")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "swiftc",
+            "../../apple/delivery/swift/BundlePlan.swift",
+            "tests/BundlePlanTests.swift",
+            "-o"
+        ])
+        .arg(&bin)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new(bin)
+        .current_dir(dir.path())
+        .status()
+        .unwrap()
+        .success());
+    let cached: Vec<_> = fs::read_dir(dir.path().join("plan-cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(cached.len(), 1);
+    let cached_bytes: &'static [u8] = fs::read(&cached[0]).unwrap().leak();
+    assert_eq!(cached_bytes, raw.as_slice());
+    let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
+        cached_bytes,
+    )
+    .unwrap();
+    let decoded = mapped.plan();
+    let range = cached_bytes.as_ptr_range();
+    assert!(decoded.strings.is_lent());
+    assert!(decoded.strings.iter().all(|s| range.contains(&s.as_ptr())));
+    let code = decoded.code_bytes();
+    assert_eq!(decoded.code_owned_bytes(), 0);
+    assert!(matches!(code, std::borrow::Cow::Borrowed(_)));
+    if !code.is_empty() {
+        assert!(range.contains(&code.as_ptr()));
+    }
+    if !decoded.data.is_empty() {
+        assert!(range.contains(&decoded.data.as_ptr()));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_keeps_the_raw_plan_when_framing_would_grow_it() {
+    let tiny: Vec<u8> = (0..32).collect();
+    assert_eq!(super::delivery::bundle_plan(tiny.clone()), tiny);
+}
+
 #[test]
 fn source_apps_share_the_dynamic_template_only_when_writable() {
     let temp = tempfile::tempdir().unwrap();

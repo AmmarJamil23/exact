@@ -1,6 +1,6 @@
 //! The delegate pins one generation for all windows, including the embedded fallback.
 pub(super) fn hooks(delivery: bool, ibex: bool) -> String {
-    let mut swift = String::new();
+    let mut swift = String::from(exact_apple_tool::build::delivery::MACOS_PLAN_READER);
     if ibex {
         swift.push_str(
             r#"
@@ -27,11 +27,13 @@ extension ExactMacAppDelegate {
         swift.push_str(if ibex {
             r#"    if let pair = DeliveryHost.loadPlanAndAsset(attachedTo: app, planName: "plan.bin", assetName: "app.ibc") {
       app.pinBytecode(pair.asset)
-      return pair.plan
+      return pair.plan == embedded ? embedded : pair.plan
     }
 "#
         } else {
-            r#"    if let plan = DeliveryHost.loadPlan(attachedTo: app, name: "plan.bin") { return plan }
+            r#"    if let plan = DeliveryHost.loadPlan(attachedTo: app, name: "plan.bin") {
+      return plan == embedded ? embedded : plan
+    }
 "#
         });
         swift.push_str("    DeliveryHost.detach(from: app)\n  }\n");

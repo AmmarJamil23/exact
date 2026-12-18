@@ -287,6 +287,12 @@ unsafe fn change_launch(
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
+    // AppKit has copied the launch assets and keeps the embedded plan mapped.
+    // The last borrowed reply can otherwise hold the entire plan until an update.
+    #[cfg(target_os = "macos")]
+    if let Some(holder) = raw.cast::<AppleDeliveryHost>().as_mut() {
+        holder.reply = Vec::new();
+    }
     change_launch(raw, |session| session.mark_first_pixel(now_ms))
 }
 
@@ -673,3 +679,6 @@ pub unsafe extern "C" fn exact_delivery_close(raw: *mut c_void) {
         drop(Box::from_raw(raw.cast::<AppleDeliveryHost>()));
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -272,9 +272,8 @@ final class SessionView: NSView {
         createAppSessionInApp(
           self, appHandle, sessionId, isPrimaryWindow, rootedWindow, w, h, font, startURL)
       } else {
-        planData.withUnsafeBytes { buf in
-          createAppSession(
-            buf.bindMemory(to: UInt8.self).baseAddress, buf.count, sessionId, w, h, font, false)
+        withDecodedPlanBytes(planData) { buf in
+          createAppSession(buf.baseAddress, buf.count, sessionId, w, h, font, false)
         }
       }
     guard let raw else { return presentRefusal("exact_session_create returned null") }

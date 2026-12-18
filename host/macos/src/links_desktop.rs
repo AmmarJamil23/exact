@@ -829,9 +829,7 @@ func appLiveWindowCount(_ app: ExactMacAppDelegate?) -> Int {
   (app.windowRegistryStorage as? MacWindowRegistry)?.teardownAuxiliarySessions()
 }
 func createMacExactApp(_ planData: Data) -> UnsafeMutableRawPointer? {
-  planData.withUnsafeBytes { buf in
-    exact_app_create(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
-  }
+  withDecodedPlanBytes(planData) { exact_app_create($0.baseAddress, $0.count) }
 }
 func destroyMacExactApp(_ app: UnsafeMutableRawPointer) {
   exact_app_destroy(app)

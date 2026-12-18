@@ -154,6 +154,17 @@ declared resources under `Contents/Resources` before signing. It compares source
 at admission and copy time, rejects links and special files, and reserves host paths
 and case-equivalent destinations. A failed build leaves the last published bundle intact.
 
+For ordinary plans, both builders store `plan.bin` as raw `EXPL` bytes or, when smaller,
+`EXACTZ1\0` followed by the original byte count as a little-endian 64-bit unsigned integer
+and an LZFSE stream. The plan digest identifies the original bytes. The delivery manifest
+identifies the stored bytes. Keep the embedded file mapped when safe; expand a bundled
+`EXACTZ1` plan once into a read-only cache file keyed by its compressed digest and keep
+that file mapped for the process lifetime so `exact_mac_bundled_plan` exposes clean
+file-backed `EXPL` pages on cold and warm launches. Delivery releases its last borrowed
+launch reply when the primary window reports first pixel. For non-bundled inputs, expand a
+framed plan only for the duration of the native call. Reject empty output, lengths above
+512 MiB and any mismatch with the declared size.
+
 ### D2. `scene/` ABI Fix, Explicit `exact_scene_colours` Control, and Host Admission (`P11`, `P13`, `P15`)
 
 Use the `macos` package target for both checking and building ordinary apps and local collections. For ordinary apps, `exact check macos` uses the AppKit admission rules for the plan, including scroll padding and scroll margins. The package declaration decides whether a keyboard overlay operation is available. A native text field needs no overlay package.
@@ -1622,8 +1633,9 @@ prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main.
 
 The host keeps one immutable mapping of the bundled plan for the process
-lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder borrows node rows,
+lifetime, expanding a bundled `EXACTZ1` plan once into a read-only cache
+file before mapping it. When the base address and length both match, the
+worker can borrow that mapping across startup. The decoder borrows node rows,
 bytecode, data and validated string spans from it (LLP 1248 D4).
 Delivered plans and decoded compressed bundles retain their own flat
 string bytes by default and may opt into lazily materialized LZ4 string

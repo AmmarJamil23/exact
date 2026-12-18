@@ -94,10 +94,6 @@ pub fn compile_app_plan(app_dir: &Path) -> Result<(Plan, Vec<u8>), String> {
     Ok((plan, bytes))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 // Clang records module paths in its cache. An alias of the same directory
 // can otherwise import a module twice when rebuilding the bridging header.
 fn compiler_work_dir(output: &Path) -> Result<PathBuf, String> {
@@ -387,6 +383,7 @@ impl std::fmt::Display for BuildError {
 struct PresentedApp {
     plan: Plan,
     plan_bytes: Vec<u8>,
+    plan_digest: String,
     origin_envelope: Option<Vec<u8>>,
     packages: local::Packages,
     resources: crate::resources::Resources,
@@ -406,10 +403,12 @@ fn compile_presented_app(
             refusals,
         })));
     }
+    let (plan_bytes, plan_digest) = delivery::macos_plan(&plan, envelope.as_deref());
     Ok(PresentedApp {
         resources: crate::resources::plan(app_dir).map_err(BuildError::Admission)?,
         packages: local::macos(&plan, app_dir).map_err(BuildError::Admission)?,
-        plan_bytes: plan.encode(),
+        plan_bytes,
+        plan_digest,
         plan,
         origin_envelope: envelope,
     })
@@ -481,6 +480,7 @@ fn build_compiled(
     PresentedApp {
         plan,
         plan_bytes,
+        plan_digest,
         origin_envelope,
         packages,
         resources,
@@ -491,7 +491,6 @@ fn build_compiled(
     mut decision: Option<(&Path, serde_json::Value)>,
 ) -> Result<(MacosProduct, Option<MacosPackage>), String> {
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
-    let plan_digest = sha256_hex(origin_envelope.as_deref().unwrap_or(&plan_bytes));
     config.validate_workspace(&plan)?;
     let launch_sources = crate::launch::sources(app_dir, &config.launch)?;
     let ibc = crate::calls::compile(
@@ -1067,6 +1066,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
     }
     crate::links::hash_shared_images(&mut hash);
     hash.update(crate::links_desktop::PICKER_VALUE);
+    hash.update(delivery::MACOS_PLAN_READER);
     let apple = root().join("apple");
     for source in [
         "swift/Clock.c",
@@ -1156,10 +1156,6 @@ pub fn build_dev_generation_observing(
         return Ok(product);
     }
 
-    let PresentedApp {
-        plan, plan_bytes, ..
-    } = compiled;
-    let plan_digest = sha256_hex(&plan_bytes);
     fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
     let ws = root();
     let swift_dir = ws.join("host/macos/swift");
@@ -1168,12 +1164,12 @@ pub fn build_dev_generation_observing(
     let template_bundle = current.join("ExactDevHost.template.app");
     let template_exec = template_bundle.join("Contents/MacOS/ExactDevHost");
     // Prepare baked resources before mutating any destination bundle (`P13`).
-    let baked_vectors = if selection::native(&plan, "Svg") {
-        Some(exact_vector::bake(&plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
+    let baked_vectors = if selection::native(plan, "Svg") {
+        Some(exact_vector::bake(plan).map_err(|e| format!("bake vectors.bin: {e}"))?)
     } else {
         None
     };
-    let font_json = exact_core_link::serialize_custom_font_stacks(&plan);
+    let font_json = exact_core_link::serialize_custom_font_stacks(plan);
 
     let name = match generation {
         Some(id) => format!("ExactDevHost.app.gen-{id}"),
@@ -1189,7 +1185,7 @@ pub fn build_dev_generation_observing(
         fs::copy(&template_exec, binaries.join("ExactDevHost")).map_err(|e| e.to_string())?;
         let res_dir = candidate_bundle.join("Contents/Resources");
         fs::create_dir_all(&res_dir).map_err(|e| e.to_string())?;
-        fs::write(res_dir.join("plan.bin"), &plan_bytes).map_err(|e| e.to_string())?;
+        fs::write(res_dir.join("plan.bin"), &compiled.plan_bytes).map_err(|e| e.to_string())?;
         if let Some(vec_bytes) = &baked_vectors {
             fs::write(res_dir.join("vectors.bin"), vec_bytes).map_err(|e| e.to_string())?;
         }
@@ -1201,8 +1197,8 @@ pub fn build_dev_generation_observing(
         let mut stamped_cfg = config.clone();
         stamped_cfg.name = "ExactDevHost".to_owned();
         let has_bundled_fonts =
-            exact_core_link::plan_uses_custom_fonts(&plan) && assets_dst.join("fonts").is_dir();
-        let stamped_plist = render_plan_plist(&stamped_cfg, has_bundled_fonts, &plan)?;
+            exact_core_link::plan_uses_custom_fonts(plan) && assets_dst.join("fonts").is_dir();
+        let stamped_plist = render_plan_plist(&stamped_cfg, has_bundled_fonts, plan)?;
         fs::write(candidate_bundle.join("Contents/Info.plist"), stamped_plist)
             .map_err(|e| e.to_string())?;
         package::checked(
@@ -1306,7 +1302,7 @@ pub fn build_dev_generation_observing(
     } else {
         "rebuilt"
     };
-    let record = compatibility::record(stage.path(), report, action, &plan_digest)?;
+    let record = compatibility::record(stage.path(), report, action, &compiled.plan_digest)?;
     publish::publish(
         stage,
         &[(&candidate_bundle, cache_dir), (&record, cache_dir)],
@@ -1325,7 +1321,7 @@ pub fn build_dev_generation_observing(
         dsym_archive: None,
         executable_bytes,
         bundle_bytes,
-        plan_digest,
+        plan_digest: compiled.plan_digest,
     })
 }
 
