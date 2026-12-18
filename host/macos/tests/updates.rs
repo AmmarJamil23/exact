@@ -36,8 +36,15 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
     let (_, launch) = setup
         .split_once("guard launchParts.start() else {")
         .unwrap();
-    let (refusal, _) = launch.split_once('}').unwrap();
+    let (refusal, after_launch) = launch.split_once('}').unwrap();
     assert!(refusal.contains("macDeliveryRefused()") && !refusal.contains("closeMacUpdates"));
+    assert!(
+        after_launch.contains("guard let bundledPlan else {")
+            && after_launch.contains("launchParts.stop()")
+            && after_launch.contains("loadMacLaunchPlan("),
+        "launchParts.start() must precede plan loading and unwind on missing plan"
+    );
+    assert!(window.contains("win.backgroundColor = .windowBackgroundColor"));
     assert!(!include_str!("../src/calls.rs").contains("Bundle.main.url(forResource: \"app\""));
 }
 

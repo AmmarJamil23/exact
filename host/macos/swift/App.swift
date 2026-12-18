@@ -56,28 +56,26 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     guard !started else { return }
     started = true
     installSigtermHandler()
+    guard launchParts.start() else {
+      macDeliveryRefused()
+      exit(EXIT_FAILURE)
+    }
     if !macAccessory {
       installStandardMenuBar()
       installMacDocumentCommands()
     }
-    let planData: Data
-    if macosUsesOrigin {
-      planData = Data()
-    } else {
+    if !macosUsesOrigin {
       guard let bundledPlan else {
+        launchParts.stop()
         if Bundle.main.url(forResource: "plan", withExtension: "bin") == nil {
           fputs("exact-macos: missing Resources/plan.bin\n", stderr)
         }
         NSApp.terminate(nil)
         return
       }
-      planData = loadMacLaunchPlan(self, embedded: Data(referencing: bundledPlan))
+      self.planData = loadMacLaunchPlan(self, embedded: Data(referencing: bundledPlan))
     }
-    self.planData = planData
-    guard launchParts.start() else {
-      macDeliveryRefused()
-      exit(EXIT_FAILURE)
-    }
+    let planData = self.planData
     if macosHasMultiWindow && !macosUsesOrigin {
       guard let handle = createMacExactApp(planData) else {
         NSLog("Could not create the shared window application")
@@ -116,8 +114,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       defer: headless)
     win.title = title
     win.minSize = NSSize(width: minWidth, height: minHeight)
-    // Optional `--exact-appearance light|dark` flag so automated screenshots can verify both
-    // `light-dark(...)` colour schemes cleanly.
+    win.backgroundColor = .windowBackgroundColor
     let cliArgs = ProcessInfo.processInfo.arguments
     if let idx = cliArgs.firstIndex(of: "--exact-appearance"), idx + 1 < cliArgs.count {
       switch cliArgs[idx + 1].lowercased() {
