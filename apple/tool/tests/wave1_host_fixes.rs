@@ -1446,7 +1446,10 @@ fn outgoing_video_pauses_without_losing_its_frame() {
 
 #[test]
 fn a_count_update_preserves_a_swipe_and_each_requested_axis_moves_independently() {
-    let presenter = include_str!("../../swift/ScrollPosition.swift");
+    let presenter = concat!(
+        include_str!("../../swift/ScrollPositionAxes.swift"),
+        include_str!("../../swift/ScrollPosition.swift")
+    );
     let probe = include_str!("ScrollPosition.swift");
     check_simulator_probe(&format!("{presenter}\n{probe}"), "scroll positions passed");
 }

@@ -1709,6 +1709,31 @@ At a scroll position of 120 points the document must stay within half a
 point of its original position in the window.
 They then check the hit targets and all four edges of a stationary overlay (LLP 1263.000 D1).
 
+Apply changed `scrollLeft` and `scrollTop` axes after the document and its
+insets settle, before commands such as `scrollIntoView` (LLP 1172.023.000).
+A live gesture keeps the clip until settlement. A scroller under an inert
+ancestor waits until it can report its position. On activation a list
+reports its clip once even if the new request leaves the origin unchanged.
+This also holds when only the route entries change which list is active.
+The worker may have prepared different rows while the list was inert.
+A deferred write belongs to the generation that requested it. An empty
+windowed list waits for its first rows. Unless a reveal has chosen the
+window, the worker clamps the original request again as row measurements
+change the range. Compare the clamped request with the measured end
+using the list’s follow tolerance. A negative top follows the same rule
+as zero. Only the measured native position can fire a reach
+action. With four initial rows, 100 rows of 90 points and a 360-point
+clip, `mail::authored_positions_on_worker` and
+`mail::authored_positions_on_main` check the last four rows at 8,640 points
+and one end notification. A request for 8,639.5 must show the last four
+rows too. On a list that follows its end, align a positive requested top
+within half a backing pixel of the end to that end if the follow tolerance
+allows it. This keeps native layout from rounding the clip away from the
+prepared window. Reactivating a retained list must show row 50 after a seek to
+4,500 or row 0 when activation resets that request to zero. The first
+worker publication must cover the clip at 9,500 points when rows
+estimated at 90 points measure 360.
+
 Lists with `scroll`, `reachstart` or `reachend` can use the worker. The
 window posts the latest position through the same observation path as
 other lists. A scroll handler needs each movement, so the window cannot

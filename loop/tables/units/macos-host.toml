@@ -29,6 +29,7 @@ paths = [
     "apple/swift/LocalDrop.swift",
     "apple/scene/PickerValue.swift",
     "apple/selection/GlyphLayout.swift",
+    "apple/swift/ScrollPositionAxes.swift",
     "apple/swift/ShareRequest.swift",
     "apple/swift/SnapAreas.swift",
     "apple/swift/Clock.c",

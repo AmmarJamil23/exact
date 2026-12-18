@@ -855,6 +855,18 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
             "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n",
         );
     }
+    swift.push_str(if selected.scroll && selected.scroll_positions {
+        concat!(
+            include_str!("../../../apple/swift/ScrollPositionAxes.swift"),
+            include_str!("../swift/ScrollPositions.swift")
+        )
+    } else {
+        r#"struct ScrollPositionWrites {
+  @inline(__always) init(_ revision: Revision, _ snapshot: Snapshot) {}
+  @inline(__always) func apply(_ host: SessionView, _ revision: Revision) {}
+}
+"#
+    });
     if selected.snap && selected.scroll {
         swift.push_str(include_str!("../../../apple/swift/SnapAreas.swift"));
         swift.push_str(include_str!("../swift/Snap.swift"));

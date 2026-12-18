@@ -6,7 +6,7 @@ use super::*;
 use crate::no_std_prelude::*;
 
 enum WindowTarget {
-    Prepare,
+    Prepare(Option<f64>),
     /// The end, measured before publication without consuming an edge report.
     #[cfg_attr(not(exact_native), allow(dead_code))]
     PrepareEnd,
@@ -42,14 +42,10 @@ where
             return Ok(());
         }
         for id in session.virtualized_list_slots() {
-            let Some(offset) = self
-                .session
-                .as_ref()
-                .and_then(|s| s.unmeasured_window_offset(id))
-            else {
-                continue;
-            };
-            self.scroll_window(id, WindowTarget::Prepare, offset, &mut Vec::new())?;
+            let preparation = self.session.as_ref().and_then(|s| s.window_preparation(id));
+            if let Some((offset, top)) = preparation {
+                self.scroll_window(id, WindowTarget::Prepare(top), offset, &mut Vec::new())?;
+            }
         }
         Ok(())
     }
@@ -571,7 +567,7 @@ where
                 .measure_window(
                     id,
                     offset,
-                    !matches!(target, WindowTarget::Prepare | WindowTarget::PrepareEnd),
+                    !matches!(target, WindowTarget::Prepare(_) | WindowTarget::PrepareEnd),
                 )
                 .map_err(|error| {
                     use exact_core::{CoreFault, CoreVerdict, RefusalCause};
@@ -645,17 +641,26 @@ where
                     return Err(verdict);
                 }
             }
-            let Some((corrected, maximum)) = self.session.as_ref().unwrap().window_position(id)
-            else {
+            let session = self.session.as_ref().unwrap();
+            let Some((corrected, maximum)) = session.window_position(id) else {
                 return Ok(None);
             };
             let next = match target {
                 WindowTarget::End | WindowTarget::PrepareEnd => maximum,
                 // Once measured, accept the anchor's subpixel end adjustment.
                 WindowTarget::NativeClip if !frame.measured => offset.min(maximum),
-                WindowTarget::Prepare | WindowTarget::NativeClip | WindowTarget::Anchor => {
-                    corrected.clamp(0., maximum)
+                // Re-clamp the absolute request until the measured end covers it
+                // within the list's own follow tolerance.
+                WindowTarget::Prepare(Some(top)) => {
+                    let requested = top.clamp(0., maximum);
+                    let slack = session.list_placement(id).map_or(0., |p| p.end_slack);
+                    if frame.measured && corrected == maximum && maximum - requested < slack {
+                        maximum
+                    } else {
+                        requested
+                    }
                 }
+                _ => corrected.clamp(0., maximum),
             };
             if reached_kind.is_none()
                 && frame.measured

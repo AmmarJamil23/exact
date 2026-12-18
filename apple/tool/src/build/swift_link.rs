@@ -5,15 +5,8 @@ use super::*;
 impl swift_hooks::SwiftHooks {
     pub(super) fn emit_scroll_positions(&self, out: &mut String) {
         if self.scroll && self.native_hints {
+            out.push_str(include_str!("../../../swift/ScrollPositionAxes.swift"));
             out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
-            out.push_str(
-                "extension ScrollPositionWrites {
-  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {
-    self.init(revision.scroll_positions, replacing: ids) { snapshot.row($0, .scrollposition) }
-  }
-}
-",
-            );
         } else {
             out.push_str(
                 "struct ScrollPositionWrites {

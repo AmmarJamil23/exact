@@ -505,3 +505,39 @@ fn world_canvas_sites_are_independent_of_accessible_names() {
         assert_eq!(plan.str(plan.surface(surface).name), name);
     }
 }
+
+#[cfg(exact_host_appkit)]
+#[test]
+fn first_list_window_follows_from_the_clamped_start() {
+    use super::failure_tests::grid_engine;
+    use super::*;
+
+    for (request, top) in [("0", 0.), ("(0 - 1)", -1.)] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  view
+    list listStyle="none" virtualized=true estimated-item-height=90 width=320 height=359.5 scrollTop={request} scrollFollowEnd=true
+      for i in range(4) key=i
+        row height=90
+          text `Row ${{i}}`
+"#
+        ))
+        .unwrap();
+        let mut engine = grid_engine(&plan, 1, 640.);
+        engine.open("/").unwrap();
+        let session = engine.session.as_ref().unwrap();
+        let id = session.virtualized_list_slots()[0];
+        assert_eq!(session.window_preparation(id), Some((0., Some(top))));
+        let prepared = engine.prepare_list_viewports();
+        let position = engine.session.as_ref().unwrap().window_position(id);
+        assert_eq!(
+            prepared,
+            Ok(()),
+            "{top}: {position:?} {:?}",
+            engine.log.refused
+        );
+        assert_eq!(position, Some((0.5, 0.5)));
+        let first = engine.take_revision().unwrap().unwrap();
+        assert_eq!(first.scroll_positions[0].top, top as f32);
+    }
+}

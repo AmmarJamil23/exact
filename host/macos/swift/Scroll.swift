@@ -18,6 +18,7 @@ import QuartzCore
       } ?? false)
   scroll.updateExtent(
     reuse ? scroll.flippedDoc.frame.size : extent(), paneSize: paneSize, place: place)
+  scroll.applyDeferredWrite()
 }
 
 struct MacWheelState {
@@ -189,13 +190,22 @@ final class SceneScrollView: NSScrollView {
   fileprivate var lastReportedOffset = 0.0
   var reportAxis: UInt32 = 0
   var snapAxis: UInt32 = 0
+  typealias ApplyPosition = @MainActor (SceneScrollView, UInt32) -> Void
+  var deferredWrite: (generation: UInt32, axes: UInt32, apply: ApplyPosition)? {
+    didSet {
+      if deferredWrite == nil {
+        (host?.scrollReportsStorage as? MacScrollReports)?.deferredPositions?.remove(self)
+      }
+    }
+  }
   var isLiveScrolling = false {
     didSet {
       if isLiveScrolling {
         inspectorReader = MacInspectorReader()
       } else {
-        discardDeferredPlacement()
+        discardDeferredPlacement(cancelWrite: false)
         flippedDoc.finishOrder()
+        applyDeferredWrite()
       }
     }
   }
@@ -805,7 +815,30 @@ final class SceneScrollView: NSScrollView {
       self, allowQuiet: isLiveScrolling || revealing, interactive: isLiveScrolling)
   }
 
-  func discardDeferredPlacement() {
+  // Layout can round a half-pixel request away from the end the worker prepared.
+  func authoredListTop(_ y: CGFloat, in range: CGRect) -> CGFloat {
+    let gap = range.maxY - y
+    guard y > range.minY, gap > 0, listAnchor?.follows(remaining: gap) == true else { return y }
+    let scale = macRasterScale(contentView, window?.backingScaleFactor ?? 2)
+    return gap * scale <= 0.5 ? range.maxY : y
+  }
+
+  func applyDeferredWrite(resuming: Bool = true) {
+    guard let write = deferredWrite, !isLiveScrolling, host?.snapshot?.inert(nodeId) != true
+    else { return }
+    deferredWrite = nil
+    if host?.views[nodeId] === self, host?.snapshot?.node(nodeId)?.generation == write.generation {
+      write.apply(self, write.axes)
+      // The worker may have prepared a different band while the clip stayed still.
+      if resuming && listAnchor != nil {
+        host?.enqueueMacScroll(self, allowQuiet: false, interactive: false)
+        host?.scrollReports.needsFlushAfterDrain = true
+      }
+    }
+  }
+
+  func discardDeferredPlacement(cancelWrite: Bool = true) {
+    if cancelWrite { deferredWrite = nil }
     pendingPosition = nil
     pendingShift = 0
     listAnchor?.liveStart = nil
@@ -845,10 +878,10 @@ final class SceneScrollView: NSScrollView {
     if !ownsView
       || (movedGeneration != nil && movedGeneration != host?.snapshot?.node(nodeId)?.generation)
     {
-      isLiveScrolling = false
       isKnobDragging = false
-      self.movedGeneration = nil
+      movedGeneration = nil
       if ownsView { host?.clearMacScrollReports(for: nodeId) }
+      isLiveScrolling = false
       return
     }
     let wasKnob = isKnobDragging
@@ -1172,6 +1205,7 @@ final class SceneScrollView: NSScrollView {
     incarnation &+= 1
     reportAxis = 0
     snapAxis = 0
+    deferredWrite = nil
     isLiveScrolling = false
     isKnobDragging = false
     wheelState = MacWheelState()
@@ -1198,6 +1232,7 @@ struct MacScrollReport {
 }
 
 final class MacScrollReports {
+  var deferredPositions: NSHashTable<SceneScrollView>?
   var deferredDocuments: [ObjectIdentifier: FlippedDocumentView] = [:]
 
   // Recheck the new geometry on every revision, even if only a label changed.

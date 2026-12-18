@@ -1091,6 +1091,21 @@ fn fieldbook_workspace_waits_for_engine_and_store_before_discard() {
 }
 
 #[test]
+fn authored_positions_link_on_both_session_owners() {
+    let positions = contract::compile(include_str!("mail/positions.contract")).unwrap();
+    for worker in [true, false] {
+        let mut options = MacosAppConfig::defaults_for("positions");
+        options.worker_engine = worker;
+        let selected = select_for_plan(&positions, &options, true);
+        assert_eq!(selected.worker_engine, worker);
+        assert!(selected.native_hints);
+        assert!(emit_links(&selected)
+            .1
+            .contains("revision.scroll_positions"));
+    }
+}
+
+#[test]
 fn adjusted_scroll_reads_link_only_for_scroll_readers() {
     let source = r#"
 type Insets = { top: number, right: number, bottom: number, left: number }

@@ -364,6 +364,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (hdr, links_int) = emit_links(&sel_int);
     assert!(hdr.contains("exact_clock_shown_scroll_quiet"));
     assert!(links_int.contains("let exact_session_press = exact_clock_shown_press"));
+    assert!(!links_int.contains("ExactSceneScrollPosition"));
 
     // Tier-2 plan auto-promotes `tier2`, keeps Tier-1 (`apps/hello`) free of `MacGlyphTextView`.
     let tier2 = contract::compile(
@@ -377,9 +378,9 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     assert!(hdr_t2.contains("exact_session_font_ref"));
     assert!(links_t2.contains("MacGlyphTextView(frame: .zero)"));
 
-    // P9 link omission: `apps/hello` must emit zero optional host subsystem references.
     for forbidden in [
         "SceneScrollView(",
+        "ExactSceneScrollPosition",
         "NSWorkspace.shared.open(",
         "let macChoiceMask:",
         "MacDialogHost(",

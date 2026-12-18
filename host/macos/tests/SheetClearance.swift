@@ -26,6 +26,45 @@ struct Revision {
 }
 
 MainActor.assumeIsolated {
+  let host = SessionView()
+  let list = SceneScrollView(nodeId: 3, frame: NSMakeRect(0, 0, 320, 200))
+  host.views[3] = list
+  list.host = host
+  list.updateExtent(CGSize(width: 320, height: 2000))
+  let center = NotificationCenter.default
+  center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 200))
+  host.snapshot!.generation += 1
+  var applied = 0
+  list.deferredWrite = (host.snapshot!.generation, 2, { _, _ in applied += 1 })
+  center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+  precondition(applied == 1, "the old gesture discarded the replacement's request")
+  precondition(host.ends.isEmpty && list.deferredWrite == nil)
+  center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 300))
+  list.deferredWrite = (host.snapshot!.generation, 2, { _, _ in applied += 1 })
+  host.snapshot!.generation += 1
+  center.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+  precondition(applied == 1 && list.deferredWrite == nil, "stale write reached a replacement")
+}
+
+MainActor.assumeIsolated {
+  let host = SessionView()
+  let list = SceneScrollView(nodeId: 3, frame: NSMakeRect(0, 0, 320, 200))
+  list.host = host
+  host.rowCount = 20
+  let range = CGRect(x: 0, y: -10, width: 0, height: 810)
+  for slack in [0.0, 1] {
+    host.endSlack = slack
+    list.updateExtent(CGSize(width: 320, height: 1000))
+    precondition(list.authoredListTop(799.75, in: range) == (slack == 0 ? 799.75 : 800))
+    precondition(list.authoredListTop(799.5, in: range) == 799.5)
+    let short = CGRect(x: 0, y: -10, width: 0, height: 0.25)
+    precondition(list.authoredListTop(short.minY, in: short) == short.minY)
+  }
+}
+
+MainActor.assumeIsolated {
   let list = SceneScrollView(nodeId: 1, frame: NSMakeRect(0, 0, 320, 200))
   var reads = 0
   var placements = 0

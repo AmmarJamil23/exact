@@ -3,6 +3,7 @@ pub(super) mod clipboard;
 mod field_input;
 mod load;
 mod network;
+mod positions;
 mod store;
 
 use super::*;
@@ -790,6 +791,18 @@ fn list_shaped_text_on_appkit() {
         !worker.is_empty() && worker == direct,
         "shaped list pixels differ"
     );
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the worker"]
+fn authored_positions_on_worker() {
+    positions::exercise(true);
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the captured session"]
+fn authored_positions_on_main() {
+    positions::exercise(false);
 }
 
 fn exercise_list_fixture(

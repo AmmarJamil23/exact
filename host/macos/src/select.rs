@@ -99,6 +99,7 @@ selected_plan! {
     snap: true,
     scroll_indicators: true,
     scroll_policy: true,
+    scroll_positions: true,
     scroll_geometry: true,
     scroll: true,
     virtual_lists: true,
@@ -749,6 +750,8 @@ pub(crate) fn select_with_modules(
         snap,
         scroll_indicators: selection::scroll_indicators(plan),
         scroll_policy,
+        scroll_positions: plan_uses_prop(plan, PropId::ScrollLeft)
+            || plan_uses_prop(plan, PropId::ScrollTop),
         scroll_geometry,
         pinned_headers: scroll && selection::pinned_headers(plan),
         grouped_rows: plan
