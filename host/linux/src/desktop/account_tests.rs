@@ -86,6 +86,37 @@ fn signed_in(
 }
 
 #[test]
+fn seeded_submit_only_writes_the_current_account_field() {
+    let source = fixture::NOTES.replace("input=typeDraft", "input=typeDraft submit=add");
+    signed_in(&source, |input, pages, list, retired, _| {
+        let field = target(&list, "New note").unwrap();
+        let send = |a| input.send(a).unwrap();
+        send(Action::Editor(field, 1, true));
+        send(Action::Edit(field, 1, "Birch".into()));
+        send(Action::Submit(
+            Target {
+                visit: retired,
+                ..field
+            },
+            1,
+        ));
+        send(Action::Editor(field, 1, false));
+        send(Action::Editor(field, 2, true));
+        send(Action::Submit(field, 1));
+        send(Action::Size(520, 460));
+        let draft = wait_for(input, pages, |f| f.size == (520, 460));
+        assert!(note_ids(&draft).is_empty());
+        send(Action::Presented(draft.receipt.id));
+        send(Action::Submit(field, 2));
+        let saved = wait_for(input, pages, |f| {
+            target(f, "Birch").is_some() && target(f, "Adding…").is_none()
+        });
+        assert_eq!(note_ids(&saved).len(), 1);
+        assert!(target(&saved, "Profile north").is_some());
+    });
+}
+
+#[test]
 fn seeded_pending_paint_cannot_strand_or_edit_a_replacement_account() {
     signed_in(
         fixture::NOTES,

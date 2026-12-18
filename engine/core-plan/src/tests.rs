@@ -1437,56 +1437,62 @@ fn component_frame_arity_uses_the_first_definition_frame() {
 }
 
 #[test]
-fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
-    use exact_plan::ArgsRow;
-    thread_local! {
-        static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+fn regional_paint_keeps_key_ranges_and_exact_spellings() {
+    use exact_plan::{asm::Asm, builder::PlanBuilder, BindingKind, BindingsRow, RegionKind};
+    use vocab::StyleId;
+    let mut b = PlanBuilder::new(1, 1);
+    let flag = b.primitive(exact_plan::TypeKind::Bool);
+    let yes = b.constant(&Value::Bool(true));
+    let slot = b.slot("enabled", flag, yes);
+    let unit = b.constant(&Value::Unit);
+    b.region(RegionKind::When, None, None, 0, yes, unit, 2);
+    b.theme_entry("ink", "", "#001122");
+    b.theme_entry("accent", "", "#334455");
+    let field = StyleId::BackgroundColor as u16;
+    for (i, pair) in [["ink", "#001122"], ["accent", "é"], ["", "ink"]]
+        .iter()
+        .enumerate()
+    {
+        let mut asm = Asm::new();
+        let no = asm.label();
+        let end = asm.label();
+        asm.load_slot(slot)
+            .jump_if_false(no)
+            .str(b.str(pair[0]))
+            .jump(end)
+            .place(no)
+            .str(b.str(pair[1]))
+            .place(end);
+        let binding = BindingsRow {
+            kind: BindingKind::Style,
+            id: field,
+            expr: b.code(asm),
+            written: true,
+        };
+        b.node(0, None, None, i as u32 + 1, &[binding], &[], None);
     }
-    let mut plan = contract::compile(include_str!(
-        "../../core-link/tests/fixtures/state.contract"
-    ))
-    .unwrap();
-    let offset = plan.code.len() as u32;
-    plan.code.to_mut().extend([Opcode::Return as u8; 2]);
-    let short = Code { offset, len: 1 };
-    let long = Code { offset, len: 2 };
-    let other = Code {
-        offset: offset + 1,
-        len: 1,
-    };
-    plan.args = [short, long, other, short, long]
-        .map(|expr| ArgsRow { expr })
-        .to_vec();
-    let mut ranges = BTreeSet::new();
-    plan.each_code(&mut |c| {
-        if c.len != 0 {
-            ranges.insert((c.offset, c.len));
-        }
-    });
-    let product = Links {
-        body: Bodies {
-            admits: Some(|wire| {
-                assert!(!wire.is_empty());
-                CHECKS.set(CHECKS.get() + 1);
-                wire != [Opcode::Return as u8; 2]
-            }),
-            lower: |_| panic!("inspection must not lower steps"),
+    let p = b.finish().unwrap();
+    let rows = (paint::BOUND.prepare)(
+        &p,
+        |_, _, v| {
+            let color = match v.as_str()? {
+                "ink" => 1,
+                "accent" | "é" => 2,
+                _ => 3,
+            };
+            Some(Declaration::Paint(paint::PaintOp::background([color; 2])))
         },
-        product: Some(&Product {
-            flex: false,
-            grid: false,
-            buttons: false,
-            bound_edges: &[],
-        }),
-        ..DYNAMIC
-    };
-    let dynamic = DYNAMIC.admit(&plan).unwrap();
-    CHECKS.set(0);
-    let report = product.admit(&plan).unwrap();
-    assert_eq!(CHECKS.get(), ranges.len());
-    assert_eq!(report.used["opcode.Return"], dynamic.used["opcode.Return"]);
-    assert_eq!(
-        report.missing,
-        Counts::from([("evaluator.body-unlinked".into(), 2)])
-    );
+        None,
+        None,
+    )
+    .unwrap();
+    let find = |node, s: &str| rows.choice_index(&p, node, field, &Value::str(s));
+    assert_eq!(find(0, "#001122"), Some(0));
+    assert_eq!(find(0, "ink"), Some(1));
+    assert_eq!(find(1, "#334455"), Some(0));
+    assert_eq!(find(1, "é"), Some(0));
+    assert_eq!(find(1, "ink"), None);
+    assert_eq!(find(2, ""), Some(0));
+    assert_eq!(find(2, "#001122"), Some(1));
+    assert_eq!(find(3, "ink"), None);
 }

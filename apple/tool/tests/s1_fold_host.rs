@@ -1402,7 +1402,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         "if followTop {",
         "if followTop && shift.y == 0 {",
     );
-    let inspector_seeds = fold_seeds::inspector_seeds(&viewport_seed);
+    let viewport_seeds = fold_seeds::viewport_seeds(&viewport_seed);
     let end_bin = viewport_seed(
         "lost_end",
         "prior.bottom ? !live.bottom",
@@ -1423,7 +1423,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         &owner_path,
         &compile,
     );
-    seeds.extend(inspector_seeds);
+    seeds.extend(viewport_seeds);
     let extra_seeds = [
         (stale_bin, "trailing clearance undid the native adjustment"),
         (doubled_bin, "top padding counted the bar twice"),

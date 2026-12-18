@@ -224,6 +224,12 @@ check the top and bottom edges for missing or duplicated text. Try
 resizing and changing scale. On Windows builds without the color
 drawing API, the editor uses the full layout.
 
+In Notes, repeat `👍👍🏾👍🏻❤️🎶🤝` until the text wraps. Place the caret after
+the first thumb, type Z and resize the field. Check that the other
+thumbs keep their skin tones and the heart stays beside the musical
+notes. The [redraw tests](form/tests/desktop/device.rs) compare the
+caret, selection bounds and every pixel at four scales.
+
 In Notes, try a long Japanese or Khmer paragraph. Type in the
 middle, resize the window and undo. Check that the original characters
 and caret return. While measuring a paragraph, the editor can

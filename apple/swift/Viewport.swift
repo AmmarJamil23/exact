@@ -13,12 +13,23 @@ import UIKit
     fileprivate var stripReader: (size: CGSize, x: CGFloat, end: Bool, expected: CGFloat)?
 
     private func rememberStripReader(_ position: ViewportScrollInsets.Position) {
-      guard !position.left else {
-        stripReader = nil
-        return
-      }
-      let x = position.offset.x + position.leading.x
+      let x = max(0, position.offset.x + position.leading.x)
       stripReader = (contentSize, x, position.right, x)
+    }
+
+    // At an exact fit UIKit can follow either edge when the frame narrows.
+    // Record its choice during the write so a later swipe still wins.
+    override var frame: CGRect {
+      get { super.frame }
+      set {
+        let leavingFit =
+          stripReader?.expected == 0 && stripInsets == .zero
+          && bounds.width == contentSize.width && newValue.width < bounds.width
+        super.frame = newValue
+        if leavingFit && canRestoreStrip {
+          stripReader?.expected = contentOffset.x + adjustedContentInset.left
+        }
+      }
     }
 
     private var canRestoreStrip: Bool {
@@ -43,8 +54,8 @@ import UIKit
           stripReader = nil
           return
         }
-        if sides == .zero {
-          // The compact window can narrow in stages without another side inset.
+        // The sidebar can return in stages before the old card is reachable.
+        if sides == .zero || limit < saved.x {
           let reachable = saved.end ? limit : min(saved.x, limit)
           let moved = reachable != saved.expected
           saved.expected = reachable
@@ -64,9 +75,9 @@ import UIKit
     func stripFrame(_ rect: CGRect) -> CGRect {
       guard stripInsets != .zero || stripReader != nil else { return rect }
       let next = extendedFrame(rect)
-      guard next.width > bounds.width else { return next }
-      // Widening can clamp two different positions to the same offset.
-      // Read UIKit before the frame changes, while a swipe is still visible.
+      guard next.width != bounds.width else { return next }
+      // Widening can hide a swipe behind a clamp. Narrowing can make the
+      // last card look like an interior position. Read UIKit before either.
       if !canRestoreStrip {
         stripReader = nil
         return next

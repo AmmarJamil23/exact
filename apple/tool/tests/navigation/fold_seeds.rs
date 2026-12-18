@@ -1,10 +1,28 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn inspector_seeds(
+pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 6] {
+) -> [(PathBuf, &'static str, bool); 9] {
     [
+        (
+            "staged_strip",
+            "sides == .zero || limit < saved.x",
+            "sides == .zero",
+            "sidebar resize expected 21.0",
+        ),
+        (
+            "trailing_strip",
+            "guard next.width != bounds.width",
+            "guard next.width > bounds.width",
+            "sidebar resize expected 56.0",
+        ),
+        (
+            "fitted_strip",
+            "if leavingFit && canRestoreStrip",
+            "if leavingFit && false",
+            "sidebar resize expected 0.0",
+        ),
         (
             "lost_inspector",
             "target.offset.y = held.y - prior.leading.y",
@@ -328,7 +346,16 @@ pub fn compile_applier_probe(
         let seed_path = tmp.join(format!("{name}.swift"));
         fs::write(&seed_path, applier_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(&[&seed_path, fold_path, &links_path, &no_test_ids, &probe_path], &out);
+        compile(
+            &[
+                &seed_path,
+                fold_path,
+                &links_path,
+                &no_test_ids,
+                &probe_path,
+            ],
+            &out,
+        );
         seeds.push((out, expected, true));
     }
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
@@ -355,7 +382,16 @@ pub fn compile_applier_probe(
         let seed_probe = tmp.join(format!("{name}.swift"));
         fs::write(&seed_probe, probe_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(&[&applier_path, fold_path, &links_path, &no_test_ids, &seed_probe], &out);
+        compile(
+            &[
+                &applier_path,
+                fold_path,
+                &links_path,
+                &no_test_ids,
+                &seed_probe,
+            ],
+            &out,
+        );
         seeds.push((out, expected, true));
     }
     (base_bin, seeds)

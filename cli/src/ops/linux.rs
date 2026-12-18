@@ -223,11 +223,11 @@ fn can_prelaunch(provider: api::Provider) -> bool {
         || matches!(base, World(_) | Regions | Script | Queries | TimedQueries)
 }
 
-fn needs_verification(provider: api::Provider, routed: bool) -> bool {
+fn needs_verification(provider: api::Provider, extended_origin: bool) -> bool {
     use api::Provider::*;
     can_prelaunch(provider)
         || matches!(provider.base(), Account | Providers | Documents)
-        || (provider == Origin && routed)
+        || (provider == Origin && extended_origin)
 }
 
 fn stamp(
@@ -304,7 +304,9 @@ fn stamp(
         Ok(dir)
     })()
     .map_err(|e| format!("{}: {e}", output.display()))?;
-    if signed || needs_verification(provider, plan.router.is_some()) {
+    let extended_origin = provider == api::Provider::Origin
+        && (plan.router.is_some() || api::origin::field_actions(plan));
+    if signed || needs_verification(provider, extended_origin) {
         let result = Command::new(dir.path().join("app"))
             .arg("--verify")
             .output()

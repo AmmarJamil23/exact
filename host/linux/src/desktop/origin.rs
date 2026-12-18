@@ -4,7 +4,9 @@ use crate::{host::viewport, navigation::Navigation, paint::View, Painted};
 use backend::{Backend, Surface};
 use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_core_engine::TerminalCompanion;
-use exact_engine_api::{Acknowledgement, Engine, Event, ScrollMotion, Verdict};
+use exact_engine_api::{
+    Acknowledgement, Engine, Event, FieldAction, ScrollMotion, ShownIdentity, ShownInputs, Verdict,
+};
 use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
 use exact_origin_start::{CloseProgress, Collection, ProductLinks, Progress, Started};
 use exact_origin_state::{time::extending_launch, Draws};
@@ -174,8 +176,17 @@ pub(super) fn run(
     )
 }
 
+struct Edit {
+    target: Target,
+    initial: Option<String>,
+    changed: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Display {
+    identity: Option<ShownIdentity>,
+    focus_serial: u64,
+    editor: Option<Edit>,
     scene: Snapshot,
     media: Option<Box<crate::host::Media>>,
     companion: TerminalCompanion,
@@ -224,6 +235,10 @@ impl Backend for Device {
         while self.session.engine.0.run() != Verdict::Idle {}
         self.session.post_released();
         self.view.update(&mut self.session.engine.0)
+    }
+
+    fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
+        self.view.take_change(target, serial)
     }
 
     fn input(&mut self, action: Action) -> Result<(), String> {
@@ -318,16 +333,49 @@ impl Display {
             if let Some((delta, companion)) =
                 engine.take_revision_with_terminal(Some(&self.companion))?
             {
+                if self.scene.header.revision == 0
+                    && api::origin::field_actions(engine.engine().plan())
+                {
+                    self.identity = Some(engine.shown_identity());
+                }
                 self.scene.apply(&delta)?;
                 if let Some(media) = self.media.as_deref_mut() {
                     *media = engine.engine().image_and_vector_rows()?;
                 }
                 let core = engine.engine();
+                let previous = std::mem::take(&mut self.nav);
                 self.nav = Navigation::read(&self.scene, &companion, core.selected_tab_orders());
                 if let Some(visit) = core.back_top_visit() {
                     // The app can read top(nav) without mounting a scene entry for that visit.
                     self.nav.visit = visit;
                     self.nav.back = true;
+                }
+                if self.nav.visit != previous.visit || self.nav.panels != previous.panels {
+                    self.editor = None;
+                    self.typed.clear();
+                }
+                if let Some(edit) = &mut self.editor {
+                    let t = edit.target;
+                    if self.scene.item(t.node).is_none_or(|i| {
+                        i.node.generation != t.generation
+                            || i.node.flags & exact_scene::flag::DISABLED != 0
+                    }) || self.scene.authored_inert(t.node)
+                        || self.nav.covered(&self.scene, t.node)
+                    {
+                        self.editor = None;
+                    } else if let Some(value) =
+                        companion.nodes.get(&t.node).and_then(|m| m.value.as_ref())
+                    {
+                        if edit
+                            .changed
+                            .as_ref()
+                            .or(edit.initial.as_ref())
+                            .is_some_and(|last| last != value)
+                        {
+                            edit.initial = Some(value.clone());
+                            edit.changed = None;
+                        }
+                    }
                 }
                 self.companion = companion;
                 self.typed.retain(|node, _| {
@@ -348,6 +396,38 @@ impl Display {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
+        let edit = self
+            .editor
+            .as_mut()
+            .filter(|e| e.target == target && self.focus_serial == serial)?;
+        edit.changed
+            .take()
+            .filter(|s| Some(s) != edit.initial.as_ref())
+    }
+
+    fn field(
+        &self,
+        engine: &mut Collecting,
+        target: Target,
+        action: FieldAction,
+    ) -> Result<(), String> {
+        let node = target.node;
+        if !engine.engine().terminal_handles_field(node, &action) {
+            return Ok(());
+        }
+        let identity = self.identity.ok_or("Missing collection presentation")?;
+        match engine.post_shown(
+            identity,
+            self.scene.header.revision,
+            target.generation,
+            Event::Field { node, action },
+        ) {
+            Verdict::Queued => Ok(()),
+            why => Err(format!("Collection field action refused: {why:?}")),
+        }
     }
 
     pub(super) fn input(
@@ -381,6 +461,33 @@ impl Display {
                 Event::Back
             }
             Action::Press(t) => Event::Press { node: t.node },
+            Action::Editor(t, n, true) if self.identity.is_some() && n > self.focus_serial => {
+                self.focus_serial = n;
+                let initial = engine.engine().terminal_needs_commit(t.node).then(|| {
+                    crate::paint::field_value(&self.scene, &self.companion, &self.typed, t.node)
+                        .to_owned()
+                });
+                self.editor = Some(Edit {
+                    target: t,
+                    initial,
+                    changed: None,
+                });
+                return self.field(engine, t, FieldAction::Focus);
+            }
+            Action::Change(t, value) => return self.field(engine, t, FieldAction::Change(value)),
+            Action::Editor(t, n, false)
+                if n == self.focus_serial
+                    && self.editor.as_ref().is_some_and(|e| e.target == t) =>
+            {
+                self.editor = None;
+                return self.field(engine, t, FieldAction::Blur);
+            }
+            Action::Submit(t, n)
+                if n == self.focus_serial
+                    && self.editor.as_ref().is_some_and(|e| e.target == t) =>
+            {
+                return self.field(engine, t, FieldAction::Submit);
+            }
             Action::Edit(t, _, text) => {
                 if self
                     .companion
@@ -390,6 +497,13 @@ impl Display {
                     .is_some_and(|p| p.read_only)
                 {
                     return Ok(());
+                }
+                if let Some(edit) = self
+                    .editor
+                    .as_mut()
+                    .filter(|e| e.target == t && e.initial.is_some())
+                {
+                    edit.changed = Some(text.clone());
                 }
                 self.typed.insert(t.node, text.clone());
                 self.dirty = true;

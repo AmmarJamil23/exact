@@ -207,6 +207,10 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         origin::timed(self.zero, || self.pump())?
     }
 
+    fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
+        self.view.take_change(target, serial)
+    }
+
     fn input(&mut self, action: Action) -> Result<(), String> {
         if let Some(engine) = self.door.engine() {
             self.view.input(engine, &mut self.size, action)?;

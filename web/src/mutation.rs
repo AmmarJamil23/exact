@@ -1079,6 +1079,7 @@ pub(crate) fn script(
             dom,
             crate::head::enabled(authored.unwrap_or(plan)),
             routed && !omit_dead_each,
+            plan.facts.fixed_buttons.get(),
             row_hooks.mount,
             row_hooks.placement(),
             &row_hooks.remove(),

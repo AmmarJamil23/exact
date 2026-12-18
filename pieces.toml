@@ -392,6 +392,7 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [2, "Verify collection field support before publishing a Linux application (LLP 1231.000 D10)."],
   [2, "Verify the selected Linux presenter before publishing a routed device collection (LLP 1231.000 D10)."],
   [1, "Preserve the window service policy when adding gestures (LLP 1231.000 D9)."],
   [3, "Distinguish public activity feeds from local windows in check and build output (LLP 1231.000 D30)."],
@@ -637,6 +638,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [11, "Preserve the gallery reader as a sidebar changes width and UIKit leaves an exact fit (LLP 1245.000 S3)."],
   [21, "Apply the pushed page’s measured layout before the bar settles and keep the hold on Back navigation (LLP 1245.000 S3)."],
   [17, "Track queued native view callbacks and detach a reused Mac container until its new viewport is ready (LLP 1252)."],
   [19, "Keep the UIKit inspector reader through padding changes and recover partial travel during a fold (LLP 1245.000 S3)."],
@@ -1378,6 +1380,7 @@ interface = "session/api/src/lib.rs"
 interim = "session/host/engine"
 ceiling = 31500
 grow = [
+  [1, "Identify field events separately from edits in the session record (LLP 1231.000 D10)."],
   [25, "Report missing hostless provider answers without issuing a receipt (LLP 1172.025 A8)."],
     [82, "Resolve session paths without storage work and prepare shared storage only at origin startup."],
     [136, "Resolve the session socket, select the carrier from plan rows, check the collection identity before building the carrier, and observe publication after the writer drains."],
@@ -1442,6 +1445,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [69, "Deliver captured field actions as recorded turns with a displayed target and a collection verdict (LLP 1231.000 D10)."],
   [22, "Cover two AppKit clip movements before a list can report velocity and bound the extra rows at both edges (LLP 1270.005)."],
   [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
   [5, "Close a collection dialog on hosts without dialog event handlers (LLP 1231.000 D23)."],
@@ -3650,6 +3654,7 @@ grow = [
   [8, "Schedule Windows layout for Nko and Mandaic even in shorter paragraphs (LLP 1197 D2)."],
   [9, "Keep the previous window size beside the original during a Windows resize within the shared editing budget (LLP 1197 D2)."],
   [74, "Reuse the pixels of saved Windows color text when the layout and palette still match (LLP 1197 D2)."],
+  [129, "Draw adjacent Windows color glyphs together when every pen position stays exact (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3690,6 +3695,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [-1, "Let a retired field release its edit while GTK retains the entry (LLP 1231.000 D27)."],
+  [133, "Order collection field actions by focus and check the edit again after a change (LLP 1231.000 D10)."],
   [9, "Check a routed collection without opening its store and exercise navigation against isolated data (LLP 1231.000 D10)."],
   [31, "Wait for account rows, bind Back to the displayed visit and dismiss its dialog first (LLP 1231.000 D23)."],
   [551, "Import bounded private copies from the GTK file chooser and preview them in the owning session (LLP 1231.000 D22)."],
@@ -3883,6 +3890,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [32, "Check field handlers and distinguish collection presenters that can commit them (LLP 1231.000 D10)."],
   [-1, "Use the existing route support for Linux device collections (LLP 1231.000 D10)."],
   [21, "Select a Linux file picker and admit direct image previews from picked records (LLP 1231.000 D22)."],
   [9, "Select a compatible Linux command presenter for date and time inputs (LLP 1231.000 D22)."],

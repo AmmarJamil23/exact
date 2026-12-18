@@ -144,10 +144,12 @@ extension FoldHostProbeMain {
     check(
       strip.horizontalMoves == [90 - left],
       "the reported right edge disturbed the leading origin: \(strip.horizontalMoves)")
-    paidStrip(parent, left: left, right: band)
+    paidStrip(parent, controller: controller, left: left, right: band)
   }
 
-  static func paidStrip(_ parent: UIScrollView, left: CGFloat, right: CGFloat) {
+  static func paidStrip(
+    _ parent: UIScrollView, controller: UIViewController, left: CGFloat, right: CGFloat
+  ) {
     let host = SessionView(frame: parent.bounds)
     host.snapshot?.header.revision = 9
     let width = parent.bounds.width - left - right
@@ -292,6 +294,42 @@ extension FoldHostProbeMain {
       host.sideCredit = credit
       apply()
     }
+    // A sidebar can change width without ever releasing the safe edge.
+    func resizeSidebar(_ travel: CGFloat, expected: CGFloat, move: CGFloat? = nil) {
+      controller.additionalSafeAreaInsets.left = 44 + travel - 40
+      parent.window?.layoutIfNeeded()
+      let side = parent.safeAreaInsets.left
+      group.frame.origin.x = side
+      group.frame.size.width = parent.bounds.width - side - right
+      host.sideCredit?.left = Float(side)
+      strip.frame = stripBacking(strip, group.bounds)
+      if let move { strip.contentOffset.x = move - strip.adjustedContentInset.left }
+      apply()
+      let actual = strip.contentOffset.x + strip.adjustedContentInset.left
+      check(
+        strip.adjustedContentInset.left == (travel == 0 ? 0 : side)
+          && mainAxis(strip).maximum == Double(travel),
+        "expected a moving side inset and \(travel) points of travel")
+      check(
+        actual == expected,
+        "sidebar resize expected \(expected) at \(travel) points of travel, got \(actual)")
+    }
+    for start in [CGFloat(0), 21, 40] {
+      strip.contentOffset.x = start - left
+      for travel in [CGFloat(10), 16, 40, 56, 40, 0, 10, 40] {
+        resizeSidebar(travel, expected: start == 40 ? travel : min(start, travel))
+      }
+    }
+    for moved in [CGFloat(4), 0] {
+      strip.contentOffset.x = 21 - left
+      resizeSidebar(10, expected: 10)
+      strip.contentOffset.x = moved - strip.adjustedContentInset.left
+      resizeSidebar(16, expected: moved)
+      resizeSidebar(40, expected: moved)
+    }
+    strip.contentOffset.x = 21 - left
+    resizeSidebar(0, expected: 0)
+    resizeSidebar(40, expected: 4, move: 4)
     strip.contentOffset.x = 21 - left
     group.clipsToBounds = true
     apply()

@@ -760,7 +760,7 @@
       ],
       "infrastructure": false,
       "find": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id), skipOrder: false,\n      lastView: &lv, lastLayer: &ll)\n",
-      "replace": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id),\n      skipOrder: seeded(\"skips-order\"), lastView: &lv, lastLayer: &ll)\n"
+      "replace": "    _ = s.mount(\n      id, ordering: true, tail: false, framing: live.contains(id),\n      skipOrder: s.seeded(\"skips-order\"), lastView: &lv, lastLayer: &ll)\n"
     },
     {
       "file": "ApplierApply.swift",
