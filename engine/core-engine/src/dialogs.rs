@@ -115,19 +115,24 @@ where
             }));
     }
 
-    pub(super) fn resolve_dialog_commands(
-        &mut self,
-        staged: Option<&exact_core::scene_names::NodeNumbers>,
-    ) {
+    pub(super) fn resolve_dialog_commands(&mut self) {
+        use DialogAction::{Close, Hide, Show};
         self.collect_dialog_commands();
         if !self.has_pending_dialog_commands() {
             return;
         }
         let session = self.session.as_ref().expect("mounted dialog target");
-        let numbers = staged.unwrap_or(&self.view.numbers);
+        let numbers = &self.view.numbers;
         let live = |(node, generation)| session.shown_target(numbers, node, generation).is_some();
+        let scene = self.view.scene.snapshot();
+        let is_sheet = |id| {
+            cfg!(exact_host_appkit)
+                && scene
+                    .row::<exact_scene::Dialog>(id)
+                    .is_some_and(|(row, _)| row.kind == 1)
+        };
         let dialogs = &mut self.view.dialogs;
-        let mut open: std::collections::BTreeSet<_> = dialogs.presented.iter().copied().collect();
+        let mut open = dialogs.presented.clone();
         dialogs.pending.retain(|command| {
             let id = command.target;
             if let Some(p) = command.popover {
@@ -135,20 +140,23 @@ where
                     return false;
                 }
             }
-            match command.action {
-                DialogAction::Close | DialogAction::Hide => open.remove(&id),
-                DialogAction::Show => open.insert(id),
-                _ => {
-                    open.insert(id);
-                    true
+            match (command.action, open.iter().position(|&node| node == id)) {
+                (Close | Hide, None) | (Show, Some(_)) => return false,
+                (_, None) => open.push(id),
+                // AppKit dismisses every presentation above a closing sheet.
+                (Close, Some(i)) if is_sheet(id) => open.truncate(i),
+                (Close | Hide, Some(i)) => {
+                    open.remove(i);
                 }
+                _ => {}
             }
+            true
         });
     }
 
     /// Resolve and take any queued native dialog commands for a companion publisher.
     pub fn take_companion_dialog_commands(&mut self) -> Vec<DialogCommand> {
-        self.resolve_dialog_commands(None);
+        self.resolve_dialog_commands();
         core::mem::take(&mut self.view.dialogs.pending)
     }
 

@@ -4,17 +4,29 @@ component App:
   state rounds = 0
   state rows = range(30)
   state mounted = true
+  state focusPair = ""
   action show:
     showPopover("options", source="source")
   action reopen:
-    showPopover("options", source="anchor")
+    showPopover("options", source="invoker")
   action plain:
     showPopover("options")
   action hide:
     hidePopover("options")
+  action layout:
+    showPopover("options", source="anchor")
+  action nested:
+    showModal("sheet")
+    showPopover("options")
+  action showSearch:
+    showPopover("search")
+  action hideSearch:
+    hidePopover("search")
+  action searchChanged(e: ToggleEvent):
+    focusPair = e.oldState + "," + e.newState
   action cycle:
     hidePopover("options")
-    showPopover("options", source="anchor")
+    showPopover("options", source="invoker")
     showPopover("options")
   action remove:
     mounted = false
@@ -36,7 +48,19 @@ component App:
         text "Cycle"
       button press=remove testId="remove":
         text "Remove"
-      button id="anchor" testId="anchor" popovertarget="options" width=120:
+      row id="anchor" testId="layoutBox" width=80 height=38
+      button press=layout testId="layout":
+        text "Anchor to row"
+      button press=nested testId="nested":
+        text "Open over sheet"
+      dialog id="sheet" testId="sheet":
+        text "Sheet"
+      button press=showSearch testId="search":
+        text "Search"
+      column id="search" popover="auto" toggle=searchChanged width=200 height=100:
+        input autofocus=true aria-label="Search" focus=hideSearch
+      text focusPair testId="focusPair"
+      button id="invoker" testId="anchor" popovertarget="options" width=120:
         text "Toggle"
       text `${opens}/${closes}/${rounds}` testId="counts"
       if mounted:

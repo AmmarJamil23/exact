@@ -74,17 +74,40 @@ extension ExactMacAppDelegate {
       charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!
     precondition(host.dispatchMacKeyEvent(escape))
     check("2/2/1", open: false)
-    press("anchor")
+    let box = find("layoutBox")
+    let (parent, frame, _) = host.placement(box, in: scene)
+    precondition(host.views[box] == nil && !frame.isEmpty)
+    press("layout")
     check("3/2/1", open: true)
-    dialogs.popoverClosedByPlatform(popover)
-    dialogs.popoverClosedByPlatform(popover)
+    let overlay = host.views[popover]!.superview!.frame
+    precondition(overlay.minY == floor(parent.convert(frame, to: host).maxY + 6))
+    press("hide")
     check("3/3/1", open: false)
+
+    let sheet = find("sheet")
+    press("nested")
+    until("popover over sheet") { scene.text(counts) == "4/3/1" }
+    precondition(dialogs.openDialogIds == [sheet, popover])
+    dialogs.dismissDialog(sheet, notifyClose: true)
+    check("4/4/1", open: false)
+    precondition(scene.node(popover)?.generation == generation)
+
+    if !macCoreOffMain {
+      press("search")
+      until("focus hides search") { scene.text(find("focusPair")) == "closed,closed" }
+      precondition(dialogs.openDialogIds.isEmpty)
+    }
+    press("anchor")
+    check("5/4/1", open: true)
+    dialogs.popoverClosedByPlatform(popover)
+    dialogs.popoverClosedByPlatform(popover)
+    check("5/5/1", open: false)
     press("reopen")
-    check("4/3/1", open: true)
+    check("6/5/1", open: true)
     press("remove")
     until("removed") { scene.node(popover) == nil }
     dialogs.popoverClosedByPlatform(popover)
-    precondition(dialogs.openDialogIds.isEmpty && scene.text(counts) == "4/3/1")
+    precondition(dialogs.openDialogIds.isEmpty && scene.text(counts) == "6/5/1")
     window.resignKey()
     precondition(menu() == nil)
   }

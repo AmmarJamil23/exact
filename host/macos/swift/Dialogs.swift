@@ -171,7 +171,7 @@ final class MacDialogHost {
     let invokerGeneration: UInt32?
   }
   private let nativePopovers = MacPopoverHost()
-  private var toggles: [(dialog: UInt32, generation: UInt32, old: String, new: String)] = []
+  private var toggles: [(opening: MacDialogOpening, old: String, new: String)] = []
   private var openPopovers: [UInt32: Popover] = [:]
   private var lastDismissal: (popover: Popover, time: TimeInterval)?
   private var stack: [MacDialogOpening] = []
@@ -214,27 +214,18 @@ final class MacDialogHost {
     for command in commands {
       guard let host, !host.retired, let snapshot = host.snapshot else { return }
       let id = command.target
-      switch command.action {
-      case 1:
-        showDialog(id, invoker: nil)
-      case 2:
-        dismissDialog(id, notifyClose: true)
-      case 4, 5:
+      if command.action == 4 || command.action == 5 {
         guard snapshot.node(id)?.generation == command.generation,
           let row: ExactSceneDialog = snapshot.row(id, .dialog), row.kind == 3, row.commanded != 0
         else { continue }
-        if command.action == 5 {
-          dismissDialog(id, notifyClose: true)
-          continue
-        }
-        let source = command.source == 0 ? nil : command.source
-        if let source {
-          guard snapshot.node(source)?.generation == command.sourceGeneration,
-            let anchor = macStatusButton(host, source) ?? host.views[source], anchor.window != nil,
-            !anchor.isHiddenOrHasHiddenAncestor, !anchor.bounds.isEmpty, !snapshot.inert(source)
-          else { continue }
-        }
+      }
+      switch command.action {
+      case 1, 4:
+        let source = command.action == 4 && command.source != 0 ? command.source : nil
+        if let source, snapshot.node(source)?.generation != command.sourceGeneration { continue }
         showDialog(id, invoker: source, explicit: true)
+      case 2, 5:
+        dismissDialog(id, notifyClose: true)
       default:
         break
       }
@@ -461,8 +452,20 @@ final class MacDialogHost {
       {
         return
       }
+      var anchor: MacPopoverHost.Anchor = (surface, surface.bounds)
+      if let id = invoker {
+        let status = background && !explicit ? nil : macStatusButton(host, id)
+        if let view = status ?? host.views[id] {
+          anchor = (view, view.bounds)
+        } else {
+          guard let node = snapshot.node(id), snapshot.tier(node) == .nothing else { return }
+          let (parent, frame, _) = host.placement(id, in: snapshot)
+          anchor = (parent, frame)
+        }
+        let visible = anchor.view.window != nil && !anchor.view.isHiddenOrHasHiddenAncestor
+        guard !explicit || (visible && !anchor.rect.isEmpty && !snapshot.inert(id)) else { return }
+      }
       lastDismissal = nil
-      let anchorView = invoker.flatMap { host.views[$0] } ?? surface
       openPopovers[dialogId] = popover
       host.prepareDialogGlass(dialogId)
       content.isHidden = false
@@ -470,9 +473,9 @@ final class MacDialogHost {
         let w = max(180, spec.size.width > 0 ? spec.size.width : 280)
         let h = max(80, spec.size.height > 0 ? spec.size.height : 180)
         let anchorRect =
-          anchorView === surface
+          invoker == nil
           ? NSRect(origin: sheetCardFrame(surface.bounds, w, h).origin, size: .zero)
-          : anchorView.convert(anchorView.bounds, to: surface)
+          : anchor.view.convert(anchor.rect, to: surface)
         let x = floor(max(8, min(surface.bounds.width - w - 8, anchorRect.minX)))
         let y = floor(max(8, min(surface.bounds.height - h - 8, anchorRect.maxY + 6)))
         let frame = NSRect(x: x, y: y, width: w, height: h)
@@ -480,8 +483,6 @@ final class MacDialogHost {
         surface.addSubview(overlay)
         openBackgroundOverlays[dialogId] = overlay
       } else {
-        // A status item's source view stays hidden even when its button is visible.
-        let anchor = invoker.flatMap { macStatusButton(host, $0) } ?? anchorView
         content.setFrameSize(spec.size)
         let shown = nativePopovers.show(dialogId, content: content, anchor: anchor) {
           [weak self] id in
@@ -493,8 +494,8 @@ final class MacDialogHost {
         }
       }
       present(opening)
+      notifyToggle(opening, open: true)
       focusInitialField()
-      notifyToggle(popover, open: true)
       return
     }
 
@@ -607,9 +608,13 @@ final class MacDialogHost {
   }
 
   func dismissDialog(_ dialogId: UInt32, notifyClose: Bool, retiring: Bool = false) {
-    if openSheets[dialogId] != nil, let index = stack.lastIndex(where: { $0.node == dialogId }) {
-      for child in stack[(index + 1)...].reversed() {
-        dismissDialog(child.node, notifyClose: false)
+    if let index = stack.lastIndex(where: { $0.node == dialogId }) {
+      if stack[index].kind == 1 {
+        for child in stack[(index + 1)...].reversed() {
+          dismissDialog(child.node, notifyClose: false)
+        }
+      } else if stack[index].kind == 3, !retiring {
+        notifyToggle(stack[index], open: false)
       }
     }
     let alert = openAlerts.removeValue(forKey: dialogId)
@@ -631,39 +636,31 @@ final class MacDialogHost {
     }
     openBackgroundOverlays.removeValue(forKey: dialogId)?.removeFromSuperview()
     reportPresentedStack()
-    if notifyClose {
-      if let popover { notifyToggle(popover, open: false) }
-      notify(dialogId, .close, "")
-    }
+    if notifyClose { notify(dialogId, .close, "") }
   }
 
   // A single turn can close and reopen the same mount. Preserve its first
   // old state and final new state, including a round trip (LLP 1021).
-  private func notifyToggle(_ popover: Popover, open: Bool) {
+  private func notifyToggle(_ opening: MacDialogOpening, open: Bool) {
     guard macosHasToggleEvents else { return }
     let next = open ? "open" : "closed"
-    if let i = toggles.firstIndex(where: {
-      $0.dialog == popover.dialog && $0.generation == popover.generation
+    if toggles.isEmpty {
+      DispatchQueue.main.async { [weak self] in self?.deliverToggles() }
+    } else if let i = toggles.firstIndex(where: {
+      $0.opening.node == opening.node && $0.opening.generation == opening.generation
     }) {
       toggles[i].new = next
       return
     }
-    if toggles.isEmpty {
-      DispatchQueue.main.async { [weak self] in self?.deliverToggles() }
-    }
-    toggles.append((popover.dialog, popover.generation, open ? "closed" : "open", next))
+    toggles.append((opening, open ? "closed" : "open", next))
   }
 
   private func deliverToggles() {
     let batch = toggles
     toggles.removeAll()
-    for event in batch {
-      guard let snapshot = host?.snapshot,
-        snapshot.node(event.dialog)?.generation == event.generation,
-        let row: ExactSceneDialog = snapshot.row(event.dialog, .dialog), row.kind == 3,
-        row.commanded != 0
-      else { continue }
-      notify(event.dialog, .toggle, "\(event.old),\(event.new)")
+    for (opening, old, new) in batch {
+      guard let snapshot = host?.snapshot, opening.matches(snapshot) else { continue }
+      notify(opening.node, .toggle, "\(old),\(new)")
     }
   }
 
