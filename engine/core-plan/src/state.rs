@@ -142,7 +142,7 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     pending_direct_slots: Vec<(SlotsId, Value)>,
     #[cfg(not(exact_core_no_std))]
-    geometry_frames: hooks::ActionFrames,
+    geometry_frames: hooks::Geometry,
     #[cfg(not(exact_core_no_std))]
     running_action: core::cell::Cell<Option<u32>>,
     #[cfg(not(exact_core_no_std))]
@@ -1162,7 +1162,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         if let Some(parts) = &mut self.siblings {
             parts.invalidate();
         }
-        hooks::eval_geometry(&self.state.geometry_frames, op, args, pc)
+        self.state.geometry_frames.read(op, args, pc)
     }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
         Some(&mut self.reads)

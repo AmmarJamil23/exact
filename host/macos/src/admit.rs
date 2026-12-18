@@ -6,7 +6,7 @@
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
 use exact_core_plan::AdmissionSite;
-use exact_plan::{BindingsRow, Plan};
+use exact_plan::{BindingsRow, EventKind, NodesId, Plan};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -50,7 +50,7 @@ fn presentation_refusals(plan: &Plan, origin: bool) -> (Vec<MacosAdmissionRefusa
         }
         out.push(MacosAdmissionRefusal {
             sites,
-            key: Some(format!("host.macos.{key}")),
+            key: Some(key.into()),
             message: message.into(),
             guidance: Some(repair.into()),
         });
@@ -58,13 +58,28 @@ fn presentation_refusals(plan: &Plan, origin: bool) -> (Vec<MacosAdmissionRefusa
     };
     report(
         exact_core_link::refresh_sites(plan).collect(),
-        "pull-to-refresh",
+        "host.macos.pull-to-refresh",
         "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)",
         "remove `refresh=`/`refreshing=` on macOS or target iOS",
     );
+    report(
+        (0..)
+            .zip(plan.nodes.iter())
+            .filter_map(|(index, node)| {
+                let id = NodesId(index);
+                (node.node_type != exact_schema::NodeType::TextInput as u8
+                    && crate::select::handles_event(plan, &node, EventKind::Selectionchange)
+                    && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, id))
+                .then_some(AdmissionSite::Node(id))
+            })
+            .collect(),
+        "handlers.event.selectionchange",
+        "selectionchange needs a text field or a selectable paragraph on macOS",
+        "Set user-select to text on a passive paragraph.",
+    );
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
-        "press-feedback",
+        "host.macos.press-feedback",
         "macOS native host does not yet present tactile press feedback (`Table::PressFeedback`)",
         "remove press-feedback styles (`-exact-press-opacity` / `:active` scale/opacity/background) or target iOS",
     );
@@ -73,7 +88,7 @@ fn presentation_refusals(plan: &Plan, origin: bool) -> (Vec<MacosAdmissionRefusa
             .filter(|id| !admitted_keyframes(plan, &plan.binding(*id)))
             .map(AdmissionSite::Binding)
             .collect(),
-        "keyframe-animations",
+        "host.macos.keyframe-animations",
         "macOS native host supports only opacity, translate and planar rotate tracks in CSS keyframe animations (`Table::KeyframeAnim`)",
         "use opacity, translate or rotate keyframes with fixed timing choices or target iOS",
     );

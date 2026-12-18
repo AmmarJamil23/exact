@@ -324,6 +324,7 @@ pub(super) struct WindowRequests {
     pub(super) shortcut: Option<u64>,
     projected_shortcut: Option<u64>,
     in_flight: bool,
+    pub(super) input_through: Option<u64>,
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
@@ -399,6 +400,11 @@ impl WorkerCore {
         }
         if self.requests.in_flight {
             return;
+        }
+        // Command-only turns can wake AppKit before the mailbox is drained.
+        // Cover only inputs consumed by this projection, never newer queued edits.
+        if let Some(through) = self.requests.input_through.take() {
+            self.meta.0.lock().unwrap().appkit.settle_edits(through);
         }
         // No older frame is holding up publication. A resize without
         // a visual delta must not suppress the next authored transition.
@@ -518,29 +524,41 @@ pub unsafe extern "C" fn exact_worker_shortcut(
     }
 }
 
+#[cfg(all(exact_native, exact_host_appkit))]
+pub struct WindowBatch(exact_engine_worker::RevisionHold<WorkerCapability>);
+
 /// # Safety
 /// Main owns the worker session. The receiver only copies updates during the call.
+/// Release the returned batch after applying its commands, including on window retirement.
 /// A non-null, readable receipt selects just the instant reveals for that scene.
 /// Kind zero carries a dialog command (request zero) or a close decision.
-/// Kinds 1 to 3 and 5 to 8 are host commands. Kind 4 releases a context menu request.
+/// Kind 4 releases a context menu request. Host commands include text commands 61 to 73.
 /// Kind 9 releases input following a keyboard shortcut.
-#[cfg(exact_native)]
+#[cfg(all(exact_native, exact_host_appkit))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_take_window_updates(
     raw: *mut c_void,
     shown: *const Acknowledgement,
     ctx: *mut c_void,
     receive: extern "C" fn(*mut c_void, u32, u32, u32, u64, u32, u32, u32),
-) {
+) -> Option<Box<WindowBatch>> {
     let session = &*raw.cast::<WorkerSession>();
     if let Some(ack) = shown.as_ref() {
         let wire = session.meta.0.lock().unwrap().appkit.take_reveals(*ack);
         for (kind, arg) in wire {
             receive(ctx, kind, arg, 0, 0, 0, 0, 0);
         }
-        return;
+        return None;
     }
     let updates = std::mem::take(&mut session.meta.0.lock().unwrap().appkit.updates);
+    // Word 65 commits a replacement. Two replacements can post separate
+    // input turns against the same displayed scene (LLP 1258.001 D3.1).
+    let batch = updates
+        .iter()
+        .filter(|u| matches!(u, WindowUpdate::Host((65, 0..=3))))
+        .nth(1)
+        .and(session.worker.as_ref())
+        .map(|worker| Box::new(WindowBatch(worker.hold_revisions())));
     for update in updates {
         match update {
             WindowUpdate::Host((kind, arg)) => receive(ctx, kind, arg, 0, 0, 0, 0, 0),
@@ -555,7 +573,12 @@ pub unsafe extern "C" fn exact_worker_take_window_updates(
             }
         }
     }
+    batch
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[no_mangle]
+pub extern "C" fn exact_worker_finish_window_updates(_batch: Option<Box<WindowBatch>>) {}
 
 /// # Safety
 /// The session is live. A nonempty stack supplies count readable node IDs.
@@ -827,6 +850,7 @@ type FrameReveals = (Acknowledgement, Vec<(u32, u32)>);
 
 #[derive(Default)]
 pub(super) struct Projection {
+    pub(super) edits: BTreeMap<u32, (u32, u64)>,
     #[cfg(all(exact_host_appkit, exact_native))]
     clears_sent: u64,
     #[cfg(all(exact_host_appkit, exact_core_product))]
@@ -953,6 +977,10 @@ pub unsafe extern "C" fn exact_worker_list_placement_v2(
 }
 
 impl Projection {
+    pub(super) fn settle_edits(&mut self, through: u64) {
+        self.edits.retain(|_, (_, sequence)| *sequence > through);
+    }
+
     pub(super) fn take(&mut self) {
         self.visible = self.pending.take();
         #[cfg(any(exact_native, test))]
@@ -1098,7 +1126,8 @@ pub unsafe extern "C" fn exact_worker_field_settled(
     generation: u32,
 ) -> bool {
     let s = &*raw.cast::<WorkerSession>();
-    !matches!(s.edits.get(&node), Some(&(g, _)) if g == generation)
+    let meta = s.meta.0.lock().unwrap();
+    !matches!(meta.appkit.edits.get(&node), Some(&(g, _)) if g == generation)
 }
 
 /// The store can be idle while an edit is still turning into a checkpoint.
@@ -1210,6 +1239,13 @@ pub unsafe extern "C" fn exact_worker_native(
     match exact_apple_session::captured_session::native_input(
         *target, kind, request, value, len, bound,
     ) {
+        // A shared field editor can detach while a newer scene is being applied.
+        Ok(Event::Native {
+            target,
+            kind:
+                exact_scene::NativeEvent::SelectionChange | exact_scene::NativeEvent::RangeReplacement,
+            ..
+        }) if !s.frame_value(|frame| frame.revision == target.revision) => false,
         Ok(input) => s.queue_input(*target, *identity, input, queued),
         Err(error) => {
             s.error = error;

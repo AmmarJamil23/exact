@@ -674,6 +674,18 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetScheme(v) => (1, u32::from(v)),
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
+        HostCommand::RemoveAllRanges => (66, 0),
+        HostCommand::TextRange(node, range) => {
+            parts.extend([
+                (68, range.generation),
+                (69, range.revision as u32),
+                (70, (range.revision >> 32) as u32),
+                (71, range.offsets[0]),
+                (72, range.offsets[1]),
+                (73, range.mode as u32),
+            ]);
+            (67, node)
+        }
         HostCommand::ReplaceText(node, edit) => {
             if let Some([start, end]) = edit.range {
                 parts.extend([(62, start), (63, end)]);

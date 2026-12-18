@@ -1070,7 +1070,7 @@ extension SessionView {
         paint: snapshot.row(id, .paint), runs: runs)
       guard let linkText else {
         textView.syncMacIdentifier(identifier ?? "")
-        MacParagraph.configure(textView, snapshot, id, !inert && !disabled, pointerNone)
+        MacParagraph.configure(self, textView, snapshot, id, !inert && !disabled, pointerNone)
         return z
       }
       configureBoxCommon(linkText, paint: nil)

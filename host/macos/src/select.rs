@@ -5,7 +5,7 @@ use exact_apple_tool::{
     build::{scene_catalogue, CapturedInputs, CoreArchivePlan},
     selection,
 };
-use exact_plan::{Opcode, Plan};
+use exact_plan::{EventKind, NodesRow, Opcode, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
 
 // The flags used to generate Swift links and the template's capability set
@@ -185,6 +185,9 @@ selection_flags! {
         ordered_keys: false,
         prepare_editor: false,
         select_text: true,
+        field_selection: true,
+        document_selection: true,
+        range_frame: true,
         replace_text: true,
         context_menus: true,
         multi_window: true,
@@ -403,6 +406,43 @@ fn uses_shared_editor(plan: &Plan) -> bool {
     })
 }
 
+pub(crate) fn handles_event(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
+    node.handlers
+        .iter()
+        .any(|id| plan.handler(id).event == event)
+}
+
+// An action prop can forward an event through several component uses.
+// Only the shortest bound prefix for each action can expose a trailing parameter.
+fn takes_event_record(plan: &Plan, event: EventKind, values: u32) -> bool {
+    let mut pending: Vec<_> = plan
+        .handlers
+        .iter()
+        .filter(|h| h.event == event)
+        .map(|h| (h.action, h.args.len + values))
+        .collect();
+    let mut seen = std::collections::BTreeMap::new();
+    while let Some((action, bound)) = pending.pop() {
+        if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
+            continue;
+        }
+        seen.insert(action.0, bound);
+        if let Some((def, slot)) = plan.component_action_prop(action) {
+            for frame in plan.component_use_frames.iter() {
+                if plan.component_use(frame.use_id).def == def {
+                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
+                        let arg = plan.component_use_action(id);
+                        pending.push((arg.target, bound.saturating_add(arg.curried.len)));
+                    }
+                }
+            }
+        } else if plan.action(action).params.len > bound {
+            return true;
+        }
+    }
+    false
+}
+
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
     use exact_apple_tool::build::native_views::local;
@@ -539,10 +579,33 @@ pub(crate) fn select_with_modules(
     let growing_textarea = selection::growing_textarea(plan);
     let image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let pointer_or_field_keys = hover || pointer || mouse_press || field_keys;
+    let range_frame = exact_core_plan::uses_range_frame(plan);
+    let field = selection::native(plan, "Field");
+    let text_selection = exact_core_plan::uses_text_selection(plan);
+    let listeners = |event| {
+        plan.nodes
+            .iter()
+            .filter(move |node| handles_event(plan, node, event))
+    };
+    let listens = |kind: NodeType, event| listeners(event).any(|node| node.node_type == kind as u8);
+    let replace_text =
+        field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
+    let field_selection = field
+        && (range_frame
+            || exact_core_plan::any_command(plan, |name, _| name == "setSelectionRange")
+            || listens(NodeType::TextInput, Selectionchange)
+            || (replace_text && takes_event_record(plan, Input, 1)));
+    let document_selection = text_selection
+        && (range_frame
+            || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
+            || listens(NodeType::Text, Selectionchange));
+    let selection_input = field_selection || document_selection;
+    // These inputs need both native hints and captured input.
+    let shown_input = selection_input || native_views || dialogs || form_controls || context_menus;
     let scroll_policy =
         selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES);
     let scroll_geometry = selection::geometry_scroll(plan);
-    let native_hints = native_views
+    let native_hints = shown_input
         || !plan.route_inspectors.is_empty()
         || scroll_geometry
         || scroll_policy
@@ -559,10 +622,7 @@ pub(crate) fn select_with_modules(
         || return_presses
         || retain_focus
         || scene_admission
-        || dialogs
-        || form_controls
         || shortcuts
-        || context_menus
         || host_commands
         || visual_effects
         || snap
@@ -577,7 +637,6 @@ pub(crate) fn select_with_modules(
         || viewport
         || pointer_or_field_keys;
     let scroll = selection::native(plan, "Scroll");
-    let field = selection::native(plan, "Field");
     let textarea = selection::textarea(plan);
     let tier2 = selection::needs_tier2_text(plan);
     let test_identifiers = selection::test_identifiers(plan);
@@ -588,7 +647,7 @@ pub(crate) fn select_with_modules(
         clock || dialog_commands,
         scroll,
         false,
-        native_views || dialogs || form_controls || context_menus || pointer_or_field_keys || hrefs,
+        shown_input || pointer_or_field_keys || hrefs,
     );
     let transport = !plan.fetches.is_empty();
     let piece = match captured {
@@ -623,7 +682,8 @@ pub(crate) fn select_with_modules(
         appkit_host: true,
         mac_reader: false,
         mac_markdown: markdown_reader,
-        host_requires_std: webview
+        host_requires_std: selection_input
+            || webview
             || markdown_reader
             || markdown_editor
             || custom_fonts
@@ -664,23 +724,12 @@ pub(crate) fn select_with_modules(
         && scroll
         && !no_std
         && (virtual_lists || config.workspace.is_some());
-    let listens = |node: &exact_plan::NodesRow| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == exact_plan::EventKind::Key)
-    };
-    let mut listeners = plan.nodes.iter().filter(listens);
-    let first = listeners.next();
+    let mut key_listeners = listeners(Key);
+    let first = key_listeners.next();
     let keyboard = key_capture || shortcuts || first.is_some();
-    let editor_keys = field && key_capture
-        || plan
-            .nodes
-            .iter()
-            .any(|node| node.node_type == NodeType::TextInput as u8 && listens(&node));
+    let editor_keys = field && key_capture || listens(NodeType::TextInput, Key);
     let select_text =
         host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
-    let replace_text =
-        field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
     let can_focus = select_text
         || replace_text
         || selection::autofocus(plan)
@@ -695,7 +744,7 @@ pub(crate) fn select_with_modules(
         && (can_focus
             || editor_keys
             || (shortcuts && (field || first.is_some()))
-            || listeners.next().is_some()
+            || key_listeners.next().is_some()
             || first.is_some_and(|node| {
                 std::iter::successors(Some(node), |n| n.parent.map(|id| plan.node(id)))
                     .any(|n| n.arm.is_some())
@@ -797,6 +846,9 @@ pub(crate) fn select_with_modules(
         ordered_keys,
         prepare_editor,
         select_text,
+        field_selection,
+        document_selection,
+        range_frame,
         replace_text,
         context_menus,
         multi_window,
@@ -816,7 +868,7 @@ pub(crate) fn select_with_modules(
         material,
         box_shadow,
         gradient: exact_core_link::plan_uses_gradient(plan),
-        text_selection: exact_core_plan::uses_text_selection(plan),
+        text_selection,
         inline_paragraphs: markdown_reader || selection::inline_paragraphs(plan),
         transform,
         fades,

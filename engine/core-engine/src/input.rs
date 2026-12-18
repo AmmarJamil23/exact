@@ -58,7 +58,6 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
             record.value_count = 0;
             value.clear();
         }
-        #[cfg(exact_native)]
         Event::Native { value, .. } => value.clear(),
         _ => {}
     }
@@ -150,16 +149,15 @@ where
     /// The event types into a password field.
     #[cfg(exact_native)]
     pub(super) fn secure(&self, event: &Event) -> bool {
+        use exact_scene::NativeEvent as E;
         let node = match event {
             Event::Text { node, .. } | Event::Paste { node, .. } => *node,
             Event::Shown { input, .. } => return self.secure(input),
-            #[cfg(exact_native)]
             Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Key,
+                kind: E::Key | E::SelectionChange | E::RangeReplacement,
                 ..
             } => target.node,
-            #[cfg(exact_native)]
             Event::Observed { record, .. }
                 if matches!(
                     exact_scene::Observed::of(record.kind),
@@ -179,14 +177,13 @@ where
         let Some(session) = &self.session else {
             return false;
         };
-        let id = self.view.numbers.resolve(&session.reader(), node);
-        id.and_then(|id| {
-            self.view
-                .sites
-                .site(session.core(), id)
-                .map(|(_, s)| (id, s))
-        })
-        .is_some_and(|(id, site)| self.is_secure_slot(session, id, site))
+        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+            return false;
+        };
+        self.view
+            .sites
+            .site(session.core(), id)
+            .is_some_and(|(_, site)| self.is_secure_slot(session, id, site))
     }
 
     pub(super) fn test_target(&self, name: &str) -> Option<exact_core::SlotId> {
@@ -268,9 +265,11 @@ where
             if finish.is_some() {
                 return true;
             }
+            let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
+                || cfg!(exact_host_appkit)
+                    && matches!(kind, E::SelectionChange | E::RangeReplacement);
             let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
-                || matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                    && node.kind == Kind::Field as u32;
+                || field_event && node.kind == Kind::Field as u32;
             let refused = &self.receiver.refused;
             node.flags & exact_scene::flag::DISABLED == 0
                 && (node.kind != Kind::NativeView as u32
@@ -388,6 +387,15 @@ where
                 Verdict::Ended
             };
         };
+        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
+        match event {
+            Event::Text { .. }
+            | Event::Native {
+                kind: exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur,
+                ..
+            } => session.forget_selection_frame(),
+            _ => {}
+        }
         match event {
             #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
             Event::Field { .. } => Verdict::AppRefused,
@@ -422,7 +430,6 @@ where
             | Event::Enter { node }
             | Event::Paste { node, .. }
             | Event::ContextMenu { node } => {
-                use exact_plan::EventKind::{Input, Press};
                 let session = self.session.as_ref().expect("mounted target");
                 let reader = session.reader();
                 let Some(id) = self.view.numbers.resolve(&reader, *node) else {
@@ -440,7 +447,9 @@ where
                     };
                     let props = &row.properties;
                     let site = self.view.sites.site(session.core(), id);
-                    let kind = self.edit_kind(id).unwrap_or(Input);
+                    let kind = self.edit_kind(id).unwrap_or(EventKind::Input);
+                    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+                    let handler = session.handler_row(id, kind);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
@@ -468,7 +477,17 @@ where
                             _ => return Verdict::CommitRefused,
                         }
                     } else {
-                        Value::str(text)
+                        let value = Value::str(text);
+                        #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+                        if handler
+                            .is_some_and(|h| self.plan.action(h.action).params.len > h.args.len + 1)
+                        {
+                            // Undo supplies neither a selection nor replacement data.
+                            let record =
+                                selection::field_input(value.clone(), [0, 0], "none", None);
+                            return self.deliver_control_event(id, kind, value, record, writes);
+                        }
+                        value
                     };
                     (kind, Some(value))
                 } else {
@@ -484,7 +503,7 @@ where
                     if !matches!(event, Event::Press { .. }) {
                         return Verdict::AppRefused;
                     }
-                    if session.handler(id, Press).is_none() {
+                    if session.handler(id, EventKind::Press).is_none() {
                         let href_and_target = session.reader().get(id).and_then(|row| {
                             let target = carried::target_prop(&row.properties).unwrap_or_default();
                             let href = row
@@ -524,7 +543,7 @@ where
                             return verdict;
                         }
                     }
-                    (Press, None)
+                    (EventKind::Press, None)
                 };
                 self.deliver_action(id, kind, payload, writes)
             }
@@ -714,6 +733,10 @@ where
                     _ => None,
                 };
                 self.deliver_action(id, event_kind, payload, writes)
+            }
+            #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+            NativeEvent::SelectionChange | NativeEvent::RangeReplacement => {
+                self.dispatch_selection(target, kind, request, value, writes)
             }
             NativeEvent::IntrinsicSize => self.dispatch_native_size(target, request, value),
             NativeEvent::Refresh => self.dispatch_native_refresh(target, request, value, writes),
@@ -1363,3 +1386,6 @@ pub(super) mod controls;
 
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
+
+#[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+mod selection;

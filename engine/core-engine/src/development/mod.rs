@@ -684,7 +684,9 @@ where
                     exact_scene::NativeEvent::LocalEnter => EventKind::Dragenter,
                     exact_scene::NativeEvent::LocalOver => EventKind::Dragover,
                     exact_scene::NativeEvent::LocalLeave => EventKind::Dragleave,
-                    exact_scene::NativeEvent::ControlInput => EventKind::Input,
+                    exact_scene::NativeEvent::SelectionChange => EventKind::Selectionchange,
+                    exact_scene::NativeEvent::ControlInput
+                    | exact_scene::NativeEvent::RangeReplacement => EventKind::Input,
                     exact_scene::NativeEvent::ControlChange => EventKind::Change,
                     exact_scene::NativeEvent::Load => EventKind::Load,
                     exact_scene::NativeEvent::ImageError => EventKind::Error,

@@ -737,11 +737,7 @@ component App:
         h.engine.install_field_submit();
         h.engine.open("/").unwrap();
         h.apply(&Op::Present);
-        let Ok(Answered::Node(Some(id))) = h.engine.sync(Question::Find {
-            test_id: "find".into(),
-        }) else {
-            panic!("missing field");
-        };
+        let id = h.node("find");
         let head = h.scene.header;
         let field = h.scene.item(id).unwrap().node;
         assert_eq!(field.kind, Kind::Field as u32);
@@ -759,6 +755,10 @@ component App:
             exact_scene::NativeEvent::Focus,
             exact_scene::NativeEvent::Blur,
             exact_scene::NativeEvent::RequestClose,
+            #[cfg(exact_host_appkit)]
+            exact_scene::NativeEvent::SelectionChange,
+            #[cfg(exact_host_appkit)]
+            exact_scene::NativeEvent::RangeReplacement,
         ] {
             let shown = Event::Shown {
                 revision: head.revision,

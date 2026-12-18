@@ -529,6 +529,8 @@ where
                     crate::state::PendingHostCommand::Share(_)
                     | crate::state::PendingHostCommand::SetPageZoom(_)
                     | crate::state::PendingHostCommand::RevealInsets(..)
+                    | crate::state::PendingHostCommand::TextRange(..)
+                    | crate::state::PendingHostCommand::RemoveAllRanges
                     | crate::state::PendingHostCommand::ScrollBy(..)
                     | crate::state::PendingHostCommand::Reveal(..) => continue,
                     crate::state::PendingHostCommand::FocusWindow => {

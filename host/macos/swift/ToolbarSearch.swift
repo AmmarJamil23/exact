@@ -82,6 +82,7 @@
 }
 
 final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine {
+  let selectionWatch = MacFieldSelection()
   weak var owner: SessionView?
   let nodeId: UInt32
   let generation: UInt32
@@ -130,7 +131,10 @@ final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine
 
   override func becomeFirstResponder() -> Bool {
     let accepted = super.becomeFirstResponder()
-    if accepted { host?.deliverFieldFocus(nodeId: nodeId, focused: true) }
+    if accepted {
+      selectionWatch.focus(host, nodeId, self, activeEditor)
+      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    }
     return accepted
   }
 

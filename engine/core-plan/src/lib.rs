@@ -89,7 +89,7 @@ mod queries;
 pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
     haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    root_font_command_required, surface_resource_reads,
+    root_font_command_required, surface_resource_reads, uses_range_frame,
 };
 mod regions;
 mod sites;
@@ -109,7 +109,7 @@ pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
 };
 #[cfg(not(exact_core_no_std))]
-pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
+pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
     geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
@@ -478,6 +478,11 @@ impl Links {
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             let terminal = self.style_column == Some(StyleColumn::Terminal);
+            if !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return metadata(
+                    appkit && (!key.starts_with("command.") || selected & HOST_COMMANDS != 0),
+                );
+            }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))

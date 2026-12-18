@@ -780,6 +780,8 @@ where
                         | exact_scene::NativeEvent::LocalEnter
                         | exact_scene::NativeEvent::LocalOver
                         | exact_scene::NativeEvent::LocalLeave
+                        | exact_scene::NativeEvent::SelectionChange
+                        | exact_scene::NativeEvent::RangeReplacement
                         | exact_scene::NativeEvent::ControlInput
                         | exact_scene::NativeEvent::ControlChange
                         | exact_scene::NativeEvent::Load

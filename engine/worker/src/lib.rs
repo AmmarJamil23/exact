@@ -188,6 +188,8 @@ struct State<C> {
     stopping: bool,
     notified: bool,
     pending_revision: bool,
+    #[cfg(any(exact_host_appkit, test))]
+    revision_holds: usize,
     waiting_to_deliver: bool,
     url: Option<String>,
     published: Published<C>,
@@ -195,6 +197,14 @@ struct State<C> {
     seed: tests::Seed,
 }
 impl<C> State<C> {
+    fn can_take_revision(&self) -> bool {
+        #[cfg(any(exact_host_appkit, test))]
+        if self.revision_holds != 0 {
+            return false;
+        }
+        matches!(self.published.revision, Ok(None))
+    }
+
     fn full(&self, reserve: bool) -> bool {
         let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
         let full = self.queue.len() - self.reserved_ends + reserved >= self.capacity;
@@ -232,7 +242,30 @@ impl<C> Clone for Mailbox<C> {
         }
     }
 }
+/// Keep a command batch on its displayed revision while the worker still runs each input.
+#[cfg(any(exact_host_appkit, test))]
+#[must_use]
+pub struct RevisionHold<C>(Mailbox<C>);
+
+#[cfg(any(exact_host_appkit, test))]
+impl<C> Drop for RevisionHold<C> {
+    fn drop(&mut self) {
+        let shared = &self.0.shared;
+        let mut state = shared.state.lock().unwrap();
+        state.revision_holds -= 1;
+        if state.pending_revision && state.can_take_revision() {
+            shared.ready.notify_one();
+        }
+    }
+}
+
 impl<C> Mailbox<C> {
+    #[cfg(any(exact_host_appkit, test))]
+    pub fn hold_revisions(&self) -> RevisionHold<C> {
+        self.shared.state.lock().unwrap().revision_holds += 1;
+        RevisionHold(self.clone())
+    }
+
     /// A sibling window changed shared app state. Schedule a take on the owner
     /// even when there are no input slots left. An unread frame keeps its turn.
     pub fn request_revision(&self) {
@@ -252,7 +285,7 @@ impl<C> Mailbox<C> {
             && s.queue.is_empty()
             && !s.pending_revision
             && !s.waiting_to_deliver
-            && matches!(s.published.revision, Ok(None))
+            && s.can_take_revision()
             && s.published.work.is_empty()
             && s.published.cancelled.is_empty()
     }
@@ -396,6 +429,8 @@ where
                 stopping: false,
                 notified: false,
                 pending_revision: false,
+                #[cfg(any(exact_host_appkit, test))]
+                revision_holds: 0,
                 waiting_to_deliver: false,
                 url: None,
                 published: Published::default(),
@@ -422,7 +457,7 @@ where
                         let next = {
                             let mut s = thread.state.lock().unwrap();
                             while s.queue.is_empty()
-                                && !(s.pending_revision && matches!(s.published.revision, Ok(None)))
+                                && !(s.pending_revision && s.can_take_revision())
                                 && !s.stopping
                             {
                                 s = thread.ready.wait(s).unwrap();
@@ -832,7 +867,7 @@ fn publish<E: Engine>(
             None
         };
         if through.is_some() {
-            s.pending_revision = !matches!(s.published.revision, Ok(None));
+            s.pending_revision = !s.can_take_revision();
         }
         through.filter(|_| !s.pending_revision)
     };

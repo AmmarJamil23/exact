@@ -245,6 +245,27 @@ fn pending_input_and_unread_revisions_hold_close_review() {
 }
 
 #[test]
+fn a_command_batch_runs_each_turn_before_publishing_through_the_last() {
+    let h = harness(4, false, Seed::None);
+    let batch = h.worker.hold_revisions();
+    h.sibling.send(Revision::default()).unwrap();
+    h.worker.post(Event::Press { node: 1 }).unwrap();
+    barrier(&h.worker);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    assert!(!h.worker.is_settled());
+    let last = h.worker.post(Event::Press { node: 2 }).unwrap();
+    barrier(&h.worker);
+    assert_eq!(h.log.try_iter().count(), 2);
+    assert!(h.worker.drain().revision.unwrap().is_none());
+    drop(batch);
+    h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+    let published = h.worker.drain();
+    assert!(published.revision.unwrap().is_some());
+    assert_eq!(published.revision_through, last);
+    assert!(h.worker.is_settled());
+}
+
+#[test]
 fn sibling_wakes_an_idle_owner_without_overwriting_an_unread_frame() {
     let h = harness(1, false, Seed::None);
     for value in [1, 2] {

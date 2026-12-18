@@ -672,6 +672,8 @@ component App:
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
+            assert!(expected.remove("stdlib.rangeFrame"));
+            assert!(lookup("stdlib.rangeFrame").is_none());
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {

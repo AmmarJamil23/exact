@@ -128,6 +128,7 @@ func workerTextFrame(
     } else if selected.field {
         swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
+    crate::links_desktop::emit_selection(selected, &mut swift);
     if selected.growing_textarea {
         swift.push_str(include_str!("../swift/GrowingEditor.swift"));
     }

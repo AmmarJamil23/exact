@@ -5838,6 +5838,14 @@
     [
       "toggle",
       40
+    ],
+    [
+      "selection-change",
+      41
+    ],
+    [
+      "range-replacement",
+      42
     ]
   ],
   "native_field_events": [],
