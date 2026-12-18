@@ -164,10 +164,7 @@ pub(crate) fn recycle_grid_frame(f: &mut GridFrame, kind: &QuestionKind) -> bool
     true
 }
 
-#[inline]
-pub(super) fn all_zero_edges(edges: &[LengthValue; 4]) -> bool {
-    edges[0].is_zero_px() && edges[1].is_zero_px() && edges[2].is_zero_px() && edges[3].is_zero_px()
-}
+pub(super) use crate::geometry::all_zero_edges;
 
 #[inline]
 pub(super) fn parse_simple_placement(
@@ -210,14 +207,16 @@ pub(super) fn parse_simple_placement(
 
 /// Conservative read-only upper bound on a box's `min-content` inline border size.
 /// Returns `None` if any unsupported feature is encountered.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn upper_min_content_inline(
     tree: &dyn LayoutTree,
     node: NodeKey,
+    info: &NodeInfo<'_>,
+    precomputed: Option<(LayoutUnit, LayoutUnit, LayoutUnit)>,
     env: EnvRevision,
     leaf_memos: &mut Pages<LeafMemo>,
     depth: u8,
 ) -> Option<LayoutUnit> {
-    let info = tree.node_info(node);
     let s = info.style;
     let ratio_neutral = s.aspect_ratio.is_none()
         || (s.size[1] == LengthValue::Auto
@@ -233,38 +232,38 @@ pub(super) fn upper_min_content_inline(
         return None;
     }
     let calc = tree.calc_table();
-    let pad = if all_zero_edges(&s.padding) {
-        [LayoutUnit::ZERO; 4]
+    let (edges, min_b, max_b) = if let Some(bounds) = precomputed {
+        bounds
     } else {
-        resolve_nonneg_edges(&s.padding, None, calc).ok()?
+        let pad = if all_zero_edges(&s.padding) {
+            [LayoutUnit::ZERO; 4]
+        } else {
+            resolve_nonneg_edges(&s.padding, None, calc).ok()?
+        };
+        let border = s.padding_edge_inset();
+        let edges = pad[3] + pad[1] + border.left + border.right;
+        let min_b = if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
+            resolve_length(s.min_size[0], None, calc)
+                .ok()?
+                .map_or(edges, |v| s.specified_border_size(v, 0, edges))
+        } else {
+            edges
+        };
+        let max_b = if s.max_size[0] != LengthValue::Auto {
+            resolve_length(s.max_size[0], None, calc)
+                .ok()?
+                .map_or(LayoutUnit::MAX, |v| s.specified_border_size(v, 0, edges))
+                .max(min_b)
+        } else {
+            LayoutUnit::MAX
+        };
+        if s.size[0] != LengthValue::Auto {
+            if let Some(v) = resolve_length(s.size[0], None, calc).ok()? {
+                return Some(s.specified_border_size(v, 0, edges).min(max_b).max(min_b));
+            }
+        }
+        (edges, min_b, max_b)
     };
-    let border = s.padding_edge_inset();
-    let edges = pad[3] + pad[1] + border.left + border.right;
-    let min_b = if s.min_size[0] != LengthValue::Auto && !s.min_size[0].is_zero_px() {
-        resolve_length(s.min_size[0], None, calc)
-            .ok()?
-            .map_or(edges, |v| s.specified_border_size(v, 0, edges))
-    } else {
-        edges
-    };
-    let max_b = if s.max_size[0] != LengthValue::Auto {
-        resolve_length(s.max_size[0], None, calc)
-            .ok()?
-            .map_or(LayoutUnit::MAX, |v| s.specified_border_size(v, 0, edges))
-            .max(min_b)
-    } else {
-        LayoutUnit::MAX
-    };
-    let spec_b = if s.size[0] != LengthValue::Auto {
-        resolve_length(s.size[0], None, calc)
-            .ok()?
-            .map(|v| s.specified_border_size(v, 0, edges))
-    } else {
-        None
-    };
-    if let Some(sb) = spec_b {
-        return Some(sb.min(max_b).max(min_b));
-    }
     let kids = info.children;
     if kids.is_empty() {
         if info.has_leaf {
@@ -287,7 +286,7 @@ pub(super) fn upper_min_content_inline(
     let is_nowrap_row = s.display == Display::Flex
         && s.flex_direction == FlexDirection::Row
         && s.flex_wrap == FlexWrap::Nowrap;
-    let gap = if is_nowrap_row {
+    let gap = if is_nowrap_row && !s.gap[0].is_zero_px() {
         resolve_length(s.gap[0], None, calc)
             .ok()?
             .unwrap_or(LayoutUnit::ZERO)
@@ -298,11 +297,12 @@ pub(super) fn upper_min_content_inline(
     let mut acc = 0i64;
     let mut count = 0usize;
     for &ch in kids {
-        let cs = tree.style(ch);
+        let cinfo = tree.node_info(ch);
+        let cs = cinfo.style;
         if cs.display == Display::None || cs.position == Position::Absolute {
             continue;
         }
-        let mut cw = upper_min_content_inline(tree, ch, env, leaf_memos, depth - 1)?;
+        let mut cw = upper_min_content_inline(tree, ch, &cinfo, None, env, leaf_memos, depth - 1)?;
         if is_nowrap_row && cs.flex_basis != LengthValue::Auto {
             if let Some(fb) = resolve_length(cs.flex_basis, None, calc).ok()? {
                 let cedges = box_edges(cs, None, calc).ok()?[0];
@@ -521,7 +521,16 @@ pub(super) fn item_min_inline_upper(
     } else if !content_minimum {
         edges
     } else {
-        let mc = upper_min_content_inline(tree, node, env, leaf_memos, MAX_MIN_PROBE_DEPTH)?;
+        let bounds = Some((edges, min_bound, max_bound));
+        let mc = upper_min_content_inline(
+            tree,
+            node,
+            cinfo,
+            bounds,
+            env,
+            leaf_memos,
+            MAX_MIN_PROBE_DEPTH,
+        )?;
         mc.max(min_bound).min(max_bound)
     };
     Some(i64::from(minimum.raw()) + margins)

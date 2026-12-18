@@ -559,10 +559,10 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
     assert!(row("``")? == before);
     assert!(store.redo()?);
     assert!(row("```")? == code);
-    Ok(())
+    long_markdown(window, note, &text)
 }
 
-fn run(source: &str, trial: Trial<'_>) -> Result<()> {
+pub(super) fn run(source: &str, trial: Trial<'_>) -> Result<()> {
     let _desktop = isolated::enter()?;
     let plan = contract::compile(source).unwrap();
     let plan = FormPlan::decode(&plan.encode()).unwrap();

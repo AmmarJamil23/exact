@@ -10,6 +10,9 @@ use crate::lists::index::Window;
 use crate::vocab::no_std_prelude::*;
 
 const APPKIT_OPENING_RESERVE: f64 = 0.125;
+// Two 600 point clip movements can arrive before the first reply (LLP 1270.005).
+const APPKIT_OPENING_TRAVEL: f64 = 1200.;
+const APPKIT_OPENING_ROWS: usize = 24;
 const JUMP_THRESHOLD: f64 = 0.45;
 
 #[derive(Clone, Copy)]
@@ -155,6 +158,92 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Returns the total logical row count of a virtualized list (`LLP 1215.004`).
     pub fn list_total_count(&self, id: SlotId) -> Option<usize> {
         self.list(id).map(List::len)
+    }
+
+    /// Return sources from a direct item field on the same unconditional image
+    /// declaration. Reading the records runs no row body and mounts no nodes.
+    pub fn next_image_sources(
+        &self,
+        id: SlotId,
+        image: SlotId,
+        forward: bool,
+    ) -> Option<Vec<&str>> {
+        use crate::vocab::{NodeType, PropId, StyleId};
+        use exact_plan::{BindingKind, Opcode};
+        let list = self.list(id)?;
+        let p = &self.plan;
+        let node = p.nodes.get(self.core().declaration(image)? as usize)?;
+        let arm = node.arm?;
+        if node.node_type != NodeType::Image as u8
+            || p.arm(arm).region.0 != list.site.region
+            || !list.mounts.live.contains_key(&image)
+            || !node.handlers.is_empty()
+        {
+            return None;
+        }
+        for parent in core::iter::successors(Some(node), |n| n.parent.map(|i| p.node(i))) {
+            if parent.arm != Some(arm)
+                || parent.bindings.iter().any(|b| {
+                    let binding = p.binding(b);
+                    binding.kind == BindingKind::Style
+                        && binding.id == StyleId::Display as u16
+                        && !crate::direct(p.code(binding.expr), Opcode::Str).is_some_and(|key| {
+                            matches!(p.str(exact_plan::StrId(key)), "flex" | "block")
+                        })
+                })
+            {
+                return None;
+            }
+        }
+        let mut field = None;
+        for binding in node
+            .bindings
+            .iter()
+            .map(|i| p.binding(i))
+            .filter(|b| b.kind == BindingKind::Prop)
+        {
+            if binding.id == PropId::Loading as u16 {
+                return None;
+            }
+            if binding.id == PropId::ImageSource as u16 {
+                let [first, 0, 0, get, lo, hi, end] = *p.code(binding.expr) else {
+                    return None;
+                };
+                if first != Opcode::LoadItem as u8
+                    || get != Opcode::Field as u8
+                    || end != Opcode::Return as u8
+                    || field.is_some()
+                {
+                    return None;
+                }
+                field = Some(u16::from_le_bytes([lo, hi]) as usize);
+            }
+        }
+        let field = field?;
+        let mut rows = list.mounted_row_indices();
+        let edge = if forward {
+            rows.next_back()
+        } else {
+            rows.next()
+        };
+        Some(
+            (1..=4)
+                .filter_map(|n| {
+                    let i = if forward {
+                        edge?.checked_add(n)?
+                    } else {
+                        edge?.checked_sub(n)?
+                    };
+                    let Value::Record(record) = &list.get_row(i)?.item else {
+                        return None;
+                    };
+                    let source = record.get(field)?.as_str()?;
+                    (source.len() <= 4096
+                        && (source.starts_with("https://") || source.starts_with("http://")))
+                    .then_some(source)
+                })
+                .collect(),
+        )
     }
 
     pub fn list_placement(&self, id: SlotId) -> Option<crate::ListPlacement> {
@@ -438,7 +527,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // if every live wrapper still matches its indexed extent. The next
             // report must measure normally and record the current readers.
             let reader = self.core.reader();
-            for m in &list.mounted {
+            for m in list.mounted.iter() {
                 if let Child::Row(i) = m.child {
                     let height = reader.get(m.slot?)?.frame()[3];
                     if f64::from(height) != index.height(i)? {
@@ -608,6 +697,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 index.set_trailing(trailing);
             }
             let previous_leading = index.leading();
+            if old.port != Some((height, width, body))
+                || previous_leading != leading
+                || index.trailing() != trailing
+                || !shift_at_edges
+                || is_teleport
+            {
+                next.opening_reserve = None;
+            }
             let anchor = index.capture_anchor(
                 offset - previous_leading,
                 old.port.map_or(height, |s| s.0),
@@ -630,7 +727,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let size = f64::from(reader.get(slot).expect("live wrapper").frame()[3]);
                     let token = index.measurement_token_at(i).expect("mounted position");
                     index.set_measured_height_at(i, token, size)?;
-                    next.measured_reads.record(i, &m.reads);
+                    next.measured_reads.record(i, &m.facts.reads);
                     let key = &old.row(i).identity;
                     let mut zeroes = zeroes.borrow_mut();
                     if size == 0. && !zeroes.contains(key) {
@@ -658,6 +755,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 if old.port.is_none() && next.options.estimate <= height * APPKIT_OPENING_RESERVE {
                     if let Some(side) = next.opening_side(&index, height) {
                         next.lead_mult[side] += APPKIT_OPENING_RESERVE;
+                        if self.handler(id, EventKind::Scroll).is_some() {
+                            next.opening_reserve = Some(side as u8);
+                        }
                     }
                 } else if old.port == next.port
                     && step.abs() >= 1.
@@ -667,6 +767,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let reports = self.handler(id, EventKind::Scroll).is_some();
                     next.appkit_scroll_lead(&index, old, step, reports);
                 }
+            }
+            if next.opening_extension(&index, height).is_none() {
+                next.opening_reserve = None;
             }
             next.remeasure = false;
             Ok(())
@@ -702,17 +805,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut image = Image::<DATA>::new(state, &changes);
         let baked = self.styles.as_ref().and_then(|s| s.values());
         let windows = region.windows();
-        // Measuring the new wrappers often confirms the entire window. No
-        // keys, panel facts or subscriptions change when the same rows and
-        // spacers stand. The core turn still owns refusal and rollback.
-        let confirmed = cfg!(any(exact_host_appkit, target_os = "windows"))
-            && step == 0.
-            && old.port == next.port
-            && !next.measured_reads.reset
-            && next.measured_reads.toggled.is_empty()
-            && next
-                .children()
-                .is_ok_and(|children| children.into_iter().eq(old.mounted.iter().map(|m| m.child)));
         let handles_start = report && handles_start;
         let handles_end = report && handles_end;
         let mut diagnostic = None;
@@ -723,21 +815,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     let mut outer = None;
                     let writes = LocalWrites::new();
                     let changed = BTreeSet::new();
-                    let (change, feedback) = if confirmed {
-                        let feedback = next.feedback(height, before, handles_start, handles_end)?;
-                        let patch = Patch {
+                    // A scroll cannot reorder keys. Even after a move, the same
+                    // rows and spacers can stay if subscriptions still match.
+                    let (window, overscan) = next.window_children()?;
+                    let confirmed = old.port == next.port
+                        && !next.measured_reads.reset
+                        && next.measured_reads.toggled.is_empty()
+                        && window
+                            .iter()
+                            .copied()
+                            .eq(old.mounted.iter().map(|m| m.child));
+                    let mut change = if confirmed {
+                        FeedbackChange::Window(Patch {
                             index_turn: Some(armed),
                             #[cfg(test)]
                             rendered: 0,
                             list: next,
                             live: live.clone(),
-                        };
-                        (FeedbackChange::Window(patch), feedback)
+                        })
                     } else if let Some(windows) = windows {
                         let kept = region.rows.as_ref().map(|(_, kept)| kept.as_ref());
                         let mut sites = windows.sites(program, &changed, &writes, kept);
-                        sites.scroll(id, next, armed, &self.plan, &mut image)?;
-                        let (mut change, _) = region.finish_windows::<DATA, SELECT>(
+                        sites.scroll(id, next, window, armed, &self.plan, &mut image)?;
+                        let (change, _) = region.finish_windows::<DATA, SELECT>(
                             &self.plan,
                             program,
                             &mut image,
@@ -747,28 +847,24 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             &mut outer,
                             false,
                         )?;
-                        let feedback = change.edited_list(id).feedback(
-                            height,
-                            before,
-                            handles_start,
-                            handles_end,
-                        )?;
-                        (FeedbackChange::Windows(change, outer), feedback)
+                        FeedbackChange::Windows(change, outer)
                     } else {
                         let realized = within(&next.site.frames, &mut image, |scope| {
                             next.realize(
-                                old, &program, &self.plan, scope, &changed, live, &writes, false,
-                                MAX_STRING,
+                                window, old, &program, &self.plan, scope, &changed, live, &writes,
+                                false, MAX_STRING,
                             )
                         })?;
                         let mut patch = next.place(old, &program, turn, id, live, realized)?;
                         patch.index_turn = Some(armed);
-                        let feedback =
-                            patch
-                                .list
-                                .feedback(height, before, handles_start, handles_end)?;
-                        (FeedbackChange::Window(patch), feedback)
+                        FeedbackChange::Window(patch)
                     };
+                    let list = match &mut change {
+                        FeedbackChange::Window(patch) => &mut patch.list,
+                        FeedbackChange::Windows(changes, _) => changes.edited_list(id),
+                    };
+                    let feedback =
+                        list.feedback(height, before, overscan, handles_start, handles_end)?;
                     let mut journal = core::mem::take(&mut image.journal);
                     if let Some(columns) = state.columns::<SELECT>() {
                         (columns.store.lines)(turn, &mut journal);
@@ -865,6 +961,19 @@ impl List {
                     }
                 }
             }
+            if let Some((side, reach)) = self.opening_extension(index, height) {
+                let count = |w: &Window| w.segments.iter().map(|r| r.len()).sum::<usize>();
+                let limit = count(&window(lead)?) + APPKIT_OPENING_ROWS;
+                let mut extended = lead;
+                extended[side] = reach;
+                let wider = window(extended)?;
+                let rows = count(&wider);
+                if rows > limit {
+                    let skip = if side == 0 { rows - limit } else { 0 };
+                    return Ok(Self::trim_window(wider, skip, limit));
+                }
+                return Ok(wider);
+            }
             return window(lead);
         };
         let compact = [height * 0.25, height * 0.35];
@@ -924,7 +1033,7 @@ impl List {
                     } else {
                         full.segments.iter().map(|r| r.len()).sum::<usize>() - take
                     };
-                    return Ok(Self::trim_jump(full, skip, take));
+                    return Ok(Self::trim_window(full, skip, take));
                 }
             }
             if needed <= slots {
@@ -949,12 +1058,12 @@ impl List {
                 .sum::<usize>();
             let spare = slots - required;
             let skip = ((needed - slots) / 2).clamp(above.saturating_sub(spare), above);
-            return Ok(Self::trim_jump(wider, skip, slots));
+            return Ok(Self::trim_window(wider, skip, slots));
         }
         window(shifted(compact))
     }
 
-    fn trim_jump(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
+    fn trim_window(mut wider: Window, mut skip: usize, mut take: usize) -> Window {
         wider.segments.retain_mut(|r| {
             let cut = skip.min(r.len());
             skip -= cut;
@@ -972,6 +1081,19 @@ impl List {
             Child::Row(i) => Some(i),
             Child::Space(..) => None,
         })
+    }
+
+    // A wider opening is not evidence of a fling. Only extend the normal
+    // window by the unspent distance from the original edge.
+    fn opening_extension(&self, index: &SizeIndex, height: f64) -> Option<(usize, f64)> {
+        let side = usize::from(self.opening_reserve?);
+        let travelled = if side == 1 {
+            self.offset
+        } else {
+            index.total_height() - height - self.offset
+        };
+        let reach = (2. * height).min(APPKIT_OPENING_TRAVEL) - travelled.max(0.);
+        (reach > height * self.lead_mult[side]).then_some((side, reach))
     }
 
     // Row coordinates can run into either padding band at a resting clip edge.
@@ -1128,27 +1250,31 @@ impl List {
         &mut self,
         height: f64,
         before: (f64, f64),
+        overscan: Range<usize>,
         handles_start: bool,
         handles_end: bool,
     ) -> Result<WindowFeedback, CoreFault> {
         let index = self.index.borrow();
-        let window = self
-            .row_window(&index, height)
-            .map_err(|_| CoreFault::InvalidPlan)?;
-        let measured = window.overscan.is_empty() || index.range_measured(window.overscan);
-        let range = index
-            .window_led(
-                self.offset,
-                height,
-                self.options.margin.resolve(height),
-                [None, None],
-            )
-            .map_err(|_| CoreFault::InvalidPlan)?;
-        let within_start = index.len() > 0 && range.segments.iter().any(|r| r.contains(&0));
-        let within_end = index
-            .len()
-            .checked_sub(1)
-            .is_some_and(|i| range.segments.iter().any(|r| r.contains(&i)));
+        let measured = overscan.is_empty() || index.range_measured(overscan);
+        // Preparation can rearm a consumed edge even when it cannot fire one.
+        let (within_start, within_end) =
+            if handles_start || handles_end || !self.start_armed || !self.edge_armed {
+                let range = index
+                    .window_led(
+                        self.offset,
+                        height,
+                        self.options.margin.resolve(height),
+                        [None, None],
+                    )
+                    .map_err(|_| CoreFault::InvalidPlan)?;
+                let includes = |i| range.segments.iter().any(|r| r.contains(&i));
+                (
+                    includes(0),
+                    index.len().checked_sub(1).is_some_and(includes),
+                )
+            } else {
+                (false, false)
+            };
         if measured && !within_start {
             self.start_armed = true;
         }

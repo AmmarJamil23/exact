@@ -543,6 +543,7 @@ where
                     EventKind::Keyboardgeometrychange,
                 )
             }
+            Event::Field { node, action } => (*node, crate::input::field_kind(action)),
             Event::ContextMenu { node } => (*node, EventKind::Contextmenu),
             Event::Press { node } => (*node, EventKind::Press),
             Event::Text { node, .. } => (*node, EventKind::Input),

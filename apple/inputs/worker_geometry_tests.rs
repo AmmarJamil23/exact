@@ -13,6 +13,7 @@ fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
         let target = Target::new(first.header.revision, node.node, node.generation);
         let identity = *exact_worker_shown_identity(raw);
         let session = &mut *raw.cast::<WorkerSession>();
+        session.worker.as_ref().unwrap().turns(0).unwrap();
         // Stall the worker in the wake that follows this resize, so input accumulates.
         let hold = wake.count.lock().unwrap();
         let viewport = Viewport {
@@ -21,6 +22,7 @@ fn a_full_queue_defers_geometry_observations_but_refuses_other_input() {
             font: 16.,
         };
         session.worker.as_ref().unwrap().resize(viewport).unwrap();
+        session.take_waiting_ms(5000).expect("resize publication");
         let observe = |kind| Event::Native {
             target,
             kind,

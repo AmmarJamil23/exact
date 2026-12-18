@@ -359,6 +359,7 @@ fn solve_simple_flex(
         ($n:expr) => {
             solve_simple_flex_buf::<$n>(
                 node,
+                &info,
                 space,
                 key,
                 provisional,
@@ -380,6 +381,7 @@ fn solve_simple_flex(
             let mut ids = vec![None; visible_kids];
             solve_simple_flex_items(
                 node,
+                &info,
                 space,
                 key,
                 provisional,
@@ -403,6 +405,7 @@ fn solve_simple_flex(
 #[allow(clippy::too_many_arguments)]
 fn solve_simple_flex_buf<const N: usize>(
     node: NodeKey,
+    info: &NodeInfo<'_>,
     space: &ConstraintSpace,
     key: Option<(SpaceId, Epoch)>,
     provisional: Option<EstimateRevision>,
@@ -416,6 +419,7 @@ fn solve_simple_flex_buf<const N: usize>(
     let mut ids = [None; N];
     solve_simple_flex_items(
         node,
+        info,
         space,
         key,
         provisional,
@@ -433,6 +437,7 @@ fn solve_simple_flex_buf<const N: usize>(
 #[allow(clippy::too_many_arguments)]
 fn solve_simple_flex_items(
     node: NodeKey,
+    info: &NodeInfo<'_>,
     space: &ConstraintSpace,
     key: Option<(SpaceId, Epoch)>,
     provisional: Option<EstimateRevision>,
@@ -445,7 +450,6 @@ fn solve_simple_flex_items(
     ids: &mut [Option<FragmentId>],
 ) -> Option<FragmentId> {
     let tree = ctx.tree;
-    let info = tree.node_info(node);
     let s = info.style;
     let kids = info.children;
     let calc = tree.calc_table();
@@ -576,6 +580,9 @@ fn solve_simple_flex_items(
         it.set_is_leaf(leaf_src.is_some());
         it.set_is_container(has_kids);
         it.set_has_ratio(pref_ratio.is_some());
+        it.set_has_rel_inset(
+            cs.position == Position::Relative && cs.inset != [LengthValue::Auto; 4],
+        );
         it.grow = cs.flex_grow;
         it.shrink = cs.flex_shrink;
 
@@ -594,6 +601,10 @@ fn solve_simple_flex_items(
         let cross_known = size[b]
             .or_else(|| offer.filter(|_| stretch && single_line && c_definite[b]))
             .map(|v| it.clamp(b, v));
+        // A wrapped column fits an auto-width item before stretching the line.
+        if a == 1 && !single_line && cross_known.is_none() {
+            return None;
+        }
         it.cross_known = OptU::from_opt(cross_known);
         let mut opt_base = explicit.or_else(|| {
             (cs.flex_basis == LengthValue::Auto)
@@ -688,13 +699,20 @@ fn solve_simple_flex_items(
             } else {
                 if cs.flex_grow > 0.
                     || (c_definite[a] && (cdeps.percentage[a] != 0 || cdeps.calc[a] != 0))
+                    || (a == 1 && (!single_line || size[0].is_some()))
                     || cs.size[a] != LengthValue::Auto
                     || !(cs.min_size[a] == LengthValue::Auto || cs.min_size[a].is_zero_px())
                     || cs.max_size[a] != LengthValue::Auto
                 {
                     return None;
                 }
-                if stretch && !c_definite[b] && (cdeps.percentage[b] != 0 || cdeps.calc[b] != 0) {
+                if stretch
+                    && !(single_line && c_definite[b])
+                    && ((cdeps.percentage[b] != 0 || cdeps.calc[b] != 0)
+                        || (a == 0
+                            && cs.display == Display::Block
+                            && !crate::item::natural_height_item(tree, ctx.arena, ch, cs)))
+                {
                     return None;
                 }
                 let mut probe_space = ConstraintSpace {
@@ -708,8 +726,8 @@ fn solve_simple_flex_items(
                     probe_space.fixed[b] = Some((cb, Definite(true)));
                     probe_space.available[b] = Available::Definite(cb);
                 } else if let Some(v) = offer {
-                    // A block fills this offer. Fitting it requires an intrinsic width.
-                    if b == 0 && !stretch && cs.display == Display::Block {
+                    // A non-stretched column item needs its fitted width before layout.
+                    if b == 0 && !stretch {
                         return None;
                     }
                     probe_space.ignore_own_size[b] = b == 0;
@@ -946,17 +964,7 @@ fn solve_simple_flex_items(
                     if b == 0 && !it.cross_known.is_some() {
                         return None;
                     }
-                    let child_space = child_layout_space(
-                        space.env,
-                        item_basis,
-                        c_inner,
-                        c_definite,
-                        a,
-                        b,
-                        it,
-                        main_border,
-                        None,
-                    );
+                    let child_space = child_layout_space(space.env, m, it, true, None);
                     let child_id = resolve_flex_child_container(
                         it,
                         idx,
@@ -1077,25 +1085,17 @@ fn solve_simple_flex_items(
                 b,
                 unit(i64::from(final_line_cross.raw()) - it.margin_sum(b)),
             );
-            let cdeps = tree.deps(it.node);
-            let became_definite = !it.cross_known.is_some()
-                && (cdeps.percentage[b] != 0 || cdeps.calc[b] != 0)
-                && reads_incoming_percent(tree, it.node, b, 8);
+            let became_definite = if !it.cross_known.is_some() {
+                let cdeps = tree.deps(it.node);
+                (cdeps.percentage[b] != 0 || cdeps.calc[b] != 0)
+                    && reads_incoming_percent(tree, it.node, b, 8)
+            } else {
+                false
+            };
             if final_cross == it.prebuilt_size[b] && !became_definite {
                 continue;
             }
-            let main_border = it.target + it.edges[a];
-            let child_space = child_layout_space(
-                space.env,
-                item_basis,
-                c_inner,
-                c_definite,
-                a,
-                b,
-                it,
-                main_border,
-                Some(final_cross),
-            );
+            let child_space = child_layout_space(space.env, m, it, true, Some(final_cross));
             let child_id = resolve_flex_child_container(
                 it,
                 idx,
@@ -1215,10 +1215,8 @@ fn solve_simple_flex_items(
                 x: origin[0] + unit(px),
                 y: origin[1] + unit(py),
             };
-            let cs_rel = tree.style(it.node);
-            let offset = if cs_rel.position == Position::Relative
-                && cs_rel.inset != [LengthValue::Auto; 4]
-            {
+            let offset = if it.has_rel_inset() {
+                let cs_rel = tree.style(it.node);
                 let shift = relative_offset(
                     cs_rel.inset,
                     [Some(inner[0]), c_definite[1].then_some(inner[1])],
@@ -1253,20 +1251,15 @@ fn solve_simple_flex_items(
                     } else {
                         it.baseline
                     };
-                let unchanged_ratio = it.has_ratio()
-                    && a == 0
-                    && (!single_line || c_inner[b].is_none())
-                    && final_cross == it.cross_used;
-                let child_space = child_layout_space(
-                    space.env,
-                    item_basis,
-                    c_inner,
-                    c_definite,
-                    a,
-                    b,
+                let cinfo = tree.node_info(it.node);
+                let child_space = support::leaf_layout_space(
+                    ctx,
+                    space,
+                    m,
+                    single_line,
                     it,
-                    main_border,
-                    (it.stretch() && !unchanged_ratio).then_some(final_cross),
+                    cinfo.style,
+                    final_cross,
                 );
                 let ratio_definite_h = a == 0
                     && it.has_ratio()
@@ -1297,10 +1290,10 @@ fn solve_simple_flex_items(
                             pf,
                             idx,
                             it.node,
-                            tree.epoch(it.node),
+                            cinfo.epoch,
                             &child_space,
-                            tree.deps(it.node),
-                            tree.hints(it.node),
+                            cinfo.deps,
+                            cinfo.hints,
                         )
                     })
                 };
@@ -1317,9 +1310,9 @@ fn solve_simple_flex_items(
                     };
                     ctx.arena.insert_leaf_in_space(
                         &child_space,
-                        tree.deps(it.node),
-                        tree.hints(it.node),
-                        tree.epoch(it.node),
+                        cinfo.deps,
+                        cinfo.hints,
+                        cinfo.epoch,
                         it.node,
                         LayoutSize {
                             width: w,
@@ -1373,7 +1366,7 @@ fn solve_simple_flex_items(
             if let Some(port) = scroll_port {
                 bounds.include_in_flow(child_overflow, offset, port, [false, false]);
                 bounds.include_flow(
-                    offset,
+                    flow_offset,
                     LayoutSize {
                         width: w,
                         height: h,

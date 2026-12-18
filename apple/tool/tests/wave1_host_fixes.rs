@@ -939,7 +939,7 @@ extension SessionView: UINavigationControllerDelegate {
   func controlFace(_ id: UInt32) {}
   func refreshAppearance() {}
   func refreshImages() {}
-  func layoutEntries() {}
+  func layoutEntries(containersOnly: Bool = false) {}
   func rootAccessibility(_ content: () -> [Any]) -> [Any] { content() }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
@@ -1332,7 +1332,7 @@ const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
         // UIKit shows the selected slot while the stack is still in the previous one.
         "selects-empty-slot",
         "    let entered = adoptOutletNav(",
-        "    selectTab(tbc: tbc, index: selectedTabIndex)\n    let entered = adoptOutletNav(",
+        "    selectTab(tbc: tbc, index: selectedTabIndex, animate: false)\n    let entered = adoptOutletNav(",
         "switch: UIKit selected a tab before its slot held the navigation controller",
     ),
     (
@@ -1399,6 +1399,9 @@ fn a_tab_switch_shows_its_stack_and_a_hidden_bar_stays_hidden() {
     }
 }
 
+#[path = "navigation/tab_stacks.rs"]
+mod tab_stacks;
+
 #[test]
 fn reorder_viewport_tracks_the_native_row_during_inset_changes() {
     let src = fs::read_to_string(repo_root().join("apple/swift/GestureBridge.swift")).unwrap();
@@ -1439,6 +1442,13 @@ fn outgoing_video_pauses_without_losing_its_frame() {
     let clip = include_bytes!("../../../host/macos/tests/mail/clip.mp4");
     let probe = include_str!("VideoRetirement.swift").replace("CLIP_BYTES", &format!("{clip:?}"));
     check_simulator_probe(&format!("{view}\n{probe}"), "video retirement passed");
+}
+
+#[test]
+fn a_count_update_preserves_a_swipe_and_each_requested_axis_moves_independently() {
+    let presenter = include_str!("../../swift/ScrollPosition.swift");
+    let probe = include_str!("ScrollPosition.swift");
+    check_simulator_probe(&format!("{presenter}\n{probe}"), "scroll positions passed");
 }
 
 fn check_gesture_probe(source: &str, probe: &str, success: &str) {

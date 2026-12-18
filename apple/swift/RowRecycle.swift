@@ -57,6 +57,7 @@ extension SessionView {
     resetRecycledScrollEdge(self, id, view)
     resetRecycledRefreshHook(self, id, view)
     resetRecycledMotion(self, id, view)
+    cancelFoldViewAnimations(self, view)
   }
   func poolRemovedView(_ id: UInt32, _ view: UIView) -> Bool {
     let vt = type(of: view)
@@ -76,6 +77,7 @@ extension SessionView {
   }
   func poolRemovedLayer(_ layer: CALayer) {
     resetPooledLayerMotion(self, layer)
+    cancelFoldPaintTree(self, layer)
     layer.removeFromSuperlayer()
     guard pool.layers.count < 128, canPoolLayer(layer) else { return }
     (layer.sublayers, layer.mask, layer.backgroundColor, layer.borderColor) = (nil, nil, nil, nil)
@@ -154,6 +156,7 @@ extension SessionView {
         keptView = view
       }
       let keptLayer = detachRecycledLayer(old)
+      if let keptLayer { cancelFoldPaintTree(self, keptLayer) }
       if keptView != nil || keptLayer != nil { detached.append((new, keptView, keptLayer)) }
     }
     return detached
@@ -239,7 +242,8 @@ private func resetPooledLayerScope<T>(_ layer: T) {}
 @inline(__always) private func paragraphOwner<T: UIView>(_: T, _: UInt32) -> Bool { false }
 
 @inline(__always) private func resetRecycledParagraph<T: UIView>(_: T, _: UIView) {}
-
 @inline(__always) private func resetViewMargins<T: UIView>(_: T, _: UIView) {}
 @MainActor @inline(__always)
 private func chromeOwnsReadoutView<T: UIView>(_: T, _: UInt32, _: UIView) -> Bool { false }
+@MainActor @inline(__always) private func cancelFoldViewAnimations<T: UIView>(_: T, _: UIView) {}
+@MainActor @inline(__always) private func cancelFoldPaintTree<T: UIView>(_: T, _: CALayer) {}

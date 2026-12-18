@@ -10,6 +10,80 @@ use std::fmt::Write;
 #[cfg(feature = "glass-trial")]
 mod glass;
 
+pub(super) struct DialogSlot {
+    root: gtk4::Overlay,
+    widgets: std::cell::OnceCell<DialogWidgets>,
+}
+
+pub(super) struct DialogWidgets {
+    pub card: gtk4::Frame,
+    pub content: gtk4::Overlay,
+    popup: Fixed,
+}
+
+impl DialogSlot {
+    pub(super) fn new(root: &gtk4::Overlay) -> Self {
+        Self {
+            root: root.clone(),
+            widgets: Default::default(),
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.widgets.get().is_some_and(|d| d.card.get_visible())
+    }
+
+    pub(super) fn popup(&self) -> &Fixed {
+        &self.widgets.get().expect("modal frame").popup
+    }
+
+    pub(super) fn display(&self, page: &ScrolledWindow, visible: bool) -> Option<&DialogWidgets> {
+        let dialog = if visible {
+            self.widgets.get_or_init(|| {
+                let popup = Fixed::new();
+                let content = dialog_content(&popup);
+                let card = gtk4::Frame::builder()
+                    .accessible_role(Ar::Dialog)
+                    .child(&content)
+                    .visible(false)
+                    .halign(gtk4::Align::Center)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                card.add_css_class("background");
+                self.root.add_overlay(&card);
+                // Menus and notices can already be above the page.
+                card.insert_after(&self.root, Some(page));
+                DialogWidgets {
+                    card,
+                    content,
+                    popup,
+                }
+            })
+        } else {
+            self.widgets.get()?
+        };
+        // A hidden parent must not prevent dismissal.
+        if dialog.card.get_visible() != visible {
+            dialog.card.set_visible(visible);
+            page.set_sensitive(!visible);
+            page.update_state(&[State::Hidden(visible)]);
+        }
+        visible.then_some(dialog)
+    }
+}
+
+// GtkFixed measures wrapped labels at their minimum width. The worker
+// already sized the dialog using the line breaks at the displayed width.
+pub(super) fn dialog_content(popup: &Fixed) -> gtk4::Overlay {
+    let content = gtk4::Overlay::new();
+    content.add_overlay(popup);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    content
+}
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -219,6 +293,8 @@ pub(super) struct Native {
     #[cfg(feature = "commands")]
     pub select: Option<forms::Select>,
     #[cfg(feature = "commands")]
+    picker: Option<forms::picker::Field>,
+    #[cfg(feature = "commands")]
     markdown: Option<markdown::Editor>,
     #[cfg(feature = "reader-trial")]
     reader: Option<reader::Mount>,
@@ -231,6 +307,8 @@ pub(super) struct Native {
     drawing: raster::Drawing,
     pub pose: Option<Rc<Cell<photo::Pose>>>,
     pub menu: Option<Box<layers::Command>>,
+    #[cfg(all(feature = "commands", feature = "origin"))]
+    pub link: Option<std::sync::Arc<origin::links::Link>>,
     handle: Option<Box<height::Mount>>,
     dataset: Option<String>,
     kind: Kind,
@@ -619,6 +697,7 @@ pub(super) fn replace_text(field: &TextView, source: &str) {
 
 struct FieldEdit {
     target: Target,
+    focus_serial: Cell<u64>,
     sent: Cell<u64>,
     marked: Cell<bool>,
     settling: Cell<bool>,
@@ -629,6 +708,7 @@ impl FieldEdit {
     fn new(target: Target) -> Rc<Self> {
         Rc::new(Self {
             target,
+            focus_serial: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
@@ -713,25 +793,35 @@ impl Editors {
 
     pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
         let editors = Rc::new(Self::default());
+        // The first Tab after a click can move focus on press and show
+        // the keyboard indicator only on release.
         let weak = Rc::downgrade(&editors);
-        window.connect_focus_widget_notify(move |window| {
+        let changed = move |window: &Window| {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
-            let next = editors.focused(window).map(|edit| edit.target);
+            let focused = editors.focused(window);
+            let next = focused.as_ref().map(|edit| edit.target);
+            if next.is_none() && window.gets_focus_visible() {
+                scroll::reveal_keyboard_focus(window);
+            }
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
             if let Some((target, n)) = editors.active.take() {
                 let _ = input.send(Action::Editor(target, n, false));
             }
-            if let Some(target) = next {
+            if let Some(field) = focused {
+                let target = field.target;
                 let n = editors.serial.get() + 1;
+                field.focus_serial.set(n);
                 editors.serial.set(n);
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
             }
-        });
+        };
+        window.connect_focus_widget_notify(changed.clone());
+        window.connect_focus_visible_notify(changed);
         editors
     }
 
@@ -754,6 +844,10 @@ impl Native {
     }
 
     pub fn reusable(&self, c: &Control) -> bool {
+        #[cfg(all(feature = "commands", feature = "origin"))]
+        if self.link != c.link {
+            return false;
+        }
         #[cfg(feature = "providers")]
         if let Some(child) = &self.child {
             return self.parent == c.parent
@@ -816,6 +910,11 @@ impl Native {
         #[cfg(feature = "reader-trial")]
         let reader = (c.kind == Kind::WebView).then(|| reader::Mount::new(tx.clone()));
         #[cfg(feature = "commands")]
+        let picker = c
+            .picker
+            .as_ref()
+            .map(|_| forms::picker::Field::new(target, tx.clone()));
+        #[cfg(feature = "commands")]
         let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
         #[cfg(feature = "providers")]
         let mut child = None;
@@ -842,6 +941,10 @@ impl Native {
                 let widget = mount.frame.clone().upcast();
                 child = Some(mount);
                 widget
+            }
+            #[cfg(feature = "commands")]
+            Kind::Date | Kind::Time | Kind::File => {
+                picker.as_ref().unwrap().button.clone().upcast()
             }
             #[cfg(feature = "commands")]
             Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
@@ -891,16 +994,16 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
-                let observe =
-                    edit.as_ref()
-                        .unwrap()
-                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
+                let editor = edit.as_ref().unwrap();
+                let observe = editor.observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
                 let should_advance = advance.clone();
+                let weak = Rc::downgrade(editor);
                 field.connect_activate(move |entry| {
-                    let _ = submit.send(Action::Submit(target));
+                    let Some(editor) = weak.upgrade() else { return };
+                    let _ = submit.send(Action::Submit(target, editor.focus_serial.get()));
                     if should_advance.get() {
                         if let Some(root) = entry.root().and_then(|r| r.downcast::<Window>().ok()) {
                             root.child_focus(gtk4::DirectionType::TabForward);
@@ -962,7 +1065,13 @@ impl Native {
                     selection_keys(&button);
                 }
                 let menu = c.menu.clone();
-                button.connect_clicked(move |_| {
+                #[cfg(all(feature = "commands", feature = "origin"))]
+                let link = c.link.clone();
+                button.connect_clicked(move |_button| {
+                    #[cfg(all(feature = "commands", feature = "origin"))]
+                    if let Some(link) = &link {
+                        return link.activate(_button, target, &tx);
+                    }
                     let action = match &menu {
                         Some(cmd) => Action::Menu(target, cmd.clone()),
                         None => Action::Press(target),
@@ -994,6 +1103,8 @@ impl Native {
             #[cfg(feature = "commands")]
             select,
             #[cfg(feature = "commands")]
+            picker,
+            #[cfg(feature = "commands")]
             markdown: None,
             handle: c
                 .handle
@@ -1016,6 +1127,8 @@ impl Native {
                 .cloned(),
             kind: c.kind,
             menu: c.menu.clone(),
+            #[cfg(all(feature = "commands", feature = "origin"))]
+            link: c.link.clone(),
             role: c.role,
             pressed_state: false,
             expanded_state: false,
@@ -1220,6 +1333,11 @@ impl Native {
             } else {
                 w.remove_css_class(class)
             }
+        }
+        #[cfg(feature = "commands")]
+        if let (Some(picker), Some(field)) = (&self.picker, &c.picker) {
+            picker.update(c, field);
+            return;
         }
         #[cfg(feature = "commands")]
         if let Some(form) = c.form.as_deref() {

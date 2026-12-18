@@ -134,32 +134,15 @@ pub const READS: &SourceLinks = &SourceLinks {
     schedule: false,
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
-    geometry: None,
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::SOURCES,
     sends: true,
     calls: true,
-    schedule: false,
+    ..*READS
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
-    geometry: None,
-    viewport: None,
-    terminal_surface: None,
-    host_facts: None,
-    page: false,
-    accounts: false,
-    members: false,
-    paginated: false,
     lower: exact_core_data::HTTP_SENDS,
     sends: true,
-    calls: false,
-    schedule: false,
+    ..*READS
 };
 pub const SOURCES: &SourceLinks = &SourceLinks {
     schedule: true,
@@ -201,8 +184,8 @@ pub struct ThemeLink {
 pub const THEME: ThemeLink = ThemeLink {
     batch: None,
     colour: theme::colour,
-    rows: theme::rows,
-    themed: theme::themed,
+    rows: theme::rows::<false>,
+    themed: theme::themed::<false>,
     contextual: false,
 };
 
@@ -343,8 +326,9 @@ pub(crate) const REGION_ROWS: u32 = UNREAD_ROWS | GUARD_CALLS | COMPONENTS | HID
 pub const REGIONS: regions::RegionLinks = regions::RegionLinks {
     tree: &regions::RegionTree {
         attach: exact_core::keyed::tree::attach,
-        reconcile: |turn, parent, rows, old, live, publish| {
-            exact_core::keyed::tree::reconcile(
+        reconcile: |turn, parent, rows, old, live, siblings, publish| {
+            exact_core::keyed::tree::reconcile_siblings(
+                siblings,
                 turn,
                 parent,
                 rows,

@@ -43,7 +43,7 @@ extension ChromeBarItemsMain {
       "one route styled the whole bar")
     // The destination has no parent when UIKit first reads the item.
     let pending = UIViewController()
-    session.projectChromeTitle(pending, 20, in: snap, on: bar)
+    let pendingChrome = session.projectChromeTitle(pending, 20, in: snap, on: bar)
     let pendingItem = pending.navigationItem
     check(pending.title == "Detail", "push began without its heading")
     check(
@@ -55,6 +55,22 @@ extension ChromeBarItemsMain {
     if #available(iOS 26, *) {
       check(pendingItem.subtitle == "Build\u{a0}7", "push began without its subtitle")
     }
+    let prePush = UIViewController()
+    let prePushSnap = Snapshot()
+    prePushSnap.kids[91] = [92]
+    prePushSnap.chromes[90] = ExactSceneChrome(
+      node: 90, bar: 1, mode: 1, large: 0, scroll: 0, header: 91)
+    prePushSnap.chromeItems[92] = ExactSceneChromeItem(
+      node: 92, route: 90, header: 91, ordinal: 0, flags: 1)
+    prePushSnap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 92] = "4:Save0:0:"
+    let prePushSession = SessionView(frame: .zero)
+    prePushSession.snapshot = prePushSnap
+    let preBar = prePushSession.projectChromeTitle(prePush, 90, in: prePushSnap, on: bar)
+    prePushSession.applyChromeBarItems(prePush, routeNode: 90, chrome: preBar, in: prePushSnap)
+    check(
+      prePush.navigationItem.rightBarButtonItems?.first?.title == "Save",
+      "push began without its bar items")
+    _ = pendingChrome
     let previous = item.standardAppearance
     session.applyNavigationChrome(changed: true, coverage: [])
     check(item.standardAppearance === previous, "an unchanged title rewrote its appearance")
