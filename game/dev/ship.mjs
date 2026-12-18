@@ -1,8 +1,9 @@
 // `game ship` (LLP 1183.009 O4), the one command of a game's directory that builds
 // deliveries. It is apart from the others so that their checks link no page build.
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cargoEnv } from './line.mjs';
+import { assertLock, cargoEnv, holds, readGame, Refusal, sourced } from './line.mjs';
+import { seedLock } from './new.mjs';
 import { deliveries, prove, run, test } from './tool.mjs';
 
 /** What a first stable record may read over `tier`: what the engine's records allow its starter
@@ -17,9 +18,14 @@ export async function stableAllowance(engine, tier) {
   return [];
 }
 
-/** `game ship`: `test`, `prove`, then the delivery pages on stable and on the pinned nightly,
- * held to their tier and to the game's records; a game's first delivery is its first record. */
+/** Test and prove before delivering either the Mac player or the two web builds. */
 export async function ship(game, checks = [], seams = {}) {
+  if (checks[0] === '--mac') {
+    if (process.platform !== 'darwin' || !game.own) {
+      throw new Refusal('the Mac delivery needs a standalone game on macOS', 'run ./game ship --mac in a game made with game new on a Mac');
+    }
+    return shipMac(game, seams);
+  }
   await test(game, [], seams);
   await prove(game, [], seams);
   const engine = realpathSync(game.engine), page = (await import(join(game.dir, 'page.mjs'))).default;
@@ -29,4 +35,157 @@ export async function ship(game, checks = [], seams = {}) {
   }
   if (!checks.length) console.log('ship: WebGPU unchecked. Run ./game ship --webgpu hardware or ./game ship --webgpu software to check both releases.');
   console.log(`ship: publish ${join(game.dir, page.dist ?? 'web/dist')}`);
+}
+
+/** The adapter name may contain Metal on either screen. Only the direct host writes this line. */
+export function macResult({ exitCode, stderr, stdout }, image) {
+  // A held sound consumer appends its sample digest to the state hash.
+  const draw = /^([0-9a-f]{16})(?:\nsound [0-9a-f]{16} [1-9]\d* frames at [1-9]\d* Hz)?$/.exec(stdout.trim());
+  if (exitCode !== 0 || !stderr.split('\n').includes('screen: direct Metal') || !draw || !image) {
+    throw new Refusal('the packaged game did not draw a verified Metal frame', 'check the host output and use exact_game_native::run with the same producers as the page');
+  }
+  return draw[1];
+}
+
+/** Freeze one source for both builds. Only the copy opts out of the host's fallback screen. */
+export async function macSnapshot(game, dir, testedDigest) {
+  const { captureSnapshot } = await import('./snapshot.mjs');
+  const { manifestPath, digest } = captureSnapshot(game, dir, { delivery: true });
+  if (testedDigest && digest !== testedDigest) {
+    throw new Refusal('the game changed during its tests or proof', 'write test outputs under target and run ship again');
+  }
+  const manifest = readGame(dir).manifest;
+  const native = manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
+    ?? manifest.dependencies?.['exact-game-native'];
+  if (!native?.path || native.features?.includes('wgpu')) {
+    throw new Refusal('the Mac player needs the starter’s exact-game-native path dependency', 'use the starter’s native dependency without explicit wgpu features');
+  }
+  native['default-features'] = false;
+  writeFileSync(manifestPath, Bun.TOML.stringify(manifest));
+  return readGame(dir);
+}
+
+export function macPackages(game, engine) {
+  const key = p => JSON.stringify([p.name, p.version, p.source]);
+  const pinned = new Set(game.map(key));
+  return game.concat(engine.filter(p => !pinned.has(key(p))));
+}
+
+export function macLock(game, dir, env) {
+  const lock = dir => Bun.TOML.parse(readFileSync(join(dir, 'Cargo.lock'), 'utf8'));
+  const checked = lock(game.dir), engine = lock(join(game.engine, 'game'));
+  const seed = { ...checked, package: macPackages(checked.package, engine.package) };
+  sourced(game, seedLock(dir, game.engine, env, Bun.TOML.stringify(seed)));
+  const resolved = lock(dir).package;
+  assertLock(resolved, seed.package);
+  assertLock(resolved, engine.package);
+  return seed.package;
+}
+
+export function writeMacBaker(game, file, pins) {
+  let name = 'exact-standalone-bake';
+  while (pins.some(p => p.name === name)) name += '-private';
+  const dependencies = { authored: { package: game.name, path: game.dir } };
+  for (const library of ['game/bake', 'game/core', 'game/web', 'gpu/bake', 'gpu/device', 'gpu/manifest']) {
+    dependencies['exact-' + library.replace('/', '-')] = { path: join(game.engine, library) };
+  }
+  writeFileSync(file, Bun.TOML.stringify({
+    workspace: {},
+    package: { name, version: '0.0.0', edition: '2021' },
+    bin: [{ name, path: join(game.engine, 'game/dev/metal.rs') }],
+    dependencies,
+    profile: { release: game.manifest.profile.release },
+  }));
+  return name;
+}
+
+export async function freezeMac(game, cwd, work) {
+  const engine = join(work, 'pin');
+  await run(['git', 'clone', '--quiet', '--no-checkout', realpathSync(game.engine), engine]);
+  await run(['git', '-C', engine, 'checkout', '--quiet', '--detach', game.line]);
+  return (await import('./snapshot.mjs')).captureSnapshot({ ...game, engine }, cwd, { delivery: true });
+}
+
+export async function shipMac(game, seams = {}) {
+  const { cargoArtifact } = await import('../scripts/artifact.mjs');
+  const { decodePng } = await import('./inspect.mjs');
+  const env = cargoEnv(game, [], seams.env);
+  const base = join(env.CARGO_TARGET_DIR, 'mac');
+  const cwd = join(base, 'source');
+  const name = game.name;
+  if (!/^[a-z][a-z0-9_-]*$/.test(name)) throw new Refusal('invalid package name for a Mac app', 'use a lowercase Cargo name');
+  mkdirSync(base, { recursive: true });
+  // Cargo reuses both build paths. Hold them until the signed copy has drawn its frame.
+  const work = join(base, 'building');
+  try { mkdirSync(work); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Refusal(`another Mac build holds ${work}`, 'retry after it finishes, or move that directory aside if the build was interrupted');
+  }
+  try {
+    const { digest } = await freezeMac(game, cwd, work);
+    const checked = readGame(cwd);
+    await test(checked, [], seams);
+    await prove(checked, [], seams);
+    const out = join(work, 'product');
+    const app = join(out, name + '.app'), contents = join(app, 'Contents');
+    const bin = join(contents, 'MacOS', name), shaders = join(contents, 'Resources', 'game.shaders');
+    const build = (file, name, env) => cargoArtifact(['build', '--release', '--locked', '--manifest-path', file, '--bin', name],
+      { name, kind: 'bin', executable: true }, { cwd, env, inherit: false });
+    mkdirSync(join(contents, 'MacOS'), { recursive: true });
+    mkdirSync(join(contents, 'Resources'));
+    const source = await macSnapshot(checked, join(work, 'source'), digest);
+    const pins = macLock(checked, source.dir, env);
+    const tools = join(work, 'baker');
+    mkdirSync(tools);
+    const manifest = join(tools, 'Cargo.toml');
+    const baker = writeMacBaker(source, manifest, pins);
+    macLock(checked, tools, env);
+    const bake = await build(manifest, baker, {
+      ...env, CARGO_TARGET_DIR: join(base, 'baker'),
+      CARGO_BUILD_BUILD_DIR: cargoEnv(checked).CARGO_TARGET_DIR,
+    });
+    await run([bake, shaders], { cwd, env });
+    const player = await build(source.file, name, {
+      ...cargoEnv(game, ['--cfg', 'exact_baked_shaders'], seams.env), CARGO_TARGET_DIR: join(base, 'player'),
+    });
+    copyFileSync(player, bin);
+    writeFileSync(join(contents, 'Info.plist'), `<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>${name}</string>
+<key>CFBundleName</key><string>${name}</string>
+<key>CFBundleIdentifier</key><string>game.exact.${name.replaceAll('_', '-')}</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>`);
+    await run(['/usr/bin/codesign', '--force', '--sign', '-', app], { cwd, env });
+    await run(['/usr/bin/codesign', '--verify', '--strict', app], { cwd, env });
+    const png = join(out, 'first.png');
+    // Opening the preview must not prime the player's archive or supply missing game files.
+    const preview = { HOME: env.HOME, PATH: '/usr/bin:/bin', EXACT_METAL_ARCHIVE_DIR: join(work, 'preview-cache') };
+    const child = Bun.spawn([bin, '--held', '--ticks', '2', '--size', '640x360', '--hash', '--screenshot', png],
+      { cwd: out, env: preview, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    process.stderr.write(stderr);
+    const image = existsSync(png) && decodePng(readFileSync(png));
+    const hash = macResult({ exitCode, stdout, stderr }, image.width === 640 && image.height === 360);
+    const zip = name + '-Mac.zip';
+    await run(['/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', '--noextattr', app, join(out, zip)], { cwd, env });
+    holds(checked);
+    const release = publishMac(game, out, base);
+    console.log(`ship: direct Metal, tick 2, hash ${hash}, preview ${join(release, 'first.png')}`);
+    console.log(`ship: signed locally without notarization\nship: publish ${join(release, zip)}`);
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
+    throw new Refusal(error.message, 'check the Metal toolchain and the starter game interface, then retry ./game ship --mac');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+export function publishMac(game, out, base) {
+  holds(game);
+  const release = join(mkdtempSync(join(base, 'delivery-')), 'Play');
+  renameSync(out, release);
+  return release;
 }

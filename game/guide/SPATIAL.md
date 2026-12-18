@@ -621,6 +621,12 @@ assert_eq!(unique([3, 5].into_iter()), None);
 
 Check the sole’s height above ground midway through a swing. Seeking each tick with `Playing::set_rate(0)` holds the previous animation pose until phase one even as the owner moves. Keep gameplay contact checks in the simulation.
 
+## Ship a Mac game
+
+From a standalone game on macOS, run `./game ship --mac`. It tests and proves the game, verifies the Metal shaders and renders the signed app at tick 2. The last lines give the preview and zip paths. Each success creates a new directory so a failed edit leaves the previous game playable. The app is signed for local testing without notarization.
+
+Keep the starter’s `TheGame`, `SEED`, default arguments and `exact_game_native::run` entry. Use the same producers on the page and in the player. The command packages compiled game data and the registered shaders. Games that load external files or change producers after startup need their own packaging. Check later scenes by playing the extracted app or using its held inputs.
+
 ## Check the delivered pixels
 
 A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in chapter 13. To check actual pixels as well, pass a normal held command to the native runner.

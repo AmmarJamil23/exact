@@ -361,15 +361,132 @@ describe('the launcher and the engine command', () => {
     return { code: child.exitCode, out: child.stdout.toString(), err: child.stderr.toString() };
   };
 
+  test('ship --mac selects the Mac delivery alone and still checks the engine pin', async () => {
+    const { game, engine } = fresh();
+    const calls = [], commands = { ship: (_, flags) => calls.push(flags) };
+    const ship = (...options) => main(['ship', ...options], { cwd: game, commands });
+    await ship('--mac');
+    for (const options of [['--mac', 'extra'], ['--mac', '--webgpu', 'hardware'], ['--webgpu', '--mac']]) {
+      await assert.rejects(ship(...options), /invalid ship options/);
+    }
+    appendFileSync(join(engine, 'game/GUIDE.md'), 'dirty input');
+    await assert.rejects(ship('--mac'), Refusal);
+    assert.deepEqual(calls, [['--mac']]);
+  });
+
+  test('a Mac delivery disables the fallback only in its private snapshot', async () => {
+    const { macSnapshot } = await import('../ship.mjs');
+    const { game, at } = fresh(), source = readGame(game);
+    const original = read(source.file), lock = read(game, 'Cargo.lock');
+    const dir = join(at, 'player');
+    const copy = await macSnapshot(source, dir);
+    const native = doc => doc.target['cfg(not(target_arch = "wasm32"))'].dependencies['exact-game-native'];
+    assert.equal(native(copy.manifest)['default-features'], false);
+    assert.equal(native(source.manifest)['default-features'], undefined);
+    assert.equal(read(copy.dir, 'src/main.rs'), read(game, 'src/main.rs'));
+    assert.equal(read(source.file), original);
+    assert.equal(read(game, 'Cargo.lock'), lock);
+    edit(source.file, 'exact-game-native =', 'something-else =');
+    await assert.rejects(macSnapshot(readGame(game), join(at, 'other')), /exact-game-native/);
+  });
+
+  test('the Mac baker takes a name absent from the game and dependency locks', async () => {
+    const { writeMacBaker } = await import('../ship.mjs');
+    const { game, at } = fresh();
+    const source = { ...readGame(game), name: 'exact-standalone-bake' };
+    const pins = [{ name: source.name }, { name: source.name + '-private' }];
+    const file = join(at, 'baker.toml');
+    const name = writeMacBaker(source, file, pins);
+    const manifest = Bun.TOML.parse(read(file));
+    assert.ok(!pins.some(pin => pin.name === manifest.package.name));
+    assert.equal(manifest.package.name, name);
+    assert.equal(manifest.bin[0].name, name);
+    assert.equal(manifest.dependencies.authored.package, source.name);
+  });
+
+  test('a Mac build keeps the game’s pins while adding packages only the baker needs', async () => {
+    const { macPackages } = await import('../ship.mjs');
+    const pinned = { name: 'art', version: '1.0.0', source: 'registry+local' };
+    const shared = { name: 'math', version: '2.0.1' };
+    const baker = { name: 'bake', version: '1.0.0' };
+    const game = [pinned, shared];
+    const newer = { ...shared, version: '3.0.0' };
+    const engine = [shared, newer, baker];
+    assert.deepEqual(macPackages(game, engine), [pinned, shared, newer, baker]);
+    assert.deepEqual(game, [pinned, shared]);
+    assert.deepEqual(engine, [shared, newer, baker]);
+  });
+
+  test('a Mac delivery refuses changes made in the tested copy', async () => {
+    const { captureSnapshot } = await import('../snapshot.mjs');
+    const { macSnapshot } = await import('../ship.mjs');
+    const { game, at } = fresh();
+    const source = join(at, 'source');
+    const { digest } = captureSnapshot(readGame(game), source);
+    writeFileSync(join(source, 'fixture.bin'), 'changed during test');
+    await assert.rejects(macSnapshot(readGame(source), join(at, 'player'), digest), /changed/);
+  });
+
+  test('a Mac delivery rechecks the engine at publication', async () => {
+    const { publishMac } = await import('../ship.mjs');
+    const { game, engine, at } = fresh();
+    const out = join(at, 'built');
+    mkdirSync(out);
+    appendFileSync(join(engine, 'game/GUIDE.md'), 'changed after proof');
+    assert.throws(() => publishMac(readGame(game), out, at), Refusal);
+    assert(existsSync(out));
+  });
+
+  test('the Mac build reads the private pin during an edit to the linked engine', async () => {
+    const { freezeMac } = await import('../ship.mjs');
+    const { game, engine, at } = fresh();
+    const checked = join(at, 'checked');
+    const guide = join('game', 'GUIDE.md'), before = read(engine, guide);
+    await freezeMac(readGame(game), checked, at);
+    appendFileSync(join(engine, guide), 'live edit');
+    assert.equal(read(checked, 'engine', guide), before);
+    assert.notEqual(read(engine, guide), before);
+  });
+
+  test('a second Mac delivery preserves the first builder’s source and output', async () => {
+    const { shipMac } = await import('../ship.mjs');
+    const game = readGame(fresh().game);
+    const base = join(cargoEnv(game).CARGO_TARGET_DIR, 'mac');
+    mkdirSync(join(base, 'building'), { recursive: true });
+    writeFileSync(join(base, 'building/source'), 'first');
+    writeFileSync(join(base, 'released'), 'original');
+    await assert.rejects(shipMac(game), /another Mac build/);
+    assert.equal(read(base, 'building/source'), 'first');
+    assert.equal(read(base, 'released'), 'original');
+    assert.deepEqual(readdirSync(base).sort(), ['building', 'released']);
+  });
+
+  test('a Mac delivery needs a direct screen, a state hash and a fresh rendered image', async () => {
+    const { macResult } = await import('../ship.mjs');
+    const ok = { exitCode: 0, stderr: 'screen: direct Metal\n', stdout: '0123456789abcdef\n' };
+    const check = (patch, image = true) => macResult({ ...ok, ...patch }, image);
+    assert.equal(check({}), '0123456789abcdef');
+    const audio = 'sound 97723fd147c986cf 1600 frames at 48000 Hz\n';
+    assert.equal(check({ stdout: ok.stdout + audio }), '0123456789abcdef');
+    for (const extra of ['unexpected', audio + audio, 'sound', audio.replace('16','-16'),
+      audio.replace('48000', '0'), audio.replace('9772', 'x772'), '0123456789abcdef\n']) {
+      assert.throws(() => check({ stdout: ok.stdout + extra }), Refusal);
+    }
+    for (const patch of [{ exitCode: 1 }, { stderr: 'adapter Apple (Metal)' }, { stderr: '' }, { stdout: 'no draw' }]) {
+      assert.throws(() => check(patch), Refusal);
+    }
+    assert.throws(() => check({}, false), Refusal);
+  });
+
   test('the launcher runs the engine\'s tool through the link, and a refusal is one line with its fix and exit 2', () => {
     const { engine, game } = fresh();
     const guide = launch(game, 'guide');
     assert.deepEqual([guide.code, guide.err, guide.out], [0, '', read(engine, 'game/GUIDE.md')]);
-    assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship [--webgpu hardware|software] | dev | guide | engine --at <path> | engine <commit>\n' });
+    assert.deepEqual(launch(game, 'play'), { code: 2, out: '', err: 'refused: game has no command "play"; fix: usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship [--mac | --webgpu hardware|software] | dev | guide | engine --at <path> | engine <commit>\n' });
     for (const flags of [['--webgpu'], ['--webgpu', 'typo'], ['--gpu', 'hardware'], ['--webgpu', 'hardware', '--record']]) {
       const run = launch(game, 'ship', ...flags);
       assert.equal(run.code, 2);
-      assert.equal(run.err, 'refused: invalid ship options; fix: ./game ship [--webgpu hardware|software]\n');
+      assert.equal(run.err, 'refused: invalid ship options; fix: ./game ship [--mac | --webgpu hardware|software]\n');
     }
     const dev = launch(game, 'dev', '--unknown-flag');
     assert.equal(dev.code, 2);

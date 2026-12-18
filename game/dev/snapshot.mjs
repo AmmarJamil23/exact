@@ -1,7 +1,9 @@
 // Fixed-path frozen-input snapshots and immutable generation artifact copies
 // (LLP 1183.008.007 U6, LLP 1183.009 O7/O11, LLP 1229 D4 Slice 2).
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -10,78 +12,60 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { ownManifest, seedLock } from './new.mjs';
 import { assertLock, checkCargo, readGame, sourced } from './line.mjs';
 
-const SKIP_DIRS = new Set(['target', 'dist', 'dist-kept', 'node_modules', '.git', 'engine']);
-const SKIP_FILES = new Set(['.DS_Store']);
+const SKIP_DIRS = new Set(['dist', 'dist-kept', 'web/dist', 'web/dist-kept', 'node_modules', '.git']);
 
-/** Recursively collects relative file paths and raw bytes from `root` in sorted order. */
-function collectTree(root, dir = root, out = new Map()) {
+/** The source and any stale files at the destination must use the same spelling. */
+function collectTree(root, mode, dir = root, out = new Map()) {
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   for (const entry of entries) {
     const full = join(dir, entry.name);
-    const rel = relative(root, full).split('\\').join('/');
-    if (entry.isSymbolicLink()) continue;
+    const rel = relative(root, full).split(sep).join('/');
+    const reserved = rel.toLowerCase();
+    if ((reserved === 'engine' || reserved === 'target') &&
+        (rel === reserved || lstatSync(join(root, reserved), { throwIfNoEntry: false })?.ino === lstatSync(full).ino)) continue;
+    if (mode !== 'existing' && entry.isDirectory() && SKIP_DIRS.has(rel)) continue;
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      collectTree(root, full, out);
+      if (mode === 'delivery') out.set(rel + '/', Buffer.alloc(0));
+      collectTree(root, mode, full, out);
+      if (mode === 'existing') out.set(rel, 'directory');
+    } else if (mode === 'existing') {
+      out.set(rel, entry.isSymbolicLink() ? 'link' : 'file');
     } else if (entry.isFile()) {
-      if (SKIP_FILES.has(entry.name)) continue;
-      out.set(rel, readFileSync(full));
+      if (entry.name !== '.DS_Store') out.set(rel, readFileSync(full));
+    } else if (mode === 'delivery') {
+      throw new Error(`cannot freeze ${rel} for delivery; fix: replace the link or special file with an ordinary file`);
     }
   }
   return out;
 }
 
-/** Recursively collects relative paths currently present in `snapshotDir` (excluding `engine`). */
-function existingFiles(root, dir = root, out = new Set()) {
-  if (!existsSync(dir)) return out;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    const rel = relative(root, full).split('\\').join('/');
-    if (rel === 'engine') continue;
-    if (entry.isSymbolicLink() || entry.isFile()) {
-      out.add(rel);
-    } else if (entry.isDirectory()) {
-      existingFiles(root, full, out);
-    }
-  }
-  return out;
-}
-
-/** Writes `bytes` to `file` only if content differs, preserving mtime for Cargo fingerprints. */
-function writeIfChanged(file, bytes) {
-  if (existsSync(file)) {
-    const current = readFileSync(file);
-    if (Buffer.compare(current, bytes) === 0) return false;
-  }
+/** Refresh Cargo’s mtime fingerprint when either bytes or executable bits change. */
+function writeIfChanged(file, bytes, execute) {
+  const current = lstatSync(file, { throwIfNoEntry: false });
+  const sameMode = execute === undefined || (current?.mode & 0o111) === execute;
+  if (current?.isFile() && sameMode && readFileSync(file).equals(bytes)) return false;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, bytes);
+  if (execute !== undefined) chmodSync(file, 0o644 | execute);
   return true;
 }
 
-/** Ensures `linkPath` is a symlink pointing to `target` without touching it when already equal. */
 function ensureSymlink(linkPath, target) {
-  const canonical = realpathSync(target);
-  try {
-    const st = lstatSync(linkPath);
-    if (st.isSymbolicLink() && resolve(dirname(linkPath), readlinkSync(linkPath)) === canonical) {
-      return;
-    }
-    rmSync(linkPath, { recursive: true, force: true });
-  } catch {
-    // Missing symlink; create fresh.
-  }
-  mkdirSync(dirname(linkPath), { recursive: true });
-  symlinkSync(canonical, linkPath);
+  const current = lstatSync(linkPath, { throwIfNoEntry: false });
+  if (current?.isSymbolicLink() && resolve(dirname(linkPath), readlinkSync(linkPath)) === target) return;
+  if (current) rmSync(linkPath, { recursive: true });
+  symlinkSync(target, linkPath);
 }
 
 /**
@@ -91,21 +75,17 @@ function ensureSymlink(linkPath, target) {
  * (`!game.own`) have their standalone `Cargo.toml`, `rust-toolchain.toml`, and `Cargo.lock`
  * prepared as for a new game so both forms share one locked build path.
  */
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
   mkdirSync(dstDir, { recursive: true });
 
-  const files = collectTree(srcDir);
+  const files = collectTree(srcDir, delivery ? 'delivery' : 'preview');
   const engineRoot = realpathSync(game.engine);
 
   if (!game.own) {
-    const commit =
-      engineCommit ??
-      Bun.spawnSync(['git', '-C', engineRoot, 'rev-parse', 'HEAD'], { stdout: 'pipe' })
-        .stdout.toString()
-        .trim();
+    const commit = engineCommit ?? execFileSync('git', ['-C', engineRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     const workspace = Bun.TOML.parse(readFileSync(join(engineRoot, 'game/Cargo.toml'), 'utf8'));
     const rawManifest = files.get('Cargo.toml')?.toString('utf8');
     if (!rawManifest) {
@@ -121,18 +101,27 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
 
   ensureSymlink(join(dstDir, 'engine'), engineRoot);
 
+  const hash = createHash('sha256');
+  const record = (path, data, mode) => hash.update(JSON.stringify([path, mode, data.length])).update(data);
   let filesChanged = 0;
   let filesDeleted = 0;
 
-  for (const [rel, bytes] of files) {
-    if (writeIfChanged(join(dstDir, rel), bytes)) filesChanged += 1;
-  }
-
-  for (const prev of existingFiles(dstDir)) {
-    if (!files.has(prev) && (game.own || prev !== 'Cargo.lock')) {
-      rmSync(join(dstDir, prev), { force: true });
+  // Remove the old spelling before writing on a case-insensitive volume.
+  for (const [prev, kind] of collectTree(dstDir, 'existing')) {
+    const path = join(dstDir, prev);
+    if (kind === 'directory') {
+      if (!readdirSync(path).length) rmdirSync(path);
+    } else if (kind === 'link' || (!files.has(prev) && (game.own || prev !== 'Cargo.lock'))) {
+      rmSync(path, { force: true });
       filesDeleted += 1;
     }
+  }
+
+  for (const [rel, bytes] of files) {
+    const execute = delivery && !rel.endsWith('/') ? lstatSync(join(srcDir, rel)).mode & 0o111 : undefined;
+    record(rel, bytes, execute);
+    if (rel.endsWith('/')) mkdirSync(join(dstDir, rel), { recursive: true });
+    else if (writeIfChanged(join(dstDir, rel), bytes, execute)) filesChanged += 1;
   }
 
   if (!game.own) {
@@ -148,22 +137,15 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     assertLock(Bun.TOML.parse(lock.toString()).package, Bun.TOML.parse(engineLock).package);
     // The member itself is the one engine package deliberately copied outside the checkout.
     sourced(frozen, packages.filter(p => p.manifest !== frozen.file));
-    files.set('Cargo.lock', lock);
+    record('Cargo.lock', lock);
     if (!before?.equals(lock)) filesChanged++;
   }
 
-  const hash = createHash('sha256');
-  for (const [rel, bytes] of files) {
-    hash.update(rel);
-    hash.update('\0');
-    hash.update(bytes);
-    hash.update('\0');
-  }
   return {
     snapshotDir: dstDir,
     manifestPath: join(dstDir, 'Cargo.toml'),
     digest: hash.digest('hex'),
-    fileCount: files.size,
+    fileCount: game.own ? files.size : files.size + 1,
     filesChanged,
     filesDeleted,
     snapshotMs: Math.round((performance.now() - t0) * 100) / 100,

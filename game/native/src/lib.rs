@@ -262,6 +262,7 @@ pub fn run<G: Game<Args: Send>>(mut options: Options<G>) -> ExitCode {
             ))),
         }
     }
+    eprintln!("screen: direct Metal");
     metal::run(options)
 }
 
