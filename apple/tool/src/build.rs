@@ -54,6 +54,7 @@ pub mod clipboard;
 pub mod delivery;
 pub(crate) mod haptics;
 mod motion;
+pub mod native_session;
 pub mod native_views;
 mod sdui;
 mod world;

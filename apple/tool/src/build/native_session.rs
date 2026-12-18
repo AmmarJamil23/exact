@@ -1,0 +1,177 @@
+//! Build-time bindings for a UIKit host that owns a clocked, shown-input session.
+//!
+//! Use the product builder when Exact owns your app. Use this emitter when you
+//! already link `exact_clock_shown_create_styled_inputs_dialogs`. Your bridge
+//! supplies that constructor, styled measurement, dialogs, field queue and
+//! submit entries. Your app retains its launch, registry, transport and menus.
+//!
+//! Declare only implementations you compile, with their matching Swift defines.
+//! For example, `visual_effects()` assumes `VISUAL_STYLE`. An authored opacity
+//! alone keeps the fallback. The emitter selects input receivers from the plan
+//! and secure capture from its password fields. The caller admits the plan
+//! and checks that the generated bindings link with its native build.
+//!
+//! ```
+//! # fn example(plan: &exact_plan::Plan) {
+//! use exact_apple_tool::build::native_session::Host;
+//! let bindings = Host::default().field().native_hints().command_drain().emit(plan);
+//! # }
+//! ```
+
+use super::captured_inputs::{self, CapturedInputs, LinkSelection};
+use super::swift_hooks::{self, SwiftHooks};
+use super::{haptics, sharing};
+use crate::selection;
+use exact_plan::{EventKind, Plan};
+use std::path::PathBuf;
+
+/// The session services and UIKit implementations linked by your host.
+/// The default keeps Exact's fallbacks for every optional implementation.
+#[derive(Default)]
+#[must_use]
+pub struct Host {
+    hooks: SwiftHooks,
+    links: LinkSelection,
+    command_drain: bool,
+}
+
+/// Generated source for the host's build.
+#[must_use]
+#[non_exhaustive]
+pub struct Bindings {
+    /// Append these declarations to your bridging header.
+    pub header: String,
+    /// Compile this file alongside your session view and registry.
+    pub swift: String,
+    /// Include these C declarations where the gesture bridge sees them.
+    /// Empty unless the host links gestures.
+    pub gesture_header: &'static str,
+    /// Also compile these SDK companions for command delivery and gesture cues.
+    pub required_sources: Vec<PathBuf>,
+}
+
+macro_rules! capabilities {
+    (($record:ident) $($name:ident => $description:literal),+ $(,)?) => {
+        $(#[doc = $description]
+        pub fn $name(mut self) -> Self {
+            self.$record.$name = true;
+            self
+        })+
+    };
+}
+
+impl Host {
+    /// Acknowledge host commands even when the initial plan has none.
+    pub fn command_drain(mut self) -> Self {
+        self.command_drain = true;
+        self
+    }
+    capabilities! {(links)
+        reports => "Report list scrolls and renewals to this session.",
+        navigation => "Bind the host's window, owner and navigation entries.",
+    }
+    capabilities! {(hooks)
+        appearance => "Use the scene's styled controls and boxes.",
+        heading => "Use native headings.",
+        text_styles => "Link the TEXT_STYLES implementation.",
+        typography => "Use TypographyLabel for text.",
+        button => "Use native buttons.",
+        field => "Use native text fields.",
+        padded_fields => "Use InsetTextField with [fields](Self::field) and [native hints](Self::native_hints).",
+        field_input => "Link FIELD_INPUT to deliver edits from [fields](Self::field).",
+        field_keys => "Link FIELD_KEYS for keyboard events on [fields](Self::field).",
+        textarea => "Use native text areas with the [field](Self::field) presenter.",
+        growing_textarea => "Use GrowingTextArea for [text areas](Self::textarea).",
+        native_hints => "Link NATIVE_HINTS and the synchronous decision entries for presenters that call nativeInput.",
+        images => "Use the host's image views.",
+        material => "Use native material effects.",
+        box_shadow => "Paint box shadows.",
+        transform => "Apply native transforms.",
+        hover => "Install the hover receiver with [native hints](Self::native_hints) to deliver its input.",
+        visual_effects => "Link VISUAL_STYLE for native appearances.",
+        test_identifiers => "Bind test identifiers to this session.",
+        scene_content => "Mount the host's scene content.",
+        accessibility => "Use native accessibility.",
+        row_recycle => "Reuse native list rows.",
+        scroll => "Use native scroll views.",
+        scroll_touch => "Use scroll touch handling.",
+        viewport => "Link VIEWPORT for viewport samples.",
+        fold_env => "Use the host's fold environment.",
+        clock => "Wake the view for session deadlines.",
+        alerts => "Use native alerts.",
+        gestures => "Link the gesture bridge and built-in cues. Custom haptic resources require the product builder.",
+        layout_pan => "Sample pans in layout space. Requires [transforms](Self::transform).",
+        gesture_commits => "Deliver commits through the [gesture bridge](Self::gestures).",
+    }
+
+    /// Generate the C and Swift sides of the same session.
+    pub fn emit(mut self, plan: &Plan) -> Bindings {
+        let mut header = String::new();
+        let mut swift = String::from("import UIKit\n");
+        let carrier = CapturedInputs::CLOCK_SHOWN;
+        let hooks = &mut self.hooks;
+        hooks.captured_shown = carrier.shown;
+        hooks.captured_clock = hooks.clock;
+        self.links.native = hooks.native_hints;
+        carrier.emit(&mut header, &mut swift, self.links);
+
+        let submit = selection::field_submit(plan);
+        let keys =
+            selection::field_handles(plan, EventKind::Key) || selection::separator_keys(plan);
+        let receivers = [
+            selection::field_policy(plan),
+            submit,
+            keys,
+            hooks.hover,
+            hooks.gesture_commits,
+        ];
+        captured_inputs::emit_installers(&mut header, &mut swift, false, false, receivers);
+        if hooks.test_identifiers {
+            carrier.emit_identifiers(&mut header, &mut swift, false);
+        }
+        swift += &swift_hooks::create_app_session(
+            "exact_clock_shown_create_styled_inputs_dialogs",
+            "measureStyledText",
+            false,
+        );
+        hooks.emit(&mut swift);
+        if hooks.field {
+            let secure = selection::secure_field_text(plan).then_some(carrier.prefix());
+            captured_inputs::emit_field_capture(
+                &mut header,
+                &mut swift,
+                carrier.shown,
+                secure,
+                submit,
+            );
+        }
+
+        let mut files = Vec::new();
+        if self.command_drain {
+            sharing::emit_drain(Some(carrier), &mut files, &mut header, &mut swift);
+        }
+        hooks.select_menus(&mut swift, &mut files, false, false, false, hooks.images);
+        haptics::Patterns::default().link(
+            None,
+            hooks.gestures,
+            &mut header,
+            &mut swift,
+            &mut files,
+        );
+
+        Bindings {
+            header,
+            swift,
+            required_sources: files,
+            gesture_header: if hooks.gestures {
+                swift_hooks::GESTURE_BRIDGE_C_HEADER
+            } else {
+                ""
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "native_session_tests.rs"]
+mod tests;
