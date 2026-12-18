@@ -1212,6 +1212,8 @@ pub fn build_dev_generation_observing(
         report["validation"] = "full".into();
         let (archive, manifest) = std::thread::scope(|scope| {
             let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
+            #[cfg(target_os = "macos")]
+            compatibility::prepare_archive(&work_dir, &ws)?;
             let archive = build_target_dynamic_core_archive(
                 &work_dir,
                 macos_target_triple(),

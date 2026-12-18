@@ -131,6 +131,17 @@ pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Opti
     let elapsed = started.duration_since(SystemTime::UNIX_EPOCH).ok()?;
     let cutoff = elapsed.as_secs() as i64;
     let mut source = |path: &Path| (stamp(&mut hash, path)? < cutoff).then_some(());
+    let data = visit_inputs(deps, root, &mut source)?;
+    hash.update(data.as_bytes());
+    Some(hash)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn visit_inputs(
+    deps: &Path,
+    root: &Path,
+    mut source: impl FnMut(&Path) -> Option<()>,
+) -> Option<String> {
     let data = fs::read_to_string(deps).ok()?;
     let (_, files) = data.trim_end().split_once(": ")?;
     if files.is_empty() || files.contains(['\\', '\n']) {
@@ -157,8 +168,39 @@ pub(super) fn rust_inputs(deps: &Path, root: &Path, started: SystemTime) -> Opti
             }
         }
     }
-    hash.update(data.as_bytes());
-    Some(hash)
+    Some(data)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn archive_path(work: &Path) -> PathBuf {
+    work.join("rust-core-dynamic")
+        .join(macos_target_triple())
+        .join("release/libexact_apple_inputs.a")
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub(super) fn prepare_archive(work: &Path, root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let archive = archive_path(work);
+    let Ok(meta) = archive.metadata() else {
+        return Ok(());
+    };
+    let built = (meta.mtime(), meta.mtime_nsec());
+    // Cargo can return a fresh archive for a replacement with an old mtime.
+    // Reset only the dynamic compiler cache, under its lock, before asking Cargo.
+    let mut restored = false;
+    visit_inputs(&archive.with_extension("d"), root, |file| {
+        let input = file.metadata().ok()?;
+        restored |= (input.ctime(), input.ctime_nsec()) > built
+            && (input.mtime(), input.mtime_nsec()) <= built;
+        Some(())
+    });
+    if restored {
+        let old = tempfile::tempdir_in(work).map_err(|e| e.to_string())?;
+        fs::rename(work.join("rust-core-dynamic"), old.path().join("stale"))
+            .map_err(|e| format!("reset stale Mac development archive: {e}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -171,10 +213,7 @@ pub(super) fn snapshot(
 ) -> Option<(String, Value)> {
     use std::env;
     let root = super::root();
-    let archive = work
-        .join("rust-core-dynamic")
-        .join(macos_target_triple())
-        .join("release/libexact_apple_inputs.a");
+    let archive = archive_path(work);
     let record = fs::read(current.join(".host-key")).ok()?;
     let host: Value = serde_json::from_slice(&record).ok()?;
     let manifest = host.get("manifest")?;

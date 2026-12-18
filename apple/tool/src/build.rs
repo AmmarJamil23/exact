@@ -97,7 +97,6 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
-pub use publication::build_app_with_launch_audit;
 mod scene_headers;
 mod session_archive;
 use session_archive::SessionArchive;
@@ -105,7 +104,7 @@ pub(crate) mod sharing;
 mod swift_hooks;
 mod swift_link;
 pub use paths::{build_scroll_only_automation_seed, catalogue_archive, fold_sdk_source};
-pub use publication::outcome;
+pub use publication::{build_app_with_launch_audit, outcome};
 use publication::{directory_bytes, launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};

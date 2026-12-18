@@ -259,23 +259,29 @@ fn missing_native_features_prevent_reuse() {
 
 #[test]
 fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
-    use super::compatibility::rust_inputs;
+    use super::compatibility::{archive_path, prepare_archive, rust_inputs};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let file = root.join("lib.rs");
-    let deps = root.join("host.d");
+    let archive = archive_path(root);
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    let deps = archive.with_extension("d");
     use sha2::Digest;
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     let read = || rust_inputs(&deps, root, later).map(|h| h.finalize());
     assert!(read().is_none());
     fs::write(&file, "one").unwrap();
     fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
-    let stamp = file.metadata().unwrap().modified().unwrap();
+    let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    fs::File::open(&file).unwrap().set_modified(stamp).unwrap();
     assert!(rust_inputs(&deps, root, std::time::UNIX_EPOCH).is_none());
     let first = read().unwrap();
     fs::write(root.join("Cargo.toml"), "changed").unwrap();
     let second = read().unwrap();
     assert_ne!(first, second);
+    fs::write(&archive, b"old").unwrap();
+    prepare_archive(root, root).unwrap();
+    assert!(archive.exists());
     let replacement = root.join("replacement");
     fs::write(&replacement, "two").unwrap();
     fs::File::open(&replacement)
@@ -284,6 +290,15 @@ fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
         .unwrap();
     fs::rename(&replacement, &file).unwrap();
     assert_ne!(read().unwrap(), second);
+    // Keep the changed input strictly newer than the archive even on coarse clocks.
+    fs::File::open(&archive)
+        .unwrap()
+        .set_modified(stamp + std::time::Duration::from_secs(1))
+        .unwrap();
+    prepare_archive(root, root).unwrap();
+    assert!(!archive.exists(), "Cargo can reuse an older replacement");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
     fs::remove_file(file).unwrap();
     assert!(read().is_none());
     fs::write(&deps, "broken").unwrap();
