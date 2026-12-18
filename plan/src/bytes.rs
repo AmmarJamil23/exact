@@ -6,9 +6,9 @@
 use crate::PlanError;
 use alloc::{borrow::ToOwned, string::String, vec::Vec};
 #[cfg(not(exact_mac_calls))]
-use core::str::from_utf8;
+pub(crate) use core::str::from_utf8;
 #[cfg(exact_mac_calls)]
-use simdutf8::compat::from_utf8;
+pub(crate) use simdutf8::compat::from_utf8;
 
 /// Most rows, strings, or pool bytes one count may announce; a hostile count
 /// is refused before anything is allocated from it. 64 Mi: a large app's code
@@ -30,7 +30,11 @@ pub struct Reader<'a> {
 impl<'a> Reader<'a> {
     /// Start at byte 0.
     pub fn new(bytes: &'a [u8]) -> Self {
-        Reader { bytes, pos: 0 }
+        Self::at(bytes, 0)
+    }
+
+    pub(crate) fn at(bytes: &'a [u8], pos: usize) -> Self {
+        Reader { bytes, pos }
     }
 
     /// Bytes not yet read.
@@ -173,6 +177,12 @@ impl<'a> Sticky<'a> {
         self.r.reserve(n, each)
     }
 
+    /// Take a whole table only when all its rows fit. Otherwise leave
+    /// the cursor in place for field-by-field error reporting.
+    pub(crate) fn table(&mut self, n: usize, width: usize) -> Option<&'a [u8]> {
+        self.r.bytes(n.checked_mul(width)?).ok()
+    }
+
     /// Skip complete rows. Leave a partial row for the field decoder.
     pub(crate) fn skip_rows(&mut self, n: usize, width: usize) -> bool {
         let whole = self.reserve(n, width);
@@ -250,6 +260,10 @@ impl Writer {
     /// Raw bytes.
     pub fn bytes(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
+    }
+
+    pub(crate) fn extend_with(&mut self, f: impl FnOnce(&mut Vec<u8>)) {
+        f(&mut self.buf);
     }
 
     /// One byte.

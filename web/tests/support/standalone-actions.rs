@@ -1038,6 +1038,28 @@ macro_rules! browser_case {
     };
 }
 
+#[test]
+#[ignore = "Chrome compares both timestamp labels before and after a press in both publications."]
+fn standalone_action_updates_timestamp_bindings_with_and_without_a_route() {
+    use crate::expr_tests::days::{BUILD_ROUTE, TIMESTAMP_BUTTON};
+    let scratch = tempfile::tempdir().unwrap();
+    let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
+        let source = format!("{route}{TIMESTAMP_BUTTON}");
+        read_case(scratch.path(), press(name, &source, &["time", "date"]))
+    });
+    compare_records(scratch.path(), &records);
+}
+
+#[test]
+#[ignore = "Chrome compares the button label before and after a press in both publications."]
+fn standalone_action_updates_the_day_label() {
+    compare_in_browser(press(
+        "day_label",
+        crate::regressions_tests::DAY_BUTTON,
+        &["label"],
+    ));
+}
+
 browser_case!(
     standalone_action_reads_the_turn_snapshot,
     snapshot_read,

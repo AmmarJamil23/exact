@@ -13,6 +13,18 @@ const COLD_TRANSPORT_MIN_VIEW_ROWS: usize = 1200;
 pub(crate) const BIND_STYLE: &str =
     "if(name==='style'){hostBindStyle(node,row.attrs['data-site'],value);continue;}";
 
+pub(crate) fn large_view(shell: &Plan) -> bool {
+    shell.nodes.len()
+        + shell.regions.len()
+        + shell.arms.len()
+        + shell
+            .bindings
+            .iter()
+            .filter(|b| !crate::projection::props::hatch(b))
+            .count()
+        >= COLD_TRANSPORT_MIN_VIEW_ROWS
+}
+
 pub(crate) fn script(
     plan: &Plan,
     page: &mut Page,
@@ -190,18 +202,7 @@ pub(crate) fn script(
     };
     // Count the authored view before launch sharing and mode-specific lowering.
     let shell = authored.unwrap_or(plan);
-    let startup = routed
-        && page.initial_read
-        && !platform
-        && shell.nodes.len()
-            + shell.regions.len()
-            + shell.arms.len()
-            + shell
-                .bindings
-                .iter()
-                .filter(|b| !crate::projection::props::hatch(b))
-                .count()
-            >= COLD_TRANSPORT_MIN_VIEW_ROWS;
+    let startup = routed && page.initial_read && !platform && large_view(shell);
     page.startup_boundary = startup;
     if launch {
         js.push_str(&crate::routes::requests::attach_launch(startup));
@@ -255,11 +256,6 @@ pub(crate) fn script(
     } else {
         Vec::new()
     };
-    let visit_bounds = if visit && !plan.list_maxima.is_empty() {
-        crate::list_maximum::visit(plan, reached, &excluded)
-    } else {
-        String::new()
-    };
     if visit {
         plan.facts.visit_restored_slots.replace(
             reached
@@ -273,11 +269,15 @@ pub(crate) fn script(
     if let Some(cold) = &plan.facts.cold_region {
         js.push_str(&cold.prelude);
     }
+    // A tab panel can contain a stack of visits without its own Back action.
+    let tabpanel = crate::output::plan_has_tabpanel(plan);
+    let panes =
+        crate::routes::joined(plan) && (tabpanel || crate::resource::outlet_key(plan).is_some());
     if routed {
         let split_active = crate::routes::split::active(plan, census);
         let cover = crate::output::covering_script_if(
-            crate::routes::joined(plan) && !page.covered && !split_active,
-            crate::output::plan_has_tabpanel(plan),
+            panes && !page.covered && census.embed.is_none() && !split_active,
+            tabpanel,
         );
         if census.split_regions && !cover.is_empty() {
             page.region_edits.push(Edit::covering(js.len(), &cover));
@@ -388,14 +388,6 @@ pub(crate) fn script(
     let write_start = js.len();
     js.push_str(crate::tx_opt::apply_write(plan, development));
     let write_span = write_start..js.len();
-    if visit {
-        js.push_str(&crate::routes::visit_runtime(
-            &excluded,
-            reached.len(),
-            development,
-            &visit_bounds,
-        ));
-    }
     reply_source |=
         crate::tx_opt::emit_source_tables(plan, development, &reached, page, census, &mut js)?;
     if crate::routes::joined(plan) {
@@ -416,6 +408,7 @@ pub(crate) fn script(
     plan.facts.view_each.set(false);
     plan.facts.range_selection.set(false);
     plan.facts.fixed_text_range.set(false);
+    plan.facts.fixed_buttons.set(None);
     plan.facts.range_prior.set(false);
     plan.facts.filtered_text.set(false);
     plan.facts.compared_rows.borrow_mut().clear();
@@ -438,6 +431,7 @@ pub(crate) fn script(
     let mut view = view?;
     let direct_ranges = plan.facts.range_selection.get()
         || plan.facts.fixed_text_range.get()
+        || plan.facts.fixed_buttons.get().is_some()
         || plan.facts.filtered_text.get();
     let root_only = direct_ranges
         && (no_requests || crate::resource::sources::subscription_only(plan))
@@ -447,13 +441,14 @@ pub(crate) fn script(
     let mut head = std::mem::take(&mut js);
     let transport = crate::routes::requests::Transport {
         startup,
+        eager: page.request_head.eager,
         development,
         keyed: crate::resource::sources::keyed(plan),
         mutations: !plan.mutations.is_empty(),
         app_mutations,
         modules: !plan.modules.is_empty(),
     };
-    if !transport.decode_from_row() {
+    if transport.mutations {
         js.push_str(&format!(
             "const sourceNames=[{}],origins=[{}];",
             plan.fetches
@@ -804,17 +799,6 @@ pub(crate) fn script(
         (true, true) => "if(row.pins||row.mode)pinChildren(node,row);",
         (true, false) => "if(row.pins)pinChildren(node,row);",
     };
-    let inert = if crate::routes::joined(plan) {
-        if controls.change {
-            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert){node.inert=inert;if(node.inert)controlInside(node,controlEnd);}}"
-        } else if plan.facts.binding_graph.get() {
-            "if(row.inert!==undefined){const inert=!!row.inert||row.attrs.inert==='';if(node.inert!==inert)node.inert=inert;}"
-        } else {
-            "if(row.inert!==undefined)node.inert=!!row.inert||row.attrs.inert==='';"
-        }
-    } else {
-        ""
-    };
     // Retained hover targets keep their listener table when the full session takes over.
     let multi = if cold && !plan_hover {
         census.events_multiple
@@ -919,8 +903,10 @@ pub(crate) fn script(
             }
         }
     }
-    let split_inert;
-    let inert = if split {
+    let (guard, mut inert) = panes
+        .then(|| crate::output::inert_patch(plan, controls.change, split))
+        .unwrap_or_default();
+    if split {
         row_hooks.record.push_str("routeSplitRemember(node,row);");
         row_hooks.after_patch = crate::media::after_patch(
             !row_hooks.after_patch.is_empty(),
@@ -945,14 +931,12 @@ pub(crate) fn script(
         } else {
             js.push_str(&runtime);
         }
-        split_inert = format!("if(!row.split){{{inert}}}");
-        &split_inert
-    } else {
-        inert
-    };
+        inert = format!("if(!row.split){{{inert}}}");
+    }
     row_hooks
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
+    row_hooks.attrs.insert_str(0, guard);
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.menu_pointer = plan.view_handlers().any(|h| events::menu_record(plan, &h));
@@ -973,7 +957,7 @@ pub(crate) fn script(
         multi,
         row_hooks.row_input && (!cold || census.input),
         &row_hooks,
-        inert,
+        &inert,
         routed,
     )?;
     let dom = if development && crate::window_mode::bare(plan).is_some() {
@@ -1060,6 +1044,7 @@ pub(crate) fn script(
     };
     let dom = crate::viewport_list::dom(plan, dom, &range_retire)?;
     let ordered = root_only
+        && plan.facts.fixed_buttons.get().is_none()
         && !mode_sheet
         && (!platform || plan.regions.len() == 1 && plan.facts.fixed_text_range.get());
     let mut dom = if ordered {
@@ -1089,6 +1074,7 @@ pub(crate) fn script(
             dom,
             crate::head::enabled(authored.unwrap_or(plan)),
             routed && !omit_dead_each,
+            plan.facts.fixed_buttons.get(),
             row_hooks.mount,
             row_hooks.placement(),
             &row_hooks.remove(),
@@ -1281,7 +1267,14 @@ pub(crate) fn script(
                 exact_kernel_style::row_json::row_json(id, defaults.get(id), &mut value);
                 let value: serde_json::Value =
                     serde_json::from_str(&value).expect("the schema default prints JSON");
-                let css = css_names.get(id.name());
+                // A true entry tells the inspector to use the hyphenated schema name.
+                let css = css_names.get(id.name()).map(|&css| {
+                    if id.name().replace('_', "-") == css {
+                        serde_json::Value::Bool(true)
+                    } else {
+                        css.into()
+                    }
+                });
                 let schema = match (css, id.inherited()) {
                     (None, false) => serde_json::json!([value]),
                     (Some(css), false) => serde_json::json!([value, css]),

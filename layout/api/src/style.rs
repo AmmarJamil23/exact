@@ -48,9 +48,22 @@ keywords! {
     OverflowWrap { Normal, BreakWord, Anywhere };
     TextWrap { Wrap, Nowrap, Balance };
     TextAlign { Start, End, Left, Right, Center, Justify };
+    TextOrientation { Mixed, Sideways };
     UnicodeBidi { Normal, Embed, Isolate, BidiOverride, IsolateOverride, Plaintext }
 }
 impl Display {
+    /// Route a child after its parent has checked eligibility for the layout path.
+    #[inline]
+    pub fn child_solver(self) -> crate::Solver {
+        use crate::Solver;
+        match self {
+            Self::Flex | Self::InlineFlex => Solver::Flex,
+            d if d.is_grid_like() => Solver::Grid,
+            Self::Table => Solver::Table,
+            _ => Solver::Block,
+        }
+    }
+
     /// True for CSS Grid Level 3 Grid Lanes (`display: grid-lanes` / `inline-grid-lanes`).
     #[inline]
     pub fn is_grid_lanes(self) -> bool {
@@ -376,6 +389,7 @@ pub struct FlexOutset {
 pub struct BoxStyle {
     pub display: Display,
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
     pub box_sizing: BoxSizing,
     pub leaf_sizing: crate::LeafSizing,
     pub position: Position,
@@ -384,6 +398,9 @@ pub struct BoxStyle {
     /// inline content, placed in a line (CSS 2.2 §10.3.7). False for every
     /// other box.
     pub hypothetical_inline: bool,
+    /// The first in-flow block of a fieldset, placed over its block-start
+    /// border. The caller supplies a blockified legend with zero block margins.
+    pub rendered_legend: bool,
     pub size: [LengthValue; 2],
     pub min_size: [LengthValue; 2],
     pub max_size: [LengthValue; 2],
@@ -436,10 +453,12 @@ impl Default for BoxStyle {
         Self {
             display: Display::default(),
             writing: Writing::default(),
+            text_orientation: TextOrientation::default(),
             box_sizing: BoxSizing::default(),
             leaf_sizing: Default::default(),
             position: Position::default(),
             hypothetical_inline: false,
+            rendered_legend: false,
             size: [LengthValue::Auto; 2],
             min_size: [LengthValue::Auto; 2],
             max_size: [LengthValue::Auto; 2],
@@ -614,15 +633,15 @@ impl BoxStyle {
                 && (!self.grid.rows.is_empty() || self.grid_container.auto_repeat[1].is_some());
             read(usize::from(!row_lanes), l);
         }
-        deps.available_block += u64::from(deps.percentage[1] + deps.calc[1] > 0);
-        deps.clearance += u64::from(self.clear != ClearSide::None);
+        deps.available_block += u32::from(deps.percentage[1] + deps.calc[1] > 0);
+        deps.clearance += u32::from(self.clear != ClearSide::None);
         deps
     }
 }
 // A style checks the same length forms in every field and grid track.
 #[inline(never)]
 fn read_length_deps(deps: &mut SubtreeDeps, calc: &CalcTable, axis: usize, length: LengthValue) {
-    deps.nan_lengths += u64::from(length.has_nan(calc));
+    deps.nan_lengths += u32::from(length.has_nan(calc));
     match length {
         value if value.is_percentage() || value.is_stretch() => deps.percentage[axis] += 1,
         LengthValue::Calc(id) if calc.get(id).reads_basis() => deps.calc[axis] += 1,
@@ -670,7 +689,7 @@ pub struct TextStyle {
 impl TextStyle {
     fn dependencies(&self, calc: &CalcTable) -> SubtreeDeps {
         let mut deps = SubtreeDeps {
-            nan_lengths: u64::from(
+            nan_lengths: u32::from(
                 matches!(self.vertical_align, VerticalAlign::Length(l) if l.has_nan(calc)),
             ),
             ..Default::default()
@@ -679,15 +698,15 @@ impl TextStyle {
             match options.indent.amount {
                 LengthValue::Calc(id) => {
                     if let Some(expr) = calc.expressions.get(id.0 as usize) {
-                        deps.nan_lengths += u64::from(expr.has_nan());
-                        deps.calc[0] = u64::from(expr.reads_basis());
+                        deps.nan_lengths += u32::from(expr.has_nan());
+                        deps.calc[0] = u32::from(expr.reads_basis());
                     } else {
                         deps.nan_lengths += 1;
                     }
                 }
                 value => {
-                    deps.nan_lengths += u64::from(value.has_nan(calc));
-                    deps.percentage[0] = u64::from(value.is_percentage());
+                    deps.nan_lengths += u32::from(value.has_nan(calc));
+                    deps.percentage[0] = u32::from(value.is_percentage());
                 }
             }
         }
@@ -931,6 +950,7 @@ fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
     Box::new(BoxStyle {
         display: Display::Block,
         writing: style.writing,
+        text_orientation: style.text_orientation,
         ..BoxStyle::default()
     })
 }
@@ -1299,7 +1319,7 @@ impl SimpleTree {
         self.replace_text(k, text);
         if was_nonempty != now_nonempty {
             let th = |on: bool| SubtreeHints {
-                unproven_natural_height: u64::from(on),
+                unproven_natural_height: u32::from(on),
                 ..Default::default()
             };
             self.adjust(

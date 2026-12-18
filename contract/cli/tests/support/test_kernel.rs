@@ -13,6 +13,43 @@ pub type SortedMap<K, V> = BTreeMap<K, V>;
 pub type Kernel = TestKernel;
 pub type NodeRef<'a> = TestNodeRef<'a>;
 
+// The snapshot presents the full keyframes. When they cannot be sent to the
+// native compositor, validate them here and leave the native track empty.
+fn snapshot_animation(
+    plan: &exact_plan::Plan,
+    binding: &exact_plan::BindingsRow,
+    value: &exact_plan::Value,
+) -> Option<exact_core_plan::Declaration> {
+    if binding.id != StyleId::Animation as u16 {
+        return None;
+    }
+    let mut animations = exact_motion::Animations::parse(value.as_str()?).ok()?;
+    super::bridge::keyframes(plan)
+        .resolve(&mut animations)
+        .is_empty()
+        .then_some(exact_core_plan::Declaration::EmptyAnim(false))
+}
+
+pub(super) fn snapshot_styles(
+    column: exact_core_plan::StyleColumn,
+) -> &'static exact_core_plan::StyleUnit {
+    use exact_core_plan::{StyleColumn, StyleUnit};
+    macro_rules! styles {
+        ($($col:ident),+) => {
+            match column {
+                $(StyleColumn::$col => {
+                    const BASE: &StyleUnit = exact_core_link::dynamic(StyleColumn::$col).styles.unwrap();
+                    &const { StyleUnit {
+                        parse: |p, b, v| (BASE.parse)(p, b, v).or_else(|| snapshot_animation(p, b, v)),
+                        ..*BASE
+                    } }
+                }),+
+            }
+        };
+    }
+    styles!(Web, Ios, Mac, Neutral, Material, Terminal)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Offer {
     pub width: f32,
@@ -71,7 +108,6 @@ impl TestKernel {
             kernel: self,
             inner,
             frame,
-            key: id,
             id: inner.id,
             node_type: inner.node_type,
             parent: inner.parent,
@@ -177,7 +213,6 @@ pub struct TestNodeRef<'a> {
     kernel: &'a TestKernel,
     inner: StyleNodeRef<'a>,
     pub frame: Frame,
-    pub key: ViewId,
     pub id: ViewId,
     pub node_type: NodeType,
     pub parent: Option<ViewId>,

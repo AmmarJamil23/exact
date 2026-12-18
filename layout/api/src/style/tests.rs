@@ -54,8 +54,8 @@ fn box_changes_read_each_new_set_of_dimensions_once() {
                 tree.hints(k).node_fixed_px_inline(),
                 !measured && width != 0
             );
-            assert_eq!(tree.deps(k).percentage, [u64::from(width == 0), 0]);
-            assert_eq!(tree.deps(k).available_block, u64::from(measured));
+            assert_eq!(tree.deps(k).percentage, [u32::from(width == 0), 0]);
+            assert_eq!(tree.deps(k).available_block, u32::from(measured));
             assert_eq!(tree.deps(root), tree.deps(k));
         }
         assert_eq!(work, [1; 4]);
@@ -116,6 +116,23 @@ fn restyling_keeps_child_and_text_reads_separate_through_rollback() {
         assert_eq!(job.state_text(), before);
         assert!(!job.tree().hints(image).node_fixed_px_inline());
     }
+}
+
+#[test]
+fn anonymous_text_inherits_orientation_after_a_style_change() {
+    let mut tree = SimpleTree::default();
+    let mut grid = BoxStyle {
+        display: Display::Grid,
+        ..Default::default()
+    };
+    grid.writing.mode = WritingMode::VerticalLr;
+    let root = tree.insert(None, grid.clone());
+    tree.set_text(root, "X".into());
+    let text = root.anonymous_text();
+    assert_eq!(tree.style(text).text_orientation, TextOrientation::Mixed);
+    grid.text_orientation = TextOrientation::Sideways;
+    tree.set_style_local(root, grid, &mut Vec::new());
+    assert_eq!(tree.style(text).text_orientation, TextOrientation::Sideways);
 }
 
 #[test]

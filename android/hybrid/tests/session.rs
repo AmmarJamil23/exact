@@ -61,13 +61,14 @@ fn single_line_labels_select_android_typography_without_a_font_or_line_height() 
 
 #[cfg(exact_typography)]
 #[test]
-fn single_line_labels_send_one_row_beside_a_wrapping_label() {
+fn line_limits_set_the_frame_and_keep_the_full_label() {
     let source = r#"component App:
   view:
     column:
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" text-overflow="ellipsis" overflow="hidden" testId="nowrap"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" testId="normal"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=1 testId="clamp"
+      text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" line-clamp=2 text-overflow="ellipsis" testId="two"
       text "A line with enough words to wrap over several rows." width=160 font-size=16 line-height="24px" white-space="nowrap" overflow="hidden" testId="clip"
 "#;
     let viewport = Viewport {
@@ -85,15 +86,17 @@ fn single_line_labels_send_one_row_beside_a_wrapping_label() {
     .unwrap();
     let mut mirror = wire::Mirror::default();
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
-    for (id, height, flags) in [
-        ("nowrap", 24.0, 0xc0),
-        ("normal", 72.0, 0),
-        ("clamp", 24.0, 0xc0),
-        ("clip", 24.0, 0x40),
+    for (id, height, flags, lines) in [
+        ("nowrap", 24.0, 0xc0, 1),
+        ("normal", 72.0, 0, 0),
+        ("clamp", 24.0, 0xc0, 1),
+        ("two", 48.0, 0x80, 2),
+        ("clip", 24.0, 0x40, 1),
     ] {
         let node = &mirror.nodes[&mirror.by_test_id(id).unwrap()];
         assert_eq!(&node.frame[2..], &[160.0, height], "{id}");
         assert_eq!(node.text_flags & 0xc0, flags, "{id}");
+        assert_eq!(node.max_lines, lines, "{id}");
         assert_eq!(
             node.text,
             "A line with enough words to wrap over several rows."
@@ -541,6 +544,8 @@ fn hybrid_link_keeps_the_version_script_path_in_one_argument() {
     let script = include_str!("../build.sh");
     let helper = &script[script.find("run_locked_cdylib_build() {").unwrap()..];
     let helper = &helper[..helper.find("\n}").unwrap() + 2];
+    let play = &script[..script.find("\nrun_locked_cdylib_build()").unwrap()];
+    let play = &play[play.rfind("\nif [ -n \"$play_input\" ]").unwrap()..];
     let flags = &script[script
         .find("rustflags=\"--cfg exact_android_canvas")
         .unwrap()..script.find("\nlink_extra_flags=").unwrap()];
@@ -576,6 +581,10 @@ import json, os, sys
 from pathlib import Path
 encoded = os.environ.get("CARGO_ENCODED_RUSTFLAGS")
 flags = encoded.split("\x1f") if encoded is not None else os.environ["RUSTFLAGS"].split()
+play = bool(os.environ["play_input"])
+if ("link-arg=-Wl,--build-id=sha1" in flags) != play or (
+        os.environ.get("CARGO_PROFILE_RELEASE_DEBUG") == "line-tables-only") != play:
+    sys.exit("Play needs build IDs and debug lines in both native libraries")
 maps = [f for f in flags if "--version-script" in f]
 if "--profile" in sys.argv:
     path = Path.cwd() / "Project SDK, copy/target/android/jni.map"
@@ -591,10 +600,17 @@ elif maps or "exact_baked_shaders" not in flags or "link-arg=-Wl,-z,max-page-siz
 Path("library.so").touch()
 print(json.dumps(dict(reason="compiler-artifact", target=dict(crate_types=["cdylib"]), filenames=["library.so"])))
 PY
+export play_input=""
 profile=web
 ({})
 export CARGO_ENCODED_RUSTFLAGS="--cfg=inherited"
 profile=release
+play_input="$stage/play"
+use_core=1
+allow_cleartext=0
+origin_set=0
+world_game=plant-life
+{play}
 ({})
 ({})
 "#,

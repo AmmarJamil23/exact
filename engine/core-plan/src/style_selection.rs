@@ -2,6 +2,7 @@ use crate::support;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
+use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan};
 
 /// The core operand for a schema style row, from the same table admission and mount read.
@@ -74,7 +75,7 @@ fn local_display<const OPTIONAL: bool>(
     column: Option<crate::StyleColumn>,
 ) -> bool {
     use exact_plan::{Opcode, SlotsId, Value};
-    let Some(slot) = crate::direct(p.code(b.expr), Opcode::LoadSlot).map(SlotsId) else {
+    let Some(slot) = crate::direct(&p.code_at(b.expr), Opcode::LoadSlot).map(SlotsId) else {
         return crate::code::local_display_guard::<OPTIONAL>(p, b);
     };
     // Terminal reload can carry a keyword outside the new plan's choices.
@@ -171,7 +172,7 @@ fn passive(p: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == crate::vocab::StyleId::UserSelect as u16
-        && crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
+        && crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
             .is_some_and(|id| p.str(exact_plan::StrId(id)) == "text")
 }
 
@@ -232,8 +233,15 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> 
 }
 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    crate::direct(p.code(b.expr), exact_plan::Opcode::Str)
+    crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
         .is_some_and(|id| p.str(exact_plan::StrId(id)) == "none")
+}
+
+/// Additional literal resets that match the UIKit control's own appearance.
+pub fn uikit_inert(p: &Plan, node: &exact_plan::NodesRow, b: &BindingsRow) -> bool {
+    b.kind == BindingKind::Style
+        && support::UIKIT_NONE.contains(&(node.node_type, b.id))
+        && literal_none(p, b)
 }
 
 pub(super) fn outline_none(p: &Plan, b: &BindingsRow) -> bool {
@@ -288,7 +296,7 @@ pub fn grid_guard_in_scope<const COMPONENTS: bool>(
 pub fn grid_style_links(p: &Plan) -> (bool, bool) {
     let (mut choices, mut mounted) = (false, false);
     for b in p.bindings.iter().filter(grid_binding) {
-        let literal = crate::direct(p.code(b.expr), exact_plan::Opcode::Str).is_some();
+        let literal = crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str).is_some();
         choices |= !literal;
         mounted |= literal;
     }
@@ -312,7 +320,7 @@ pub fn grid_templates<'a, const CHOICES: bool>(
     if !grid_binding(b) {
         return templates.into_iter().flatten();
     }
-    if let Some(id) = crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+    if let Some(id) = crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str) {
         let word = p.str(exact_plan::StrId(id));
         templates[0] = b.expr.offset.checked_add(1).map(|offset| (offset, word));
     } else if CHOICES {
@@ -373,7 +381,7 @@ pub(super) fn centered_caption<'a>(
 pub(super) fn solver_gaps(
     plan: &Plan,
     styles: Option<&crate::StyleUnit>,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[BoxSummary],
     parent: impl Fn(usize) -> Option<usize>,
     gap: impl FnMut(&'static str),
 ) {
@@ -666,7 +674,7 @@ fn is_terminal_dialog(p: &Plan, links: crate::Links, declaration: exact_plan::No
             b.kind == BindingKind::Prop
                 && b.id == crate::vocab::PropId::SemanticTag as u16
                 && matches!(
-                    crate::code::Scan::default().literal(p.code(b.expr)).ok(),
+                    crate::code::Scan::default().literal(&p.code_at(b.expr)).ok(),
                     Some(crate::code::Value::Str(s)) if p.str(s) == "dialog"
                 )
         })
@@ -732,7 +740,7 @@ fn plain_viewport_root(p: &Plan, id: exact_plan::NodesId) -> bool {
         })
 }
 
-fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxStyle]) -> Vec<bool> {
+fn viewport_roots(p: &Plan, boxes: &[BoxSummary]) -> Vec<bool> {
     use crate::vocab::{PropId, StyleId};
     use exact_core::style_ir::{literal, StylePropId as P};
     // A descendant's block margin can collapse through its ancestors and move the
@@ -787,7 +795,7 @@ fn viewport_roots(p: &Plan, boxes: &[exact_core::layout_seam::eligibility::BoxSt
 pub(super) fn positioned_gaps<const SELECT: u32>(
     p: &Plan,
     links: crate::Links,
-    boxes: &[exact_core::layout_seam::eligibility::BoxStyle],
+    boxes: &[BoxSummary],
     children: &[usize],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(&'static str),

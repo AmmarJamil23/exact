@@ -35,10 +35,12 @@ fn self_only_style_change(
         )
         || old_s.display != new_s.display
         || old_s.writing != new_s.writing
+        || old_s.text_orientation != new_s.text_orientation
         || old_s.box_sizing != new_s.box_sizing
         || old_s.leaf_sizing != new_s.leaf_sizing
         || old_s.position != new_s.position
         || old_s.hypothetical_inline != new_s.hypothetical_inline
+        || old_s.rendered_legend != new_s.rendered_legend
         || old_s.size != new_s.size
         || old_s.min_size != new_s.min_size
         || old_s.max_size != new_s.max_size
@@ -447,6 +449,10 @@ impl SimpleTree {
         }
         let visible = self.unsupported_boxes(k);
         let n = self.node_mut(k);
+        // The fieldset reads this alignment even when the legend keeps its size.
+        if n.style.rendered_legend && n.text_style.text_align != style.text_align {
+            crossed.extend(n.parent);
+        }
         let (before, after) = n.replace_refusal(n.style.admission(&style, n.text_class()));
         n.unsupported_boxes = n.unsupported_boxes - before + after;
         n.text_style = alloc::rc::Rc::new(style);
@@ -485,7 +491,7 @@ impl SimpleTree {
         self.replace_text(k, text);
         if was_nonempty != now_nonempty {
             let th = |on: bool| SubtreeHints {
-                unproven_natural_height: u64::from(on),
+                unproven_natural_height: u32::from(on),
                 ..Default::default()
             };
             self.adjust_crossed(
@@ -738,7 +744,7 @@ impl SimpleTree {
         if n.children.is_empty() && alloc::rc::Rc::ptr_eq(&n.text_style, &self.plain_text) {
             // A measured leaf contributes one block read. Plain text contributes none.
             let mut deps = n.deps;
-            deps.available_block -= u64::from(n.has_leaf);
+            deps.available_block -= u32::from(n.has_leaf);
             return deps;
         }
         n.style.dependencies(&self.calc)
@@ -789,8 +795,8 @@ impl SimpleTree {
             && deps.calc[1] == 0
             && !s.gap[1].reads_basis(calc);
         SubtreeHints {
-            unproven_natural_height: u64::from(!natural_ok),
-            intrinsic_depends_on_block: u64::from(
+            unproven_natural_height: u32::from(!natural_ok),
+            intrinsic_depends_on_block: u32::from(
                 s.aspect_ratio.is_some()
                     || s.writing.mode != WritingMode::HorizontalTb
                     || s.columns.is_some()

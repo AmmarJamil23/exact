@@ -118,9 +118,6 @@ components! {
 }
 pub use self::list as effects_list;
 
-#[cfg(not(exact_baked_shaders))]
-const WGSL: &str = crate::text::shader!("effects.wgsl");
-
 #[derive(Default)]
 pub(crate) struct Effects {
     atmo: Option<PayloadId>,
@@ -129,8 +126,20 @@ pub(crate) struct Effects {
     animated_records: Vec<(Option<ViewId>, Owner, u32)>,
     pub(super) translucency: bool,
     patterns: u32,
-    pub(super) no_dither_discard: bool,
+    pub(crate) dither: Option<&'static Dither>,
 }
+
+pub(crate) struct Dither {
+    #[cfg(not(exact_baked_shaders))]
+    pub text: &'static str,
+    pub entries: [&'static str; 2],
+}
+
+pub(crate) static DITHER: Dither = Dither {
+    #[cfg(not(exact_baked_shaders))]
+    text: crate::text::shader!("dither_depth.wgsl"),
+    entries: ["fx_opaque_depth", "fx_cutout_depth"],
+};
 
 pub(crate) struct Hooks {
     pub register: fn(&mut Effects, &mut Registrar<'_>, &mut Option<PayloadId>, &[u8; 128]),
@@ -156,7 +165,7 @@ pub(crate) fn hooks<const PATTERNS: bool>() -> &'static Hooks {
 
 #[cfg(not(exact_baked_shaders))]
 fn apply_translucency(text: &mut String) {
-    text.push_str(TRANSLUCENCY_WGSL);
+    text.push_str(include_str!("translucency.wgsl"));
     *text = text
         .replaced("rim: f32,\n}", "rim: f32,\ntranslucency: f32,\n}")
         .replaced(
@@ -169,10 +178,15 @@ fn apply_translucency(text: &mut String) {
         );
 }
 
-#[cfg(not(exact_baked_shaders))]
-const TRANSLUCENCY_WGSL: &str = include_str!("translucency.wgsl");
-
 impl Effects {
+    #[inline(always)]
+    pub(crate) fn new() -> Self {
+        Self {
+            dither: Some(&DITHER),
+            ..Self::default()
+        }
+    }
+
     // Overrides can change scale and strength, but never the registered pattern.
     pub(crate) fn include(&mut self, pattern: SurfacePattern) {
         use SurfacePattern::*;
@@ -206,7 +220,7 @@ impl Effects {
         if self.translucency {
             r.shader_part(15, &[1]);
         }
-        if self.no_dither_discard {
+        if self.dither.is_none() {
             r.shader_part(16, &[1]);
         }
         self.atmo = Some(atmo);
@@ -257,7 +271,7 @@ impl Effects {
     fn text<const PATTERNS: bool>(&self, has_models: bool, text: &mut String) {
         let index = self.atmo.expect("effects registered").index();
         text.push_str(&format!("\nconst LIT_ATMO: u32 = {index}u;\n"));
-        text.push_str(WGSL);
+        text.push_str(crate::text::shader!("effects.wgsl"));
         if PATTERNS && self.patterns != 0 {
             self.write_patterns(text);
         }
@@ -307,12 +321,10 @@ impl Effects {
                 "var rough = clamp(m[2].x, 0.045, 1.0);",
             )
             .replaced("let alpha = rough * rough;", "");
-        let dither_line = if self.no_dither_discard {
-            String::new()
+        let dither_line = if self.dither.is_some() {
+            "if (fx_dither_discard(in)) { discard; }\n    "
         } else {
-            format!(
-                "if (fx_dither_discard(in.position.xy, in.world, m, {over_expr})) {{ discard; }}\n    "
-            )
+            ""
         };
         let after_normal = format!(
             "{normal_geom}\n    {dither_line}let fx_s = fx_eval_surface(in.world, fx_n_geom, m, base, m[1].rgb, metallic, rough, {over_expr});\n    base = fx_s.base;\n    metallic = fx_s.metallic;\n    rough = clamp(fx_s.roughness, 0.045, 1.0);\n    let alpha = rough * rough;\n    let n = fx_s.normal;"
@@ -348,17 +360,12 @@ impl Effects {
         if out.view().is_none() {
             let mut changed = false;
             for (owner, value) in changes.of::<Atmosphere>() {
-                match value {
-                    Some(atmo) => {
-                        self.held = Some((owner.clone(), *atmo));
-                        changed = true;
-                    }
-                    None if self.held.as_ref().is_some_and(|(o, _)| o == owner) => {
-                        self.held = None;
-                        changed = true;
-                    }
-                    None => {}
-                }
+                self.held = match value {
+                    Some(atmo) => Some((owner.clone(), *atmo)),
+                    None if self.held.as_ref().is_some_and(|(o, _)| o == owner) => None,
+                    None => continue,
+                };
+                changed = true;
             }
             if changed {
                 if let Some(id) = self.atmo {
