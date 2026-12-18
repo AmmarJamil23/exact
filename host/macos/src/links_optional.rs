@@ -558,7 +558,7 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       track: NSEdgeInsets(
         top: CGFloat(row.vertical_top), left: CGFloat(row.horizontal_left),
         bottom: CGFloat(row.vertical_bottom), right: CGFloat(row.horizontal_right)))
-  })
+  }, placing: true)
 "#,
             );
         }
@@ -989,6 +989,7 @@ private func decodeLenPrefixed3(_ raw: String) -> (String, String, String) {
         }
         swift.push_str(
             r#"func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
+func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.dialog.rawValue }
 func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false
 }
@@ -1080,6 +1081,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
     } else {
         swift.push_str(
             r#"@inline(__always) func appDialogRowsChanged(_ revision: Revision) -> Bool { false }
+@inline(__always) func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { false }
 @inline(__always) func isExternallyHostedAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool { false }
 @inline(__always) func macInputWindow(_ host: SessionView) -> NSWindow? { host.routeSheets.front ?? host.window }
 @inline(__always) func appDialogsPresentedCount(_ host: SessionView) -> Int { 0 }

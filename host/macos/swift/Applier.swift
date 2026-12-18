@@ -323,7 +323,7 @@ extension SessionView {
         set.insert(id)
         if r.table == SceneTable.scrollextent.rawValue { scrollExtentDirty.insert(id) }
         if r.table == SceneTable.cliprect.rawValue { extentTriggers.insert(id) }
-        if r.table == SceneTable.dialog.rawValue { dialogsChanged = true }
+        if appRemovesDialog(r) { dialogsChanged = true }
       }
       for row in revision.scroll_extents { scrollExtentDirty.insert(row.node) }
       for row in revision.clips { extentTriggers.insert(row.node) }

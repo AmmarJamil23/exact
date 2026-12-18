@@ -8,7 +8,8 @@ enum SceneTable: UInt32 {
   case cliprect = 3
   case paintorder = 4
   case scrollextent = 5
-  case dialog = 6
+  // A direct reference to SceneTable.dialog must fail to compile in the shared applier.
+  case sheet = 6
   case entry = 7
   case text = 8
   case textstyle = 9
@@ -270,7 +271,7 @@ final class Snapshot {
     case .cliprect: return clips[id] as? T
     case .paintorder: return paintorders[id] as? T
     case .scrollextent: return scrollExtents[id] as? T
-    case .dialog: return dialogs[id] as? T
+    case .sheet: return dialogs[id] as? T
     default: return nil
     }
   }
@@ -353,7 +354,7 @@ final class Snapshot {
         case SceneTable.cliprect.rawValue: clips.removeValue(forKey: id)
         case SceneTable.paintorder.rawValue: paintorders.removeValue(forKey: id)
         case SceneTable.scrollextent.rawValue: scrollExtents.removeValue(forKey: id)
-        case SceneTable.dialog.rawValue: dialogs.removeValue(forKey: id)
+        case SceneTable.sheet.rawValue: dialogs.removeValue(forKey: id)
         default: break
         }
       }
@@ -577,6 +578,7 @@ func syncMacFocusRing(_ v: NSView, _ flags: UInt32) {}
 func applyMacTitle(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func applyMacPointerTarget(_ v: NSView, _ s: Snapshot, _ id: UInt32) {}
 func appDialogRowsChanged(_ r: Revision) -> Bool { !r.dialogs.isEmpty }
+func appRemovesDialog(_ row: ExactSceneRemoval) -> Bool { row.table == SceneTable.sheet.rawValue }
 func isExternallyHostedAppDialog(_ h: SessionView, _ id: UInt32) -> Bool { false }
 func placeNewMacNativeView(_ v: NSView, _ f: CGRect, _ id: UInt32, _ s: Snapshot) -> Bool { false }
 func applyAppBoxShadow(_ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: SessionView) {}
@@ -1092,7 +1094,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   snap.scrollExtentCallCount = 0
   try! host.apply(
     makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.removals.append(ExactSceneRemoval(table: SceneTable.dialog.rawValue, key: 102))
+      rev.removals.append(ExactSceneRemoval(table: SceneTable.sheet.rawValue, key: 102))
     })
   precondition(snap.scrollExtentCallCount >= 1, "removing Dialog must recompute")
   precondition(

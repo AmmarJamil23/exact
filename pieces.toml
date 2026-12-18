@@ -2143,6 +2143,7 @@ grow = [
   [13, "Publish listener axes with native scroll extents including short documents (LLP 1172.002 E7)."],
   [10, "Keep explicit keyboard and autocorrection requests distinct from implicit search field hints (LLP 1263.002 D1)."],
   [13, "Project passive leaf header status readouts into ChromeItem rows with bit 5."],
+  [15, "Move changed scratch rows during the comparison and keep structural rows for installation (LLP 1250.003 D1)."],
 ]
 
 [[piece]]
@@ -3956,6 +3957,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],
   [29, "Keep the editing responder and selection with a live inspector when it changes windows (LLP 1263.001 D1)."],
   [49, "Recover the AppKit inspector reader through changes in native and shared bottom clearance (LLP 1263.001 D1)."],
   [15, "Keep the inspector reading position through changes in safe-area padding (LLP 1263.001 D1)."],
