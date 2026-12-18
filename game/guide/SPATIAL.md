@@ -1,3 +1,5 @@
+<!-- Published on exact.expo.dev. Keep contributor notes, LLPs, and checklists in README.md or issues/. -->
+
 # Spatial physics and pictures
 
 ## Build a compound and drive its load
@@ -629,7 +631,7 @@ Keep the starter’s `TheGame`, `SEED`, default arguments and `exact_game_native
 
 ## Check the delivered pixels
 
-A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in chapter 13. To check actual pixels as well, pass a normal held command to the native runner.
+A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in [chapter 13 of Write a game](../GUIDE.md#13-testing-a-game). To check actual pixels as well, pass a normal held command to the native runner.
 
 ```rust
 use exact_game_core::Game;

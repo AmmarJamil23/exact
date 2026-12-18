@@ -39,6 +39,7 @@ use exact_layout::*;
 use no_std_prelude::*;
 
 mod convert;
+mod drivers;
 mod inline;
 mod leaf;
 pub mod math;
@@ -47,23 +48,23 @@ mod state;
 mod table;
 pub mod templates;
 mod text_edit;
+mod text_root;
 mod undo;
 mod unmount;
+pub use drivers::*;
 pub use inline::{
-    attach_shaper, attach_shaper_with_label_breaks, driver_all_tier2, driver_all_with_inline,
-    driver_block_buttons_tier2, driver_block_tier2, driver_block_with_inline,
-    driver_flex_buttons_tier2, driver_flex_tier2, driver_grid_buttons_tier2,
-    driver_grid_flex_tier2, driver_grid_rows_buttons_tier2, driver_grid_rows_tier2,
-    driver_grid_tier2, driver_rows_buttons_tier2, driver_rows_tier2,
+    attach_shaper, attach_shaper_with_label_breaks, driver_all_with_inline,
+    driver_block_with_inline,
 };
 pub use leaf::with_typography;
 #[cfg(test)]
 use leaf::CoreLeaf;
 pub use math::{with_math, MathResolver};
 use modal::{refused, viewport_style};
-use state::{FlushMarks, Receipts, RootMeta};
+use state::{FlushMarks, PublishedDelta, Receipts, RootMeta};
 pub use terminal::driver_terminal;
 use text_edit::{DriverText, TextEdit};
+pub use text_root::driver_text_root;
 use undo::{DriverUndo, UndoLog};
 
 fn slot_key(slot: SlotId) -> NodeKey {
@@ -78,129 +79,6 @@ fn slot_key(slot: SlotId) -> NodeKey {
 const KEPT_STYLES: usize = 8;
 
 type ButtonMap = Rc<RefCell<HashMap<NodeKey, (bool, Solver)>>>;
-
-/// Block-only driver without inline text shaping (links `exact-layout` + `exact-layout-block`
-/// block flow only; zero `exact-text`, zero `flex`, zero `grid`, zero `ButtonFrame`).
-pub fn driver_block_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + flex driver without inline text shaping and without `ButtonFrame`.
-pub fn driver_flex_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_flex_factory;
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + `ButtonFrame` driver without inline text shaping or flex/grid.
-pub fn driver_block_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        None,
-        false,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
-/// Block + flex + `ButtonFrame` driver without inline text shaping.
-pub fn driver_flex_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        Some(exact_layout_flex::measured_flex_factory),
-        false,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
-/// Block + grid driver without inline text shaping, flex or `ButtonFrame`.
-pub fn driver_grid_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    table::register_grid_and_table(&mut reg);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + grid + flex driver without inline text shaping or `ButtonFrame`.
-pub fn driver_grid_flex_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
-    reg.flex = exact_layout_flex::measured_flex_factory;
-    table::register_grid_and_table(&mut reg);
-    reg.register_measured_leaves();
-    Box::new(CoreLayoutDriver::new(reg, None))
-}
-
-/// Block + grid + `ButtonFrame` driver without inline text shaping or flex.
-pub fn driver_grid_buttons_without_inline() -> Box<dyn LayoutDriver> {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        None,
-        true,
-        buttons.clone(),
-    );
-    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
-}
-
-/// Full solver set (block + flex + grid + `ButtonFrame`) without inline text shaping.
-pub fn driver_all_without_inline() -> Box<dyn LayoutDriver> {
-    Box::new(inspectable_driver())
-}
-
-/// The full solver set's driver as its own type, for a check that reads its tables.
-pub fn inspectable_driver() -> CoreLayoutDriver {
-    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
-    let reg = with_buttons(
-        exact_layout_block::block_factory_with_measured_leaves,
-        Some(exact_layout_flex::measured_flex_factory),
-        true,
-        buttons.clone(),
-    );
-    CoreLayoutDriver::new(reg, Some(buttons))
-}
-
-fn with_buttons(
-    block: SolverFactory,
-    flex: Option<SolverFactory>,
-    grid: bool,
-    buttons: ButtonMap,
-) -> SolverRegistry {
-    let mut reg = SolverRegistry::new(block);
-    if let Some(flex) = flex {
-        reg.flex = flex;
-    }
-    if grid {
-        table::register_grid_and_table(&mut reg);
-    }
-    let flex_factory = reg.flex;
-    let grid_factory = reg.grid;
-    let buttons_active = buttons.clone();
-    reg = reg.with_guarded_configured_factory(
-        move || !buttons_active.borrow().is_empty(),
-        move |q| {
-            let &(fits, inner) = buttons.borrow().get(&q.node)?;
-            let node = q.node;
-            let factory: SolverFactory = match inner {
-                Solver::Flex => flex_factory,
-                Solver::Grid => grid_factory,
-                _ => block,
-            };
-            Some(Ok(Box::new(exact_layout_block::ButtonFrame::new(
-                &q.kind,
-                fits,
-                move |k| factory(node, k),
-            ))))
-        },
-    );
-    reg.register_measured_leaves();
-    reg
-}
 
 #[derive(Clone)]
 struct NodeMeta {
@@ -220,7 +98,7 @@ struct NodeMeta {
     placed_offset: LayoutPoint,
     size: LayoutSize,
     baseline: LayoutUnit,
-    interior: Option<Box<LayoutInterior>>,
+    interior: Option<Rc<LayoutInterior>>,
     participates: bool,
     /// The cell its measured leaf writes its first line's baseline to at each
     /// measurement, kept or not.
@@ -229,8 +107,9 @@ struct NodeMeta {
     /// a turn that is rolled back moves the cell and not this.
     first_baseline: i32,
     leaf_stale: bool,
-    last_delta: Option<LayoutDelta>,
+    last_delta: Option<PublishedDelta>,
 }
+const _: () = assert!(core::mem::size_of::<NodeMeta>() <= 176);
 
 /// A box made for a slot: its key, a root's viewport, its shared style and the cell
 /// its measured leaf writes its first line to.
@@ -1477,10 +1356,5 @@ impl Drop for CoreLayoutDriver {
         drop(self.detach());
     }
 }
-
-pub use modal::{
-    driver_grid_rows_buttons_without_inline, driver_grid_rows_without_inline,
-    driver_rows_buttons_without_inline, driver_rows_without_inline,
-};
 
 pub mod terminal;
